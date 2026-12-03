@@ -22,6 +22,11 @@ Chronological record of notable changes. The current state of the project is in
   from a GGUF's `<arch>.attention.sliding_window`. Applied identically by the training
   forward (`attention` and `flash_attention`, with gradients), the KV-cached decode, the
   batched prefill and `BatchDecoder` (`XlaSlidingWindow`).
+- **Managed-memory dirty tracking race (Windows CI flake).** The pending-fault drainer
+  advanced its tail before marking the page dirty, and `clearDirtyPages` waited at most
+  50 ms for it — on a loaded host a write fault from before the clear could re-dirty a
+  page after it. The drainer now publishes the slot only after processing, and the
+  clear waits for the queue to drain (5 s safety bound).
 - **CI:** the Rosetta 2 step builds with Apple's clang (Homebrew's libc++ is arm64-only),
   and the build adds Homebrew's libc++ only when compiling with Homebrew's clang.
 

@@ -225,25 +225,30 @@ void MemoryManager::pendingDrainerLoop() {
           break; // Data not yet written by producer
       }
       uintptr_t addr = pendingRing_[slot].addr;
-      // Reset ready flag and advance tail to claim slot
       pendingRing_[slot].ready.store(false, std::memory_order_relaxed);
-      pendingTail_.fetch_add(1, std::memory_order_release);
-      allocatorCv_.notify_all();
-      tail++;
 
-      // Process the fault outside signal handler: find managed region and mark dirty
-      // Use lock since we're calling non-async-safe APIs
-      std::unique_lock<std::shared_mutex> lock(mutex_);
-      RegionTreeContainer* container = activeTree_.load(std::memory_order_acquire);
-      if (container && container->count > 0) {
-        ManagedRegion* r = container->tree.findOverlap(addr);
-        if (r) {
-          // Safe to call markDirty (writes into pre-allocated buffer)
-          r->markDirty(reinterpret_cast<void*>(addr));
-          VGRE_LOG_DEBUG("MemoryManager", "Pending drainer marked dirty for addr " + std::to_string(addr));
+      // Process the fault outside the signal handler: find the managed region and
+      // mark the page dirty (under the lock, since these are not async-safe APIs).
+      {
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        RegionTreeContainer* container = activeTree_.load(std::memory_order_acquire);
+        if (container && container->count > 0) {
+          ManagedRegion* r = container->tree.findOverlap(addr);
+          if (r) {
+            r->markDirty(reinterpret_cast<void*>(addr));
+            VGRE_LOG_DEBUG("MemoryManager", "Pending drainer marked dirty for addr " + std::to_string(addr));
+          }
         }
       }
-      // release lock and continue
+      // Only now publish the slot as consumed: clearDirtyPages() waits for
+      // tail >= head, so a fault queued before the clear can never re-dirty a
+      // page after it (advancing the tail before marking was a race).
+      {
+        std::lock_guard<std::mutex> lk(allocatorMutex_);
+        pendingTail_.fetch_add(1, std::memory_order_release);
+      }
+      allocatorCv_.notify_all();
+      tail++;
     }
     // Wait briefly to avoid busy-looping when idle, but allow instant wakeup on shutdown
     {

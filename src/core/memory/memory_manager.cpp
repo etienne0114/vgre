@@ -1377,7 +1377,9 @@ VGREResult MemoryManager::clearDirtyPages(MemoryHandle handle) {
   {
     using namespace std::chrono_literals;
     std::unique_lock<std::mutex> allocLock(allocatorMutex_);
-    allocatorCv_.wait_for(allocLock, 50ms, [this]() {
+    // Bounded only as a safety net (the drainer processes a fault in microseconds,
+    // but a loaded host can delay its thread far beyond the old 50 ms).
+    allocatorCv_.wait_for(allocLock, 5s, [this]() {
         return pendingTail_.load(std::memory_order_acquire) >= pendingHead_.load(std::memory_order_acquire);
     });
   }
