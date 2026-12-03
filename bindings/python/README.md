@@ -1,8 +1,10 @@
 # VGRE — Virtual GPU Runtime Engine
 
 **Run unmodified CUDA on any CPU — no GPU required — and train/run real language
-models in the same package.** Self-contained and LLVM-free: the wheel bundles the
-native engine, so the only dependency is NumPy.
+models in the same package.** Self-contained: the wheel bundles the native engine,
+built with no LLVM and no third-party native libraries, so the only dependency is
+NumPy. Wheels: Linux x86-64 and Arm64, macOS universal2 (Apple Silicon and Intel),
+Windows x86-64.
 
 📖 **Docs:** https://vgre.vercel.app · **Source:** https://github.com/etienne0114/vgre
 
@@ -16,7 +18,8 @@ vgre generate --prompt "the "
 To update an existing environment, run `python -m pip install --upgrade vgre`.
 PyPI only receives new builds from the versioned release workflow; pushes to
 `main` run CI but do not publish a package. The current published release is
-0.1.4, with Linux, macOS universal2, and Windows wheels.
+0.1.4, with Linux x86-64, macOS universal2, and Windows wheels; the Linux Arm64
+wheel ships from the next release.
 
 ## Run a real pretrained model — fluent output, no training
 

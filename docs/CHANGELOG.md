@@ -1,0 +1,260 @@
+# VGRE Changelog
+
+Chronological record of notable changes. The current state of the project is in
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
+[`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
+
+## 2026-12 — Lean, fast-everywhere release profile
+
+- **CI restored on macOS.** GitHub retired the `macos-14` runner image (every macOS job
+  since 2026-11-06 was refused); CI and the release-wheel workflow now use `macos-15`.
+- **Lean wheel profile.** `VGRE_MINIMAL` now disables every optional third-party
+  integration (gRPC/Protobuf, RDMA, TPM2, libsecret, OpenCL, FFTW, LAPACK, system CBLAS,
+  zlib, OpenSSL) while keeping tests buildable. The resulting `libvgre` links only the
+  C/C++ runtime (plus `libkeyutils` on Linux). Release wheels use this profile.
+- **SQLite is no longer a link dependency.** The Nsight `.nsys-rep` exporter resolves the
+  operating system's SQLite at runtime (`libsqlite3` / `winsqlite3.dll`), so trace export
+  works in every build, including the lean and LLVM-free ones.
+- **Linux Arm64.** New `ubuntu-22.04-arm` wheel (Raspberry Pi 4/5, Graviton, Ampere) and
+  a required CI lane that builds and tests the wheel profile on x86-64 and Arm64 and
+  asserts the lean link set.
+- **Native x86-64 JIT on every x86-64 OS.** The machine-code JIT now emits both System V
+  (Linux, macOS) and Win64 (Windows) code: a Win64 prologue/epilogue with a fixed frame
+  instead of the red zone, shadow space for libm calls, and `RtlAddFunctionTable` unwind
+  data. A `CudaNativeWin64Abi` test runs the full differential suite in the Win64 shape on
+  every x86-64 lane via `ms_abi` calls.
+- **Native SSA code by default.** When the SSA backend produces machine code (x86-64 Linux,
+  AArch64) the runtime selects it automatically after the elementwise JIT, so Apple
+  Silicon and Arm Linux run native code by default and x86-64 kernels with loops, shared
+  memory, barriers and warp intrinsics no longer drop to the closure tier. SSA launches run
+  blocks in parallel on the in-tree thread pool.
+- **Tests now really assert.** 72 of 77 test files relied on `assert()`, which Release
+  builds compiled out (`-DNDEBUG`); test targets now always keep assertions. That exposed,
+  and this release fixes:
+  - **Device `printf`** was unsupported on the from-scratch tiers (and in the LLVM-free
+    build a kernel using it could not run at all). New shared formatter
+    (`common/device_printf`) with C/CUDA semantics, used by the compiled tier and by an
+    in-house `vgreprintf` PTX op; output is per-call atomic and redirectable.
+  - The front-end now parses `extern "C" { … }` blocks, variadic prototypes, multi-word type
+    specifiers (`long long`, `unsigned long long`, `short int`, `long double`, …) and
+    `<stdint.h>`/`<stddef.h>` typedefs (`uint8_t` … `uint64_t`, `size_t`, `intptr_t`, …).
+  - The compiled tier loaded and stored 1- and 2-byte elements (`char`, `uint8_t`, `short`)
+    as 4 bytes — wrong values on load and neighbouring elements clobbered on store — and
+    sign-extended `unsigned int` loads. Element access is now width- and sign-exact.
+  - The regex kernel parser reported pointer parameters without their `*`.
+- **Atomics on any pointer.** `atomicAdd(counter, 1)`, `atomicAdd(p + i, v)` and
+  `atomicAdd(&sharedScalar, v)` now compile on both from-scratch tiers (previously only
+  `&array[index]` was accepted, so common histogram/counter kernels were rejected).
+- **Compiled tier: scalar and dynamic `__shared__`.** `__shared__ int x;` and launch-sized
+  `extern __shared__ T s[];` run on the compiled fiber tier instead of the interpreter.
+- **`VGRE_EXEC_BACKEND=interp|cp`** is now honoured by the LLVM-free engine (it was
+  documented but only `ssa` was read).
+- **NEON GEMM micro-kernel** for Arm64 (6×16 fp32 tile; verified against the scalar
+  reference under QEMU).
+- **Fused transformer-block kernel** computed the Q projection from the wrong input element
+  and could overflow its local arrays for `d_model > 256`; it is now correct (verified
+  against a CPU reference) and reports NaN for unsupported sizes. The Clang prelude used for
+  JIT kernel analysis lacked `tanhf`/`fmaxf` and other math declarations, so generated GELU
+  fusions never registered.
+- **IPC shared state.** Every process generated its own random HMAC key, so any second VGRE
+  process rejected the shared state ("possible hijacking") and cross-process telemetry
+  never worked. Processes of one user now share a per-user secret (`~/.vgre/ipc_secret`,
+  mode 0600, or `VGRE_IPC_SECRET`); stale segments from exited processes are re-initialized;
+  an interrupted client→master upgrade can no longer leave other threads spinning.
+- **Test-environment fix.** The global CTest `ENVIRONMENT` setter replaced per-test
+  variables; it now appends.
+- **Repository hygiene.** Removed a committed 54 MB Go build artifact, moved demo and
+  Windows helper scripts under `examples/` and `scripts/windows/`, moved business
+  documents to `docs/business/`, and folded the CLI integration report into this log.
+
+## 2026-10 — Correctness hardening
+
+Every item below, including the ones whose original notes said "hosted CI pending", is in
+commit `a8e317aa`, which passed all four hosted lanes (Linux x86-64, Linux LLVM-free,
+macOS ARM64, Windows x86-64) in
+[run 41997239157](https://github.com/etienne0114/vgre/actions/runs/41997239157) on 2026-11-05.
+
+**KV cache and scheduler (2026-10-14):** KV-cache allocation validates dimensions and checked capacities, prevents duplicate or premature block release, and bounds-checks reads. The scheduler requires a model token executor, rejects missing or incomplete K/V output instead of appending fabricated zeros, and reserves each request's full configured cache capacity before prefill. Execution failures are reported as `-1` plus `SchedulerError` and a message; failed prefill is rolled back and left queued for retry. The waiting index groups requests by required cache blocks and uses a prefix-min segment tree to select the oldest eligible waiter. Capacity-index operations are O(log B) for B cache blocks; the balanced request-ID index adds O(log W) bookkeeping for W waiters, making complete enqueue/admission/removal O(log B + log W). Index and queue storage are O(B+W), and active decode/retirement remains O(R) for R running requests. `cancelRequest` removes waiting requests and repairs both indexes at scheduler safe points, or releases all reserved KV blocks for a running request; scheduler calls must be serialized. The scheduler and cancellation change passed all four hosted jobs on commit `1d709841` in run `38574242213`. The speculative-decoding API test uses its documented `(K+1)×V` target and `K×V` draft distributions and checks the emitted-token range. A broader local CTest run stopped after 45/410 cases: socket-dependent tests could not create listeners in the restricted workspace, and PyTorch could not write its extension cache.
+
+- **Linux**: ✅ Full `ctest` suite passed in the latest hosted Linux x86-64 job.
+- **Linux, LLVM-free**: ✅ The dedicated `linux-x86_64-llvm-free` job passed with `VGRE_ENABLE_JIT=OFF` and `VGRE_ENABLE_OPENMP=OFF`.
+- **macOS**: ✅ Apple Silicon build, CTest, Python integration, and SSA native-execution checks passed in the latest hosted job.
+- **Windows**: ✅ Windows x86-64 build, CTest, pretrained GGUF CLI smoke, and Python integration passed in the latest hosted job.
+- **PyPI**: Latest published package is [0.1.4](https://pypi.org/project/vgre/0.1.4/), with Linux, macOS universal2, and Windows wheels.
+
+**2026-10-07 math verification:** Commit `2857b114` contains the expanded full-fragment
+FP16/BF16/TF32 `mma.sync` references, TF32 conversion tests, FP16/TF32 WGMMA references,
+all mapped tcgen05 BF16/FP16/TF32/FP8 shape/type dispatch checks, and the FP16 WGMMA
+`m64n128k16` output-bound guard. The latest reported Linux, Linux LLVM-free, macOS, and
+Windows CI jobs are green.
+
+**Local FP8 follow-on (2026-10-07):** E4M3/E5M2 conversion now implements round-to-nearest-even,
+round-toward-zero, ReLU, separate `.satfinite` behavior, and PTX packed-source ordering.
+Exhaustive byte and midpoint checks pass, along with `PTXTranslate` (31/31),
+`PTXFp8Translation` (14/14), `TensorMemoryTcgen05` (23/23), `TensorCoreMMA` (14/14),
+and `WgmmaWarpGroup` (7/7). The follow-on subsequently passed hosted CI across the
+Linux x86-64, Linux LLVM-free, macOS ARM64, and Windows x86-64 lanes.
+Linux `MatMulAMX` and the portable scalar `MatMulAMX` checks passed in the prior local
+verification. The full local 410-test CTest run was
+stopped at test 78 after `IdentityMetricsJwt` could not start its loopback HTTP server;
+tests after that point were not run. `VGRE_CACHE_DIR` now overrides
+the kernel AST cache directory on all platforms, and stale-cache eviction handles
+read-only directories without throwing; the CUDA Graph integration test passes against
+the default read-only cache path.
+
+**2026-10-07 PTX integer-conversion follow-on (CI-green):** The inline PTX
+translator now emits explicit nearest-even, toward-zero, downward, and upward
+float-to-integer conversions for signed and unsigned 32-bit and 64-bit destinations
+from both f32 and f64 sources. Conversion clamps to the destination range and follows
+PTX NaN results without relying on undefined out-of-range C++ casts. The user reports
+this follow-on passed CI across the platform matrix.
+
+**2026-10-07 PTX conversion baseline (CI-green):** The shared `__half` codec handles
+ties-to-even and subnormal rounding; f32-to-f16 `.rn`/`.rz` and f64-to-f32 rounding
+use explicit modes. Floating `.sat` maps NaN to positive zero. Commit `ba960d5e`
+passed the hosted four-lane CI matrix.
+
+**PTX integer conversions:** Float-to-integer
+conversion entries now cover signed/unsigned 8-, 16-, 32-, and 64-bit destinations
+from f16, bf16, f32, and f64, with explicit rounding and defined range clamping.
+The `cvt.rzi.sat.u8.f32` path no longer adds 0.5 or casts NaN out of range. Integer-to-
+f32/f64 conversions now cover all four integer widths and signednesses, with
+software significand rounding for the explicit `.rn`, `.rna`, `.rz`, `.rm`, and
+`.rp` PTX forms. Integer-to-integer conversions now cover all signed and
+unsigned 8-, 16-, 32-, and 64-bit source/destination pairs, with explicit
+source-width interpretation and destination truncation/extension. The generated
+JIT translation unit now includes the shared conversion helpers it emits calls
+to. FP32-to-FP16 narrowing supports all five explicit floating-point rounding
+modes, and exact FP16-to-FP32 / FP32-to-FP64 widening uses PTX spellings without
+rounding modifiers. Clang C++17 syntax checks and focused local `PTXTranslate`,
+`CudaHalf`, `CudaFuzzCast`, and `CudaFuzzToInt` tests pass. Those tests do not
+exhaustively execute every new source/destination-width pair; hosted CI remains
+pending.
+
+**cuDNN backend audit:** The backend `SIGNAL` descriptor used
+to return success without applying its operation. It now performs release/acquire
+atomic flag SET/WAIT, validates the scalar int64 flag descriptor, and copies an
+optional contiguous pass-through tensor before signaling (or after waiting).
+Unknown pointwise modes now return `CUDNN_STATUS_NOT_SUPPORTED` instead of silently
+acting as identity. Pointwise GELU uses the exact erf form for `GELU_FWD`, retaining
+the tanh approximation only under the explicit approximate mode; invalid-domain
+division, log, sqrt, reciprocal, and remainder now follow IEEE floating-point results.
+The targeted `CudnnBackendV8` regression passes locally, including asynchronous
+WAIT/SET, pass-through, and exact GELU checks; hosted platform CI remains pending.
+
+**cuDNN activation:** direct activation forward and
+backward now use exact erf-based GELU and its analytical derivative. Activation
+descriptors must be initialized with valid mode and NaN-propagation enums; invalid
+modes no longer fall through to identity or a unit gradient. NaNs honor the
+descriptor setting, ReLU honors its configured upper bound, and unsupported tensor dtypes return `CUDNN_STATUS_NOT_SUPPORTED`
+instead of being read as `float`. Identity is kept for fused operations and rejected
+by the direct activation entry points. The plain INT8 activation path is limited to
+ReLU and clipped ReLU and applies the documented alpha/beta blend with saturating
+rounding; other INT8 activation modes return `NOT_SUPPORTED`. Fused normalization now applies an optional
+residual before activation, and fused batch-normalization forward uses the common
+activation implementation. Batch-normalization backward explicitly rejects modes
+whose derivative cannot be recovered from the API's saved output. Local
+`ExactGELUActivation`, `CUDNNActivationBackward`, `CudnnBackendV8`, and
+`CudnnNormalization` tests pass; hosted CI remains pending.
+
+**PTX translator follow-on (verified):** Inline assembly constraints bind numbered
+and named operands into translated C++, balanced nested constraint expressions are
+parsed, and predicated or malformed operands fail explicitly. A deterministic
+scanner replaced `std::regex`, which exhausted MSVC regex resources on large WGMMA
+inputs. The initial cross-runtime exception assertion failure in run
+[37678191879](https://github.com/etienne0114/vgre/actions/runs/37678191879) and the
+subsequent Windows regex resource failure were resolved; run
+[37819051104](https://github.com/etienne0114/vgre/actions/runs/37819051104) passed
+the full Windows suite and all other platform jobs.
+
+**CUDA device attributes:** Device attribute IDs now
+match the CUDA Runtime 11.0 enum through the implemented attributes, including the
+previously shifted texture, memory, and cooperative-launch ranges. Reserved enum
+gaps and unknown IDs return `cudaErrorInvalidValue`. Memory clock, dedicated memory-bus width,
+GPU L2 size, and measured FP32/FP64 throughput ratio return
+`cudaErrorNotSupported`; the CPU-backed virtual device does not collect or model
+those physical GPU metrics. `CUDAAPIAttributesIntegration` passes locally across
+the corrected mappings and invalid IDs; hosted CI remains pending.
+
+**CUPTI virtual profiling:** The VGRE-owned,
+non-NVIDIA-ABI interface now collects launch count, measured duration in
+nanoseconds, and virtual thread counts from individual `RuntimeProfiler`
+records. Event groups validate handles, states, event IDs, and output capacities;
+successful reads reset the collected interval. Non-kernel timeline events such
+as NVTX markers are excluded from counters, activity, and launch callbacks.
+Virtual metrics calculate from caller-provided event values. Runtime/driver
+launch callbacks receive completed, API-tagged kernel launches, and activity
+flush preserves individual dimensions and measured duration. `CuptiHwCounters`
+now runs real driver and runtime-interceptor launches, checks their output, and
+verifies counters, callbacks, and activity records. The full local CTest suites
+pass in both configurations: 410/410 normal and 390/390 LLVM-free. Physical GPU
+PMU metrics, registers, utilization, and GPU context/device identifiers remain
+unavailable and are not inferred from CPU estimates. Hosted verification is
+pending.
+
+## 2026-09 — the from-scratch, LLVM-free execution stack
+- ✅ **Own CUDA-C front-end** — a hand-written lexer/parser (no Clang) lowers CUDA-C kernels to an AST, then to PTX or directly to the compiled/native tiers. Covers the practical compute subset with **located errors** (source line + caret) for anything outside it.
+- ✅ **Four CPU execution tiers, bit-exact, fastest-first** — **Tier 0** PTX interpreter (guaranteed fallback); **Tier 1** compiled-closure backend with a **portable cooperative fiber executor** (POSIX ucontext + Win32 Fibers) that runs the whole cooperative surface (`__shared__`, `__syncthreads`, `__syncwarp`, warp shuffle/vote/reduce/match, `__syncthreads_{count,and,or}`, `__activemask`); **Tier 1b** native **x86-64 machine-code JIT** (hand-emitted, ~18–118× the compiled tier, differential-fuzzed bit-exact); **Tier 2** an **own SSA optimizing backend** (`VGRE_EXEC_BACKEND=ssa`).
+- ✅ **Tier-2 SSA backend (VGRE-IR)** — from-scratch SSA: AST→SSA (Braun et al. phi insertion) → const-fold / dominator-scoped GVN / LICM / DCE → **linear-scan register allocation** (GPR + XMM, loop-carried phis) → **native x86-64** emitter (+ **AArch64**, on by default — `VGRE_SSA_ARM_NATIVE=0` to opt out — encodings llvm-mc-verified and execution validated on Apple-Silicon CI). Feature-complete for the scalar + shared-memory + warp subset: full control flow (incl. `switch`), `__device__` inlining, local arrays, and — on x86-64/Linux as **native machine code** via ucontext fibers (`vgre_ssa_barrier`/`vgre_ssa_warp` + a block + per-warp selective-release scheduler), portable evaluator elsewhere — `__shared__`/`__syncthreads` **and the full sm_70+ warp-intrinsic surface** (`__shfl_*`, vote, `__reduce_*_sync`, `__match_{any,all}_sync`, `__syncwarp`, `__activemask`). Held bit-exact vs the interpreter/compiled tiers.
+- ✅ **Front-end feature growth on both from-scratch tiers** — the full **atomic set** (Add/Sub/Min/Max/Exch/And/Or/Xor/CAS), CUDA **built-in vector types** (`float4`/`int2`/`double3`/… + generalized struct load/store/ctor), **scalar texture/surface** fetches (`tex1D/2D/3D`, `tex1Dfetch`, `surf2D` read/write) via a shared `TextureManager`, and **function templates** (monomorphization: deduced/explicit/non-type/chained/pointer). Compiled tier == interpreter, bit-exact.
+- ✅ **LLVM made optional** — kernel execution no longer requires LLVM; the `VGRE_ENABLE_JIT=OFF` build passes its dedicated hosted CI lane using only the from-scratch stack.
+
+## 2026-07-03
+- ✅ **macOS bring-up** — Dynamic Homebrew toolchain detection (`cmake/VGREPlatform.cmake`): auto-selects `llvm@18`, `libomp`, SDK, and libc++ rpath; no hardcoded `/opt/homebrew` paths. OpenMP uses `OpenMP::OpenMP_CXX` (fixes Apple Clang `-fopenmp`). Runtime JIT finds Clang via `VGRE_CLANG_PATH` → `llvm-config-18` → `brew --prefix llvm@18`.
+- ✅ **macOS platform fixes** — `dispatch_semaphore` replaces deprecated `sem_init` for external semaphores; Linux DRM sysfs gated to `__linux__`; Keychain migrated to modern `SecItem*` API; `DYLD_LIBRARY_PATH` in CTest; `test_cuda_on_cpu.py` loads `libvgre.dylib`.
+- ✅ **install_local.sh** — One-command Linux/macOS deploy: deps, build, `~/.vgre/env`, token, CLI symlinks.
+
+## 2026-06-07
+- ✅ **Zero compiler warnings** — All `-Wall -Wextra` warnings resolved: strict-aliasing `reinterpret_cast` replaced with `std::memcpy`, `warn_unused_result` captures, `static thread_local` in headers converted to `extern thread_local` (real semantic bug: each TU had its own independent `g_current_ctx` copy), `volatile` for optimization-unreachable test code, `snprintf` replacing truncating `strncpy`. Warnings-as-errors (`-Werror`) enabled globally.
+- ✅ **Auto-detected features** — CMake now auto-probes libibverbs, libtss2-esys, libsecret-1, and `/proc/cpuinfo`/`sysctl` for native SIMD. All four features default ON when their libraries are installed; build never fails due to missing optional deps.
+- ✅ **K8s deployment hardening** — New `--is-master` flag in `vgre worker` for headless master mode in containers. Device plugin rewritten: proper `context.Context` in all gRPC methods, `grpc.NewClient` + `insecure.NewCredentials`, `VGRE_DEVICE_PLUGIN_PATH` env var overrides kubelet socket path, `<-stream.Context().Done()` replaces infinite sleep in `ListAndWatch`. Dockerfiles switched to distroless base image; C++ runtime libs added.
+- ✅ **Cross-platform FFI error messages** — `vgre_ffi.dart` now emits OS-specific library load hints (Linux: `LD_LIBRARY_PATH`, macOS: `DYLD_LIBRARY_PATH`, Windows: `%LOCALAPPDATA%\VGRE\lib`) instead of Windows-only error text.
+- ✅ **`g_current_ctx` cross-TU bug fixed** — `static thread_local` in a shared header gave every translation unit its own independent per-thread context pointer; `cuCtxSetCurrent` in one TU was invisible to `cuCtxGetCurrent` in another. Fixed with `extern thread_local` + single canonical definition.
+
+## 2026-05-30
+- ✅ **Heuristic Elimination (Track 9/10)** — Dynamic bandwidth calibration (Z-score, DDR/HBM detection), CPUID-based FLOPS/IPC detection, powers-of-2 thread search, and problem-size-based algorithm selection replace all prior hardcoded magic numbers. the full Linux test suite passing.
+- ✅ **Advanced Math Hardening (Track 8)** — Zero-copy sparse matrix views (CSR↔CSC, CSR→BSR), cache-oblivious matmul/transpose/conv2D, mixed-precision (FP16/BF16/FP8/INT8), block-sparse SIMD (AVX-512/AVX2), and Intel AMX tensor core emulation, all fully integrated.
+- ✅ **TLB & SPSC Hardening (Track 7)** — 3-level TLB cache (L1 thread-local 256×8-way AVX2, L2 thread-local 1024×16-way, shared sharded 16×256×4-way), SPSC ring per-stream fast path, and NUMA-aware thread affinity registry.
+- ✅ **OpenMP Parallelization** — All major O(n²) and O(n³) CPU compute paths use conditional `#pragma omp parallel for`. Shared `include/vgre/common/openmp_helper.h` header.
+
+## 2026-05-13 – 2026-05-14
+- ✅ **CUDA Runtime Gaps Closed** — `cudaStreamWaitEvent`, `cudaEventQuery`, `cudaStreamAddCallback`, `cudaLaunchHostFunc`, `cudaGetErrorName`/`GetErrorString`, `cudaMemcpyToSymbol`/`FromSymbol` (sync+async), `cudaMallocArray`/`cudaMalloc3DArray`/`cudaMalloc3D`, `cudaPointerGetAttributes`, `cudaMemset2D`/`3D`/`2DAsync`/`3DAsync`, all graph node types (kernel, memset, host, child, empty, event-record/wait, mem-alloc/free), graph introspection & exec mutation, stream capture introspection, texture/surface object APIs, device/function attributes, dependencies & user objects, external memory/semaphore.
+- ✅ **cuBLAS Backfill** — Level-2 (trsv, ger, symv, gbmv, syr, syr2, trmv, tbsv, tpsv, spmv, sbmv, spr, spr2, tbmv, tpmv), Level-3 (trsm, syrk, syr2k, trmm, symm, batched variants), Hermitian (Cherk, Zherk, Cher2k, Zher2k, Chemm, Zhemm), `GemmEx`, logger.
+- ✅ **cuDNN Backward + Training** — Backward data/filter/bias for conv, BN training, activation/softmax/pooling backward, dropout, RNN, multi-head attention, CTC loss, LRN, divisive normalization, tensor ops, INT8x4/x32 packed layouts.
+- ✅ **Library Shim Completion** — cuFFT (O(n log n) FFT + FP16), cuRAND, cuSOLVER, cuSPARSE, and cuBLASLt all now have functional implementations.
+- ✅ **CUDA Driver Expansion** — `cuMemAllocManaged`, `cuMemHostAlloc`/`Register`/`Unregister`, `cuMemAllocPitch`, all 2D/3D memcpy variants, all async memcpy variants, peer copy, all memset variants, stream callback/query/flags/priority/id/ctx/capture, context management, device queries, texture reference APIs, module fat-binary + linker, cooperative launch, occupancy heuristics, graph APIs, external memory/semaphore.
+- ✅ **PTX Expansion** — Texture (`tex`/`tld4`/`txq`/`suld`/`sust`), shared atomics, all `cvt.*` rounding modes, FP16 vector loads/stores, wide integer MAD/MUL/DIV/REM, warp primitives (`match.sync`, `elect.sync`), `grid.sync`, `griddepcontrol`, TMA 3D/4D/5D, `cp.reduce.async`, `tcgen05.mma` (Blackwell), `prmt.b32`, `sad.u32`, MMA INT4/binary.
+- ✅ **NCCL P2P** — `ncclSend`/`Recv`, `ncclAllToAll`, `ncclGather`/`Scatter`.
+- ✅ **Cooperative Groups + CUB** — Full cooperative groups API + CUB fallback headers.
+- ✅ **Deployment** — K8s Device Plugin (Go gRPC) + SLURM GRES plugin (C).
+- ✅ **CDP** — `cudaDeviceSynchronize`, `cudaGetParameterBufferV2`, `cudaLaunchDeviceV2`.
+
+## 2026-05-06
+- ✅ **Eliminated Heuristic Fallbacks** — Kernel parser now requires Clang for accurate instruction analysis
+- ✅ **Real Hardware Queries** — All system metrics use actual hardware interfaces
+- ✅ **Stability Fixes** — Static destruction deadlock eliminated; occupancy uses real PTX register parsing
+- ✅ **All Tests Passing** — All 65 tests passing with real implementations
+
+## 2026-04-30
+- ✅ **AES-NI hardware acceleration** — 4-block parallel AES-256-CTR pipeline
+- ✅ **JIT kernel compilation upgraded** — `-O3 -march=native -fno-math-errno -fno-trapping-math`
+- ✅ **GPU memory bandwidth model** — `recordMemoryBandwidth()` + `getMemoryBandwidthStats()`
+- ✅ **JIT cache flag versioning**
+- ✅ **NUMA-aware allocation**
+- ✅ **Bandwidth calibration cached**
+- ✅ **SharedMemory pooled in serial path**
+- ✅ **OpenMP schedule `guided`**
+- ✅ **UVM migration interval configurable**
+- ✅ **CTest LD_LIBRARY_PATH fix**
+- ✅ **UDP discovery authentication**
+- ✅ **Mesh topology**
+- ✅ **Code consolidation**
+
+
+## 2026-06-07 — Session fixes (detail)
+
+- **Zero compiler warnings** — strict-aliasing type-punning replaced with `std::memcpy`, all `warn_unused_result` captures added, `static thread_local` cross-TU semantic bug resolved via `extern thread_local`. Warnings-as-errors (`-Werror`) enabled globally.
+- **`g_current_ctx` cross-TU bug** — `static thread_local` in a shared header gave each TU its own independent per-thread CUDA context pointer. `cuCtxSetCurrent` in one TU was invisible to `cuCtxGetCurrent` in another. Fixed: `extern thread_local` + single definition in `cuda_driver_device_context.cpp`.
+- **K8s deployment** — `--is-master` flag added to `vgre-worker` for headless container master mode. K8s device plugin rewired: `context.Context` in all gRPC handlers, `grpc.NewClient` + `insecure.NewCredentials`, `VGRE_DEVICE_PLUGIN_PATH` env var, proper `<-stream.Context().Done()`. Distroless base image; C++ runtime libraries added to Dockerfiles.
+- **Auto-detected build features** — CMake probes libibverbs, libtss2-esys, libsecret-1, and CPU SIMD at configure time; all four default ON when installed; build never aborts on missing optional deps.
+- **Cross-platform FFI errors** — `vgre_ffi.dart` emits OS-specific hints on library load failure (Linux/macOS/Windows).

@@ -1,24 +1,20 @@
 # VGRE Zero-Burden Roadmap — a self-contained, lightweight engine (0 → 100%)
 
-**Date:** 2026-09-06 (progress updated 2026-09-25) · **Status:** master plan for
-the next major version — **Phases A, B, C and the threading half of D are done**:
-`-DVGRE_ENABLE_JIT=OFF` builds and runs with **no LLVM**, `-DVGRE_ENABLE_OPENMP=OFF`
-builds green on the in-tree thread pool alone, and the from-scratch CUDA-C
-front-end + Tier-0/Tier-1 backends are held bit-exact by a differential-fuzzing
-suite. **Phase C is now delivered too**: a from-scratch **native x86-64 machine-code
-JIT** (`src/compiler/frontend/native_kernel_x64.cpp`) is the default execution tier —
-it emits real machine code for the scalar CUDA-C subset (all int/float arithmetic,
-comparisons, ternary select, casts, scalar locals, general gather/scatter, bounded
-loops, GEMM in both flattened and true-2-D form, and the full math-function surface
-incl. transcendentals via libm calls), is differential-fuzzed bit-exact against the
-Tier-1 compiled backend, and measures **~18–118× faster** than it (saxpy, `NativePerf`).
-Anything outside the subset falls back to the compiled tier, then the interpreter.
-**What's left:** the *optional* Tier-2 SSA backend is now feature-complete for the
-scalar + shared-memory + warp subset (native x86-64, AArch64 (native by default), portable
-evaluator elsewhere) and wired as `VGRE_EXEC_BACKEND=ssa`; the whole subset — including
-shared memory and every warp intrinsic — now emits **native x86-64 machine code**. Its
-remaining items are hardware-gated only (flipping ARM native on after real-HW
-validation; native AArch64 codegen for the cooperative ops). Then Phase E packaging.
+**Date:** 2026-09-06 · **Progress updated:** 2026-12-03 · **Status:** Phases A–E are
+delivered; Phase F (closing the performance gap to the CPU's own peak, §7) is the active
+frontier.
+
+- `-DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF` builds and runs with **only a C++17
+  compiler**; `-DVGRE_MINIMAL=ON` additionally drops every optional third-party library, and
+  that lean profile is what the PyPI wheels ship (the runtime links only the C/C++ runtime).
+- The from-scratch CUDA-C front-end feeds four bit-exact tiers, selected fastest-first:
+  the **native x86-64 JIT** (System V on Linux/macOS, Win64 on Windows), the **SSA backend**
+  whenever it emits machine code (x86-64 Linux, AArch64 on macOS/Linux — loops, shared memory,
+  barriers and warp intrinsics included), the portable **compiled-closure tier** with
+  cooperative fibers, and the **PTX interpreter**.
+- What remains is performance work (warp-as-SIMD, reduced-precision matmul by default, native
+  SSA code on Windows/Intel macOS) and breadth, tracked in
+  [`missingFeatures.md`](missingFeatures.md) §1–§2.
 
 ## Mission (why this project exists)
 
@@ -108,10 +104,10 @@ universal tier first, faster tiers added without breaking correctness:
     saturate/quantize), scalar locals + reassignment, general-index gather/scatter,
     bounded `for`-loop reductions, GEMM (flattened *and* true-2-D `threadIdx.y`), and
     the full math surface (`sqrtf`/`rsqrtf`/`fabsf`/`fminf`/`fmaxf`/`min`/`max`/`powf`
-    + `expf`/`logf`/`sinf`/`cosf`/`floorf`/`ceilf` via libm calls). Arch-specific
-    (x86-64 Linux; other hosts fall back), so it layers on top of the portable
-    compiled tier. **Default tier** in the no-LLVM build; ~18–118× over Tier 1,
-    differential-fuzzed bit-exact. Copy-and-patch stencils were the original plan;
+    + `expf`/`logf`/`sinf`/`cosf`/`floorf`/`ceilf` via libm calls). Emits System V code on
+    Linux/macOS and Win64 code (fixed frame, shadow space, registered unwind data) on
+    Windows; non-x86-64 hosts use the SSA backend's AArch64 code instead. **Default tier**
+    in the no-LLVM build; ~18–118× over Tier 1, differential-fuzzed bit-exact in both ABIs. Copy-and-patch stencils were the original plan;
     the direct emitter reaches the same goal with no build-time stencil step.
 - **Tier 2 — Own SSA optimizing backend (feature-complete for its subset).** A
   MIR/QBE-class in-tree backend: VGRE-IR (SSA) → classic passes (const-fold, DCE,
@@ -122,11 +118,14 @@ universal tier first, faster tiers added without breaking correctness:
   arrays, `__shared__`/`__syncthreads`, and the full warp-intrinsic surface); the
   cooperative shared/warp ops run on a per-block evaluator everywhere and as **native
   ucontext-fiber machine code on x86-64** (`vgre_ssa_barrier`/`vgre_ssa_warp` + a block +
-  per-warp selective-release scheduler), AArch64 shared/barrier + warp native (on by default). Wired as
-  `VGRE_EXEC_BACKEND=ssa`. Optional, for peak throughput on hot kernels.
+  per-warp selective-release scheduler), AArch64 shared/barrier + warp native (on by default).
+  Selected automatically whenever it produces machine code for a kernel (after the
+  elementwise JIT); `VGRE_EXEC_BACKEND=ssa` puts it first, including its portable evaluator.
+  Launches run blocks in parallel on the in-tree thread pool.
 
-Backend chosen at runtime (`VGRE_EXEC_BACKEND=interp|cp|ssa`), Tier 0 as the
-guaranteed fallback. **Correctness is shared** by running the existing kernel
+The ladder is chosen per kernel at registration (native JIT → SSA native → compiled →
+interpreter), Tier 0 as the guaranteed fallback; `VGRE_EXEC_BACKEND=ssa` and
+`VGRE_DISABLE_NATIVE=1` adjust it. **Correctness is shared** by running the existing kernel
 test-suite against every tier and diffing outputs.
 
 ### 2.3 Why this satisfies the mission
@@ -336,10 +335,14 @@ is then just the silicon ratio — which the algorithmic levers (quantization + 
 + speculative decode) shrink by **reducing the work**, so a commodity CPU finishes a
 GPU-sized job. That is the mission: make *the computer you already own* enough.
 
-**Perf backlog (next release), each gated by a benchmark against the roofline:**
-- [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512 vector (the #1 lever).
+**Perf backlog (next release), each gated by a benchmark against the roofline** (live
+status in [`missingFeatures.md`](missingFeatures.md) §1):
+- [x] **Native code on every x86-64 OS** — the elementwise JIT emits Win64 code too (2026-12).
+- [x] **Native code by default on AArch64** — SSA machine code is picked automatically (2026-12).
+- [x] **NEON fp32 GEMM micro-kernel** for Arm64 (2026-12).
+- [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
-- [ ] **AVX2 unpack kernels** for MXFP4 / int4 / ternary so dequant isn't the bottleneck.
+- [ ] **Unpack kernels** — ternary has AVX2; MXFP4 / int4 AVX2 and all NEON versions remain.
 - [ ] **Fusion by default** for elementwise→GEMM→activation→norm chains (cut DRAM passes).
 - [ ] **NUMA-aware allocation + affinity** so bandwidth scales across sockets.
 - [ ] **Autotuned tile sizes** per CPU (cache-size-driven), like the GEMM autotuner.

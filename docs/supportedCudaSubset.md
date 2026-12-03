@@ -1,52 +1,27 @@
 # Supported CUDA-C subset (the from-scratch front-end)
 
-**Updated:** 2026-09-25
+**Updated:** 2026-12-03
 
 VGRE's own CUDA-C front-end (`src/compiler/frontend/`: lexer → parser → PTX
 codegen) compiles kernels with **no Clang/LLVM**. This is the compiler used when
 `-DVGRE_ENABLE_JIT=OFF`, and whenever `VGRE_EXEC_BACKEND` selects a non-JIT
 backend.
 
-> **Three execution tiers, fastest-first.** A parsed kernel runs on the fastest tier
-> that accepts it: the **native x86-64 JIT** (`native_kernel_x64.cpp`, Tier 1b — real
-> hand-emitted machine code, the default in the no-LLVM build) for the scalar/
-> elementwise/GEMM subset, else the **Tier-1 compiled** backend (`compiled_kernel.cpp`)
-> — bound closures, plus a **fiber executor** that runs the whole cooperative surface
-> (`__shared__`, `__syncthreads`, `__syncwarp`, `__shfl_*`, warp vote/reduce/match,
-> `__syncthreads_{count,and,or}`, `__activemask`) — else the **Tier-0 PTX interpreter**
-> (`ptx_interpreter.cpp`, the guaranteed fallback). The native tier covers the scalar subset — every int/float
-> operator, comparisons, ternary select, casts (round + saturate), scalar locals,
-> general gather/scatter, bounded `for`-loop reductions, flattened *and* true-2-D
-> (`threadIdx.y`) GEMM, and the full math surface incl. transcendentals via libm
-> calls — and is held **bit-exact** against the compiled tier by the `CudaNative`
-> differential-fuzzing suite, running ~18–118× faster (`NativePerf`). Kernels it
-> doesn't accept fall back transparently, so the *supported subset below is the same
-> on every tier*; the tiers differ only in speed. `VGRE_DISABLE_NATIVE=1` forces the
-> compiled tier.
+> **Execution tiers, fastest-first.** A parsed kernel runs on the fastest tier that
+> accepts it: the **native x86-64 JIT** (`native_kernel_x64.cpp` — hand-emitted machine code
+> in the System V ABI on Linux/macOS and the Win64 ABI on Windows) for the scalar/
+> elementwise/gather/scatter/loop/GEMM subset; then the **SSA backend** (`ssa_ir.cpp`) when it
+> produces machine code (x86-64 Linux, AArch64) — loops, `__shared__`, barriers and the full
+> warp-intrinsic surface included; then the portable **compiled-closure tier**
+> (`compiled_kernel.cpp`) with its fiber executor for cooperative kernels; and finally the
+> **PTX interpreter**, the guaranteed fallback. Every tier is held **bit-exact** against the
+> others by differential fuzzers, so *the supported subset below is the same on every host*;
+> the tiers differ only in speed. `VGRE_EXEC_BACKEND=ssa` puts the SSA backend first
+> (including its portable evaluator); `VGRE_DISABLE_NATIVE=1` skips both native tiers.
 >
-> **Optional Tier-2 SSA backend (`VGRE_EXEC_BACKEND=ssa`).** A from-scratch SSA
-> optimizing backend (`ssa_ir.cpp`, VGRE-IR → const-fold/GVN/LICM/DCE → linear-scan
-> regalloc → x86-64 native, AArch64 (native by default), portable evaluator elsewhere) is
-> feature-complete for the scalar + shared-memory + warp subset — full control flow
-> (incl. `switch`), `__device__` inlining, local **and multi-dimensional** arrays
-> (`float As[H][W]`, N-D row-major), **by-value struct kernel params** (`p.field` read
-> from the param bytes at natural-alignment offsets), `__shared__`/`__syncthreads`
-> (static **and dynamic `extern __shared__`**, launch-sized),
-> and the **full warp-intrinsic surface** (`__shfl_*`, vote, `__reduce_*_sync`, match,
-> `__syncwarp`, `__activemask`). On **x86-64/Linux** the whole subset — including shared
-> memory and every warp intrinsic — emits **native machine code** (`vgre_ssa_barrier`/
-> `vgre_ssa_warp` on ucontext fibers, with a block + per-warp selective-release scheduler);
-> other hosts run the portable per-block evaluator. Held bit-exact vs the interpreter by
-> `test_ssa_ir.cpp`. So the warp rows below run on **all** tiers.
->
-> **Performance (how these kernels get closer to a GPU).** The tiers above remove the
-> *interpretation* overhead (native machine code is ~18–118× over the compiled tier and
-> ~1800–5700× over the interpreter). The next lever is **SIMT → SIMD warp execution**: a
-> CUDA warp is 32 threads running one instruction on different data — i.e. a SIMD vector — so
-> executing a warp as AVX-512 (16 lanes) / AVX2 (8 lanes) processes 8–16 threads per
-> instruction (~8–16×) instead of scalar-per-thread. That, plus the CPU tensor units
-> (AMX/VNNI) for matmul and reduced-precision/algorithmic levers, is the plan to close the
-> CPU↔GPU gap — see [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) **§7**.
+> **Performance.** The native tiers remove interpretation overhead (~18–118× over the
+> compiled tier, ~1800–5700× over the interpreter). The next lever — executing a warp as a
+> SIMD vector — is tracked in [`missingFeatures.md`](missingFeatures.md) §1.
 
 It targets the practical subset of CUDA-C that real compute kernels use;
 anything outside it returns a **located error** (never wrong code) — enriched with
@@ -123,7 +98,9 @@ an 8-worker pool, both bit-identical to the serial result.
 ## Types
 | Type | Interpreter tier | Compiled tier |
 |---|---|---|
-| `int`, `unsigned`, `bool`, `char`, `short` | ✅ — **integer promotions**: `char`/`short`/`bool` promote to `int` in arithmetic (`(char)100 + (char)100 == 200`, no 8-bit wrap); **unsigned semantics** honored (ordered compares, `/ % >>`, `min`/`max`, widening use unsigned rules when an operand is unsigned; the rank rule makes `unsigned int + long` a *signed* long); `char`/`short`/`bool` load and store at their **real width** (1/2 bytes) with signed loads **sign-extended** and unsigned/bool zero-extended (`ld.s8`/`u8`/`s16`/`u16`, `st.u8`/`u16`) — so `char*`/`short*` buffers and narrow struct members are correct | ✅ |
+| `int`, `unsigned`, `bool`, `char`, `short` (compiled tier: 1/2-byte element loads/stores are width-exact) | ✅ — **integer promotions**: `char`/`short`/`bool` promote to `int` in arithmetic (`(char)100 + (char)100 == 200`, no 8-bit wrap); **unsigned semantics** honored (ordered compares, `/ % >>`, `min`/`max`, widening use unsigned rules when an operand is unsigned; the rank rule makes `unsigned int + long` a *signed* long); `char`/`short`/`bool` load and store at their **real width** (1/2 bytes) with signed loads **sign-extended** and unsigned/bool zero-extended (`ld.s8`/`u8`/`s16`/`u16`, `st.u8`/`u16`) — so `char*`/`short*` buffers and narrow struct members are correct | ✅ |
+| multi-word specifiers — `long long`, `unsigned long long`, `long int`, `short int`, `signed char`, `long unsigned int`, `long double` | ✅ (`long`/`long long` are 64-bit, as in CUDA's LP64 device model; device `long double` is `double`) | ✅ |
+| `<stdint.h>`/`<stddef.h>` typedefs — `int8_t`…`uint64_t`, `size_t`, `ssize_t`, `intptr_t`, `uintptr_t`, `ptrdiff_t` | ✅ (expanded to the equivalent C types) | ✅ |
 | `float` | ✅ | ✅ |
 | `double`, `long` (64-bit) | ✅ full f64 / i64 (real `.f64`/`.s64` PTX, `cvt`, 64-bit literals) | ✅ full f64 / i64 |
 | pointers (`T*`, `const T* __restrict__`) | ✅ incl. pointer arithmetic `p ± i` (element-scaled, 64-bit); **64-bit comparisons** `== != < <= > >=` and `== nullptr` (full address width, `setp.*.u64`), pointer truthiness `if (p)`, and pointer-typed `cond ? p : q`; and cache-hinted loads/stores `__ldg`/`__ldca`/`__ldcs`/`__ldcg`/`__ldlu`/`__ldcv`/`__ldg_nc` and `__stwb`/`__stcg`/`__stcs`/`__stwt` (plain `ld.global`/`st.global` on the CPU — no cache hierarchy) | ✅ |
@@ -137,6 +114,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | Feature | Status |
 |---|---|
 | int/float literals (hex, suffixes) | ✅ |
+| **device `printf(fmt, …)`** | ✅ compiled tier and interpreter (the machine-code tiers decline such kernels, so they fall through). C/CUDA formatting: `%d %i %u %x %X %o %c %s %p %f %F %e %E %g %G %a %A %%`, flags, width, precision, `*`, `hh h l ll j z t L`; arguments promoted as C variadics (float→double, char/short→int); string-literal `%s` arguments; each call is written as one unit (`vgre::common::setDevicePrintfSink` redirects it). The format must be a string literal (adjacent literals concatenate). Returns the argument count, as CUDA does. |
 | character literals `'a'`, `'\n'`, `'\x41'`; `true` / `false` / `nullptr` | ✅ (char → its int value; `true`/`false` → 1/0; `nullptr` → null pointer constant) |
 | arithmetic `+ - * / %` | ✅ |
 | comparison `== != < <= > >=` | ✅ |
@@ -150,7 +128,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | declaration qualifiers `static` / `inline` / `volatile`; function qualifiers `__host__` / `__forceinline__` / `__noinline__` / `__inline_hint__` / `__launch_bounds__(…)` | ✅ accepted (no effect on lowering) — so `static __shared__`, `volatile` locals, and `__host__ __device__` helpers compile verbatim |
 | indexing `p[i]`, member `threadIdx.x` | ✅ |
 | unary dereference `*p` / `*(a+i)` and address-of `&a[i]` | ✅ — `*p` loads (and `*p = v` / `*p += v` store) through a pointer; `&a[i]` yields the element's 64-bit address (global arrays; `&scalar` and `&shared[i]` are located errors) |
-| `atomicAdd`, `atomicSub`, `atomicMin`, `atomicMax`, `atomicExch`, `atomicAnd`, `atomicOr`, `atomicXor` (`&p[i], v`) and `atomicCAS(&p[i], cmp, v)` | ✅ real lock-free RMW on both tiers — correct under parallel CTAs; each returns the OLD value. add/sub take int **or** float; min/max are integer (signed/unsigned by the pointee); exch/and/or/xor/cas are 32/64-bit. On `__shared__`/local memory they lower to a sequential ld/compute/st (already atomic within a CTA). **Validated:** atomics require a 32- or 64-bit type, and `min`/`max`/`and`/`or`/`xor` require an integer type — invalid combinations (e.g. `atomicMin` on a `float*`, or any atomic on a `char*`) are located errors, not invalid PTX. |
+| `atomicAdd`, `atomicSub`, `atomicMin`, `atomicMax`, `atomicExch`, `atomicAnd`, `atomicOr`, `atomicXor` and `atomicCAS(target, cmp, v)` — target `&p[i]`, any pointer expression (`counter`, `p + i`), or `&sharedScalar` | ✅ real lock-free RMW on both tiers — correct under parallel CTAs; each returns the OLD value. add/sub take int **or** float; min/max are integer (signed/unsigned by the pointee); exch/and/or/xor/cas are 32/64-bit. On `__shared__`/local memory they lower to a sequential ld/compute/st (already atomic within a CTA). **Validated:** atomics require a 32- or 64-bit type, and `min`/`max`/`and`/`or`/`xor` require an integer type — invalid combinations (e.g. `atomicMin` on a `float*`, or any atomic on a `char*`) are located errors, not invalid PTX. |
 | address-of `&p[i]` (as an atomic target) | ✅ |
 
 ## Statements / control flow
@@ -162,6 +140,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | `switch` / `case` / `default` | ✅ integer selector; C fall-through (no implicit break); `default` optional; `break` exits the switch. **Validated:** `case` labels are constant-folded (constant expressions like `case 1+2:` work); duplicate case values, a non-constant label, or more than one `default` are located errors. |
 | `break`, `continue` | ✅ `break` exits the nearest loop **or** switch; `continue` targets the nearest enclosing loop (`for`-increment / `while`-retest), skipping switches; misuse outside a loop/switch is a located error |
 | `return` | ✅ |
+| `extern "C" { … }` linkage blocks; prototypes including variadic ones (`int printf(const char*, ...);`) | ✅ declarations inside the block are ordinary top-level items; a variadic function may be declared but not defined |
 | blocks / scopes | ✅ (single flat scope) |
 | **function templates** — `template<typename T>` / `template<int N>` `__device__` helpers | ✅ **on both tiers** via monomorphization in the from-scratch front-end (no Clang). Deduced (`foo(x)`) and explicit (`foo<float>(x)`) type args, non-type params (`bar<4>()`), chained templates (a template calling another), and pointer-parameter deduction (`const T*`) all work; each distinct argument set is instantiated once, substituted, and compiled as an ordinary concrete function. `test_cuda_templates.cpp` proves the compiled tier == the interpreter, bit-exact. The `<` disambiguation only treats `name<…>(…)` as a template call for a known template or a `tex`/`surf` builtin, so ordinary comparison chains (`a < b`) are unaffected. (Nested angle args `foo<bar<int>>` and templated `__global__` launch entries are not yet supported.) |
 | **built-in vector types** — `float{1,2,3,4}`, `int/uint/char/uchar/short/ushort/long/ulong{1,2,3,4}`, `double{1,2,3,4}` | ✅ **on both tiers**. Modelled as auto-registered structs with `x`/`y`/`z`/`w` components (registered on first use, natural CUDA layout), so all the struct machinery applies: `make_<T>(…)` constructors, `.x/.y/.z/.w` access, and **vectorized whole-struct loads/stores** — `float4 v = p[i];` and `p[i] = v;` (or `= make_float4(…)`) move all lanes at once. Held bit-exact compiled-tier == interpreter == reference by `test_cuda_vectypes.cpp`. (No built-in vector **operators** — CUDA itself needs `helper_math.h` for `float4 + float4`; write component-wise.) |
@@ -176,7 +155,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | global load/store | ✅ |
 | per-thread **local** arrays (`float tmp[4];`, register scratch) | ✅ **both tiers** — Tier-0: PTX `.local` per-thread arena; Tier-1 compiled: a private run of Cell slots (so no-barrier local-array kernels stay on the fast path). Constant + dynamic indexing. |
 | **multi-dimensional** arrays (`float As[16][16]`, `As[ty][tx]`) | ✅ N-D declarations + N-D indexing flatten to row-major offsets, so textbook tiled kernels compile verbatim. Works for both `__shared__` and local arrays. |
-| `__shared__` arrays + `__syncthreads()` | ✅ On the **Tier-1 compiled fiber executor** (fast) as well as the Tier-0 interpreter: each CUDA thread runs as a stackful fiber, and a per-block scheduler releases `__syncthreads()` once every thread arrives. Barriers anywhere (loops, ifs) work with no kernel transformation; `__shared__` is a block-wide buffer. Held bit-exact against the interpreter by `test_cuda_coop.cpp` (block reduction, tiled GEMM). ~30–200× faster than the interpreter. Portable to every host (`ucontext` on POSIX incl. macOS, the Win32 Fibers API on Windows) — no interpreter fallback. Dynamic/scalar `__shared__` still uses Tier-0. |
+| `__shared__` arrays + `__syncthreads()` | ✅ On the **Tier-1 compiled fiber executor** (fast) as well as the Tier-0 interpreter: each CUDA thread runs as a stackful fiber, and a per-block scheduler releases `__syncthreads()` once every thread arrives. Barriers anywhere (loops, ifs) work with no kernel transformation; `__shared__` is a block-wide buffer. Held bit-exact against the interpreter by `test_cuda_coop.cpp` (block reduction, tiled GEMM). ~30–200× faster than the interpreter. Portable to every host (`ucontext` on POSIX incl. macOS, the Win32 Fibers API on Windows). Scalar `__shared__` variables and launch-sized `extern __shared__` arrays run on the compiled tier too (`test_cuda_shared_atomics.cpp`); dynamic arrays that alias different element types, or hold structs/`__half`, run on the interpreter. |
 | scalar `__shared__` variables (`__shared__ int flag;`) | ✅ a single block-wide cell (`.shared` symbol, `ld.shared`/`st.shared` on bare read/write), so a write by one thread is seen by the whole CTA — the flag/leader-election pattern used by single-pass grid reductions. Distinct scalars occupy distinct cells; compound assignment (`+=`) and `++`/`--` (prefix/postfix, via a shared read-modify-write) are supported. |
 | **dynamic** shared memory — `extern __shared__ T s[];` | ✅ byte size comes from the launch (`LaunchConfig.sharedBytes`), not the source → `.extern .shared`; the interpreter sizes the per-CTA arena as static shared **+** the launch's dynamic bytes (which alias the region after the static area). Textbook launch-sized reductions/scans compile verbatim. |
 | `threadIdx/blockIdx/blockDim/gridDim.{x,y,z}` | ✅ (full 3D) |

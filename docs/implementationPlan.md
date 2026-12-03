@@ -1,6 +1,6 @@
 # VGRE Implementation Plan — Advanced Feature Roadmap (2026)
 
-**Last Updated**: 2026-09-25
+**Last Updated**: 2026-12-03
 
 The Phase-4 enterprise roadmap, the large-model programme (L1–L5), and the six advanced ML
 tracks (T1–T6) below are delivered to their software-implementable core (see git history and
@@ -13,7 +13,7 @@ tracks (T1–T6) below are delivered to their software-implementable core (see g
 > builds and runs with **no LLVM** (and `-DVGRE_ENABLE_OPENMP=OFF` on the in-tree
 > thread pool alone); a from-scratch CUDA-C front-end feeds a four-tier CPU backend
 > (PTX interpreter → compiled-fiber → native x86-64 JIT → Tier-2 SSA), each held
-> bit-exact against the others; v0.1.0 ships self-contained LLVM-free wheels.
+> bit-exact against the others; the PyPI wheels are self-contained, LLVM-free and dependency-free.
 > **Full plan, execution-tier detail, and the next perf frontier:**
 > [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) (see its **§7 — Closing the
 > performance gap to a real GPU**, the current top forward-looking priority).

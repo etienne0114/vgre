@@ -336,19 +336,19 @@ def page_installation():
                   "dashboard, the cluster tools, or to hack on the engine."), "tip"),
         h2("Prerequisites"),
         h3("Linux (Ubuntu / Debian)"),
-        code("# Full build (with the optional LLVM JIT):\n"
-             "sudo apt install -y cmake ninja-build clang llvm-18-dev \\\n"
-             "    libomp-dev libssl-dev libsqlite3-dev libkeyutils-dev zlib1g-dev\n\n"
-             "# LLVM-free build needs no llvm-18-dev / libomp-dev — just clang + the above."),
+        code("# Lean build (what the wheels ship): a C++17 compiler, CMake and Ninja\n"
+             "sudo apt install -y cmake ninja-build clang libkeyutils-dev\n\n"
+             "# Full build adds the optional LLVM JIT, OpenMP and integrations:\n"
+             "sudo apt install -y llvm-18-dev libclang-18-dev libomp-18-dev libssl-dev zlib1g-dev"),
         h3("macOS (Homebrew — paths discovered automatically at configure time)"),
-        code("brew install cmake llvm@18 libomp ninja sqlite lapack\n"
-             "# LLVM-free build needs only:  brew install cmake ninja sqlite"),
+        code("brew install cmake llvm@18 libomp ninja lapack\n"
+             "# Lean / LLVM-free build needs only:  brew install cmake ninja"),
         h3("Windows (PowerShell, VS 2022 present)"),
         code("# One-shot: installs LLVM 18 + Ninja + CMake and configures the build.\n"
              "powershell -ExecutionPolicy Bypass -File scripts\\Install-BuildTools.ps1\n"
              "powershell -ExecutionPolicy Bypass -File scripts\\Install-VGRETools.ps1\n\n"
              "# Or by hand with Chocolatey:\n"
-             "choco install -y llvm ninja sqlite cmake", "powershell"),
+             "choco install -y llvm ninja cmake", "powershell"),
         h3("Flutter (optional — only for the dashboard)"),
         code("sudo snap install flutter --classic     # Linux\n"
              "brew install --cask flutter              # macOS\n"
@@ -676,15 +676,18 @@ def page_env_vars():
     ])
     backend = tbl([
         ["<code>VGRE_EXEC_BACKEND</code>", "auto",
-         "Execution tier: <code>interp</code> (PTX interpreter), <code>cp</code> (compiled-fiber), "
-         "or <code>ssa</code> (Tier-2 SSA). Unset = fastest tier that accepts the kernel."],
+         "Execution tier: unset = fastest tier that accepts the kernel (native JIT → SSA native → "
+         "compiled → interpreter); <code>ssa</code> puts the SSA backend first; <code>cp</code> starts "
+         "at the compiled tier; <code>interp</code> uses only the PTX interpreter."],
         ["<code>VGRE_DISABLE_NATIVE</code>", "<code>0</code>",
-         "Set to <code>1</code> to skip the native x86-64 JIT and use the compiled tier."],
+         "Set to <code>1</code> to skip both native-code tiers (x86-64 JIT and SSA machine code)."],
         ["<code>VGRE_SSA_ARM_NATIVE</code>", "on",
          "Native AArch64 codegen for the SSA backend is on by default; set to <code>0</code> to "
          "force the portable evaluator."],
-        ["<code>VGRE_IPC_MODE</code>", "<code>OFF</code>",
-         "MPS-style IPC multiplexing (<code>ON</code> shares one runtime across processes)."],
+        ["<code>VGRE_IPC_MODE</code>", "<code>ON</code>",
+         "Shared, authenticated state across this user's VGRE processes (telemetry, cluster view); "
+         "<code>OFF</code> keeps each process private. The HMAC key is <code>VGRE_IPC_SECRET</code> "
+         "or a per-user secret in <code>~/.vgre/ipc_secret</code>."],
     ])
     k8s = tbl([
         ["<code>VGRE_DEVICE_PLUGIN_PATH</code>", "<code>/var/lib/kubelet/device-plugins/kubelet.sock</code>",
@@ -903,9 +906,9 @@ def page_architecture():
             ["0 — PTX interpreter", "Interprets PTX directly", "The guaranteed fallback; always available, no toolchain."],
             ["1 — Compiled closures + fibers", "AST → bound C++ closures with a cooperative stackful-fiber executor",
              "Runs the whole cooperative surface: <code>__shared__</code>, <code>__syncthreads</code>, warp shuffle/vote/reduce/match, <code>__syncwarp</code>, <code>__activemask</code>."],
-            ["1b — Native x86-64 JIT", "Hand-emitted machine code (no LLVM)", "~18–118× the compiled tier; differential-fuzzed bit-exact; Linux/x86-64."],
-            ["2 — Own SSA backend", "VGRE-IR → const-fold/GVN/LICM/DCE → linear-scan regalloc → x86-64 + AArch64 (native by default)",
-             "<code>VGRE_EXEC_BACKEND=ssa</code>. Feature-complete for the scalar + shared-memory + warp subset, native on x86-64."],
+            ["1b — Native x86-64 JIT", "Hand-emitted machine code (no LLVM)", "Tried first; ~18–118× the compiled tier; differential-fuzzed bit-exact; every x86-64 OS (System V on Linux/macOS, Win64 on Windows)."],
+            ["2 — Own SSA backend", "VGRE-IR → const-fold/GVN/LICM/DCE → linear-scan regalloc → x86-64 + AArch64",
+             "Tried next and taken whenever it produces machine code (x86-64 Linux, AArch64 on macOS/Linux) — loops, shared memory, barriers and warp intrinsics included. <code>VGRE_EXEC_BACKEND=ssa</code> puts it first."],
         ]),
         p("An optional <strong>LLVM ORC JIT</strong> (Clang AST → LLVM IR → native, persistent "
           "disk+memory cache) is the high-performance path when LLVM is present; the engine "
