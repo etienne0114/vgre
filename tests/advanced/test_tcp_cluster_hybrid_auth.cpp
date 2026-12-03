@@ -26,27 +26,25 @@ using namespace vgre::advanced;
 using namespace vgre;
 
 /**
- * Test 1: Enabling security without a token auto-generates one
+ * Test 1: Enabling security in the default (non-strict) mode with a configured token
  */
 void test_fallback_mode_is_default() {
-    std::cout << "[TEST 1] enableSecurity(true) without token auto-generates..." << std::endl;
-    
-    // Clean environment
+    std::cout << "[TEST 1] enableSecurity(true) in default mode with a configured token..." << std::endl;
+
     unsetenv("VGRE_CLUSTER_STRICT_AUTH");
-    unsetenv("VGRE_TCP_AUTH_TOKEN");
-    
+    setenv("VGRE_TCP_AUTH_TOKEN", "vgre_test_cluster_token_0123456789abcdef", 1);
+
     // Use an isolated manager instance to avoid cross-test token state.
     TCPClusterManager master;
     master.initialize(true, "127.0.0.1", 19996);
-    
-    // Enable security - auto-generates token if none configured
+
     VGREResult result = master.enableSecurity(true);
     assert(result == VGREResult::SUCCESS);
     assert(master.isSecurityEnabled());
-    
+
     master.shutdown();
-    
-    std::cout << "[PASS] Security auto-generates token when none configured" << std::endl;
+
+    std::cout << "[PASS] Security enabled with the configured token" << std::endl;
 }
 
 /**
@@ -153,10 +151,13 @@ void test_security_info_shows_mode() {
 }
 
 /**
- * Test 6: Enabling security without token auto-generates one
+ * Test 6: Enabling security with NO token from any source is refused — a
+ * master-only random token could never match the workers' — and security stays
+ * off. (On a host whose token file or secret store still provides a token, the
+ * call legitimately succeeds; either way the reported state must match.)
  */
 void test_fallback_mode_allows_no_token() {
-    std::cout << "[TEST 6] enableSecurity(true) without token auto-generates..." << std::endl;
+    std::cout << "[TEST 6] enableSecurity(true) without a configured token..." << std::endl;
     
     // Set fallback mode (default)
     unsetenv("VGRE_CLUSTER_STRICT_AUTH");
@@ -175,15 +176,18 @@ void test_fallback_mode_allows_no_token() {
         (void)htm.deleteToken("vgre_tcp_cluster");
     }
     
-    // Enable security - auto-generates token if none configured
     VGREResult result = master.enableSecurity(true);
-    
-    assert(result == VGREResult::SUCCESS);
-    assert(master.isSecurityEnabled());
-    
+    if (result == VGREResult::SUCCESS) {
+        assert(master.isSecurityEnabled());
+        std::cout << "  (a token is still provided by this host's token file / secret store)" << std::endl;
+    } else {
+        assert(result == VGREResult::ERR_AUTH_FAILED);
+        assert(!master.isSecurityEnabled());
+    }
+
     master.shutdown();
-    
-    std::cout << "[PASS] enableSecurity auto-generates token when none configured" << std::endl;
+
+    std::cout << "[PASS] enableSecurity without a token is refused (or uses the host token)" << std::endl;
 }
 
 /**

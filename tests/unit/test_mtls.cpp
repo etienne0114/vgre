@@ -114,17 +114,24 @@ static std::pair<EVP_PKEY*, X509*> make_p256_cert() {
     X509_set_version(cert, 2); // v3
 
     // Serial number = 1
-    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    ASN1_INTEGER* serial = ASN1_INTEGER_new();
+    ASN1_INTEGER_set(serial, 1);
+    X509_set_serialNumber(cert, serial);
+    ASN1_INTEGER_free(serial);
 
     // Validity: now to now+3600 seconds
-    X509_gmtime_adj(X509_get_notBefore(cert), 0);
-    X509_gmtime_adj(X509_get_notAfter(cert), 3600L);
+    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
+    X509_gmtime_adj(X509_getm_notAfter(cert), 3600L);
 
     // Subject / issuer = CN=VGRETest
-    X509_NAME* name = X509_get_subject_name(cert);
+    // Build the name separately: OpenSSL 4 returns a const X509_NAME from
+    // X509_get_subject_name, so it can no longer be edited in place.
+    X509_NAME* name = X509_NAME_new();
     X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
         reinterpret_cast<const unsigned char*>("VGRETest"), -1, -1, 0);
+    X509_set_subject_name(cert, name);
     X509_set_issuer_name(cert, name);
+    X509_NAME_free(name);
 
     // Set the public key
     X509_set_pubkey(cert, pkey);

@@ -33,6 +33,7 @@
 #include "vgre/api/vgre_c_api.h"
 #include <iostream>
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <chrono>
@@ -333,7 +334,12 @@ void test_security_state_preserved() {
     // Test security state before initialization
     assert(!manager.isSecurityEnabled());
     
-    // Enable security
+    // Enable security (a cluster token must be configured; it is never invented)
+#if defined(_WIN32)
+    _putenv_s("VGRE_TCP_AUTH_TOKEN", "vgre_test_cluster_token_0123456789abcdef");
+#else
+    setenv("VGRE_TCP_AUTH_TOKEN", "vgre_test_cluster_token_0123456789abcdef", 1);
+#endif
     VGREResult result = manager.enableSecurity(true);
     assert(result == VGREResult::SUCCESS);
     assert(manager.isSecurityEnabled());
