@@ -195,6 +195,17 @@ int vgre_gguf_metadata_get_context_length(vgre_gguf_metadata* reader, int32_t* o
     } catch (...) { return VGRE_GGUF_ERROR_PARSE_ERROR; }
 }
 
+int vgre_gguf_metadata_get_sliding_window(vgre_gguf_metadata* reader, int32_t* out) {
+    if (!validate_reader(reader) || !out) return VGRE_GGUF_ERROR_INVALID_READER;
+    try {
+        auto impl = reinterpret_cast<vgre_gguf_metadata_impl*>(reader);
+        auto result = impl->reader->getSlidingWindow();
+        if (result) { *out = *result; return VGRE_GGUF_SUCCESS; }
+        update_cached_error(reader);
+        return VGRE_GGUF_ERROR_NOT_FOUND;
+    } catch (...) { return VGRE_GGUF_ERROR_PARSE_ERROR; }
+}
+
 int vgre_gguf_metadata_get_rope_freq_base(vgre_gguf_metadata* reader, float* out) {
     if (!validate_reader(reader) || !out) {
         return VGRE_GGUF_ERROR_INVALID_READER;

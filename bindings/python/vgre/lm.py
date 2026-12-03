@@ -45,6 +45,9 @@ def _bind() -> None:
     _lib.vgre_lm_create_gqa.restype = c.c_void_p
     _lib.vgre_lm_set_rope_norm.argtypes = [c.c_void_p, c.c_float, c.c_float]
     _lib.vgre_lm_set_rope_norm.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_set_sliding_window"):
+        _lib.vgre_lm_set_sliding_window.argtypes = [c.c_void_p, c.c_int]
+        _lib.vgre_lm_set_sliding_window.restype = c.c_int
     _lib.vgre_lm_create.restype = c.c_void_p
     _lib.vgre_lm_free.argtypes = [c.c_void_p]
     _lib.vgre_lm_num_params.argtypes = [c.c_void_p]
@@ -119,6 +122,9 @@ def _bind() -> None:
     _lib.vgre_gguf_metadata_get_vocabulary_size.restype = c.c_int
     _lib.vgre_gguf_metadata_get_context_length.argtypes = [c.c_void_p, P(c.c_int32)]
     _lib.vgre_gguf_metadata_get_context_length.restype = c.c_int
+    if hasattr(_lib, "vgre_gguf_metadata_get_sliding_window"):
+        _lib.vgre_gguf_metadata_get_sliding_window.argtypes = [c.c_void_p, P(c.c_int32)]
+        _lib.vgre_gguf_metadata_get_sliding_window.restype = c.c_int
     _lib.vgre_gguf_metadata_get_rope_freq_base.argtypes = [c.c_void_p, P(c.c_float)]
     _lib.vgre_gguf_metadata_get_rope_freq_base.restype = c.c_int
     _lib.vgre_gguf_metadata_get_norm_eps.argtypes = [c.c_void_p, P(c.c_float)]
@@ -332,6 +338,14 @@ class GGUFMetadataReader:
         result = _lib.vgre_gguf_metadata_get_context_length(self._h, ctypes.byref(value))
         return value.value if result == 1 else None
 
+    def get_sliding_window(self) -> Optional[int]:
+        """Sliding-window attention width declared by the file, or None."""
+        if not hasattr(_lib, "vgre_gguf_metadata_get_sliding_window"):
+            return None
+        value = ctypes.c_int32()
+        result = _lib.vgre_gguf_metadata_get_sliding_window(self._h, ctypes.byref(value))
+        return value.value if result == 1 else None
+
     def get_rope_freq_base(self) -> Optional[float]:
         """Extract rope_theta parameter from GGUF metadata.
 
@@ -401,6 +415,7 @@ class GGUFMetadataReader:
             'context_length': self.get_context_length,
             'rope_theta': self.get_rope_freq_base,
             'norm_eps': self.get_norm_eps,
+            'sliding_window': self.get_sliding_window,
         }
 
 
@@ -617,6 +632,14 @@ class LanguageModel:
         further ~2x over int8. Coarser than int8: a memory/quality tradeoff
         (takes precedence over int8 when both are enabled)."""
         _lib.vgre_lm_set_int4_kv_cache(self._h, 1 if on else 0)
+
+    def set_sliding_window(self, window: int) -> None:
+        """Sliding-window attention (Mistral-style): each position attends to the
+        last ``window`` positions; 0 restores full causal attention."""
+        if not hasattr(_lib, "vgre_lm_set_sliding_window"):
+            raise RuntimeError("the loaded native library predates sliding-window attention; reinstall vgre")
+        if not _lib.vgre_lm_set_sliding_window(self._h, int(window)):
+            raise ValueError("invalid sliding window")
 
     def set_batched_prefill(self, on: bool = True) -> None:
         """Batched prompt prefill (one GEMM per projection over the whole prompt

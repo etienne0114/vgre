@@ -87,6 +87,9 @@ public:
 
     std::optional<int32_t> getContextLength() const;
 
+    // Sliding-window attention width (`<arch>.attention.sliding_window`), if any.
+    std::optional<int32_t> getSlidingWindow() const;
+
     std::string getArchitecture() const;
 
     std::string getChatTemplate() const;

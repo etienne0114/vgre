@@ -17,6 +17,11 @@ Chronological record of notable changes. The current state of the project is in
   (`cvta.shared`/`cvta.local`, which the interpreter maps to its host buffers) and the
   compiled tier declines them with a located error so they run on the interpreter.
 - **Vulkan tier: pointer variables** as (buffer or array, element offset) pairs.
+- **Sliding-window attention (Mistral).** `Config::sliding_window` / `set_sliding_window`
+  / `vgre_lm_set_sliding_window` / `LanguageModel.set_sliding_window`, read automatically
+  from a GGUF's `<arch>.attention.sliding_window`. Applied identically by the training
+  forward (`attention` and `flash_attention`, with gradients), the KV-cached decode, the
+  batched prefill and `BatchDecoder` (`XlaSlidingWindow`).
 - **CI:** the Rosetta 2 step builds with Apple's clang (Homebrew's libc++ is arm64-only),
   and the build adds Homebrew's libc++ only when compiling with Homebrew's clang.
 

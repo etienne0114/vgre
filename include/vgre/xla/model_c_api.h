@@ -30,6 +30,9 @@ VGRE_PUBLIC_API vgre_lm* vgre_lm_create_gqa(int vocab, int n_layer, int d_model,
                                             int attn_bias);
 VGRE_PUBLIC_API int       vgre_lm_set_rope_norm(vgre_lm* m, float rope_base,
                                                 float norm_eps);
+// Sliding-window attention: each position attends to the last `window`
+// positions (0 = full causal attention). Returns 1 on success, 0 on error.
+VGRE_PUBLIC_API int       vgre_lm_set_sliding_window(vgre_lm* m, int window);
 VGRE_PUBLIC_API void      vgre_lm_free(vgre_lm* m);
 VGRE_PUBLIC_API long long vgre_lm_num_params(const vgre_lm* m);
 

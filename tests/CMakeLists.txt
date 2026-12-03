@@ -1007,6 +1007,11 @@ target_link_libraries(test_batch_decoder PRIVATE vgre Threads::Threads)
 add_test(NAME XlaBatchDecoder COMMAND test_batch_decoder)
 set_tests_properties(XlaBatchDecoder PROPERTIES TIMEOUT 120)
 
+add_executable(test_sliding_window xla/test_sliding_window.cpp)
+target_link_libraries(test_sliding_window PRIVATE vgre Threads::Threads)
+add_test(NAME XlaSlidingWindow COMMAND test_sliding_window)
+set_tests_properties(XlaSlidingWindow PROPERTIES TIMEOUT 120)
+
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
 target_link_libraries(test_lm_c_api PRIVATE vgre Threads::Threads)

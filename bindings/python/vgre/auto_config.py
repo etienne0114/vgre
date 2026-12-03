@@ -334,6 +334,10 @@ class ModelAutoConfigurator:
             rope_theta=params['rope_theta'],
             norm_eps=params['norm_eps']
         )
+        # Mistral-style sliding-window attention, when the checkpoint declares one.
+        window = params.get('sliding_window')
+        if window:
+            model.set_sliding_window(int(window))
 
         return model
 

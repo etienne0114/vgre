@@ -110,6 +110,11 @@ void GPT::set_rope_norm(float rope_base, float norm_eps) {
     cfg_.norm_eps = norm_eps;
 }
 
+void GPT::set_sliding_window(int window) {
+    if (window < 0) throw std::invalid_argument("sliding window cannot be negative");
+    cfg_.sliding_window = window;
+}
+
 Var GPT::forward(const std::vector<int>& ids) {
     if (fp32_dropped_)
         throw std::runtime_error("GPT::forward: model is serve-only (fp32 weights dropped)");
@@ -134,8 +139,8 @@ Var GPT::forward(const std::vector<int>& ids) {
         // GQA: K/V have KVH heads, expanded to H heads for attention (no-op for MHA).
         Var k = rope(repeat_kv(pk, KVH, H), H, cfg_.rope_base);
         Var v = repeat_kv(pv, KVH, H);
-        Var a = cfg_.flash_attention ? flash_attention(q, k, v, H, /*causal=*/true)
-                                     : attention(q, k, v, H, /*causal=*/true);
+        Var a = cfg_.flash_attention ? flash_attention(q, k, v, H, /*causal=*/true, cfg_.sliding_window)
+                                     : attention(q, k, v, H, /*causal=*/true, cfg_.sliding_window);
         if (L.attn_sub_g) a = rms_norm(a, L.attn_sub_g, cfg_.norm_eps);  // BitNet SubLN
         x = add(x, dropout(matmul(a, L.Wo), cfg_.dropout));     // residual (+dropout)
 
@@ -584,8 +589,9 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 const int off  = hd * Dh;               // query-head offset (in D)
                 const int koff = (hd / group) * Dh;     // KV-head offset (in KVD)
                 const int ksc  = (hd / group);          // KV-head scale index
+                const int lo   = cfg_.sliding_window > 0 ? std::max(0, pos - cfg_.sliding_window + 1) : 0;
                 float mx = -1e30f;
-                for (int j = 0; j <= pos; ++j) {
+                for (int j = lo; j <= pos; ++j) {
                     float s = 0.0f;
                     if (kv4) {
                         const uint8_t* kp = &Kp4[l][(size_t)j * (KVD / 2)];
@@ -602,19 +608,19 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     s *= scale; scores[j] = s; if (s > mx) mx = s;
                 }
                 float sum = 0.0f;
-                for (int j = 0; j <= pos; ++j) { scores[j] = std::exp(scores[j] - mx); sum += scores[j]; }
+                for (int j = lo; j <= pos; ++j) { scores[j] = std::exp(scores[j] - mx); sum += scores[j]; }
                 const float inv = 1.0f / sum;
                 if (kv4) {
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = 0; j <= pos; ++j)
+                        for (int j = lo; j <= pos; ++j)
                             acc += scores[j] * inv * deq4(&Vp4[l][(size_t)j * (KVD / 2)], koff + d, Vs[l][(size_t)j * KVH + ksc]);
                         attnOut[off + d] = acc;
                     }
                 } else if (kv8) {
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = 0; j <= pos; ++j)
+                        for (int j = lo; j <= pos; ++j)
                             acc += scores[j] * inv * ((float)Vq[l][(size_t)j * KVD + koff + d]
                                                      * Vs[l][(size_t)j * KVH + ksc]);
                         attnOut[off + d] = acc;
@@ -622,7 +628,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 } else {
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = 0; j <= pos; ++j) acc += scores[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
+                        for (int j = lo; j <= pos; ++j) acc += scores[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
                         attnOut[off + d] = acc;
                     }
                 }
@@ -704,18 +710,19 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int hd = 0; hd < H; ++hd) {
                     const int off  = hd * Dh;
                     const int koff = (hd / group) * Dh;      // KV head for this query head
+                    const int lo = cfg_.sliding_window > 0 ? std::max(0, ap - cfg_.sliding_window + 1) : 0;
                     float mx = -1e30f;
-                    for (int j = 0; j <= ap; ++j) {
+                    for (int j = lo; j <= ap; ++j) {
                         const float* kj = &Kc[l][(size_t)j * KVD + koff];
                         float s = 0.0f; for (int d = 0; d < Dh; ++d) s += qr[off + d] * kj[d];
                         s *= scale; sc2[j] = s; if (s > mx) mx = s;
                     }
                     float sum = 0.0f;
-                    for (int j = 0; j <= ap; ++j) { sc2[j] = std::exp(sc2[j] - mx); sum += sc2[j]; }
+                    for (int j = lo; j <= ap; ++j) { sc2[j] = std::exp(sc2[j] - mx); sum += sc2[j]; }
                     const float inv = 1.0f / sum;
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = 0; j <= ap; ++j) acc += sc2[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
+                        for (int j = lo; j <= ap; ++j) acc += sc2[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
                         aor[off + d] = acc;
                     }
                 }
@@ -1178,8 +1185,9 @@ struct BatchDecoder::Impl {
     void attend(const Seq& s, int l, int pos, const float* q, float* out, std::vector<float>& scores) {
         for (int hd = 0; hd < H; ++hd) {
             const int off = hd * Dh, koff = (hd / group) * Dh, ksc = hd / group;
+            const int lo = cfg.sliding_window > 0 ? std::max(0, pos - cfg.sliding_window + 1) : 0;
             float mx = -1e30f;
-            for (int j = 0; j <= pos; ++j) {
+            for (int j = lo; j <= pos; ++j) {
                 float sum = 0.0f;
                 if (kv4) {
                     const uint8_t* kp = &s.Kp4[l][(size_t)j * (KVD / 2)];
@@ -1196,18 +1204,18 @@ struct BatchDecoder::Impl {
                 sum *= scale; scores[j] = sum; if (sum > mx) mx = sum;
             }
             float tot = 0.0f;
-            for (int j = 0; j <= pos; ++j) { scores[j] = std::exp(scores[j] - mx); tot += scores[j]; }
+            for (int j = lo; j <= pos; ++j) { scores[j] = std::exp(scores[j] - mx); tot += scores[j]; }
             const float inv = 1.0f / tot;
             for (int d = 0; d < Dh; ++d) {
                 float acc = 0.0f;
                 if (kv4) {
-                    for (int j = 0; j <= pos; ++j)
+                    for (int j = lo; j <= pos; ++j)
                         acc += scores[j] * inv * core::kvDequantInt4(&s.Vp4[l][(size_t)j * (KVD / 2)], koff + d, s.Vs[l][(size_t)j * KVH + ksc]);
                 } else if (kv8) {
-                    for (int j = 0; j <= pos; ++j)
+                    for (int j = lo; j <= pos; ++j)
                         acc += scores[j] * inv * ((float)s.Vq[l][(size_t)j * KVD + koff + d] * s.Vs[l][(size_t)j * KVH + ksc]);
                 } else {
-                    for (int j = 0; j <= pos; ++j) acc += scores[j] * inv * s.Vc[l][(size_t)j * KVD + koff + d];
+                    for (int j = lo; j <= pos; ++j) acc += scores[j] * inv * s.Vc[l][(size_t)j * KVD + koff + d];
                 }
                 out[off + d] = acc;
             }

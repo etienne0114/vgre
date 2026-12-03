@@ -103,6 +103,9 @@ VGRE_PUBLIC_API int vgre_gguf_metadata_get_vocabulary_size(vgre_gguf_metadata* r
 
 VGRE_PUBLIC_API int vgre_gguf_metadata_get_context_length(vgre_gguf_metadata* reader, int32_t* out);
 
+// Sliding-window attention width (Mistral-style), when the file declares one.
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_sliding_window(vgre_gguf_metadata* reader, int32_t* out);
+
 /**
  * Extract the RoPE frequency base from GGUF metadata.
  *

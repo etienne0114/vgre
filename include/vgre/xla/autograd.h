@@ -80,16 +80,17 @@ Var layer_norm(const Var& x, const Var& weight, const Var& bias, float eps = 1e-
 // the row indices 0..T-1. A fixed orthogonal rotation (differentiable in x).
 Var rope(const Var& x, int num_heads, float base = 10000.0f);
 // Multi-head scaled-dot-product attention. Q/K/V are each [T, num_heads*head_dim]
-// (already projected). causal=true applies a lower-triangular mask. Returns the
-// attention output O[T, num_heads*head_dim].
+// (already projected). causal=true applies a lower-triangular mask; with causal,
+// window > 0 additionally limits row i to keys i-window+1..i (sliding-window
+// attention, e.g. Mistral). Returns the attention output O[T, num_heads*head_dim].
 Var attention(const Var& q, const Var& k, const Var& v, int num_heads,
-              bool causal = true);
+              bool causal = true, int window = 0);
 // Flash (online-softmax) attention: numerically identical to attention() but
 // stores only O(T) per head (the output + per-row logsumexp) instead of the full
 // T×T score matrix, recomputing scores in the backward pass. Lower activation
 // memory for long sequences; same result and gradients.
 Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads,
-                    bool causal = true);
+                    bool causal = true, int window = 0);
 // Embedding lookup: weight[V,D], ids length M -> [M,D]. Gradient scatters into
 // the used rows of weight.
 Var embedding(const Var& weight, const std::vector<int>& ids);

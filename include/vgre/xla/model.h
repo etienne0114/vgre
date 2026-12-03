@@ -38,6 +38,8 @@ struct Config {
     bool  tie_embeddings = false; // share the token embedding as the output projection
     bool  flash_attention = false; // O(T)-memory online-softmax attention in training forward
     bool  attn_bias = false;      // add a learned bias to Q/K/V projections (e.g. Qwen2)
+    int   sliding_window = 0;     // >0: each position attends to the last `sliding_window`
+                                  // positions only (Mistral-style); 0 = full causal attention
     bool  sub_norm  = false;      // BitNet-b1.58 SubLN: an extra RMSNorm on the attention
                                   // output (before o_proj) and on the SwiGLU intermediate
                                   // (before down_proj). Off = plain Llama block.
@@ -149,6 +151,9 @@ public:
     bool batched_prefill() const { return batched_prefill_; }
 
     void set_rope_norm(float rope_base, float norm_eps);
+    // Sliding-window attention width (0 = full causal). Affects forward(),
+    // generate_cached and BatchDecoder alike.
+    void set_sliding_window(int window);
 
     // Free the fp32 master copies of the big weights after quantizing, so the
     // resident footprint actually drops to the bf16 (½×) / int8 (¼×) size.

@@ -460,7 +460,7 @@ Var rope(const Var& x, int num_heads, float base) {
 // ── Multi-head scaled-dot-product attention (optionally causal) ──────────────
 // Accepts rank-2 [T, H*Dh] (single sequence) or rank-3 [B, T, H*Dh] (batched);
 // the batch dim folds into an outer loop so the per-(batch,head) math is shared.
-Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal) {
+Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window) {
     if ((q->shape.size() != 2 && q->shape.size() != 3) || q->shape != k->shape || q->shape != v->shape)
         throw std::runtime_error("attention: Q/K/V must share shape [T,H*Dh] or [B,T,H*Dh]");
     const bool batched = q->shape.size() == 3;
@@ -489,12 +489,14 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
         float* Ph = P->data() + ((size_t)b * num_heads + h) * T * T;
         for (int64_t i = 0; i < T; ++i) {
             const int64_t lim = causal ? i : (T - 1);
+            const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
             float mx = -1e30f;
-            for (int64_t j = 0; j <= lim; ++j) { S[i * T + j] *= scale; mx = std::max(mx, S[i * T + j]); }
+            for (int64_t j = lo; j <= lim; ++j) { S[i * T + j] *= scale; mx = std::max(mx, S[i * T + j]); }
             float sum = 0.0f;
-            for (int64_t j = 0; j <= lim; ++j) { float e = std::exp(S[i * T + j] - mx); Ph[i * T + j] = e; sum += e; }
+            for (int64_t j = lo; j <= lim; ++j) { float e = std::exp(S[i * T + j] - mx); Ph[i * T + j] = e; sum += e; }
             const float invs = 1.0f / sum;
-            for (int64_t j = 0; j <= lim; ++j) Ph[i * T + j] *= invs;
+            for (int64_t j = lo; j <= lim; ++j) Ph[i * T + j] *= invs;
+            for (int64_t j = 0; j < lo; ++j) Ph[i * T + j] = 0.0f;
             for (int64_t j = lim + 1; j < T; ++j) Ph[i * T + j] = 0.0f;
         }
         intree::gemm_f32_rows(false, false, T, Dh, T, Ph, Vh.data(), Oh.data(), 0, T);
@@ -542,7 +544,7 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
 // Same math as attention() but stores only O[T,Dh] and the per-row logsumexp
 // L[T] per head (O(T) extra) instead of the full T×T probabilities; the backward
 // recomputes scores on the fly (FA2-style, using D_i = Σ_d dO[i,d]·O[i,d]).
-Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal) {
+Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window) {
     if (q->shape.size() != 2 || q->shape != k->shape || q->shape != v->shape)
         throw std::runtime_error("flash_attention: Q/K/V must share shape [T, H*Dh]");
     const int64_t T = q->shape[0], Dm = q->shape[1];
@@ -562,10 +564,11 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
         float* L = Lcache->data() + (size_t)h * T;
         for (int64_t i = 0; i < T; ++i) {
             const int64_t lim = causal ? i : (T - 1);
+            const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
             const float* qi = Q + i * Dm + col;
             float m = -1e30f, l = 0.0f;
             std::vector<float> acc((size_t)Dh, 0.0f);
-            for (int64_t j = 0; j <= lim; ++j) {
+            for (int64_t j = lo; j <= lim; ++j) {
                 const float* kj = K + j * Dm + col;
                 float s = 0.0f;
                 for (int64_t d = 0; d < Dh; ++d) s += qi[d] * kj[d];
@@ -586,7 +589,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
     }
 
     Node* op = out.get(); Var Qv = q, Kv = k, Vv = v;
-    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, num_heads, scale, causal]() {
+    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, num_heads, scale, causal, window]() {
         const float* Q = Qv->data.data();
         const float* K = Kv->data.data();
         const float* V = Vv->data.data();
@@ -597,12 +600,13 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
             const float* L = Lcache->data() + (size_t)h * T;
             for (int64_t i = 0; i < T; ++i) {
                 const int64_t lim = causal ? i : (T - 1);
+                const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
                 const float* qi = Q + i * Dm + col;
                 const float* dOi = dO + i * Dm + col;
                 const float* Oi = O + i * Dm + col;
                 float Di = 0.0f;                          // FA2: D_i = Σ_d dO·O
                 for (int64_t d = 0; d < Dh; ++d) Di += dOi[d] * Oi[d];
-                for (int64_t j = 0; j <= lim; ++j) {
+                for (int64_t j = lo; j <= lim; ++j) {
                     const float* kj = K + j * Dm + col;
                     const float* vj = V + j * Dm + col;
                     float s = 0.0f, dp = 0.0f;

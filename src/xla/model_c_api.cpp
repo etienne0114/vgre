@@ -82,6 +82,14 @@ int vgre_lm_set_rope_norm(vgre_lm* m, float rope_base, float norm_eps) {
     } LM_CATCH(return 0)
 }
 
+int vgre_lm_set_sliding_window(vgre_lm* m, int window) {
+    if (!m) return 0;
+    try {
+        m->gpt->set_sliding_window(window);
+        return 1;
+    } LM_CATCH(return 0)
+}
+
 void vgre_lm_free(vgre_lm* m) { delete m; }
 
 long long vgre_lm_num_params(const vgre_lm* m) {

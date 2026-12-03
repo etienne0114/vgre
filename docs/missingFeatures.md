@@ -25,7 +25,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 | # | Item | Today | Next step |
 |---|---|---|---|
 | 2.1 | **Pointers into `__shared__` / per-thread arrays on the compiled tier** (`float* p = xs + i;`) | such kernels run correctly on the PTX interpreter (generic addresses) and the Vulkan tier; the compiled tier stores those arrays as typed cells, so it declines them and they run at interpreter speed | byte-addressable shared/local storage on the compiled tier |
-| 2.2 | **More GGUF architectures** (Phi-3, Gemma, Mistral sliding window) | Llama, Qwen2, BitNet b1.58, Mamba | per-architecture tensor maps and attention variants |
+| 2.2 | **More GGUF architectures** (Phi-3, Gemma) | Llama, Mistral (Llama tensors + sliding-window attention, read from `<arch>.attention.sliding_window`), Qwen2, BitNet b1.58, Mamba | Phi-3's fused QKV / gate-up tensors; Gemma's GeGLU, embedding scale, `(1+g)` RMSNorm and head_dim ≠ d_model/n_head — each verified against a real checkpoint |
 
 ## 3. Real GPU execution
 

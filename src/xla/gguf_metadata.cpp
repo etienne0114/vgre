@@ -90,6 +90,11 @@ const std::vector<std::string> CONTEXT_LENGTH_KEYS = {
     "gpt_neox.context_length", "gpt2.context_length", "transformer.context_length"
 };
 
+const std::vector<std::string> SLIDING_WINDOW_KEYS = {
+    "llama.attention.sliding_window", "qwen2.attention.sliding_window",
+    "phi3.attention.sliding_window", "mistral.attention.sliding_window"
+};
+
 }  // namespace
 
 std::unique_ptr<GGUFMetadataReader> GGUFMetadataReader::create(const std::string& path) {
@@ -164,6 +169,10 @@ std::optional<int32_t> GGUFMetadataReader::getVocabularySize() const {
 
 std::optional<int32_t> GGUFMetadataReader::getContextLength() const {
     return getNumericMetadata<int32_t>(CONTEXT_LENGTH_KEYS);
+}
+
+std::optional<int32_t> GGUFMetadataReader::getSlidingWindow() const {
+    return getNumericMetadata<int32_t>(SLIDING_WINDOW_KEYS);
 }
 
 std::string GGUFMetadataReader::getArchitecture() const {
