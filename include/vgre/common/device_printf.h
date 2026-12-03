@@ -47,6 +47,12 @@ int formatDevicePrintf(const std::string& fmt, const PrintfArg* args, size_t nar
 /// parsed, or -1 on a format error.
 int devicePrintf(const std::string& fmt, const PrintfArg* args, size_t nargs);
 
+/// CUDA's `vprintf(fmt, args)` device ABI (what nvcc emits for printf): `args`
+/// points to the arguments packed in order, each aligned to its own size —
+/// 4-byte int/unsigned/char, 8-byte long/long long/double/pointer (%f etc. take
+/// doubles, as C variadics promote float). Formats and writes like devicePrintf.
+int devicePrintfPacked(const char* fmt, const uint8_t* args);
+
 /// Redirect device printf output (e.g. to capture it in a host application, a
 /// notebook, or a test). Pass an empty function to restore stdout. The sink is
 /// called with one complete printf call's text at a time, serialized.

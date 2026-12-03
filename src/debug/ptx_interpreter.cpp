@@ -156,6 +156,37 @@ bool PtxInterpreter::tryParse(const std::string& ptx, const std::string& entry,
     }
     kernel_.name = entry;
 
+    // Module-scope initialized byte data: `.global|.const [.align A] .b8|.u8
+    // name[N] = {v, v, …};` — nvcc emits printf format strings this way.
+    {
+        size_t at = 0;
+        while ((at = ptx.find('=', at)) != std::string::npos) {
+            const size_t lineStart = ptx.rfind('\n', at) == std::string::npos ? 0 : ptx.rfind('\n', at) + 1;
+            const std::string head = trim(ptx.substr(lineStart, at - lineStart));
+            ++at;
+            if (head.rfind(".global", 0) != 0 && head.rfind(".const", 0) != 0) continue;
+            if (head.find(".b8") == std::string::npos && head.find(".u8") == std::string::npos &&
+                head.find(".s8") == std::string::npos) continue;
+            const size_t lb = head.find('[');
+            if (lb == std::string::npos) continue;
+            size_t ns = head.find_last_of(" \t", lb);
+            const std::string name = head.substr(ns == std::string::npos ? 0 : ns + 1,
+                                                 lb - (ns == std::string::npos ? 0 : ns + 1));
+            const size_t open = ptx.find('{', at), close = ptx.find('}', at);
+            if (open == std::string::npos || close == std::string::npos || close < open) continue;
+            std::vector<uint8_t> bytes;
+            std::stringstream vs(ptx.substr(open + 1, close - open - 1));
+            std::string v;
+            while (std::getline(vs, v, ',')) {
+                v = trim(v);
+                if (!v.empty()) bytes.push_back((uint8_t)std::strtol(v.c_str(), nullptr, 0));
+            }
+            const int count = std::atoi(head.c_str() + lb + 1);
+            if (count > (int)bytes.size()) bytes.resize((size_t)count, 0);
+            kernel_.moduleData[name] = std::move(bytes);
+        }
+    }
+
     // Parameters: "(.param .u64 name, .param .f32 name, …)".
     size_t po = ptx.find('(', ep);
     size_t body = ptx.find('{', ep);
@@ -202,12 +233,19 @@ bool PtxInterpreter::tryParse(const std::string& ptx, const std::string& entry,
     auto declReg = [&](const std::string& name) {
         if (regSeen.insert(name).second) regNames_.push_back(name);
     };
+    std::string pendingCall;   // nvcc spreads `call … ( a, b );` over several lines
     while (std::getline(lines, raw)) {
         ++lineNo;
         size_t cm = raw.find("//");
         if (cm != std::string::npos) raw = raw.substr(0, cm);
         std::string line = trim(raw);
         if (line.empty()) continue;
+        if (!pendingCall.empty() || line.rfind("call", 0) == 0) {
+            pendingCall += (pendingCall.empty() ? "" : " ") + line;
+            if (line.find(';') == std::string::npos) continue;
+            line = pendingCall;
+            pendingCall.clear();
+        }
 
         // Labels (possibly followed by an instruction on the same line).
         while (true) {
@@ -221,6 +259,9 @@ bool PtxInterpreter::tryParse(const std::string& ptx, const std::string& entry,
             kernel_.labels[lbl] = (int)kernel_.code.size();
             line = trim(line.substr(col + 1));
         }
+        if (line.empty()) continue;
+        // Call-sequence scopes `{ … }` only delimit `.param` declarations.
+        while (!line.empty() && (line[0] == '{' || line[0] == '}')) line = trim(line.substr(1));
         if (line.empty()) continue;
 
         if (line[0] == '.') {
@@ -270,6 +311,19 @@ bool PtxInterpreter::tryParse(const std::string& ptx, const std::string& entry,
                 kernel_.sharedBytes = (kernel_.sharedBytes + 15) / 16 * 16;
                 kernel_.sharedVars[name] = kernel_.sharedBytes;
                 kernel_.sharedBytes += bytes;
+            } else if (kind == ".param") {
+                // Call-frame parameter: `.param .b64 param0;` (ABI call sequence).
+                std::string tok, type, name;
+                while (ss >> tok) {
+                    if (tok == ".align") { ss >> tok; continue; }
+                    if (tok[0] == '.') type = tok.substr(1);
+                    else name = tok;
+                }
+                int count = 1;
+                size_t br = name.find('[');
+                if (br != std::string::npos) { count = std::atoi(name.c_str() + br + 1); name = name.substr(0, br); }
+                const int bytes = typeSize(type) * count;
+                if (!name.empty() && bytes > 0) kernel_.callParams[name] = bytes;
             } else if (kind == ".local") {
                 std::string tok, type, name;
                 while (ss >> tok) {
@@ -786,15 +840,21 @@ bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
 #if defined(__linux__) || defined(__APPLE__)
     // Probe the page range before touching it (a bad debugger poke must not
     // crash the process, exactly like gdbserver's EFAULT handling).
-    long pg = sysconf(_SC_PAGESIZE);
+    static const long pg = sysconf(_SC_PAGESIZE);
     uint64_t first = addr / pg, last = (addr + n - 1) / pg;
+    // Kernels stream through the same pages: remember the last validated page
+    // range per thread so a probe syscall is paid once per page, not per load.
+    thread_local uint64_t okFirst = 1, okLast = 0;
+    if (first < okFirst || last > okLast) {
 #if defined(__APPLE__)
-    std::vector<char> vec((size_t)(last - first + 1));
+        std::vector<char> vec((size_t)(last - first + 1));
 #else
-    std::vector<unsigned char> vec((size_t)(last - first + 1));
+        std::vector<unsigned char> vec((size_t)(last - first + 1));
 #endif
-    if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-        return false;
+        if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
+            return false;
+        okFirst = first; okLast = last;
+    }
 #endif
     std::memcpy(dst, (const void*)addr, n);
     return true;
@@ -803,15 +863,19 @@ bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
 bool PtxInterpreter::writeGlobal(uint64_t addr, const void* src, size_t n) {
     if (!addr) return false;
 #if defined(__linux__) || defined(__APPLE__)
-    long pg = sysconf(_SC_PAGESIZE);
+    static const long pg = sysconf(_SC_PAGESIZE);
     uint64_t first = addr / pg, last = (addr + n - 1) / pg;
+    thread_local uint64_t okFirst = 1, okLast = 0;   // last validated page range
+    if (first < okFirst || last > okLast) {
 #if defined(__APPLE__)
-    std::vector<char> vec((size_t)(last - first + 1));
+        std::vector<char> vec((size_t)(last - first + 1));
 #else
-    std::vector<unsigned char> vec((size_t)(last - first + 1));
+        std::vector<unsigned char> vec((size_t)(last - first + 1));
 #endif
-    if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-        return false;
+        if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
+            return false;
+        okFirst = first; okLast = last;
+    }
 #endif
     std::memcpy((void*)addr, src, n);
     return true;
@@ -857,6 +921,8 @@ uint64_t PtxInterpreter::evalOperand(Thread& t, int tid, const std::string& s,
     if (sh != kernel_.sharedVars.end()) return (uint64_t)sh->second;
     auto lo = kernel_.localVars.find(s);                             // mov %r, localName
     if (lo != kernel_.localVars.end()) return (uint64_t)lo->second;
+    auto md = kernel_.moduleData.find(s);                            // mov %rd, $str (global data)
+    if (md != kernel_.moduleData.end()) return (uint64_t)(uintptr_t)md->second.data();
     throw std::runtime_error("PTX: unknown operand '" + s + "'");
 }
 
@@ -883,6 +949,13 @@ uint64_t PtxInterpreter::loadFrom(Thread& t, int tid, const std::string& memRef,
     parseMemRef(memRef, base, off);
     uint64_t val = 0;
     if (space == "param") {
+        auto cp = t.callParams.find(base);                       // call-frame (retval/args)
+        if (cp != t.callParams.end()) {
+            if (off < 0 || (size_t)off + (size_t)size > cp->second.size())
+                throw std::runtime_error("PTX: call param OOB load");
+            std::memcpy(&val, cp->second.data() + off, (size_t)size);
+            return val;
+        }
         int po = -1;
         for (const auto& p : kernel_.params)
             if (p.name == base) { po = p.offset; break; }
@@ -910,6 +983,17 @@ void PtxInterpreter::storeTo(Thread& t, int tid, const std::string& memRef,
                              const std::string& space, int size, uint64_t val) {
     std::string base; int64_t off;
     parseMemRef(memRef, base, off);
+    if (space == "param") {
+        auto decl = kernel_.callParams.find(base);
+        if (decl == kernel_.callParams.end())
+            throw std::runtime_error("PTX: st.param to unknown call parameter '" + base + "'");
+        std::vector<uint8_t>& slot = t.callParams[base];
+        if (slot.size() < (size_t)decl->second) slot.resize((size_t)decl->second, 0);
+        if (off < 0 || (size_t)off + (size_t)size > slot.size())
+            throw std::runtime_error("PTX: call param OOB store");
+        std::memcpy(slot.data() + off, &val, (size_t)size);
+        return;
+    }
     uint64_t addr = evalOperand(t, tid, base, 8) + (uint64_t)off;
     if (space == "shared") {
         if (addr + size > shared_.size()) throw std::runtime_error("PTX: shared OOB store");
@@ -1063,9 +1147,60 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
             throw std::runtime_error("PTX: unknown label '" + target + "'");
         t.pc = it->second;
         branched = true;
+    } else if (mnem == "cvta" && has("local")) {
+        // Local window ↔ generic address. The per-thread .local arena is real host
+        // memory, so its generic address is a host pointer (what nvcc passes to
+        // vprintf for the argument buffer); `cvta.to.local` maps it back.
+        const uint64_t base = (uint64_t)(uintptr_t)t.local.data();
+        const uint64_t v = val(1);
+        setReg(A(0), has("to") ? v - base : base + v);
     } else if (mnem == "mov" || mnem == "cvta") {
         // cvta(.to).global on a flat CPU address space is the identity.
         setReg(A(0), val(1));
+    } else if (mnem == "call") {
+        // ABI call sequence. The device runtime provides `vprintf(fmt, args)`:
+        //   call.uni (retval0), vprintf, (param0, param1);
+        const std::string& text = I.text;
+        size_t c = text.find_first_of(" \t");
+        std::string rest = c == std::string::npos ? std::string() : trim(text.substr(c));
+        std::string retName;
+        if (!rest.empty() && rest[0] == '(') {
+            const size_t rp = rest.find(')');
+            retName = trim(rest.substr(1, rp - 1));
+            rest = trim(rest.substr(rp + 1));
+            if (!rest.empty() && rest[0] == ',') rest = trim(rest.substr(1));
+        }
+        const size_t comma = rest.find(',');
+        const std::string callee = trim(rest.substr(0, comma));
+        std::vector<std::string> argNames;
+        if (comma != std::string::npos) {
+            std::string list = trim(rest.substr(comma + 1));
+            if (!list.empty() && list.front() == '(') list = list.substr(1);
+            if (!list.empty() && list.back() == ')') list.pop_back();
+            std::stringstream ls(list);
+            std::string a;
+            while (std::getline(ls, a, ',')) if (!trim(a).empty()) argNames.push_back(trim(a));
+        }
+        auto argU64 = [&](size_t i) -> uint64_t {
+            auto it = t.callParams.find(argNames.at(i));
+            if (it == t.callParams.end() || it->second.size() < 8)
+                throw std::runtime_error("PTX: call argument '" + argNames.at(i) + "' was not stored");
+            uint64_t v = 0;
+            std::memcpy(&v, it->second.data(), 8);
+            return v;
+        };
+        if (callee != "vprintf" || argNames.size() != 2)
+            throw std::runtime_error("PTX: call to unsupported device function '" + callee + "'");
+        const char* fmt = reinterpret_cast<const char*>(static_cast<uintptr_t>(argU64(0)));
+        const uint8_t* buf = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(argU64(1)));
+        if (!fmt) throw std::runtime_error("PTX: vprintf with a null format");
+        const int32_t ret = (int32_t)::vgre::common::devicePrintfPacked(fmt, buf);
+        if (!retName.empty()) {
+            std::vector<uint8_t>& slot = t.callParams[retName];
+            const auto decl = kernel_.callParams.find(retName);
+            slot.assign(decl != kernel_.callParams.end() ? (size_t)decl->second : 4, 0);
+            std::memcpy(slot.data(), &ret, std::min<size_t>(4, slot.size()));
+        }
     } else if (mnem == "ld") {
         std::string space = has("shared") ? "shared" : has("local") ? "local" : has("param") ? "param" : "global";
         uint64_t v = loadFrom(t, tid, A(1), space, size);

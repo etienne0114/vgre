@@ -120,9 +120,8 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
       uint64_t flopsPerBlock = blocksTotal > 0 ? op.kernelArgs.flops / blocksTotal : 0;
       uint64_t bytesPerBlock = blocksTotal > 0 ? op.kernelArgs.memBytes / blocksTotal : 0;
       bool kernelExecutionSucceeded = true;
-#ifndef VGRE_ENABLE_JIT
-      // Zero-Burden build: graph kernel nodes have no JIT fn — run through the
-      // from-scratch backend (whole-grid launch), addressed by kernel name.
+      // Backend kernel nodes (no JIT fn) run through the from-scratch backend
+      // (whole-grid launch), addressed by kernel name.
       if (!op.kernelArgs.fn) {
         kernelExecutionSucceeded = RuntimeEngine::instance().launchBackendByName(
             op.kernelArgs.name, op.gridDim, op.blockDim,
@@ -132,7 +131,6 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
           VGRE_LOG_ERROR("RuntimeEngine", "Graph backend launch failed for kernel '" +
                                              op.kernelArgs.name + "'");
       } else
-#endif
       exec->execute(op.kernelArgs.fn, op.gridDim, op.blockDim,
                     const_cast<void **>(op.kernelArgs.argPtrs.data()),
                     op.kernelArgs.sharedMemBytes,
@@ -370,9 +368,7 @@ VGREResult RuntimeEngine::dispatchGraphNodes(const std::vector<GraphNode> &nodes
           }
 
           bool isBackendKernel = false;
-#ifndef VGRE_ENABLE_JIT
           isBackendKernel = backendKernels_.count(actualId) != 0;
-#endif
           auto it = kernelCache_.find(actualId);
           if (it == kernelCache_.end() && !isBackendKernel) {
             auto pendingIt = pendingKernels_.find(actualId);

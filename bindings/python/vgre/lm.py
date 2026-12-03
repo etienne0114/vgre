@@ -28,6 +28,10 @@ from ._native import _lib, NATIVE_AVAILABLE
 _bound = False
 
 
+# int (*)(int token, void* user) — the streaming token callback.
+_TOKEN_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_void_p)
+
+
 def _bind() -> None:
     """Declare argtypes/restypes once (idempotent)."""
     global _bound
@@ -66,6 +70,13 @@ def _bind() -> None:
     _lib.vgre_lm_generate_speculative.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int,
                                                   c.c_int, c.c_uint, P(c.c_int), c.c_int]
     _lib.vgre_lm_generate_speculative.restype = c.c_int
+    # Streaming generation is newer than some installed native libraries; bind
+    # it when present so LanguageModel.stream() can report a clear error if not.
+    if hasattr(_lib, "vgre_lm_generate_stream"):
+        _lib.vgre_lm_generate_stream.argtypes = [
+            c.c_void_p, P(c.c_int), c.c_int, c.c_int, c.c_float, c.c_int, c.c_float,
+            c.c_float, c.c_uint, c.c_int, _TOKEN_CB, c.c_void_p, P(c.c_int), c.c_int]
+        _lib.vgre_lm_generate_stream.restype = c.c_int
     _lib.vgre_lm_save.argtypes = [c.c_void_p, c.c_char_p]
     _lib.vgre_lm_save.restype = c.c_int
     _lib.vgre_lm_load.argtypes = [c.c_void_p, c.c_char_p]
@@ -683,6 +694,62 @@ class LanguageModel:
         if n < 0:
             raise RuntimeError("generate_speculative failed")
         return list(out[:n])
+
+    def stream(self, prompt: List[int], n_new: int = 32, temperature: float = 0.0,
+               top_k: int = 0, top_p: float = 1.0, repetition_penalty: float = 1.0,
+               seed: int = 0, stop_ids: Optional[List[int]] = None, draft_k: int = 0):
+        """Generate like :meth:`generate`, yielding each new token id as soon as
+        it is decoded (token streaming). Generation ends after ``n_new`` tokens or
+        right after a token in ``stop_ids``. ``draft_k > 0`` with greedy decoding
+        (``temperature <= 0``) uses lossless speculative decoding.
+
+        The native call runs on a worker thread; tokens arrive through a queue,
+        so the caller can forward them (e.g. to an HTTP client) while decoding
+        continues.
+        """
+        import queue
+        import threading
+
+        if not hasattr(_lib, "vgre_lm_generate_stream"):
+            raise RuntimeError("the loaded native library predates streaming generation; "
+                               "reinstall vgre")
+        stops = set(int(t) for t in (stop_ids or []))
+        q: "queue.Queue" = queue.Queue()
+        done = object()
+        cancelled = threading.Event()
+
+        def on_token(tok, _user):
+            q.put(int(tok))
+            return 1 if (int(tok) in stops or cancelled.is_set()) else 0
+
+        cb = _TOKEN_CB(on_token)          # keep a reference for the call's duration
+        cap = len(prompt) + n_new + 8
+        p = (ctypes.c_int * len(prompt))(*prompt)
+        out = (ctypes.c_int * cap)()
+        status = {}
+
+        def run():
+            try:
+                status["n"] = _lib.vgre_lm_generate_stream(
+                    self._h, p, len(prompt), int(n_new), float(temperature), int(top_k),
+                    float(top_p), float(repetition_penalty), int(seed) & 0xFFFFFFFF,
+                    int(draft_k), cb, None, out, cap)
+            finally:
+                q.put(done)
+
+        worker = threading.Thread(target=run, name="vgre-lm-stream", daemon=True)
+        worker.start()
+        try:
+            while True:
+                item = q.get()
+                if item is done:
+                    break
+                yield item
+        finally:
+            cancelled.set()               # consumer stopped early → stop decoding
+            worker.join()
+        if status.get("n", -1) < 0:
+            raise RuntimeError("streaming generation failed")
 
     def save(self, path: str) -> None:
         if not _lib.vgre_lm_save(self._h, str(path).encode("utf-8")):

@@ -1,6 +1,7 @@
 // VGRE Identity — JWT verification (impl).  See jwt_verifier.h.
-// Signatures are verified through OpenSSL EVP (the project's existing crypto
-// backend; the same one secure_channel mTLS uses under VGRE_ENABLE_SSL).
+// Signatures are verified by VGRE's in-tree RSA PKCS#1 v1.5 and ECDSA P-256/P-384
+// implementation (vgre/identity/pk_verify.h), so every build — including the
+// dependency-free wheels — verifies RS256/384/512 and ES256/384 tokens.
 
 #include "vgre/identity/jwt_verifier.h"
 #include "vgre/common/json.h"
@@ -8,14 +9,7 @@
 #include <chrono>
 #include <cstring>
 
-#ifdef VGRE_ENABLE_SSL
-#include <openssl/bn.h>
-#include <openssl/core_names.h>
-#include <openssl/ec.h>
-#include <openssl/ecdsa.h>
-#include <openssl/evp.h>
-#include <openssl/param_build.h>
-#endif
+#include "vgre/identity/pk_verify.h"
 
 namespace vgre {
 namespace identity {
@@ -95,123 +89,32 @@ vgre::common::json::ParseOptions jwtJsonOptions(bool payload) {
     return opts;
 }
 
-#ifdef VGRE_ENABLE_SSL
-const EVP_MD* mdFor(JwtAlg a) {
-    switch (a) {
-        case JwtAlg::RS256: case JwtAlg::ES256: return EVP_sha256();
-        case JwtAlg::RS384: case JwtAlg::ES384: return EVP_sha384();
-        case JwtAlg::RS512: return EVP_sha512();
-        default: return nullptr;
-    }
-}
-
-EVP_PKEY* buildRsaKey(const std::string& nB64, const std::string& eB64) {
-    std::string nb, eb;
-    if (!b64urlDecode(nB64, nb) || !b64urlDecode(eB64, eb) || nb.empty() || eb.empty())
-        return nullptr;
-    BIGNUM* n = BN_bin2bn(reinterpret_cast<const unsigned char*>(nb.data()),
-                          static_cast<int>(nb.size()), nullptr);
-    BIGNUM* e = BN_bin2bn(reinterpret_cast<const unsigned char*>(eb.data()),
-                          static_cast<int>(eb.size()), nullptr);
-    EVP_PKEY* pkey = nullptr;
-    OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
-    if (n && e && bld &&
-        OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, n) &&
-        OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, e)) {
-        OSSL_PARAM* params = OSSL_PARAM_BLD_to_param(bld);
-        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr);
-        if (params && ctx && EVP_PKEY_fromdata_init(ctx) > 0)
-            EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_PUBLIC_KEY, params);
-        if (ctx) EVP_PKEY_CTX_free(ctx);
-        if (params) OSSL_PARAM_free(params);
-    }
-    if (bld) OSSL_PARAM_BLD_free(bld);
-    if (n) BN_free(n);
-    if (e) BN_free(e);
-    return pkey;
-}
-
-EVP_PKEY* buildEcKey(const std::string& crv, const std::string& xB64, const std::string& yB64) {
-    const char* group = nullptr;
-    size_t coord = 0;
-    if (crv == "P-256") { group = "prime256v1"; coord = 32; }
-    else if (crv == "P-384") { group = "secp384r1"; coord = 48; }
-    else return nullptr;
-    std::string xb, yb;
-    if (!b64urlDecode(xB64, xb) || !b64urlDecode(yB64, yb) ||
-        xb.size() != coord || yb.size() != coord)
-        return nullptr;
-    std::string pub;
-    pub.push_back('\x04');
-    pub.append(xb);
-    pub.append(yb);
-    EVP_PKEY* pkey = nullptr;
-    OSSL_PARAM_BLD* bld = OSSL_PARAM_BLD_new();
-    if (bld &&
-        OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, group, 0) &&
-        OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, pub.data(), pub.size())) {
-        OSSL_PARAM* params = OSSL_PARAM_BLD_to_param(bld);
-        EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr);
-        if (params && ctx && EVP_PKEY_fromdata_init(ctx) > 0)
-            EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_PUBLIC_KEY, params);
-        if (ctx) EVP_PKEY_CTX_free(ctx);
-        if (params) OSSL_PARAM_free(params);
-    }
-    if (bld) OSSL_PARAM_BLD_free(bld);
-    return pkey;
-}
-
-// JWS ECDSA signatures are raw r||s (RFC 7518 §3.4); OpenSSL wants DER.
-bool ecRawToDer(const std::string& raw, std::string& der) {
-    if (raw.size() % 2 != 0) return false;
-    size_t half = raw.size() / 2;
-    ECDSA_SIG* sig = ECDSA_SIG_new();
-    BIGNUM* r = BN_bin2bn(reinterpret_cast<const unsigned char*>(raw.data()), (int)half, nullptr);
-    BIGNUM* s = BN_bin2bn(reinterpret_cast<const unsigned char*>(raw.data() + half), (int)half, nullptr);
-    bool ok = false;
-    if (sig && r && s && ECDSA_SIG_set0(sig, r, s)) { // takes ownership of r,s
-        unsigned char* out = nullptr;
-        int len = i2d_ECDSA_SIG(sig, &out);
-        if (len > 0) { der.assign(reinterpret_cast<char*>(out), len); ok = true; }
-        if (out) OPENSSL_free(out);
-    } else {
-        if (r) BN_free(r);
-        if (s) BN_free(s);
-    }
-    if (sig) ECDSA_SIG_free(sig);
-    return ok;
-}
-
 bool verifySignature(const JwksKey& key, JwtAlg alg, const std::string& signingInput,
                      const std::string& sig) {
-    bool isRsa = (alg == JwtAlg::RS256 || alg == JwtAlg::RS384 || alg == JwtAlg::RS512);
-    EVP_PKEY* pkey = isRsa ? buildRsaKey(key.n, key.e) : buildEcKey(key.crv, key.x, key.y);
-    if (!pkey) return false;
-
-    const EVP_MD* md = mdFor(alg);
-    std::string der;
-    const unsigned char* sigPtr;
-    size_t sigLen;
-    if (isRsa) {
-        sigPtr = reinterpret_cast<const unsigned char*>(sig.data());
-        sigLen = sig.size();
-    } else {
-        if (!ecRawToDer(sig, der)) { EVP_PKEY_free(pkey); return false; }
-        sigPtr = reinterpret_cast<const unsigned char*>(der.data());
-        sigLen = der.size();
+    if (alg == JwtAlg::RS256 || alg == JwtAlg::RS384 || alg == JwtAlg::RS512) {
+        if (!key.kty.empty() && key.kty != "RSA") return false;
+        std::string n, e;
+        if (!b64urlDecode(key.n, n) || !b64urlDecode(key.e, e) || n.empty() || e.empty())
+            return false;
+        const pk::Hash h = alg == JwtAlg::RS256 ? pk::Hash::SHA256
+                         : alg == JwtAlg::RS384 ? pk::Hash::SHA384 : pk::Hash::SHA512;
+        return pk::rsaPkcs1v15Verify(n, e, h, signingInput, sig);
     }
-
-    bool ok = false;
-    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-    if (ctx && md && EVP_DigestVerifyInit(ctx, nullptr, md, nullptr, pkey) == 1 &&
-        EVP_DigestVerifyUpdate(ctx, signingInput.data(), signingInput.size()) == 1) {
-        ok = (EVP_DigestVerifyFinal(ctx, sigPtr, sigLen) == 1);
+    if (alg == JwtAlg::ES256 || alg == JwtAlg::ES384) {
+        if (!key.kty.empty() && key.kty != "EC") return false;
+        const char* wantCrv = alg == JwtAlg::ES256 ? "P-256" : "P-384";
+        if (key.crv != wantCrv) return false;                  // alg/curve binding (RFC 7518 §3.4)
+        const size_t coord = alg == JwtAlg::ES256 ? 32 : 48;
+        std::string x, y;
+        if (!b64urlDecode(key.x, x) || !b64urlDecode(key.y, y) ||
+            x.size() != coord || y.size() != coord)
+            return false;
+        return pk::ecdsaVerify(key.crv, x, y,
+                               alg == JwtAlg::ES256 ? pk::Hash::SHA256 : pk::Hash::SHA384,
+                               signingInput, sig);
     }
-    if (ctx) EVP_MD_CTX_free(ctx);
-    EVP_PKEY_free(pkey);
-    return ok;
+    return false;
 }
-#endif // VGRE_ENABLE_SSL
 
 } // namespace
 
@@ -269,12 +172,8 @@ vgre::VGREResult JwtVerifier::verify(const std::string& token, const Jwks& jwks,
     const JwksKey* key = jwks.find(kid);
     if (!key) return vgre::VGREResult::ERR_NOT_FOUND;
 
-#ifdef VGRE_ENABLE_SSL
     if (!verifySignature(*key, alg, signingInput, sig))
         return vgre::VGREResult::ERR_AUTH_FAILED;
-#else
-    return vgre::VGREResult::ERR_NOT_SUPPORTED;
-#endif
 
     // Signature valid — parse + validate claims.
     vgre::common::json::Value claims;

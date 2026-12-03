@@ -10,6 +10,7 @@ your PATH. Everything here uses only the in-tree engine — no GPU, no network.
                                 #   no --model is given, so it works out of the box)
     vgre train  --corpus f.txt --out model.vgre
     vgre tokenize --encode "…"  # byte / BPE tokenization helpers
+    vgre serve [model]          # OpenAI-compatible HTTP API (streaming) on CPU
 """
 
 from __future__ import annotations
@@ -358,11 +359,16 @@ def cmd_train(args) -> int:
     return 0
 
 
-def cmd_chat(args) -> int:
+def _load_chat_model(args):
+    """Resolve ``args.model`` (path or preset), load it and its tokenizer.
+
+    Returns ``(lm, tokenizer)`` on success or an ``int`` exit status after
+    printing the reason. Shared by ``vgre chat`` and ``vgre serve``.
+    """
     _require_native()
     from . import LanguageModel
 
-    if args.speculative and args.temperature != 0:
+    if getattr(args, "speculative", False) and args.temperature != 0:
         sys.stderr.write("error: --speculative requires --temperature 0 for greedy decoding\n")
         return 2
 
@@ -442,6 +448,14 @@ def cmd_chat(args) -> int:
         lm.close()
         sys.stderr.write(f"error: could not load tokenizer: {e}\n")
         return 2
+    return lm, tok
+
+
+def cmd_chat(args) -> int:
+    loaded = _load_chat_model(args)
+    if isinstance(loaded, int):
+        return loaded
+    lm, tok = loaded
 
     # Interactive chat loop
     sys.stderr.write("[vgre] starting interactive chat (Ctrl+C to exit)\n")
@@ -472,6 +486,34 @@ def cmd_chat(args) -> int:
         sys.stderr.write(f"error: chat session failed: {e}\n")
         return 2
     finally:
+        lm.close()
+    return 0
+
+
+def cmd_serve(args) -> int:
+    loaded = _load_chat_model(args)
+    if isinstance(loaded, int):
+        return loaded
+    lm, tok = loaded
+    from .server import serve
+
+    if args.bf16:
+        lm.set_bf16_inference()
+    if args.ternary:
+        lm.set_ternary_inference()
+    defaults = {"max_tokens": args.max_tokens, "temperature": args.temperature,
+                "top_k": args.top_k, "top_p": args.top_p,
+                "repetition_penalty": args.repetition_penalty, "seed": args.seed}
+    name = args.model_name or Path(args.model).stem
+    httpd = serve(lm, tok, name, host=args.host, port=args.port, defaults=defaults,
+                  ready=lambda addr: sys.stderr.write(
+                      f"[vgre] serving '{name}' at http://{addr[0]}:{addr[1]}/v1 (Ctrl+C to stop)\n"))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        sys.stderr.write("\n[vgre] server stopped\n")
+    finally:
+        httpd.server_close()
         lm.close()
     return 0
 
@@ -654,6 +696,23 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--speculative", action="store_true",
                    help="use lossless greedy speculative decoding (requires --temperature 0)")
     c.set_defaults(func=cmd_chat)
+
+    sv = sub.add_parser("serve", help="OpenAI-compatible HTTP API for a model (streaming)")
+    sv.add_argument("model", nargs="?", default="smollm2",
+                    help="GGUF/checkpoint path or preset name (default: smollm2)")
+    sv.add_argument("--tokenizer", help="HF tokenizer.json (auto-detected)")
+    sv.add_argument("--host", default="127.0.0.1", help="bind address (default 127.0.0.1)")
+    sv.add_argument("--port", type=int, default=8000, help="TCP port (default 8000)")
+    sv.add_argument("--model-name", dest="model_name", help="model id reported by /v1/models")
+    sv.add_argument("--max-tokens", dest="max_tokens", type=int, default=128, help="default max_tokens")
+    sv.add_argument("--temperature", type=float, default=0.7, help="default temperature")
+    sv.add_argument("--top-k", dest="top_k", type=int, default=40, help="default top-k")
+    sv.add_argument("--top-p", dest="top_p", type=float, default=0.95, help="default top-p")
+    sv.add_argument("--repetition-penalty", dest="repetition_penalty", type=float, default=1.1)
+    sv.add_argument("--seed", type=int, default=0, help="default random seed")
+    sv.add_argument("--bf16", action="store_true", help="use bf16-cached weights")
+    sv.add_argument("--ternary", action="store_true", help="packed 2-bit ternary inference (lower quality)")
+    sv.set_defaults(func=cmd_serve)
 
     # Pull command for downloading models
     pull = sub.add_parser("pull", help="download and configure a model from a repository")

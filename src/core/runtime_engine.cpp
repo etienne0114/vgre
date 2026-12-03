@@ -445,17 +445,21 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
     }
   }
 
-  // Parse kernel source
+  // Parse kernel source. A raw PTX module's signature comes straight from its
+  // `.entry` declaration (no C++ parser involved).
   KernelIR ir;
-  auto r = parser_->parse(name, source, ir);
+  const bool isPtx = isPtxModuleSource(source);
+  auto r = isPtx ? (parsePtxEntrySignature(source, name, ir) ? VGREResult::SUCCESS
+                                                              : VGREResult::ERR_INVALID_KERNEL)
+                 : parser_->parse(name, source, ir);
   if (r != VGREResult::SUCCESS) {
     VGRE_LOG_ERROR("RuntimeEngine", "Failed to parse kernel: " + name);
     return r;
   }
 
 #ifdef ENABLE_VGRE_KERNEL_FUSION
-  // Kernel Fusion Engine: detect and register fused variants
-  {
+  // Kernel Fusion Engine: detect and register fused variants (CUDA-C sources)
+  if (!isPtx) {
     auto& fusion = compiler::KernelFusionEngine::instance();
     auto meta = fusion.tryFuse(ir);
     if (meta.pattern != compiler::FusionPattern::NONE) {
@@ -511,9 +515,15 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
   kernelIRCache_[id] = ir;
 
 #ifdef VGRE_ENABLE_JIT
-  // v0.1.2 Extraordinary Sophistication: Asynchronous JIT Pipelining
-  // We trigger translation in the background immediately during registration.
-  pendingKernels_[id] = translator_->prepare(kernelIRCache_[id]);
+  if (isPtxModuleSource(source)) {
+    // Raw PTX runs on the PTX interpreter (Clang cannot compile PTX text).
+    auto bk = makeBackendKernel(name, source);
+    if (!bk) return VGREResult::ERR_INVALID_KERNEL;
+    backendKernels_[id] = std::move(bk);
+  } else {
+    // Asynchronous JIT pipelining: translation starts in the background now.
+    pendingKernels_[id] = translator_->prepare(kernelIRCache_[id]);
+  }
 #else
   // Zero-Burden build: no LLVM JIT. Compile with the from-scratch CUDA-C
   // front-end and keep a backend kernel for launchKernel to run. A kernel

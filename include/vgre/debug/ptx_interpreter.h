@@ -56,6 +56,10 @@ struct PtxKernel {
     int sharedBytes = 0;
     std::map<std::string, int> localVars;       // .local name -> per-thread arena offset
     int localBytes = 0;
+    // Module-scope initialized data (`.global`/`.const .b8 $str[N] = {…}`, e.g.
+    // printf format strings): name -> bytes, addressed by host pointer.
+    std::map<std::string, std::vector<uint8_t>> moduleData;
+    std::map<std::string, int> callParams;      // call-frame `.param` name -> bytes
 };
 
 // 64-bit raw register value; interpretation (s32/u64/f32/…) is per-instruction.
@@ -170,6 +174,7 @@ private:
         std::map<std::string, RegVal> regs;
         std::map<std::string, bool>   preds;
         std::vector<char> local;   // per-thread .local scratch (sized to localBytes)
+        std::map<std::string, std::vector<uint8_t>> callParams;   // call-frame .param storage
     };
 
     // A thread that can still execute an instruction right now (not exited, not

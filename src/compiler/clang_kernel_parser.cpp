@@ -810,11 +810,10 @@ std::string ClangKernelParser::runClangAstDump(const std::string& source) {
 }
 
 // ── PTX source detection and conversion ──────────────────────────────────────
-// Detects raw PTX source (starts with .version / .target) and converts it to
-// a minimal CUDA C++ kernel that the ClangKernelParser pipeline can compile.
-// For each .param entry the type is mapped to a C++ equivalent; the kernel
-// body is transliterated to valid C++ (PTX `ret` → `return`; register
-// declarations are dropped; unrecognised instructions are commented out).
+// Detects raw PTX source (.version / .target) and extracts the kernel's
+// parameter signature (types and sizes) from its `.entry` declaration. The
+// parameter-only C++ wrapper it also builds is never executed: raw PTX runs on
+// the PTX interpreter.
 
 static bool isPTXSource(const std::string &src) {
     return src.find(".version") != std::string::npos &&
@@ -982,13 +981,12 @@ VGREResult ClangKernelParser::parse(const std::string& name,
                            "PTX kernel '" + name + "' not found in PTX source");
             return VGREResult::ERR_INVALID_KERNEL;
         }
-        // Reparse the generated CUDA C++ through the normal ClangKernelParser
-        // pipeline so that argTypes/argSizes are verified by Clang.
-        VGREResult r2 = parse(name, cudaSrc, outIR);
-        if (r2 != VGREResult::SUCCESS) {
-            // Fallback: use the ptxIR we built directly (parameters already extracted).
-            outIR = ptxIR;
-        }
+        // Only the signature is taken from the PTX: the IR keeps the original PTX
+        // text as its source, so nothing can mistake the parameter-only C++
+        // wrapper for an executable kernel body. Raw PTX kernels execute on the
+        // PTX interpreter (RuntimeEngine::registerKernel).
+        outIR = ptxIR;
+        outIR.source = source;
         // Store in memory cache keyed by the ORIGINAL PTX source.
         std::lock_guard<std::recursive_mutex> lock(cacheMutex_);
         cache_[name + ":::" + source] = outIR;

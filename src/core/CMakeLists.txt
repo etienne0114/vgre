@@ -15,7 +15,7 @@ add_library(vgre_core OBJECT
     event.cpp
     runtime_engine.cpp
     runtime_engine_launch.cpp
-    runtime_engine_backend.cpp  # no-LLVM backend routing (#ifndef VGRE_ENABLE_JIT)
+    runtime_engine_backend.cpp  # from-scratch backend routing (all kernels without LLVM; raw PTX always)
     kv_cache.cpp
     runtime_engine_graph.cpp
     runtime_engine_graph_extended.cpp

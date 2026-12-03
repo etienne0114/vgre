@@ -12,6 +12,7 @@
 #include <random>
 #include <string>
 #include <utility>
+#include <functional>
 #include <vector>
 
 #include "vgre/xla/autograd.h"
@@ -64,6 +65,10 @@ public:
                                        // self-speculative decoding — draft with the
                                        // first `early_exit_draft` layers, verify with
                                        // the full model (lossless). Needs specDraftK>0.
+        // Called with each generated token as soon as it is final (streaming).
+        // Returning false stops generation after that token (e.g. at an
+        // end-of-turn token). Empty → generate n_new tokens.
+        std::function<bool(int)> on_token;
     };
 
     // Fast autoregressive generation with a per-layer K/V cache: O(T) work per

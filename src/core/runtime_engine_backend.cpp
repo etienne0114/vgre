@@ -1,13 +1,11 @@
-// Zero-Burden build (no LLVM): RuntimeEngine kernel execution via the
-// from-scratch CUDA-C front-end + interpreter/compiled backends. Compiled ONLY
-// when VGRE_ENABLE_JIT is OFF (see src/core/CMakeLists.txt); in a JIT build the
-// engine uses the LLVM ORC path and this file is not built.
+// RuntimeEngine kernel execution via the from-scratch CUDA-C front-end and the
+// interpreter/compiled/native backends.
 //
-// This is what lets the whole engine API (cudaLaunchKernel, the C++ RuntimeEngine
-// interface, graph/cooperative launches that route through launchKernel) run
-// CUDA kernels with no LLVM — not just the direct C-ABI dispatch.
-
-#ifndef VGRE_ENABLE_JIT
+// In a build without LLVM every kernel runs here — this is what lets the whole
+// engine API (cudaLaunchKernel, the C++ RuntimeEngine interface, graph and
+// cooperative launches that route through launchKernel) run CUDA with no LLVM.
+// In every build, raw PTX module kernels (cuModuleLoadData / fat binaries) run
+// here on the PTX interpreter.
 
 #include "vgre/core/runtime_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
@@ -22,7 +20,9 @@
 #include "vgre/compiler/frontend/parser.h"
 #include "vgre/compiler/frontend/ssa_ir.h"
 
+#include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <chrono>
@@ -82,10 +82,93 @@ static bool startAtCompiled() {
     return m == "cp" || m == "compiled";
 }
 
+bool RuntimeEngine::isPtxModuleSource(const std::string &source) {
+    return source.find(".version") != std::string::npos &&
+           source.find(".target") != std::string::npos &&
+           source.find(".entry") != std::string::npos;
+}
+
+// Kernel signature of `.entry <name>( .param … )` in a PTX module: one ArgType +
+// byte size per parameter (`.param .align A .b8 name[N]` is an N-byte struct).
+bool RuntimeEngine::parsePtxEntrySignature(const std::string &ptx, const std::string &name,
+                                           KernelIR &ir) {
+    size_t pos = 0;
+    while ((pos = ptx.find(".entry", pos)) != std::string::npos) {
+        size_t p = pos + 6;
+        while (p < ptx.size() && std::isspace((unsigned char)ptx[p])) ++p;
+        size_t e = p;
+        while (e < ptx.size() && (std::isalnum((unsigned char)ptx[e]) || ptx[e] == '_' || ptx[e] == '$')) ++e;
+        if (e - p != name.size() || ptx.compare(p, e - p, name) != 0) { pos = e; continue; }
+        const size_t open = ptx.find_first_not_of(" \t\r\n", e);
+        ir = KernelIR{};
+        ir.name = name;
+        ir.source = ptx;
+        if (open == std::string::npos || ptx[open] != '(') return true;   // no parameters
+        const size_t close = ptx.find(')', open);
+        if (close == std::string::npos) return false;
+        const std::string list = ptx.substr(open + 1, close - open - 1);
+        size_t q = 0;
+        while ((q = list.find(".param", q)) != std::string::npos) {
+            size_t end = list.find(',', q);
+            if (end == std::string::npos) end = list.size();
+            const std::string decl = list.substr(q, end - q);
+            q = end;
+            static const struct { const char *tok; ArgType t; size_t sz; } kTypes[] = {
+                {".u64", ArgType::UINT64, 8}, {".s64", ArgType::INT64, 8}, {".b64", ArgType::UINT64, 8},
+                {".f64", ArgType::FLOAT64, 8}, {".u32", ArgType::UINT32, 4}, {".s32", ArgType::INT32, 4},
+                {".b32", ArgType::UINT32, 4}, {".f32", ArgType::FLOAT32, 4}, {".u16", ArgType::UINT32, 2},
+                {".s16", ArgType::INT32, 2}, {".b16", ArgType::UINT32, 2}, {".f16", ArgType::FLOAT16, 2},
+                {".u8", ArgType::UINT32, 1}, {".s8", ArgType::INT32, 1}, {".b8", ArgType::UINT32, 1},
+            };
+            ArgType t = ArgType::UINT32;
+            size_t sz = 0;
+            for (const auto &k : kTypes) {
+                const size_t at = decl.find(k.tok);
+                if (at != std::string::npos &&
+                    (at + std::strlen(k.tok) >= decl.size() || !std::isdigit((unsigned char)decl[at + std::strlen(k.tok)]))) {
+                    t = k.t; sz = k.sz; break;
+                }
+            }
+            if (sz == 0) return false;
+            const size_t lb = decl.find('['), rb = decl.find(']');
+            if (lb != std::string::npos && rb != std::string::npos && rb > lb) {   // byte array → struct
+                const size_t count = (size_t)std::strtoull(decl.c_str() + lb + 1, nullptr, 10);
+                if (count == 0) return false;
+                t = ArgType::STRUCT;
+                sz *= count;
+            }
+            ir.argTypes.push_back(t);
+            ir.argSizes.push_back(sz);
+            ir.argTypeNames.push_back(t == ArgType::STRUCT ? "struct" : decl);
+        }
+        return true;
+    }
+    return false;
+}
+
 std::shared_ptr<RuntimeEngine::BackendKernel>
 RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &source) {
     auto bk = std::make_shared<BackendKernel>();
     std::string err;
+
+    // Raw PTX module (nvcc output, fat-binary PTX, cuModuleLoadData): the PTX
+    // interpreter executes it directly — the reference tier for PTX semantics.
+    if (isPtxModuleSource(source)) {
+        KernelIR sig;
+        be::ExecutionBackend *b = interpBackend();
+        if (!parsePtxEntrySignature(source, name, sig) || !b) return nullptr;
+        const int nparams = (int)sig.argTypes.size();
+        auto prep = b->preparePtx(source, name);
+        if (!prep) {
+            VGRE_LOG_ERROR("RuntimeEngine",
+                           "PTX kernel '" + name + "' uses PTX the interpreter does not support");
+            return nullptr;
+        }
+        bk->numArgs = nparams;
+        bk->prepared = std::move(prep);
+        VGRE_LOG_INFO("RuntimeEngine", "PTX kernel '" + name + "' on the PTX interpreter");
+        return bk;
+    }
 
     // Tier-2 SSA backend (opt-in via VGRE_EXEC_BACKEND=ssa): tried first when
     // selected. compile() succeeds for the scalar per-thread subset on every host
@@ -256,5 +339,3 @@ int RuntimeEngine::backendKernelTierByName(const std::string &name) {
 
 }  // namespace core
 }  // namespace vgre
-
-#endif  // !VGRE_ENABLE_JIT

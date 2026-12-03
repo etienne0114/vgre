@@ -93,6 +93,20 @@ VGRE_PUBLIC_API int vgre_lm_generate_speculative(vgre_lm* m, const int* prompt,
                                                  int prompt_len, int n_new, int spec_draft_k,
                                                  unsigned seed, int* out, int max_out);
 
+// Streaming generation: like vgre_lm_generate (sampling) or, when
+// spec_draft_k > 0 and temperature <= 0, vgre_lm_generate_speculative — but
+// `on_token(token, user)` is called with every generated token as soon as it is
+// final. A non-zero return from the callback stops generation after that token
+// (e.g. at an end-of-turn token). Writes up to max_out ids (prompt + generated)
+// into out and returns the count, or -1 on error.
+typedef int (*vgre_lm_token_cb)(int token, void* user);
+VGRE_PUBLIC_API int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int prompt_len,
+                                            int n_new, float temperature, int top_k,
+                                            float top_p, float repetition_penalty,
+                                            unsigned seed, int spec_draft_k,
+                                            vgre_lm_token_cb on_token, void* user,
+                                            int* out, int max_out);
+
 // Checkpoint I/O (standard safetensors). Return 1 on success, 0 on failure.
 VGRE_PUBLIC_API int vgre_lm_save(vgre_lm* m, const char* path);
 VGRE_PUBLIC_API int vgre_lm_load(vgre_lm* m, const char* path);

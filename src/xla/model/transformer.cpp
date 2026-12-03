@@ -753,6 +753,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             // `logits` predicts position `pos`. Emit its greedy token and cache it.
             const int cur = argmaxV(logits.data(), V);
             prompt.push_back(cur);
+            if (sc.on_token && !sc.on_token(cur)) return prompt;
             decode(cur, pos++); ++produced;                  // updates `logits` to predict the new `pos`
             if (produced >= n_new || pos >= cfg_.max_seq) break;
 
@@ -804,6 +805,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             for (int i = 0; i < acc && produced < n_new && pos < cfg_.max_seq; ++i) {
                 prompt.push_back(drafts[i]);
                 ++pos; ++produced;
+                if (sc.on_token && !sc.on_token(drafts[i])) return prompt;
             }
             // Restore `logits` to predict the new `pos`: pred0 if nothing was
             // accepted (emitLogits clobbered it), else Lrow[acc-1].
@@ -816,6 +818,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     for (int step = 0; step < n_new && pos < cfg_.max_seq; ++step) {
         const int next = sampleToken(logits, prompt, sc, rng);
         prompt.push_back(next);
+        if (sc.on_token && !sc.on_token(next)) break;
         decode(next, pos++);
     }
     return prompt;

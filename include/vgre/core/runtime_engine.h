@@ -113,10 +113,11 @@ public:
                           size_t sharedMem = 0, StreamId stream = 0,
                           const dim3 &gridOffset = dim3(0, 0, 0));
 
-#ifndef VGRE_ENABLE_JIT
-  // Zero-Burden build: launch a registered backend kernel by name (the graph
-  // executor addresses kernels by name). ERR_INVALID_KERNEL if not a backend
-  // kernel. Public so the static graph-op executor can reach it.
+  // Launch a registered backend kernel by name (the graph executor addresses
+  // kernels by name). ERR_INVALID_KERNEL if not a backend kernel. Backend kernels
+  // are every kernel in a build without LLVM, and raw-PTX kernels (run by the
+  // PTX interpreter) in every build. Public so the static graph-op executor can
+  // reach it.
   VGREResult launchBackendByName(const std::string &name, const dim3 &gridDim,
                                  const dim3 &blockDim, void **args, size_t sharedMem);
   // Graph execution owns its completion profile event; this overload prevents
@@ -128,7 +129,14 @@ public:
   // Which execution tier holds a registered backend kernel (for tests/diagnostics):
   //   2  native x86-64 JIT   1  Tier-1 compiled   0  Tier-0 interpreter   -1 unknown.
   int backendKernelTierByName(const std::string &name);
-#endif
+
+  // True for a raw PTX module (".version" + ".target" + an ".entry"), which runs
+  // on the PTX interpreter in every build.
+  static bool isPtxModuleSource(const std::string &source);
+  // Fill `ir` (name, source, per-parameter ArgType/size) from the `.entry name(…)`
+  // signature of a PTX module. False if the entry is missing or malformed.
+  static bool parsePtxEntrySignature(const std::string &ptx, const std::string &name,
+                                     KernelIR &ir);
 
   // Convenience: register + launch in one call
   VGREResult launchKernel(const std::string &name, const std::string &source,
@@ -409,11 +417,10 @@ private:
   std::unique_ptr<compiler::KernelParser> parser_;
   std::unique_ptr<compiler::LLVMTranslationEngine> translator_;
 
-#ifndef VGRE_ENABLE_JIT
-  // Zero-Burden build (no LLVM): kernels are compiled by the from-scratch CUDA-C
-  // front-end and executed on the interpreter/compiled backend. Registered
-  // backend kernels are keyed by KernelId; launchKernel routes direct (non-graph-
-  // captured) launches here. Defined in runtime_engine_backend.cpp.
+  // Backend kernels: compiled by the from-scratch CUDA-C front-end (every kernel
+  // in a build without LLVM) or prepared for the PTX interpreter (raw PTX module
+  // kernels, every build). Keyed by KernelId; launchKernel routes direct
+  // (non-graph-captured) launches here. Defined in runtime_engine_backend.cpp.
   struct BackendKernel;
   std::unordered_map<KernelId, std::shared_ptr<BackendKernel>> backendKernels_;
   std::shared_ptr<BackendKernel> makeBackendKernel(const std::string &name,
@@ -423,7 +430,6 @@ private:
                                  void **args, size_t sharedMem,
                                  const std::string &kernelName,
                                  bool recordProfile);
-#endif
   std::unique_ptr<runtime::CPUParallelExecutor> executor_;
   std::unique_ptr<runtime::VectorEngine> vectorEngine_;
   std::unique_ptr<GraphManager> graphManager_;

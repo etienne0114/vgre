@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 #include <mutex>
 
 namespace vgre {
@@ -195,6 +196,46 @@ int devicePrintf(const std::string& fmt, const PrintfArg* args, size_t nargs) {
         std::fflush(stdout);
     }
     return consumed;
+}
+
+int devicePrintfPacked(const char* fmtC, const uint8_t* args) {
+    const std::string fmt(fmtC ? fmtC : "");
+    std::vector<PrintfArg> av;
+    size_t off = 0;
+    auto take = [&](size_t bytes) -> uint64_t {
+        off = (off + bytes - 1) / bytes * bytes;          // natural alignment
+        uint64_t v = 0;
+        if (args) std::memcpy(&v, args + off, bytes);
+        off += bytes;
+        return v;
+    };
+    // Walk the conversions to learn each argument's packed width and kind.
+    for (size_t i = 0; i < fmt.size(); ++i) {
+        if (fmt[i] != '%') continue;
+        if (i + 1 < fmt.size() && fmt[i + 1] == '%') { ++i; continue; }
+        size_t j = i + 1;
+        while (j < fmt.size() && std::strchr("-+ #0", fmt[j])) ++j;
+        if (j < fmt.size() && fmt[j] == '*') { av.push_back(PrintfArg::i32((int32_t)take(4))); ++j; }
+        else while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') ++j;
+        if (j < fmt.size() && fmt[j] == '.') {
+            ++j;
+            if (j < fmt.size() && fmt[j] == '*') { av.push_back(PrintfArg::i32((int32_t)take(4))); ++j; }
+            else while (j < fmt.size() && fmt[j] >= '0' && fmt[j] <= '9') ++j;
+        }
+        bool wide = false;
+        if (j + 1 < fmt.size() && fmt[j] == 'h' && fmt[j + 1] == 'h') j += 2;
+        else if (j + 1 < fmt.size() && fmt[j] == 'l' && fmt[j + 1] == 'l') { wide = true; j += 2; }
+        else if (j < fmt.size() && fmt[j] == 'h') ++j;
+        else if (j < fmt.size() && std::strchr("ljztqL", fmt[j])) { wide = fmt[j] != 'L'; ++j; }
+        if (j >= fmt.size()) break;
+        const char conv = fmt[j];
+        if (std::strchr("di", conv)) av.push_back(wide ? PrintfArg::i64((int64_t)take(8)) : PrintfArg::i32((int32_t)take(4)));
+        else if (std::strchr("uoxXc", conv)) av.push_back(wide ? PrintfArg::u64(take(8)) : PrintfArg::u32((uint32_t)take(4)));
+        else if (std::strchr("fFeEgGaA", conv)) { const uint64_t b = take(8); double d; std::memcpy(&d, &b, 8); av.push_back(PrintfArg::f64(d)); }
+        else if (conv == 's' || conv == 'p') av.push_back(PrintfArg::ptr(take(8)));
+        i = j;
+    }
+    return devicePrintf(fmt, av.data(), av.size());
 }
 
 std::string encodePtxString(const std::string& bytes) {

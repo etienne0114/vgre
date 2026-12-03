@@ -90,10 +90,9 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
 
   vgre::common::MetricsRegistry::instance().addKernelLaunch();  // /metrics counter
 
-#ifndef VGRE_ENABLE_JIT
-  // Zero-Burden build: execute registered backend kernels via the from-scratch
-  // interpreter/compiled backend (whole-grid launch). Graph-captured launches
-  // fall through to the capture-recording path below.
+  // Backend kernels (every kernel without LLVM; raw-PTX kernels always) run on
+  // the from-scratch backends (whole-grid launch). Graph-captured launches fall
+  // through to the capture-recording path below.
   {
     std::shared_ptr<BackendKernel> bk;
     {
@@ -114,7 +113,6 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
                                  backendKernelName, true);
     }
   }
-#endif
 
   CompiledKernelFn fn;
   std::shared_ptr<std::vector<std::vector<uint8_t>>> argValues;

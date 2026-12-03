@@ -1,11 +1,22 @@
 // In-tree MXFP4 (OCP Microscaling FP4) codec + matmul — see vgre/xla/mxfp4.h.
 
 #include "vgre/xla/mxfp4.h"
+#include "vgre/common/cpu_features.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && \
+    (!defined(_MSC_VER) || defined(__AVX2__))   // clang-cl needs /arch:AVX2 to declare __m256
+#  include <immintrin.h>
+#  define VGRE_MXFP4_AVX2 1
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#  define VGRE_MXFP4_NEON 1
+#endif
 
 namespace vgre {
 namespace xla {
@@ -63,13 +74,64 @@ inline uint8_t get_code(const uint8_t* codes, int64_t idx) {
 }
 
 // Dot product of `len` (≤ 32) contiguous fp32 pairs — the GEMM inner kernel over
-// one decoded MXFP4 block. Contiguous, so the compiler auto-vectorizes it
-// wherever SIMD is enabled, and it stays correct on every arch.
-inline float block_dot(const float* a, const float* w, int len) {
+// one decoded MXFP4 block. A strict left-to-right float sum cannot be
+// auto-vectorized (that would reassociate it), so the SIMD paths below are
+// explicit: AVX2+FMA chosen at run time on x86-64, NEON on AArch64, and this
+// scalar loop everywhere else.
+inline float block_dot_scalar(const float* a, const float* w, int len) {
     float r = 0.0f;
     for (int j = 0; j < len; ++j) r += a[j] * w[j];
     return r;
 }
+
+#if defined(VGRE_MXFP4_AVX2)
+__attribute__((target("avx2,fma")))
+float block_dot_avx2(const float* a, const float* w, int len) {
+    __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
+    int j = 0;
+    for (; j + 16 <= len; j += 16) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j), _mm256_loadu_ps(w + j), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j + 8), _mm256_loadu_ps(w + j + 8), acc1);
+    }
+    for (; j + 8 <= len; j += 8)
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j), _mm256_loadu_ps(w + j), acc0);
+    const __m256 acc = _mm256_add_ps(acc0, acc1);
+    const __m128 lo = _mm256_castps256_ps128(acc), hi = _mm256_extractf128_ps(acc, 1);
+    __m128 s = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    float r = _mm_cvtss_f32(s);
+    for (; j < len; ++j) r += a[j] * w[j];
+    return r;
+}
+#endif
+
+#if defined(VGRE_MXFP4_NEON)
+inline float block_dot_neon(const float* a, const float* w, int len) {
+    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+    int j = 0;
+    for (; j + 8 <= len; j += 8) {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a + j), vld1q_f32(w + j));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(a + j + 4), vld1q_f32(w + j + 4));
+    }
+    float r = vaddvq_f32(vaddq_f32(acc0, acc1));
+    for (; j < len; ++j) r += a[j] * w[j];
+    return r;
+}
+#endif
+
+using DotFn = float (*)(const float*, const float*, int);
+DotFn selectDot() {
+#if defined(VGRE_MXFP4_NEON)
+    return block_dot_neon;
+#elif defined(VGRE_MXFP4_AVX2)
+    if (vgre::cpu::supports("avx2") && vgre::cpu::supports("fma")) return block_dot_avx2;
+    return block_dot_scalar;
+#else
+    return block_dot_scalar;
+#endif
+}
+const DotFn block_dot = selectDot();
 
 }  // namespace
 

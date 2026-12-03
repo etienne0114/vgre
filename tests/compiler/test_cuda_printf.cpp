@@ -229,7 +229,96 @@ static void testSubwordStores() {
     }
 }
 
+// nvcc's printf lowering: format string in module `.global` data, arguments
+// packed into a `.local` depot passed by generic address, and the ABI call
+// sequence `call.uni (retval0), vprintf, (param0, param1);` spread over lines.
+static const char* kNvccPrintfPtx = R"(
+.version 7.8
+.target sm_52
+.address_size 64
+
+.extern .func  (.param .b32 func_retval0) vprintf
+(
+	.param .b64 vprintf_param_0,
+	.param .b64 vprintf_param_1
+)
+;
+.global .align 1 .b8 $str[25] = {116, 104, 114, 101, 97, 100, 32, 37, 100, 32, 118, 97, 108, 117, 101, 32, 37, 46, 50, 102, 32, 37, 115, 10, 0};
+.global .align 1 .b8 $str$1[3] = {111, 107, 0};
+
+.visible .entry pk(
+	.param .u64 pk_param_0
+)
+{
+	.local .align 8 .b8 	__local_depot0[24];
+	.reg .b64 	%SP;
+	.reg .b64 	%SPL;
+	.reg .b32 	%r<3>;
+	.reg .f32 	%f<2>;
+	.reg .f64 	%fd<2>;
+	.reg .b64 	%rd<12>;
+
+	mov.u64 	%SPL, __local_depot0;
+	cvta.local.u64 	%SP, %SPL;
+	ld.param.u64 	%rd1, [pk_param_0];
+	cvta.to.global.u64 	%rd2, %rd1;
+	mov.u32 	%r1, %tid.x;
+	mul.wide.s32 	%rd3, %r1, 4;
+	add.s64 	%rd4, %rd2, %rd3;
+	ld.global.f32 	%f1, [%rd4];
+	cvt.f64.f32 	%fd1, %f1;
+	add.u64 	%rd5, %SP, 0;
+	add.u64 	%rd6, %SPL, 0;
+	st.local.u32 	[%rd6], %r1;
+	st.local.f64 	[%rd6+8], %fd1;
+	mov.u64 	%rd9, $str$1;
+	cvta.global.u64 	%rd10, %rd9;
+	st.local.u64 	[%rd6+16], %rd10;
+	mov.u64 	%rd7, $str;
+	cvta.global.u64 	%rd8, %rd7;
+	{ // callseq 0, 0
+	.reg .b32 temp_param_reg;
+	.param .b64 param0;
+	st.param.b64 	[param0+0], %rd8;
+	.param .b64 param1;
+	st.param.b64 	[param1+0], %rd5;
+	.param .b32 retval0;
+	call.uni (retval0),
+	vprintf,
+	(
+	param0,
+	param1
+	);
+	ld.param.b32 	%r2, [retval0+0];
+	} // callseq 0
+	ret;
+
+}
+)";
+
+static void testNvccVprintf() {
+    vgre::common::setDevicePrintfSink([](const std::string& s) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_lines.push_back(s);
+    });
+    auto interp = be::makeBackend("interpreter");
+    auto k = interp ? interp->preparePtx(kNvccPrintfPtx, "pk") : nullptr;
+    CHECK(k != nullptr, "interpreter prepares nvcc printf PTX");
+    if (k) {
+        std::vector<float> x = {1.5f, -2.25f, 3.0f};
+        float* xp = x.data();
+        void* args[] = {&xp};
+        be::LaunchConfig lc; lc.gridDim[0] = 1; lc.blockDim[0] = 3;
+        CHECK(interp->launch(*k, lc, args, 1), "nvcc printf PTX launches");
+        std::vector<std::string> expect = {"thread 0 value 1.50 ok\n", "thread 1 value -2.25 ok\n",
+                                           "thread 2 value 3.00 ok\n"};
+        CHECK(sortedCapture() == expect, "vprintf output from nvcc-style PTX");
+    }
+    vgre::common::setDevicePrintfSink({});
+}
+
 int main() {
+    testNvccVprintf();
     testSubwordStores();
     testTypeSpellings();
     testFormatter();

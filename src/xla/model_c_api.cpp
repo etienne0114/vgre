@@ -198,6 +198,26 @@ int vgre_lm_generate_speculative(vgre_lm* m, const int* prompt, int prompt_len, 
     } LM_CATCH(return -1)
 }
 
+int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
+                            float temperature, int top_k, float top_p,
+                            float repetition_penalty, unsigned seed, int spec_draft_k,
+                            vgre_lm_token_cb on_token, void* user, int* out, int max_out) {
+    if (!m || !prompt || prompt_len <= 0 || !out || max_out <= 0) return -1;
+    if (spec_draft_k > 0 && temperature > 0.0f) return -1;   // speculative decoding is greedy
+    try {
+        std::vector<int> p(prompt, prompt + prompt_len);
+        model::GPT::SampleConfig sc;
+        sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
+        sc.repetition_penalty = repetition_penalty; sc.seed = seed;
+        if (on_token)
+            sc.on_token = [on_token, user](int tok) { return on_token(tok, user) == 0; };
+        std::vector<int> g = m->gpt->generate_cached(p, n_new, sc, spec_draft_k > 0 ? spec_draft_k : 0);
+        const int n = (int)std::min<size_t>(g.size(), (size_t)max_out);
+        std::memcpy(out, g.data(), sizeof(int) * (size_t)n);
+        return n;
+    } LM_CATCH(return -1)
+}
+
 int vgre_lm_save(vgre_lm* m, const char* path) {
     if (!m || !path) return 0;
     try { return model::save_checkpoint(*m->gpt, path) ? 1 : 0; } LM_CATCH(return 0)

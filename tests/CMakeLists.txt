@@ -420,6 +420,13 @@ endif()
 add_test(NAME IdentityJwtRbac COMMAND test_jwt_rbac)
 set_tests_properties(IdentityJwtRbac PROPERTIES TIMEOUT 30)
 
+# Identity: in-tree RSA / ECDSA / SHA-2 verification against fixed OpenSSL-made
+# vectors — runs in every build profile (no OpenSSL required).
+add_executable(test_pk_verify identity/test_pk_verify.cpp)
+target_link_libraries(test_pk_verify PRIVATE vgre)
+add_test(NAME IdentityPkVerify COMMAND test_pk_verify)
+set_tests_properties(IdentityPkVerify PROPERTIES TIMEOUT 60)
+
 # Identity: end-to-end /metrics Bearer-JWT protection (real HTTP server + token).
 add_executable(test_metrics_jwt identity/test_metrics_jwt.cpp)
 target_link_libraries(test_metrics_jwt PRIVATE vgre)
@@ -1773,6 +1780,12 @@ set_tests_properties(NsightExport PROPERTIES
     FIXTURES_REQUIRED KMPRegistrationClean
     RESOURCE_LOCK vgre_llvm_jit)
 
+# Raw PTX modules execute (driver API) on the PTX interpreter in every build.
+add_executable(test_ptx_module_exec api/test_ptx_module_exec.cpp)
+target_link_libraries(test_ptx_module_exec PRIVATE vgre_cudart)
+add_test(NAME PTXModuleExec COMMAND test_ptx_module_exec)
+set_tests_properties(PTXModuleExec PROPERTIES TIMEOUT 120)
+
 add_executable(test_ptx_cross_module_link api/test_ptx_cross_module_link.cpp)
 target_link_libraries(test_ptx_cross_module_link PRIVATE vgre_cudart)
 add_test(NAME PTXCrossModuleLink COMMAND test_ptx_cross_module_link)
@@ -2444,6 +2457,23 @@ elseif(Python3_FOUND)
         ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
         LABELS "python;e2e"
         TIMEOUT 240
+        SKIP_RETURN_CODE 77
+    )
+endif()
+
+# Token streaming + the OpenAI-compatible `vgre serve` HTTP API (loopback only).
+if(EXISTS "${VGRE_VENV_PYTHON}")
+    set(_vgre_serve_python "${VGRE_VENV_PYTHON}")
+elseif(Python3_FOUND)
+    set(_vgre_serve_python "${Python3_EXECUTABLE}")
+endif()
+if(_vgre_serve_python)
+    add_test(NAME PythonServe
+        COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_serve.py)
+    set_tests_properties(PythonServe PROPERTIES
+        ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
+        LABELS "python;e2e"
+        TIMEOUT 300
         SKIP_RETURN_CODE 77
     )
 endif()
