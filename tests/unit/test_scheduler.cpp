@@ -57,40 +57,28 @@ void test_stream_serialization() {
 }
 
 void test_cross_stream_parallelism() {
+  // Two streams must run concurrently. Prove it directly instead of timing it
+  // (wall-clock thresholds are flaky on loaded CI machines): each task waits
+  // until the OTHER stream's task is running too. Serialized streams would
+  // never see both active and time out.
   Scheduler sched(4);
-  std::atomic<int> stream1Done{0};
-  std::atomic<int> stream2Done{0};
+  std::atomic<int> active{0};
+  std::atomic<bool> overlapped1{false}, overlapped2{false};
+  auto rendezvous = [&active](std::atomic<bool>& overlapped) {
+    active.fetch_add(1);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (active.load() < 2 && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    overlapped = active.load() >= 2;
+  };
 
-  // Submit a slow task to stream 1
-  auto f1 = sched.submitStreamTask(1, [&stream1Done]() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    stream1Done = 1;
-  });
-
-  // Submit a slow task to stream 2
-  auto f2 = sched.submitStreamTask(2, [&stream2Done]() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    stream2Done = 1;
-  });
-
-  auto start = std::chrono::high_resolution_clock::now();
+  auto f1 = sched.submitStreamTask(1, [&]() { rendezvous(overlapped1); });
+  auto f2 = sched.submitStreamTask(2, [&]() { rendezvous(overlapped2); });
   f1.get();
   f2.get();
-  auto end = std::chrono::high_resolution_clock::now();
 
-  auto durationMs =
-      std::chrono::duration_cast<std::chrono::milliseconds>(end - start)
-          .count();
-
-  assert(stream1Done == 1);
-  assert(stream2Done == 1);
-
-  // If they were serialized, it would take ~100ms. If parallel, ~50ms.
-  // We allow some margin for scheduling overhead.
-  assert(durationMs < 90);
-
-  std::cout << "[PASS] Cross-stream parallelism (" << durationMs
-            << "ms, expected ~50ms)" << std::endl;
+  assert(overlapped1 && overlapped2);
+  std::cout << "[PASS] Cross-stream parallelism (both streams ran concurrently)" << std::endl;
 }
 
 void test_wait_stream() {
