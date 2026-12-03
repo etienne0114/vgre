@@ -309,6 +309,116 @@ void gemm_packed_panel_neon(int64_t N, int64_t K, int mb, const float* Apanel,
 }
 #endif  // VGRE_TERNARY_NEON
 
+// ── Decode GEMV (M = 1) on the packed weights ─────────────────────────────────
+// The panel kernels above keep an L1 accumulator array that is loaded and stored
+// for every k; at M = 1 (LLM decode) that traffic, not the weights, is the limit.
+// Here a 64-column strip keeps its 8 accumulators in registers for the whole K
+// loop, and each packed byte (4 columns) becomes its per-column term through two
+// 16-byte lookup masks: term = (a & keep) ^ sign, i.e. +a, -a or +0. Adding
+// +0 where the weight is 0 equals skipping it (an accumulator that starts at +0
+// can never be -0), and acc + (-a) is acc - a, so per column the sum is the same
+// sequence of IEEE operations as the panel kernels — bit-identical for every
+// non-NaN input (a NaN activation stays NaN; only its sign bit may differ).
+constexpr int kGemvStrip = 64;   // columns per register-resident strip
+
+struct TernLut {
+    alignas(16) uint32_t keep[256][4];
+    alignas(16) uint32_t sign[256][4];
+    TernLut() {
+        for (int b = 0; b < 256; ++b)
+            for (int j = 0; j < 4; ++j) {
+                const int code = (b >> (6 - 2 * j)) & 3;   // MSB-first; 2 → +1, 0 → -1
+                keep[b][j] = (code == 2 || code == 0) ? 0xFFFFFFFFu : 0u;
+                sign[b][j] = code == 0 ? 0x80000000u : 0u;
+            }
+    }
+};
+const TernLut& ternLut() { static const TernLut t; return t; }
+
+// Scalar tail for columns [c0, c1) of the GEMV (same per-column operation order).
+void gemvColumnsScalar(int64_t N, int64_t K, const float* a, const uint8_t* packed,
+                       const float* colScale, float* c, int64_t c0, int64_t c1) {
+    const int64_t rb = (N + 3) / 4;
+    for (int64_t n = c0; n < c1; ++n) {
+        float acc = 0.0f;
+        for (int64_t k = 0; k < K; ++k) {
+            const int code = (packed[k * rb + (n >> 2)] >> (6 - 2 * (n & 3))) & 3;
+            if (code == 2) acc += a[k];
+            else if (code == 0) acc -= a[k];
+        }
+        c[n] = acc * colScale[n];
+    }
+}
+
+#if defined(VGRE_TERNARY_AVX2)
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((target("avx2")))
+#endif
+void gemv_packed_avx2(int64_t N, int64_t K, const float* a, const uint8_t* packed,
+                      const float* colScale, float* c, int64_t nBegin, int64_t nEnd) {
+    const int64_t rb = (N + 3) / 4;
+    const TernLut& L = ternLut();
+    int64_t n0 = nBegin;
+    for (; n0 + kGemvStrip <= nEnd; n0 += kGemvStrip) {
+        __m256 acc[8];
+        for (int j = 0; j < 8; ++j) acc[j] = _mm256_setzero_ps();
+        const uint8_t* p = packed + (n0 >> 2);
+        for (int64_t k = 0; k < K; ++k, p += rb) {
+            const __m256 va = _mm256_set1_ps(a[k]);
+            for (int j = 0; j < 8; ++j) {
+                const uint8_t b0 = p[2 * j], b1 = p[2 * j + 1];
+                const __m256 keep = _mm256_castsi256_ps(_mm256_inserti128_si256(
+                    _mm256_castsi128_si256(_mm_load_si128((const __m128i*)L.keep[b0])),
+                    _mm_load_si128((const __m128i*)L.keep[b1]), 1));
+                const __m256 sign = _mm256_castsi256_ps(_mm256_inserti128_si256(
+                    _mm256_castsi128_si256(_mm_load_si128((const __m128i*)L.sign[b0])),
+                    _mm_load_si128((const __m128i*)L.sign[b1]), 1));
+                acc[j] = _mm256_add_ps(acc[j], _mm256_xor_ps(_mm256_and_ps(va, keep), sign));
+            }
+        }
+        for (int j = 0; j < 8; ++j)
+            _mm256_storeu_ps(c + n0 + 8 * j, _mm256_mul_ps(acc[j], _mm256_loadu_ps(colScale + n0 + 8 * j)));
+    }
+    if (n0 < nEnd) gemvColumnsScalar(N, K, a, packed, colScale, c, n0, nEnd);
+}
+#endif
+
+#if defined(VGRE_TERNARY_NEON)
+void gemv_packed_neon(int64_t N, int64_t K, const float* a, const uint8_t* packed,
+                      const float* colScale, float* c, int64_t nBegin, int64_t nEnd) {
+    const int64_t rb = (N + 3) / 4;
+    const TernLut& L = ternLut();
+    int64_t n0 = nBegin;
+    for (; n0 + kGemvStrip <= nEnd; n0 += kGemvStrip) {
+        float32x4_t acc[16];
+        for (int j = 0; j < 16; ++j) acc[j] = vdupq_n_f32(0.0f);
+        const uint8_t* p = packed + (n0 >> 2);
+        for (int64_t k = 0; k < K; ++k, p += rb) {
+            const uint32x4_t va = vreinterpretq_u32_f32(vdupq_n_f32(a[k]));
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t b = p[j];
+                const uint32x4_t term = veorq_u32(vandq_u32(va, vld1q_u32(L.keep[b])), vld1q_u32(L.sign[b]));
+                acc[j] = vaddq_f32(acc[j], vreinterpretq_f32_u32(term));
+            }
+        }
+        for (int j = 0; j < 16; ++j)
+            vst1q_f32(c + n0 + 4 * j, vmulq_f32(acc[j], vld1q_f32(colScale + n0 + 4 * j)));
+    }
+    if (n0 < nEnd) gemvColumnsScalar(N, K, a, packed, colScale, c, n0, nEnd);
+}
+#endif
+
+// Column strips of the GEMV across the thread pool (strip-aligned chunks).
+template <typename Strip>
+void forGemvChunks(int64_t N, const Strip& strip) {
+    auto& pool = vgre::xla::ThreadPool::global();
+    const int64_t chunk = 4 * kGemvStrip;
+    const int64_t chunks = (N + chunk - 1) / chunk;
+    auto task = [&](int64_t t) { strip(t * chunk, std::min(N, t * chunk + chunk)); };
+    if (chunks > 1 && pool.concurrency() > 1) pool.parallelFor(chunks, 1, task);
+    else for (int64_t t = 0; t < chunks; ++t) task(t);
+}
+
 // Run `panel(m0, mb, nBegin, nEnd)` over every (row panel × column tile) pair on
 // the thread pool. Tiles are independent (disjoint C, per-column K order kept),
 // so the result is identical to the serial sweep.
@@ -384,6 +494,18 @@ void pack2bit(int64_t K, int64_t N, const int8_t* codes, uint8_t* packed) {
 void gemm_packed(int64_t M, int64_t N, int64_t K,
                  const float* A, const uint8_t* packed, const float* colScale,
                  float* C) {
+    if (M == 1 && N > 0) {   // decode: register-resident column strips
+#if defined(VGRE_TERNARY_AVX2)
+        if (cpu_has_avx2()) {
+            forGemvChunks(N, [&](int64_t n0, int64_t n1) { gemv_packed_avx2(N, K, A, packed, colScale, C, n0, n1); });
+            return;
+        }
+#endif
+#if defined(VGRE_TERNARY_NEON)
+        forGemvChunks(N, [&](int64_t n0, int64_t n1) { gemv_packed_neon(N, K, A, packed, colScale, C, n0, n1); });
+        return;
+#endif
+    }
 #if defined(VGRE_TERNARY_AVX2)
     if (cpu_has_avx2()) {
         forPanelsAndTiles(M, N, kTernMB, kTernNT, [&](int64_t m0, int mb, int64_t n0, int64_t n1) {

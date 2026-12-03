@@ -40,6 +40,16 @@ Chronological record of notable changes. The current state of the project is in
   to their CPUs and pinned to them, so first-touched pages stay local (`VGRE_XLA_NUMA=0`
   disables; `XlaThreadPoolNuma`). Prefill GEMM on the 12-thread laptop: 96 → 139 GFLOP/s
   (2.6× the start of this round).
+- **Ternary decode GEMV 9 → 34 GFLOP/s.** At M = 1 the packed 2-bit kernel keeps a
+  64-column strip's accumulators in registers across all of K and turns each packed byte
+  into its four ±a/0 terms with two 16-byte lookup masks (AVX2 and NEON), instead of
+  loading and storing an accumulator array every k. Still bit-identical to the int8-code
+  GEMM and to the batched panels (`XlaTernaryGemm` now checks this, with column tails);
+  the NEON version was checked bit-for-bit under QEMU.
+- **MXFP4 decode GEMV 8 → 24 GFLOP/s** (AVX2): the same register-strip structure, with
+  code bytes decoded through a pair table and each block's E8M0 scales rebuilt as exponent
+  bits (exactly `ldexp(1, e−127)`, including the subnormal `e = 0`). Bit-identical to the
+  batched path (`XlaMxfp4` checks M = 1 against row 0 of M = 2, with strip tails).
 - **Linux LLVM builds keep their LLVM private.** `libvgre` no longer exports its statically
   linked LLVM/Clang symbols (`--exclude-libs`); exported, they interposed on Mesa's own
   `libLLVM` when a Vulkan/OpenGL driver was loaded and crashed the process (caught by the

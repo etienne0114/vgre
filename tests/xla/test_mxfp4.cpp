@@ -6,13 +6,17 @@
 //      round-trip through MXFP4 is a bounded (much-better-than-trivial) FP4
 //      approximation of the original weights.
 //   3. Footprint — MXFP4 is ~4.25 bits/weight vs 32.
+//   4. The decode GEMV (M = 1, register strips) is bit-identical to the batched
+//      path: row 0 of an M = 2 product, for widths with and without a strip tail.
 
+#undef NDEBUG
 #include "vgre/xla/mxfp4.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -74,6 +78,23 @@ int main() {
     printf("[mxfp4] round-trip rel err=%.3f   bits/weight=%.2f (vs 32)\n", relQ, bits);
     assert(relQ < 0.35 && "MXFP4 reconstruction must be a reasonable FP4 approximation");
     assert(bits < 6.0 && "MXFP4 must be well under 8 bits/weight");
+
+    const int64_t shapes[][2] = {{96, 64}, {100, 130}, {1000, 512}, {33, 1030}, {64, 7}, {50, 129}};
+    for (const auto& sh : shapes) {
+        const int64_t KK = sh[0], NN = sh[1];
+        std::vector<float> WW(KK * NN), XX(2 * KK);
+        for (auto& v : WW) v = nd(rng);
+        for (auto& v : XX) v = nd(rng);
+        std::vector<uint8_t> cc(mxfp4::num_code_bytes(KK, NN)), ss(mxfp4::num_scales(KK, NN));
+        mxfp4::quantize(KK, NN, WW.data(), cc.data(), ss.data());
+        if (NN >= 2) ss[1] = 0;   // exercise the e = 0 (2^-127) scale
+        std::vector<float> one(NN), two(2 * NN);
+        mxfp4::gemm(1, NN, KK, XX.data(), cc.data(), ss.data(), one.data());
+        mxfp4::gemm(2, NN, KK, XX.data(), cc.data(), ss.data(), two.data());
+        assert(std::memcmp(one.data(), two.data(), NN * sizeof(float)) == 0 &&
+               "M=1 decode GEMV must equal row 0 of the batched path");
+    }
+    printf("[mxfp4] decode GEMV bit-identical to the batched path\n");
 
     printf("MXFP4 GEMM PASS\n");
     return 0;

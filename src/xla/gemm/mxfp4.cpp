@@ -2,11 +2,17 @@
 
 #include "vgre/xla/mxfp4.h"
 #include "vgre/xla/thread_pool.h"
+#include "vgre/common/cpu_features.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
+
+#if (defined(__x86_64__) || defined(_M_X64)) && (!defined(_MSC_VER) || defined(__AVX2__))
+#  include <immintrin.h>
+#  define VGRE_MXFP4_AVX2 1
+#endif
 
 
 namespace vgre {
@@ -96,23 +102,104 @@ void dequantize(int64_t K, int64_t N, const uint8_t* codes, const uint8_t* scale
     }
 }
 
+namespace {
+void gemmColumns(int64_t M, int64_t N, int64_t K, const float* A, const uint8_t* codes,
+                 const uint8_t* scales, float* C, int64_t colBegin, int64_t colEnd);
+
+struct PairLut {
+    alignas(8) float v[256][2];
+    PairLut() { for (int b = 0; b < 256; ++b) { v[b][0] = decode((uint8_t)(b & 0xF)); v[b][1] = decode((uint8_t)(b >> 4)); } }
+};
+const PairLut& pairLut() { static const PairLut l; return l; }
+
+#if defined(VGRE_MXFP4_AVX2)
+// Decode GEMV (M = 1, N even): a 64-column strip keeps its 32-row block sums in
+// eight registers; each code byte becomes two values through the pair table, and
+// each block's E8M0 scales are rebuilt as exponent bits (exactly ldexp(1, e-127),
+// including the e = 0 subnormal). Per column the operations are those of the
+// generic path — block sum += x·w (multiply, then add), out += sum·scale — so the
+// result is bit-identical to it.
+constexpr int64_t kStrip = 64;
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((target("avx2")))
+#endif
+void gemvStripsAvx2(int64_t N, int64_t K, const float* x, const uint8_t* codes,
+                    const uint8_t* scales, float* C, int64_t c0, int64_t c1) {
+    const PairLut& L = pairLut();
+    const int64_t nblk = (K + kBlock - 1) / kBlock;
+    const __m256i sub0 = _mm256_set1_epi32(0x00200000);   // 2^-127 (the e = 0 scale)
+    for (int64_t s0 = c0; s0 < c1; s0 += kStrip) {
+        alignas(32) float out[kStrip] = {};
+        for (int64_t b = 0; b < nblk; ++b) {
+            const int64_t k0 = b * kBlock, k1 = std::min(k0 + kBlock, K);
+            __m256 acc[8];
+            for (int j = 0; j < 8; ++j) acc[j] = _mm256_setzero_ps();
+            for (int64_t k = k0; k < k1; ++k) {
+                const __m256 xv = _mm256_set1_ps(x[k]);
+                const uint8_t* p = codes + ((k * N + s0) >> 1);   // N, s0 even → byte-aligned
+                for (int j = 0; j < 8; ++j) {
+                    const uint8_t* q = p + 4 * j;
+                    const __m128 lo = _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd((const double*)L.v[q[0]]), (const double*)L.v[q[1]]));
+                    const __m128 hi = _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd((const double*)L.v[q[2]]), (const double*)L.v[q[3]]));
+                    const __m256 w = _mm256_insertf128_ps(_mm256_castps128_ps256(lo), hi, 1);
+                    acc[j] = _mm256_add_ps(acc[j], _mm256_mul_ps(xv, w));
+                }
+            }
+            const uint8_t* sb = scales + b * N + s0;
+            for (int j = 0; j < 8; ++j) {
+                const __m256i e = _mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i*)(sb + 8 * j)));
+                __m256i bits = _mm256_slli_epi32(e, 23);
+                bits = _mm256_blendv_epi8(bits, sub0, _mm256_cmpeq_epi32(e, _mm256_setzero_si256()));
+                const __m256 sc = _mm256_castsi256_ps(bits);
+                float* o = out + 8 * j;
+                _mm256_store_ps(o, _mm256_add_ps(_mm256_load_ps(o), _mm256_mul_ps(acc[j], sc)));
+            }
+        }
+        std::memcpy(C + s0, out, sizeof out);
+    }
+}
+#endif
+}  // namespace
+
 void gemm(int64_t M, int64_t N, int64_t K,
           const float* A, const uint8_t* codes, const uint8_t* scales, float* C) {
     if (M <= 0 || N <= 0 || K <= 0) return;
+#if defined(VGRE_MXFP4_AVX2)
+    if (M == 1 && (N % 2) == 0 && N >= kStrip && vgre::cpu::supports("avx2")) {
+        const int64_t full = N / kStrip * kStrip;
+        ThreadPool& pool = ThreadPool::global();
+        const int64_t per = 4 * kStrip, tasks = (full + per - 1) / per;
+        auto strip = [&](int64_t t) { gemvStripsAvx2(N, K, A, codes, scales, C, t * per, std::min(full, t * per + per)); };
+        if (tasks > 1 && pool.concurrency() > 1) pool.parallelFor(tasks, 1, strip);
+        else for (int64_t t = 0; t < tasks; ++t) strip(t);
+        if (full == N) return;
+        // The remaining (< 64) columns go through the generic path below on a
+        // column-offset view: same per-column operations, so still bit-identical.
+        gemmColumns(1, N, K, A, codes, scales, C, full, N);
+        return;
+    }
+#endif
+    gemmColumns(M, N, K, A, codes, scales, C, 0, N);
+}
+
+namespace {
+// Generic path for output columns [colBegin, colEnd).
+void gemmColumns(int64_t M, int64_t N, int64_t K, const float* A, const uint8_t* codes,
+                 const uint8_t* scales, float* C, int64_t colBegin, int64_t colEnd) {
     // Weight rows are streamed once, in memory order: codes for (k, n..n+w) are
     // contiguous nibbles, so each task owns a column chunk and walks k. Within a
     // 32-row MX block the unscaled E2M1 values are accumulated per row of A
     // (an axpy the compiler vectorizes), then the block's shared scale is applied
     // once per column — dequant-in-GEMM, the weights never expand to fp32 rows.
     // A 256-entry table decodes one code byte (two elements) at a time.
-    struct Lut { float v[256][2]; Lut() { for (int b = 0; b < 256; ++b) { v[b][0] = decode((uint8_t)(b & 0xF)); v[b][1] = decode((uint8_t)(b >> 4)); } } };
-    static const Lut lut;
+    const PairLut& lut = pairLut();
     const int64_t nblk = (K + kBlock - 1) / kBlock;
     constexpr int64_t kChunk = 256;                       // columns per task (even)
-    const int64_t nChunks = (N + kChunk - 1) / kChunk;
+    const int64_t span = colEnd - colBegin;
+    const int64_t nChunks = (span + kChunk - 1) / kChunk;
     auto body = [&](int64_t ci) {
-        const int64_t c0 = ci * kChunk;
-        const int64_t w = std::min<int64_t>(kChunk, N - c0);
+        const int64_t c0 = colBegin + ci * kChunk;
+        const int64_t w = std::min<int64_t>(kChunk, colEnd - c0);
         std::vector<float> wrow((size_t)w), blockAcc((size_t)(M * w)), out((size_t)(M * w), 0.0f);
         for (int64_t b = 0; b < nblk; ++b) {
             const int64_t k0 = b * kBlock, k1 = std::min(k0 + kBlock, K);
@@ -147,6 +234,7 @@ void gemm(int64_t M, int64_t N, int64_t K,
     if (nChunks > 1 && pool.concurrency() > 1) pool.parallelFor(nChunks, 1, body);
     else for (int64_t ci = 0; ci < nChunks; ++ci) body(ci);
 }
+}  // namespace
 
 }  // namespace mxfp4
 }  // namespace xla

@@ -7,13 +7,17 @@
 //   2. Quantization sanity — round-tripping through ternary keeps the sign
 //      structure and stays within the absmean scale (a bounded, expected error).
 //   3. The advertised ISA path actually ran.
+//   4. The 2-bit packed GEMM — the decode GEMV (M = 1) and the M-blocked panels —
+//      is bit-identical to the int8-code GEMM, including column tails.
 
+#undef NDEBUG
 #include "vgre/xla/ternary_gemm.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -80,6 +84,33 @@ int main() {
            relQ, signKept, signTotal);
     assert(signKept == signTotal && "nonzero ternary codes must preserve weight sign");
     assert(relQ < 1.0 && "ternary reconstruction must be better than trivial");
+
+    // 4. Packed paths == int8-code path, bit for bit (decode GEMV and panels).
+    const int64_t shapes[][2] = {{1, 1}, {5, 63}, {77, 64}, {300, 65}, {1000, 300}, {513, 1031}};
+    for (const auto& sh : shapes) {
+        const int64_t KK = sh[0], NN = sh[1];
+        std::vector<float> WW(KK * NN), AA(3 * KK);
+        for (auto& x : WW) x = nd(rng);
+        for (auto& x : AA) x = nd(rng);
+        std::vector<int8_t> cc(KK * NN);
+        std::vector<float> sc(NN);
+        ternary::quantize(KK, NN, WW.data(), cc.data(), sc.data());
+        std::vector<uint8_t> pk(ternary::packedBytes(KK, NN));
+        ternary::pack2bit(KK, NN, cc.data(), pk.data());
+        for (int64_t MM : {1, 3}) {
+            std::vector<float> ref(MM * NN), got(MM * NN, -9.0f);
+            ternary::gemm(MM, NN, KK, AA.data(), cc.data(), sc.data(), ref.data());
+            ternary::gemm_packed(MM, NN, KK, AA.data(), pk.data(), sc.data(), got.data());
+            assert(std::memcmp(ref.data(), got.data(), ref.size() * sizeof(float)) == 0 &&
+                   "packed ternary GEMM must be bit-identical to the int8-code GEMM");
+        }
+        std::vector<float> one(NN), three(3 * NN);   // decode row == the same row of a batch
+        ternary::gemm_packed(1, NN, KK, AA.data(), pk.data(), sc.data(), one.data());
+        ternary::gemm_packed(3, NN, KK, AA.data(), pk.data(), sc.data(), three.data());
+        assert(std::memcmp(one.data(), three.data(), NN * sizeof(float)) == 0 &&
+               "M=1 decode must equal row 0 of an M=3 batch");
+    }
+    printf("[ternary] packed GEMV/panels bit-identical to the int8 path\n");
 
     printf("TERNARY GEMM PASS\n");
     return 0;
