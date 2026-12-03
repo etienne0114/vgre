@@ -113,13 +113,14 @@ int main() {
     std::printf("  saxpy: maxErr=%.3e  tier=%d (expected %d; 3=ssa-native, 2=native, 1=compiled)\n", maxErr, st, expectSaxpy);
 
     // A __syncthreads kernel is rejected by the elementwise native JIT. Where the
-    // SSA backend emits native code for barriers (x86-64 Linux/macOS and AArch64, on
+    // SSA backend emits native code for barriers (x86-64 Linux/macOS/Windows and AArch64, on
     // ucontext fibers) it takes it (tier 3); elsewhere the portable compiled fiber
     // executor does (tier 1). Either way it must compute the right answer.
     uint64_t sid = 0;
     CHECK(vgre_register_kernel("smem", kSmem, &sid) == VGRE_SUCCESS, "register smem");
     int tt = tierOf("smem", sid);
-#if (defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__))) || (defined(__aarch64__) && !defined(_WIN32))
+#if ((defined(__x86_64__) || defined(_M_X64)) && (defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && defined(__clang__)))) || \
+    (defined(__aarch64__) && !defined(_WIN32))
     const int expectSmem = 3;   // SSA native code on fibers
 #else
     const int expectSmem = 1;   // compiled fiber tier

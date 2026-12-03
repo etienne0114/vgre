@@ -6,6 +6,12 @@ Chronological record of notable changes. The current state of the project is in
 
 ## 2026-12 (continued) — continuous batching in `vgre serve`
 
+- **SSA native code on Windows.** The x86-64 emitter now runs on Windows (clang-cl /
+  MinGW clang): its code stays System V internally, the entry point and every runtime
+  helper are declared `sysv_abi` so the compiler saves the Win64 callee-saved registers at
+  the boundary, executable memory comes from `VirtualAlloc` (W^X), and cooperative
+  kernels run on Win32 fibers. Loops, shared memory, barriers and warp intrinsics now get
+  native code on Windows instead of the compiled tier (`SsaIr`/`NativeBackend` assert it).
 - **SSA native code on Intel macOS.** The SSA backend's x86-64 emitter (System V, like
   Linux) is enabled on macOS x86-64, with the native JIT's MAP_JIT fallback for
   hardened hosts. With no Intel macOS runners left, the macOS CI lane now builds an

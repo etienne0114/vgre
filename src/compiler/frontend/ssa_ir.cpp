@@ -29,6 +29,7 @@
 #include "vgre/xla/thread_pool.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -45,6 +46,23 @@
 #include <sys/mman.h>
 #include <ucontext.h>   // ucontext fibers for native __shared__/__syncthreads scheduling
 #define VGRE_SSA_X64 1
+#elif defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && defined(__clang__) && \
+      !defined(VGRE_SSA_NO_NATIVE)
+// Windows x86-64 (clang-cl / MinGW clang): the emitted code keeps the System V
+// convention internally. The C++ side calls it, and it calls the runtime helpers,
+// through sysv_abi-attributed declarations (VGRE_SSA_ABI below), so the compiler
+// handles the Win64 ↔ System V transition (rdi/rsi/xmm6–15 preservation) at the
+// boundary. Executable memory comes from VirtualAlloc; cooperative kernels run on
+// Win32 fibers instead of ucontext.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#define VGRE_SSA_X64 1
+#define VGRE_SSA_WIN 1
 #else
 // VGRE_SSA_NO_NATIVE forces the portable evaluator even on x86-64/Linux — used
 // to exercise the evaluator under sanitizers (the mmap'd native code is opaque
@@ -70,6 +88,12 @@
 #define VGRE_SSA_ARM64 1
 #else
 #define VGRE_SSA_ARM64 0
+#endif
+
+#if defined(VGRE_SSA_WIN)
+#define VGRE_SSA_ABI __attribute__((sysv_abi))
+#else
+#define VGRE_SSA_ABI
 #endif
 
 namespace vgre {
@@ -1333,18 +1357,18 @@ struct ThreadCtx { const int64_t* pvals; uint32_t idx[12]; void* shared; };
 // Bit-exact C-ABI helpers for the ops the emitter delegates (same math the evaluator
 // uses), so the native result matches the reference tier exactly.
 extern "C" {
-int64_t vgre_ssa_sat(double d, int base, int uns) { Type t; t.base = (Type::Base)base; t.isUnsigned = uns != 0; return satFloatToInt(d, t); }
-int64_t vgre_ssa_idiv(int64_t a, int64_t bb, int op, int uns) {   // op 0=div 1=mod
+VGRE_SSA_ABI int64_t vgre_ssa_sat(double d, int base, int uns) { Type t; t.base = (Type::Base)base; t.isUnsigned = uns != 0; return satFloatToInt(d, t); }
+VGRE_SSA_ABI int64_t vgre_ssa_idiv(int64_t a, int64_t bb, int op, int uns) {   // op 0=div 1=mod
     if (bb == 0) return 0;
     if (uns) return (int64_t)(op ? (uint64_t)a % (uint64_t)bb : (uint64_t)a / (uint64_t)bb);
     if (bb == -1 && a == INT64_MIN) return op ? 0 : INT64_MIN;
     return op ? a % bb : a / bb;
 }
-int vgre_ssa_fcmp(int pred, double a, double b) {
+VGRE_SSA_ABI int vgre_ssa_fcmp(int pred, double a, double b) {
     switch (pred) { case 0: return a < b; case 1: return a <= b; case 2: return a > b;
                     case 3: return a >= b; case 4: return a == b; default: return a != b; }
 }
-double vgre_ssa_m1(int fn, double x) {
+VGRE_SSA_ABI double vgre_ssa_m1(int fn, double x) {
     switch (fn) { case 0: return std::sqrt(x); case 1: return std::fabs(x); case 2: return std::exp(x);
                   case 3: return std::log(x); case 4: return std::sin(x); case 5: return std::cos(x);
                   case 6: return std::floor(x); case 7: return std::ceil(x); case 8: return std::tanh(x);
@@ -1352,13 +1376,13 @@ double vgre_ssa_m1(int fn, double x) {
                   case 11: return 1.0 / std::sqrt(x); case 12: return std::erf(x); }
     return x;
 }
-double vgre_ssa_m2(int op, double x, double y) {   // 0=fmin 1=fmax 2=pow
+VGRE_SSA_ABI double vgre_ssa_m2(int op, double x, double y) {   // 0=fmin 1=fmax 2=pow
     switch (op) { case 1: return std::fmax(x, y); case 2: return std::pow(x, y); default: return std::fmin(x, y); }
 }
-double vgre_ssa_m3(double x, double y, double z) { return std::fma(x, y, z); }   // fma(x,y,z)=x*y+z
+VGRE_SSA_ABI double vgre_ssa_m3(double x, double y, double z) { return std::fma(x, y, z); }   // fma(x,y,z)=x*y+z
 }
 
-using SsaFn = void (*)(ThreadCtx*);
+typedef void (VGRE_SSA_ABI *SsaFn)(ThreadCtx*);
 
 // Shared by both native emitters (ISA-independent). mathId maps a unary math intrinsic
 // to the vgre_ssa_m1 selector (erf's name ends in 'f', so it precedes the suffix strip).
@@ -1394,9 +1418,15 @@ static int resultCacheKind(const Inst& in) {
 // state machine) and register allocation keeps working across it. Shared by both native
 // emitters; the launcher runs the scheduler (x86-64 + AArch64, POSIX ucontext).
 struct NFiber {
+#if defined(VGRE_SSA_WIN)
+    void* fiber = nullptr;         // Win32 fiber running this CUDA thread
+    void* sched = nullptr;         // the block scheduler's fiber
+    ~NFiber() { if (fiber) DeleteFiber(fiber); }
+#else
     ucontext_t ctx;
     ucontext_t* sched = nullptr;   // the block scheduler's context
     std::vector<char> stack;
+#endif
     SsaFn fn = nullptr;
     ThreadCtx* tctx = nullptr;
     bool done = false;
@@ -1405,18 +1435,62 @@ struct NFiber {
     uint64_t wa0 = 0, wa1 = 0, wa2 = 0, wres = 0;   // warp-op args in / result out
 };
 thread_local NFiber* g_nfCur = nullptr;   // fiber currently running (set before each resume)
+#if defined(VGRE_SSA_WIN)
+// A Win32 fiber routine must never return: finish by switching back for good.
+VOID CALLBACK nfFiberMain(LPVOID p) {
+    NFiber* f = static_cast<NFiber*>(p);
+    f->fn(f->tctx);
+    f->done = true;
+    SwitchToFiber(f->sched);
+}
+inline void nfYield(NFiber* f) { SwitchToFiber(f->sched); }
+// The block scheduler: the launching thread as a fiber (converted for the block
+// if it is not one already) that creates, resumes and finally frees the threads.
+struct FiberHost {
+    void* self = nullptr;
+    bool converted = false;
+    FiberHost() {
+        if (IsThreadAFiber()) self = GetCurrentFiber();
+        else { self = ConvertThreadToFiber(nullptr); converted = self != nullptr; }
+    }
+    ~FiberHost() { if (converted) ConvertFiberToThread(); }
+    bool ok() const { return self != nullptr; }
+    bool init(NFiber& f) {
+        f.sched = self;
+        f.fiber = CreateFiber(1 << 17, nfFiberMain, &f);   // 128 KiB stack
+        return f.fiber != nullptr;
+    }
+    void resume(NFiber& f) { g_nfCur = &f; SwitchToFiber(f.fiber); }
+};
+#else
 inline void nfTrampoline() { NFiber* f = g_nfCur; f->fn(f->tctx); f->done = true; }   // return → uc_link (scheduler)
-extern "C" void vgre_ssa_barrier() { NFiber* f = g_nfCur; f->wait = 1; swapcontext(&f->ctx, f->sched); }
+inline void nfYield(NFiber* f) { swapcontext(&f->ctx, f->sched); }
+struct FiberHost {
+    ucontext_t ctx;
+    bool ok() const { return true; }
+    bool init(NFiber& f) {
+        f.sched = &ctx;
+        f.stack.resize(1 << 17);                       // 128 KiB
+        getcontext(&f.ctx);
+        f.ctx.uc_stack.ss_sp = f.stack.data(); f.ctx.uc_stack.ss_size = f.stack.size();
+        f.ctx.uc_link = &ctx;                          // returning from the body lands back here
+        makecontext(&f.ctx, nfTrampoline, 0);
+        return true;
+    }
+    void resume(NFiber& f) { g_nfCur = &f; swapcontext(&ctx, &f.ctx); }
+};
+#endif
+extern "C" VGRE_SSA_ABI void vgre_ssa_barrier() { NFiber* f = g_nfCur; f->wait = 1; nfYield(f); }
 // A warp intrinsic parks like a barrier but warp-scoped, exchanging data: publish the
 // operands, yield to the per-block scheduler (which resolves the whole warp once every
 // live lane is parked here), then return the computed 64-bit result. `wdesc` encodes the
 // op class (0 shfl / 1 vote / 2 reduce / 3 match), the sub-op (mode/op/all) in bits 3-6,
 // and the reduce signedness in bit 7. Args: shfl {var,laneArg,width}; vote/reduce/match
 // {published value, membermask, -}. Result is placed in wres by the scheduler.
-extern "C" uint64_t vgre_ssa_warp(int wdesc, uint64_t a0, uint64_t a1, uint64_t a2) {
+extern "C" VGRE_SSA_ABI uint64_t vgre_ssa_warp(int wdesc, uint64_t a0, uint64_t a1, uint64_t a2) {
     NFiber* f = g_nfCur;
     f->wdesc = wdesc; f->wa0 = a0; f->wa1 = a1; f->wa2 = a2; f->wait = 2;
-    swapcontext(&f->ctx, f->sched);
+    nfYield(f);
     return f->wres;
 }
 // __activemask(): the warp's in-range lane mask, reproducing the interpreter/compiled
@@ -1424,7 +1498,7 @@ extern "C" uint64_t vgre_ssa_warp(int wdesc, uint64_t a0, uint64_t a1, uint64_t 
 // closed form `fullWarpMask & ~((1<<lane)-1)`. Per-thread — no rendezvous — so it just
 // reads the launch geometry from the ThreadCtx (passed in rbx by the emitter); works in
 // both the fiber and the direct per-thread native paths. Matches the evaluator exactly.
-extern "C" uint64_t vgre_ssa_activemask(const ThreadCtx* c) {
+extern "C" VGRE_SSA_ABI uint64_t vgre_ssa_activemask(const ThreadCtx* c) {
     const uint32_t* idx = c->idx;   // [0..2]=tid, [3..5]=ctaid, [6..8]=ntid(blockDim)
     const uint32_t lin  = idx[0] + idx[1] * idx[6] + idx[2] * idx[6] * idx[7];
     const uint32_t nT   = idx[6] * idx[7] * idx[8];
@@ -2335,7 +2409,11 @@ struct SsaProgram::Impl {
     void* code = nullptr;      // mmap'd W^X machine code (null ⇒ use the evaluator)
     size_t codeSize = 0;
     SsaFn nativeFn = nullptr;
+#if defined(VGRE_SSA_WIN)
+    ~Impl() { if (code) VirtualFree(code, 0, MEM_RELEASE); }
+#else
     ~Impl() { if (code) munmap(code, codeSize); }
+#endif
 #endif
 };
 
@@ -2378,6 +2456,18 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
         X64Asm asmb(prog->p_->fn);
         if (asmb.build() && !asmb.c.empty()) {
             size_t sz = ((asmb.c.size() + 4095) / 4096) * 4096;
+#if defined(VGRE_SSA_WIN)
+            void* mem = VirtualAlloc(nullptr, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (mem) {
+                std::memcpy(mem, asmb.c.data(), asmb.c.size());
+                DWORD old = 0;
+                if (VirtualProtect(mem, sz, PAGE_EXECUTE_READ, &old)) {     // W^X
+                    FlushInstructionCache(GetCurrentProcess(), mem, sz);
+                    prog->p_->code = mem; prog->p_->codeSize = sz;
+                    prog->p_->nativeFn = reinterpret_cast<SsaFn>(mem);
+                } else { VirtualFree(mem, 0, MEM_RELEASE); }
+            }
+#else
             void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 #if defined(__APPLE__)
             // Hardened-runtime hosts only allow executable mappings made with
@@ -2392,6 +2482,7 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
                     prog->p_->nativeFn = reinterpret_cast<SsaFn>(mem);
                 } else { munmap(mem, sz); }
             }
+#endif
         }
     }
 #endif
@@ -2539,11 +2630,13 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
             };
             // Blocks are independent (each owns its shared buffer, fibers and scheduler
             // context; g_nfCur is thread_local), so they run in parallel on the pool.
+            std::atomic<bool> launchOk{true};
             forEachBlock(grid, nT, [&](uint32_t gx, uint32_t gy, uint32_t gz) {
                 std::vector<char> shared(shBytes, 0);            // one block-shared buffer
                 std::vector<ThreadCtx> tc(nT);
                 std::vector<NFiber> fib(nT);
-                ucontext_t sched;
+                FiberHost host;
+                bool fibersOk = host.ok();
                 for (uint32_t t = 0; t < nT; ++t) {
                     ThreadCtx& c = tc[t];
                     c.pvals = pvals.data(); c.shared = shBytes ? shared.data() : nullptr;
@@ -2552,12 +2645,10 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     c.idx[6] = bx; c.idx[7] = by; c.idx[8] = bz;
                     c.idx[9] = grid.x; c.idx[10] = grid.y; c.idx[11] = grid.z;
                     NFiber& f = fib[t];
-                    f.fn = p_->nativeFn; f.tctx = &c; f.sched = &sched; f.stack.resize(1 << 17);   // 128 KiB
-                    getcontext(&f.ctx);
-                    f.ctx.uc_stack.ss_sp = f.stack.data(); f.ctx.uc_stack.ss_size = f.stack.size();
-                    f.ctx.uc_link = &sched;                       // returning from the body lands back here
-                    makecontext(&f.ctx, nfTrampoline, 0);
+                    f.fn = p_->nativeFn; f.tctx = &c;
+                    if (fibersOk) fibersOk = host.init(f);
                 }
+                if (!fibersOk) { launchOk = false; return; }      // out of fiber resources
                 for (long long round = 0; round < (1LL << 34); ++round) {
                     bool ranAny = false, allDone = true;
                     for (uint32_t t = 0; t < nT; ++t) {
@@ -2565,8 +2656,7 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                         allDone = false;
                         if (fib[t].wait != 0) continue;           // parked — resume only after release
                         ranAny = true;
-                        g_nfCur = &fib[t];
-                        swapcontext(&sched, &fib[t].ctx);         // runs until it parks (barrier/warp) or done
+                        host.resume(fib[t]);                      // runs until it parks (barrier/warp) or done
                     }
                     if (allDone) break;
                     bool released = false;
@@ -2594,7 +2684,7 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     if (!released && !ranAny) break;              // no progress possible (divergent/UB) — avoid a hang
                 }
             });
-            return true;
+            return launchOk.load();
         }
 #endif
         // Barrier-free kernel: every thread is independent; blocks run in parallel.

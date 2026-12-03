@@ -70,7 +70,7 @@ with the fastest tier that accepts it, falling through on rejection:
 | Order | Tier | Where it emits native code | Accepts |
 |---|---|---|---|
 | 1 | **Native x86-64 JIT** (`native_kernel_x64.cpp`) | every x86-64 host: System V (Linux, macOS) and Win64 (Windows) | elementwise / gather / scatter / bounded-loop / 2-D GEMM kernels |
-| 2 | **SSA optimizing backend** (`ssa_ir.cpp`) — taken when it produced machine code | x86-64 (Linux, macOS) and AArch64 (macOS, Linux) | the scalar subset plus loops, `__shared__`, barriers, warp intrinsics |
+| 2 | **SSA optimizing backend** (`ssa_ir.cpp`) — taken when it produced machine code | x86-64 (Linux, macOS, Windows) and AArch64 (macOS, Linux) | the scalar subset plus loops, `__shared__`, barriers, warp intrinsics |
 | 3 | **Compiled-closure tier** (`compiled_kernel.cpp`) | portable C++ closures; cooperative kernels on fibers (ucontext / Win32 Fibers) | everything the front-end accepts except dynamic `extern __shared__` arrays of structs, `__half` or mixed element types |
 | 4 | **PTX interpreter** (`src/debug/ptx_interpreter.cpp`, via `codegen.cpp`) | portable | everything the front-end accepts |
 
@@ -99,7 +99,10 @@ Win64 shape on every x86-64 lane through `ms_abi` calls.
 **SSA backend.** VGRE-IR in SSA form (Braun et al. phi construction) → constant folding,
 dominator-scoped GVN, LICM, DCE → linear-scan register allocation (GPR + XMM/V registers,
 loop-carried phis) → x86-64 or AArch64 machine code. Shared memory, barriers and warp
-operations run on ucontext fibers with a per-block, per-warp release scheduler. Launches run
+operations run on fibers (ucontext; Win32 fibers on Windows) with a per-block, per-warp
+release scheduler. The x86-64 code uses the System V convention everywhere; on Windows the
+C++ side and the runtime helpers cross into it through `sysv_abi` declarations, so the
+compiler preserves the Win64 callee-saved state at the boundary. Launches run
 blocks in parallel on the in-tree thread pool.
 
 **Compiled tier.** Each statement/expression becomes a pre-bound closure over slot-indexed

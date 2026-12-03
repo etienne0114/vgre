@@ -201,7 +201,7 @@ RuntimeEngine::makeCpuBackendKernel(const std::string &name, const std::string &
 
     // Tier-2 SSA backend (opt-in via VGRE_EXEC_BACKEND=ssa): tried first when
     // selected. compile() succeeds for the scalar per-thread subset on every host
-    // (native machine code on x86-64/Linux, the portable evaluator elsewhere).
+    // (native machine code on x86-64 and AArch64, the portable evaluator elsewhere).
     const bool interpOnly = interpreterOnly();
     const bool skipNative = interpOnly || startAtCompiled() || nativeDisabled();
     if (!interpOnly && preferSsa()) {
@@ -231,7 +231,7 @@ RuntimeEngine::makeCpuBackendKernel(const std::string &name, const std::string &
     }
 
     // Tier-2 SSA backend, automatically, whenever it produces NATIVE machine code
-    // for this kernel: register-allocated x86-64 (Linux) or AArch64 — including
+    // for this kernel: register-allocated x86-64 (Linux, macOS, Windows) or AArch64 — including
     // loops, shared memory, barriers and warp intrinsics that the elementwise
     // native JIT above rejects. This is what gives AArch64 hosts (Apple Silicon,
     // Arm Linux) native code by default. When SSA would only run on its portable

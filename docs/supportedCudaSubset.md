@@ -11,7 +11,7 @@ backend.
 > accepts it: the **native x86-64 JIT** (`native_kernel_x64.cpp` — hand-emitted machine code
 > in the System V ABI on Linux/macOS and the Win64 ABI on Windows) for the scalar/
 > elementwise/gather/scatter/loop/GEMM subset; then the **SSA backend** (`ssa_ir.cpp`) when it
-> produces machine code (x86-64 Linux/macOS, AArch64) — loops, `__shared__`, barriers and the full
+> produces machine code (x86-64 Linux/macOS/Windows, AArch64) — loops, `__shared__`, barriers and the full
 > warp-intrinsic surface included; then the portable **compiled-closure tier**
 > (`compiled_kernel.cpp`) with its fiber executor for cooperative kernels; and finally the
 > **PTX interpreter**, the guaranteed fallback. Every tier is held **bit-exact** against the

@@ -288,7 +288,7 @@ extern "C" __global__ void k(Coef p, const float* x, float* y, int n){ int i=blo
         std::string err;
         auto sp = SsaProgram::compile("extern \"C\" __global__ void k(const float* x, float* y, int n){ int i=blockIdx.x*blockDim.x+threadIdx.x; float v=(i<n)?x[i]:0.0f; for(int o=16;o>0;o>>=1) v+=__shfl_down_sync(0xffffffff, v, o); unsigned b=__ballot_sync(0xffffffff, v>0.0f); unsigned am=__activemask(); if(i<n) y[i]=v+(float)(b&1)+(float)(am&1); }", "k", err);
         if (!sp) { std::printf("FAIL: warp native probe compile: %s\n", err.c_str()); ++g_fail; }
-#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__)) && !defined(VGRE_SSA_NO_NATIVE)
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && defined(__clang__))) && !defined(VGRE_SSA_NO_NATIVE)
         else if (!sp->usedNative()) { std::printf("FAIL: warp intrinsics expected native x86-64 code (shfl+ballot+activemask)\n"); ++g_fail; }
         else std::printf("  warp-native: __shfl_down_sync + __ballot_sync + __activemask emit native machine code\n");
 #else
@@ -329,7 +329,7 @@ extern "C" __global__ void k(Coef p, const float* x, float* y, int n){ int i=blo
         auto sp = SsaProgram::compile("extern \"C\" __global__ void k(const float* x, float* y, int n){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ float acc=0.0f; for(int k=0;k<i%8+1;k++) acc+=x[i]*2.0f; y[i]=acc; } }", "k", err);
         if (!sp) { std::printf("FAIL: native probe compile: %s\n", err.c_str()); ++g_fail; }
         else {
-#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__)) && !defined(VGRE_SSA_NO_NATIVE)
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && defined(__clang__))) && !defined(VGRE_SSA_NO_NATIVE)
             if (!sp->usedNative()) { std::printf("FAIL: expected native x86-64 code on this host\n"); ++g_fail; }
             else std::printf("  native: launch() runs emitted x86-64 machine code\n");
 #else
