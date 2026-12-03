@@ -17,6 +17,7 @@
 #endif
 
 #include "vgre/compiler/frontend/compiled_kernel.h"
+#include "vgre/common/device_printf.h"
 
 #include "vgre/compiler/frontend/parser.h"
 
@@ -85,6 +86,8 @@ struct TS {
     void* const* args = nullptr;
     bool returned = false;
     Cell* shared = nullptr;    // block-wide `__shared__` storage (cooperative kernels)
+    Cell* dynShared = nullptr; // block-wide dynamic `extern __shared__` storage (launch-sized)
+    int64_t dynCount = 0;      // its element count
     void* fiber = nullptr;     // Fiber* while running cooperatively; __syncthreads yields it
     uint32_t lintid = 0;       // linear thread id in the block (for warp = /32, lane = %32)
     Cell* shflPub = nullptr;   // per-CTA warp-shuffle/vote publish buffer (numWarps*32 Cells)
@@ -380,12 +383,17 @@ class CompiledKernelImpl : public CompiledKernel {
 public:
     int numParams() const override { return static_cast<int>(params_.size()); }
 
-    bool launch(const Extent& grid, const Extent& block, void* const* args, int numArgs) override {
+    bool launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
+                size_t dynSharedBytes = 0) override {
         if (numArgs != numParams()) return false;
+        // Dynamic extern __shared__: launch-sized, in elements of the declared type.
+        const int64_t dynCount = dynSharedBytes_ > 0 ? (int64_t)(dynSharedBytes / (size_t)dynSharedBytes_) : 0;
         const uint32_t gt = grid.x * grid.y * grid.z;
         const uint32_t bt = block.x * block.y * block.z;
 
-        auto initTS = [&](TS& ts, uint32_t t, uint32_t cx, uint32_t cy, uint32_t cz, Cell* shared) {
+        auto initTS = [&](TS& ts, uint32_t t, uint32_t cx, uint32_t cy, uint32_t cz, Cell* shared,
+                          Cell* dynShared) {
+            ts.dynShared = dynShared; ts.dynCount = dynCount;
             ts.regs.resize(numSlots_);
             ts.args = args;
             ts.tid[0] = t % block.x; ts.tid[1] = (t / block.x) % block.y; ts.tid[2] = t / (block.x * block.y);
@@ -405,12 +413,12 @@ public:
             uint32_t cx = cta % grid.x, cy = (cta / grid.x) % grid.y, cz = cta / (grid.x * grid.y);
             if (!coop_) {
                 for (uint32_t t = 0; t < bt; ++t) {
-                    TS ts; initTS(ts, t, cx, cy, cz, nullptr);
+                    TS ts; initTS(ts, t, cx, cy, cz, nullptr, nullptr);
                     for (auto& s : body_) { s(ts); if (ts.returned) break; }
                 }
                 return;
             }
-            runCoopCTA(cta, cx, cy, cz, bt, initTS);
+            runCoopCTA(cta, cx, cy, cz, bt, dynCount, initTS);
         };
 
         auto& pool = xla::ThreadPool::global();
@@ -432,10 +440,12 @@ public:
     // releases them all together — correct for barriers anywhere (loops, ifs),
     // no kernel transformation. Threads share one block-wide `shared` buffer.
     template <class Init>
-    void runCoopCTA(uint32_t /*cta*/, uint32_t cx, uint32_t cy, uint32_t cz, uint32_t bt, Init&& initTS) {
+    void runCoopCTA(uint32_t /*cta*/, uint32_t cx, uint32_t cy, uint32_t cz, uint32_t bt,
+                    int64_t dynCount, Init&& initTS) {
 #if VGRE_COOP_FIBERS
         const uint32_t nwarps = (bt + 31) / 32;
         std::vector<Cell> shared(sharedSlots_ ? sharedSlots_ : 1);
+        std::vector<Cell> dynShared(dynCount > 0 ? (size_t)dynCount : 1);
         std::vector<Cell> shflPub(nwarps * 32), shflSnap(nwarps * 32);
         std::vector<uint32_t> shflActive(nwarps, 0);
         uint32_t blkVote[3] = {0, 0, 0};   // [count, any, all] for __syncthreads_{count,or,and}
@@ -451,7 +461,7 @@ public:
         ucontext_t sched;
 #endif
         for (uint32_t t = 0; t < bt; ++t) {
-            initTS(ts[t], t, cx, cy, cz, shared.data());
+            initTS(ts[t], t, cx, cy, cz, shared.data(), dynShared.data());
             ts[t].lintid = t; ts[t].shflPub = shflPub.data(); ts[t].shflSnap = shflSnap.data();
             ts[t].shflActive = shflActive.data(); ts[t].blkVote = blkVote;
             ts[t].fiberArr = fibers.data(); ts[t].nthreads = bt;
@@ -544,6 +554,7 @@ public:
     std::vector<std::shared_ptr<StmtFn>> recBodies_;
     size_t numSlots_ = 0;
     size_t sharedSlots_ = 0;   // block-wide __shared__ Cell count
+    int dynSharedBytes_ = 0;   // element size of dynamic extern __shared__ (0: none)
     bool coop_ = false;        // uses __shared__/__syncthreads → fiber scheduler
 
     void loadParams(TS& ts) const {
@@ -568,7 +579,12 @@ struct Compiler {
     // run of Cell slots [base, base+size). Indexed by slot, not by memory address
     // — private to the thread, so no barriers/atomics are needed and these stay
     // on the fast tier. `dims` are the per-dimension sizes for row-major flatten.
-    struct LocalArr { size_t base; Type elem; int size; std::vector<int> dims; bool isShared = false; };
+    struct LocalArr { size_t base; Type elem; int size; std::vector<int> dims; bool isShared = false;
+                      bool isDyn = false; };   // isDyn: dynamic extern __shared__ (size from the launch)
+    struct SharedScalar { size_t base; Type type; };
+    std::unordered_map<std::string, SharedScalar> sharedScalars;   // `__shared__ T x;`
+    Type dynSharedElem;            // element type of the dynamic extern __shared__ arrays
+    bool hasDynShared = false;
     std::unordered_map<std::string, LocalArr> arrays;
     size_t nextSlot = 0;
     size_t sharedNext = 0;        // block-wide `__shared__` element count (separate address space)
@@ -693,7 +709,33 @@ struct Compiler {
                 // `__shared__` array → block-wide storage (its own address space).
                 // A dynamic `extern __shared__` (arraySize 0) or scalar shared still
                 // defers to the interpreter.
-                if (s.arraySize <= 0 || s.isExternShared) { fail("__shared__ (dynamic/scalar) needs the interpreter tier"); return; }
+                if (s.isExternShared) {
+                    // Dynamic `extern __shared__ T name[];` — every such array aliases the
+                    // same launch-sized block buffer (CUDA semantics), so they must agree
+                    // on the element type to be representable as typed cells.
+                    if (s.type.ptr != 0 || s.type.isStruct() || s.type.base == Type::Half) {
+                        fail("dynamic __shared__ of this element type runs on the interpreter tier"); return;
+                    }
+                    if (hasDynShared && (dynSharedElem.base != s.type.base ||
+                                         dynSharedElem.isUnsigned != s.type.isUnsigned)) {
+                        fail("dynamic __shared__ arrays of different element types run on the interpreter tier"); return;
+                    }
+                    hasDynShared = true; dynSharedElem = s.type;
+                    LocalArr la{0, s.type, -1, std::vector<int>{-1}, true};
+                    la.isDyn = true;
+                    arrays[s.name] = la;
+                    return;
+                }
+                if (s.arraySize <= 0) {                       // scalar `__shared__ T x;`
+                    if (s.expr) { fail("a __shared__ variable cannot have an initializer"); return; }
+                    if (s.type.isStruct() || s.type.base == Type::Half) {
+                        fail("scalar __shared__ of this type runs on the interpreter tier"); return;
+                    }
+                    sharedScalars[s.name] = SharedScalar{sharedNext, s.type};
+                    vtype[s.name] = s.type;
+                    sharedNext += 1;
+                    return;
+                }
                 size_t base = sharedNext;
                 sharedNext += (size_t)s.arraySize;
                 std::vector<int> dims = s.arrayDims.empty()
@@ -750,6 +792,11 @@ struct Compiler {
                 return [v](TS&) { return Cell::F(v); };
             }
             case Expr::Ident: {
+                auto ss = sharedScalars.find(e.str);
+                if (ss != sharedScalars.end()) {           // `__shared__ T x;` — the block cell
+                    const size_t b = ss->second.base;
+                    return [b](TS& ts) { return ts.shared[b]; };
+                }
                 auto it = slot.find(e.str);
                 if (it == slot.end()) { fail("undeclared identifier '" + e.str + "'"); return {}; }
                 size_t s = it->second;
@@ -767,6 +814,9 @@ struct Compiler {
             case Expr::Call:   return narrowResult(compileCall(e), e);
             case Expr::Cast:   return compileCast(e);
             case Expr::Ternary: return narrowResult(compileTernary(e), e);
+            case Expr::StrLit:
+                fail("a string literal is only supported as the format argument of printf");
+                return {};
         }
         fail("unsupported expression");
         return {};
@@ -918,8 +968,10 @@ struct Compiler {
             }
             case Expr::Assign:  return estimateType(*e.args[0]);
             case Expr::Ternary: return promoteT(estimateType(*e.args[1]), estimateType(*e.args[2]));
+            case Expr::StrLit: { Type t = scalar(Type::Char); t.ptr = 1; t.isConst = true; return t; }
             case Expr::Call: {
                 const std::string& fn = e.str;
+                if (fn == "printf") return scalar(Type::Int);
                 auto df = deviceFns.find(fn);
                 if (df != deviceFns.end()) return df->second->returnType;   // user __device__ helper
                 if (fn == "min" || fn == "max")
@@ -970,27 +1022,40 @@ struct Compiler {
         ExprFn flat;
         if (const LocalArr* la = localArrayAccess(e, flat)) {  // acc[i] / t[i][j] — slot access
             if (failed) return {};
-            size_t base = la->base; int sz = la->size; bool sh = la->isShared;
-            return [base, flat, sz, sh](TS& ts) -> Cell {
+            size_t base = la->base; int sz = la->size; bool sh = la->isShared; bool dyn = la->isDyn;
+            return [base, flat, sz, sh, dyn](TS& ts) -> Cell {
                 int64_t i = flat(ts).asI();
-                if (i < 0 || i >= sz) return Cell::I(0);     // OOB → 0 (no fault)
-                return (sh ? ts.shared : ts.regs.data())[base + (size_t)i];
+                const int64_t lim = dyn ? ts.dynCount : sz;
+                if (i < 0 || i >= lim) return Cell::I(0);    // OOB → 0 (no fault)
+                return (dyn ? ts.dynShared : sh ? ts.shared : ts.regs.data())[base + (size_t)i];
             };
         }
         ExprFn base = compileExpr(*e.args[0]);
         ExprFn idx  = compileExpr(*e.args[1]);
         if (failed) return {};
         Type pt = pointee(e);
-        int bytes = pt.elemBytes();
-        bool fp = pt.isFloating();
-        return [base, idx, bytes, fp](TS& ts) -> Cell {
-            int64_t addr = base(ts).asI() + idx(ts).asI() * bytes;
-            if (fp) {
-                if (bytes == 8) { double d; std::memcpy(&d, reinterpret_cast<void*>(addr), 8); return Cell::F(d); }
-                float f; std::memcpy(&f, reinterpret_cast<void*>(addr), 4); return Cell::F(f);
-            }
-            if (bytes == 8) { int64_t v; std::memcpy(&v, reinterpret_cast<void*>(addr), 8); return Cell::I(v); }
-            int32_t v; std::memcpy(&v, reinterpret_cast<void*>(addr), 4); return Cell::I(static_cast<int64_t>(v));
+        if (pt.base == Type::Half && pt.ptr == 0) {
+            // __half element memory is converted through f32 by the codegen; the
+            // interpreter tier runs these kernels.
+            fail("__half element loads run on the interpreter tier"); return {};
+        }
+        const int bytes = pt.isPointer() ? 8 : pt.elemBytes();
+        // Width- and sign-exact: 1/2-byte elements (char, uint8_t, short, bool) and
+        // `unsigned int` (zero-extended) load exactly as the interpreter/hardware do.
+        if (pt.isFloating() || pt.isPointer() || bytes == 8 || (bytes == 4 && !pt.isUnsigned)) {
+            const bool fp = pt.isFloating();
+            return [base, idx, bytes, fp](TS& ts) -> Cell {
+                int64_t addr = base(ts).asI() + idx(ts).asI() * bytes;
+                if (fp) {
+                    if (bytes == 8) { double d; std::memcpy(&d, reinterpret_cast<void*>(addr), 8); return Cell::F(d); }
+                    float f; std::memcpy(&f, reinterpret_cast<void*>(addr), 4); return Cell::F(f);
+                }
+                if (bytes == 8) { int64_t v; std::memcpy(&v, reinterpret_cast<void*>(addr), 8); return Cell::I(v); }
+                int32_t v; std::memcpy(&v, reinterpret_cast<void*>(addr), 4); return Cell::I(static_cast<int64_t>(v));
+            };
+        }
+        return [base, idx, bytes, pt](TS& ts) -> Cell {
+            return memLoad(base(ts).asI() + idx(ts).asI() * bytes, pt);
         };
     }
 
@@ -999,18 +1064,29 @@ struct Compiler {
         ExprFn flat;
         if (const LocalArr* la = localArrayAccess(lhs, flat)) {  // acc[i] / t[i][j] = v — slot access
             if (failed) return {};
-            size_t base = la->base; int sz = la->size; Type pt = la->elem; bool sh = la->isShared;
-            return [base, flat, value, sz, pt, sh](TS& ts) {
+            size_t base = la->base; int sz = la->size; Type pt = la->elem; bool sh = la->isShared; bool dyn = la->isDyn;
+            return [base, flat, value, sz, pt, sh, dyn](TS& ts) {
                 int64_t i = flat(ts).asI();
-                if (i < 0 || i >= sz) return;                // OOB → drop (no fault)
-                (sh ? ts.shared : ts.regs.data())[base + (size_t)i] = coerce(value(ts), pt);
+                const int64_t lim = dyn ? ts.dynCount : sz;
+                if (i < 0 || i >= lim) return;               // OOB → drop (no fault)
+                (dyn ? ts.dynShared : sh ? ts.shared : ts.regs.data())[base + (size_t)i] = coerce(value(ts), pt);
             };
         }
         ExprFn base = compileExpr(*lhs.args[0]);
         ExprFn idx  = compileExpr(*lhs.args[1]);
         if (failed) return {};
         Type pt = pointee(lhs);
-        int bytes = pt.elemBytes();
+        if (pt.base == Type::Half && pt.ptr == 0) {
+            fail("__half element stores run on the interpreter tier"); return {};
+        }
+        const int bytes = pt.isPointer() ? 8 : pt.elemBytes();
+        if (bytes == 1 || bytes == 2) {
+            // Sub-word element: store exactly its width (a 4-byte store would
+            // overwrite the neighbouring elements).
+            return [base, idx, value, bytes, pt](TS& ts) {
+                memStore(base(ts).asI() + idx(ts).asI() * bytes, pt, coerce(value(ts), pt));
+            };
+        }
         bool fp = pt.isFloating();
         return [base, idx, value, bytes, fp](TS& ts) {
             int64_t addr = base(ts).asI() + idx(ts).asI() * bytes;
@@ -1032,7 +1108,7 @@ struct Compiler {
             const StructDef* def = findStruct(pointee.structName);
             return def ? def->size : 1;
         }
-        return pointee.elemBytes();
+        return pointee.isPointer() ? 8 : pointee.elemBytes();
     }
 
     ExprFn compileUnary(const Expr& e) {
@@ -1063,6 +1139,19 @@ struct Compiler {
     ExprFn compileIncDec(const Expr& e) {
         const Expr& operand = *e.args[0];
         if (operand.kind != Expr::Ident) { fail("'++'/'--' requires a variable"); return {}; }
+        auto ss = sharedScalars.find(operand.str);
+        if (ss != sharedScalars.end()) {                   // ++/-- on a `__shared__` scalar
+            const size_t b = ss->second.base; const Type vt = ss->second.type;
+            const bool inc = e.str.find("++") != std::string::npos;
+            const bool pre = e.str.compare(0, 3, "pre") == 0;
+            return [b, vt, inc, pre](TS& ts) -> Cell {
+                const Cell before = ts.shared[b];
+                const Cell after = coerce(before.isFloat ? Cell::F(before.f + (inc ? 1.0 : -1.0))
+                                                         : Cell::I(before.i + (inc ? 1 : -1)), vt);
+                ts.shared[b] = after;
+                return pre ? after : before;
+            };
+        }
         auto it = slot.find(operand.str);
         if (it == slot.end()) { fail("'++'/'--' of undeclared variable"); return {}; }
         size_t s = it->second;
@@ -1174,6 +1263,18 @@ struct Compiler {
         if (failed) return {};
 
         if (lhs.kind == Expr::Ident) {
+            auto ss = sharedScalars.find(lhs.str);
+            if (ss != sharedScalars.end()) {               // `x = v` / `x op= v` on a shared scalar
+                const size_t b = ss->second.base; const Type vt = ss->second.type;
+                ExprFn value = rhs;
+                if (op != "=") {
+                    std::string bop = op.substr(0, op.size() - 1);
+                    Type ct = promoteT(vt, estimateType(*e.args[1]));
+                    ExprFn cur = [b](TS& ts) { return ts.shared[b]; };
+                    value = makeBinary(cur, rhs, bop, ct);
+                }
+                return [b, value, vt](TS& ts) -> Cell { ts.shared[b] = coerce(value(ts), vt); return ts.shared[b]; };
+            }
             auto it = slot.find(lhs.str);
             if (it == slot.end()) { fail("assignment to undeclared '" + lhs.str + "'"); return {}; }
             size_t s = it->second;
@@ -1339,21 +1440,43 @@ struct Compiler {
         const bool isCas = (op == "cas");
         if (e.args.size() != (isCas ? 3u : 2u)) { fail("atomic" + op + ": wrong argument count"); return {}; }
         const Expr& a0 = *e.args[0];
-        if (a0.kind != Expr::Unary || a0.str != "&" || a0.args.empty() || a0.args[0]->kind != Expr::Index) {
-            fail("atomic" + op + " expects &array[index] as its first argument");
-            return {};
-        }
-        const Expr& index = *a0.args[0];
         ExprFn cmp = isCas ? compileExpr(*e.args[1]) : ExprFn();
         ExprFn val = compileExpr(isCas ? *e.args[2] : *e.args[1]);
         if (failed) return {};
+        // atomic<Op>(&sharedScalar, v): the block-wide cell (fibers serialise RMWs).
+        if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
+            a0.args[0]->kind == Expr::Ident) {
+            auto ss = sharedScalars.find(a0.args[0]->str);
+            if (ss == sharedScalars.end()) {
+                fail("atomic" + op + ": '&" + a0.args[0]->str + "' is not a __shared__ variable or global address");
+                return {};
+            }
+            const size_t base = ss->second.base; const Type pt = ss->second.type;
+            return [base, val, cmp, pt, op, isCas](TS& ts) -> Cell {
+                Cell cv = isCas ? cmp(ts) : Cell::I(0);
+                return atomicApplyCell(op, &ts.shared[base], val(ts), cv, pt);
+            };
+        }
+        // atomic<Op>(ptr, v) / atomic<Op>(p + i, v): any global pointer expression.
+        const bool isAddrOfIndex = a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
+                                   a0.args[0]->kind == Expr::Index;
+        if (!isAddrOfIndex) {
+            const Type ptrT = estimateType(a0);
+            if (!ptrT.isPointer()) { fail("atomic" + op + " needs a pointer or &array[index] target"); return {}; }
+            ExprFn ptr = compileExpr(a0);
+            if (failed) return {};
+            Type pt = ptrT; pt.ptr -= 1;
+            return globalAtomic(op, isCas, [ptr](TS& ts) { return ptr(ts).asI(); }, pt, val, cmp);
+        }
+        const Expr& index = *a0.args[0];
         ExprFn flat;
         if (const LocalArr* la = localArrayAccess(index, flat)) {  // atomic on a per-thread/shared slot
-            size_t base = la->base; int sz = la->size; Type pt = la->elem; bool sh = la->isShared;
-            return [base, flat, val, cmp, sz, pt, sh, op, isCas](TS& ts) -> Cell {
+            size_t base = la->base; int sz = la->size; Type pt = la->elem; bool sh = la->isShared; bool dyn = la->isDyn;
+            return [base, flat, val, cmp, sz, pt, sh, dyn, op, isCas](TS& ts) -> Cell {
                 int64_t i = flat(ts).asI();
-                if (i < 0 || i >= sz) return Cell::I(0);
-                Cell* store = sh ? ts.shared : ts.regs.data();
+                const int64_t lim = dyn ? ts.dynCount : sz;
+                if (i < 0 || i >= lim) return Cell::I(0);
+                Cell* store = dyn ? ts.dynShared : sh ? ts.shared : ts.regs.data();
                 Cell cv = isCas ? cmp(ts) : Cell::I(0);
                 return atomicApplyCell(op, &store[base + (size_t)i], val(ts), cv, pt);
             };
@@ -1362,12 +1485,23 @@ struct Compiler {
         ExprFn idx  = compileExpr(*index.args[1]);
         if (failed) return {};
         Type pt = pointee(index);
-        int bytes = pt.elemBytes();
+        const int64_t stride = pt.isPointer() ? 8 : pt.elemBytes();
+        return globalAtomic(op, isCas,
+                            [base, idx, stride](TS& ts) { return base(ts).asI() + idx(ts).asI() * stride; },
+                            pt, val, cmp);
+    }
+
+    // A real lock-free RMW on global memory at the address `addrOf` yields
+    // (correct under CTAs running on parallel host threads). Returns the OLD value.
+    ExprFn globalAtomic(const std::string& op, bool isCas, std::function<int64_t(TS&)> addrOf,
+                        const Type& pt, ExprFn val, ExprFn cmp) {
+        int bytes = pt.isPointer() ? 8 : pt.elemBytes();
         bool fp = pt.isFloating();
         if (fp && !(op == "add" || op == "sub" || op == "exch")) { fail("atomic" + op + " is integer-only"); return {}; }
+        if (bytes != 4 && bytes != 8) { fail("atomic" + op + " needs a 32- or 64-bit element"); return {}; }
         const bool uns = pt.isUnsigned;
-        return [base, idx, val, cmp, bytes, fp, uns, op, isCas](TS& ts) -> Cell {
-            void* addr = reinterpret_cast<void*>(base(ts).asI() + idx(ts).asI() * bytes);
+        return [addrOf, val, cmp, bytes, fp, uns, op, isCas](TS& ts) -> Cell {
+            void* addr = reinterpret_cast<void*>(addrOf(ts));
             // Sign/zero-extend a raw old-value back into an int64 Cell per the type.
             auto ret = [&](uint64_t o) -> Cell {
                 if (bytes == 8) return Cell::I((int64_t)o);
@@ -1568,8 +1702,63 @@ struct Compiler {
         };
     }
 
+    // Device printf: evaluate each argument with its static C type (promoted as C
+    // variadics promote it) and hand the set to the shared formatter, which writes
+    // the whole call to stdout as one unit. Returns the argument count, as CUDA does.
+    ExprFn compilePrintf(const Expr& e) {
+        if (e.args.empty() || e.args[0]->kind != Expr::StrLit) {
+            fail("printf needs a string-literal format as its first argument"); return {};
+        }
+        using ::vgre::common::PrintfArg;
+        const std::string fmt = e.args[0]->str;
+        std::vector<ExprFn> vals;
+        std::vector<int> kinds;   // 0 s32, 1 u32, 2 s64, 3 u64, 4 f64, 5 ptr
+        auto literals = std::make_shared<std::vector<std::string>>();   // %s literals, kernel lifetime
+        for (size_t i = 1; i < e.args.size(); ++i) {
+            if (e.args[i]->kind == Expr::StrLit) {               // printf("%s", "literal")
+                literals->push_back(e.args[i]->str);
+                const size_t li = literals->size() - 1;
+                vals.push_back([literals, li](TS&) -> Cell {
+                    return Cell::I((int64_t)(uintptr_t)(*literals)[li].c_str());
+                });
+                kinds.push_back(5);
+                continue;
+            }
+            const Type t = estimateType(*e.args[i]);
+            int k;
+            if (t.isPointer()) k = 5;
+            else if (t.base == Type::Struct) { fail("printf cannot format a struct argument"); return {}; }
+            else if (t.isFloating() || t.base == Type::Half) k = 4;
+            else if (t.base == Type::Long) k = t.isUnsigned ? 3 : 2;
+            else k = (t.base == Type::Int && t.isUnsigned) ? 1 : 0;
+            vals.push_back(compileExpr(*e.args[i]));
+            if (failed) return {};
+            kinds.push_back(k);
+        }
+        const int64_t nargs = (int64_t)vals.size();
+        return [fmt, vals, kinds, nargs](TS& ts) -> Cell {
+            std::vector<PrintfArg> av;
+            av.reserve(vals.size());
+            for (size_t i = 0; i < vals.size(); ++i) {
+                const Cell c = vals[i](ts);
+                const int64_t iv = c.isFloat ? (int64_t)c.f : c.i;
+                switch (kinds[i]) {
+                    case 0: av.push_back(PrintfArg::i32((int32_t)iv)); break;
+                    case 1: av.push_back(PrintfArg::u32((uint32_t)iv)); break;
+                    case 2: av.push_back(PrintfArg::i64(iv)); break;
+                    case 3: av.push_back(PrintfArg::u64((uint64_t)iv)); break;
+                    case 4: av.push_back(PrintfArg::f64(c.isFloat ? c.f : (double)c.i)); break;
+                    default: av.push_back(PrintfArg::ptr((uint64_t)c.i)); break;
+                }
+            }
+            ::vgre::common::devicePrintf(fmt, av.data(), av.size());
+            return Cell::I(nargs);
+        };
+    }
+
     ExprFn compileCall(const Expr& e) {
         const std::string& fn = e.str;
+        if (fn == "printf") return compilePrintf(e);
         if (fn == "__syncthreads") return [](TS& ts) -> Cell { coopBarrier(ts); return Cell::I(0); };
         // Warp shuffle: __shfl[_up|_down|_xor]_sync(mask, var, laneArg[, width]).
         if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" || fn == "__shfl_xor_sync") &&
@@ -1653,7 +1842,7 @@ struct Compiler {
                 ExprFn pbase = compileExpr(*index.args[0]);
                 ExprFn pidx  = compileExpr(*index.args[1]);
                 if (failed) return {};
-                Type ppt = pointee(index); int pbytes = ppt.elemBytes();
+                Type ppt = pointee(index); int pbytes = ppt.isPointer() ? 8 : ppt.elemBytes();
                 return [mask, val, pbase, pidx, ppt, pbytes](TS& ts) -> Cell {
                     int pr = 0;
                     Cell r = coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), true, &pr);
@@ -1845,6 +2034,7 @@ struct Compiler {
         line = s.line; col = s.col;
         switch (s.kind) {
             case Stmt::VarDecl: {
+                if (s.isShared) return [](TS&) {};       // block storage reserved in scan()
                 if (s.arraySize > 0) {
                     // Local array: slots reserved in scan(), zeroed by regs.resize().
                     return [](TS&) {};
@@ -1984,7 +2174,8 @@ static std::unique_ptr<CompiledKernel> finishCompile(Compiler& c, const Kernel& 
     }
     impl->numSlots_ = c.nextSlot;
     impl->sharedSlots_ = c.sharedNext;
-    impl->coop_ = (c.sharedNext > 0 || c.hasBarrier);   // runs on the fiber executor (every host)
+    impl->dynSharedBytes_ = c.hasDynShared ? std::max(1, c.dynSharedElem.elemBytes()) : 0;
+    impl->coop_ = (c.sharedNext > 0 || c.hasBarrier || c.hasDynShared);   // fiber executor (every host)
     for (auto& kv : c.recFns_) impl->recBodies_.push_back(kv.second->body);   // own recursive bodies
     return impl;
 }

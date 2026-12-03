@@ -26,6 +26,7 @@
 
 #include "vgre/compiler/frontend/ast.h"
 #include "vgre/compiler/frontend/parser.h"
+#include "vgre/xla/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2433,6 +2434,30 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
     return prog;
 }
 
+// Run `body(gx, gy, gz)` once per block. CUDA blocks are independent, so large
+// grids are spread over the in-tree thread pool (the submitting thread
+// participates); tiny launches stay serial to avoid scheduling overhead.
+template <typename Body>
+static void forEachBlock(const Extent& grid, uint32_t threadsPerBlock, const Body& body) {
+    const uint64_t nBlocks = (uint64_t)grid.x * grid.y * grid.z;
+    auto& pool = xla::ThreadPool::global();
+    const uint64_t work = nBlocks * (threadsPerBlock ? threadsPerBlock : 1);
+    if (nBlocks <= 1 || work <= 1024 || pool.concurrency() <= 1) {
+        for (uint32_t gz = 0; gz < grid.z; ++gz)
+        for (uint32_t gy = 0; gy < grid.y; ++gy)
+        for (uint32_t gx = 0; gx < grid.x; ++gx) body(gx, gy, gz);
+        return;
+    }
+    const int64_t grain = std::max<int64_t>(1, 2048 / std::max<uint32_t>(1u, threadsPerBlock));
+    pool.parallelFor((int64_t)nBlocks, grain, [&](int64_t b) {
+        const uint64_t ub = (uint64_t)b;
+        const uint32_t gx = (uint32_t)(ub % grid.x);
+        const uint32_t gy = (uint32_t)((ub / grid.x) % grid.y);
+        const uint32_t gz = (uint32_t)(ub / ((uint64_t)grid.x * grid.y));
+        body(gx, gy, gz);
+    });
+}
+
 bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArgs,
                         size_t dynSharedBytes) {
     const Fn& fn = p_->fn;
@@ -2505,9 +2530,9 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     }
                 }
             };
-            for (uint32_t gz = 0; gz < grid.z; ++gz)
-            for (uint32_t gy = 0; gy < grid.y; ++gy)
-            for (uint32_t gx = 0; gx < grid.x; ++gx) {
+            // Blocks are independent (each owns its shared buffer, fibers and scheduler
+            // context; g_nfCur is thread_local), so they run in parallel on the pool.
+            forEachBlock(grid, nT, [&](uint32_t gx, uint32_t gy, uint32_t gz) {
                 std::vector<char> shared(shBytes, 0);            // one block-shared buffer
                 std::vector<ThreadCtx> tc(nT);
                 std::vector<NFiber> fib(nT);
@@ -2561,23 +2586,23 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     }
                     if (!released && !ranAny) break;              // no progress possible (divergent/UB) — avoid a hang
                 }
-            }
+            });
             return true;
         }
 #endif
-        ThreadCtx ctx; ctx.pvals = pvals.data(); ctx.shared = nullptr;
-        for (uint32_t gz = 0; gz < grid.z; ++gz)
-        for (uint32_t gy = 0; gy < grid.y; ++gy)
-        for (uint32_t gx = 0; gx < grid.x; ++gx)
-        for (uint32_t tz = 0; tz < bz; ++tz)
-        for (uint32_t ty = 0; ty < by; ++ty)
-        for (uint32_t tx = 0; tx < bx; ++tx) {
-            ctx.idx[0] = tx; ctx.idx[1] = ty; ctx.idx[2] = tz;
-            ctx.idx[3] = gx; ctx.idx[4] = gy; ctx.idx[5] = gz;
-            ctx.idx[6] = bx; ctx.idx[7] = by; ctx.idx[8] = bz;
-            ctx.idx[9] = grid.x; ctx.idx[10] = grid.y; ctx.idx[11] = grid.z;
-            p_->nativeFn(&ctx);
-        }
+        // Barrier-free kernel: every thread is independent; blocks run in parallel.
+        forEachBlock(grid, bx * by * bz, [&](uint32_t gx, uint32_t gy, uint32_t gz) {
+            ThreadCtx ctx; ctx.pvals = pvals.data(); ctx.shared = nullptr;
+            for (uint32_t tz = 0; tz < bz; ++tz)
+            for (uint32_t ty = 0; ty < by; ++ty)
+            for (uint32_t tx = 0; tx < bx; ++tx) {
+                ctx.idx[0] = tx; ctx.idx[1] = ty; ctx.idx[2] = tz;
+                ctx.idx[3] = gx; ctx.idx[4] = gy; ctx.idx[5] = gz;
+                ctx.idx[6] = bx; ctx.idx[7] = by; ctx.idx[8] = bz;
+                ctx.idx[9] = grid.x; ctx.idx[10] = grid.y; ctx.idx[11] = grid.z;
+                p_->nativeFn(&ctx);
+            }
+        });
         return true;
     }
 #endif

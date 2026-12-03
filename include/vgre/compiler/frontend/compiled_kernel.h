@@ -41,9 +41,11 @@ public:
                                                          std::string& err);
 
     // Execute over a 3D grid/block. `args` is CUDA-style: one pointer per kernel
-    // parameter, dereferenced to the parameter's value. Returns false on a fault.
+    // parameter, dereferenced to the parameter's value. `dynSharedBytes` sizes the
+    // dynamic `extern __shared__` buffer (the launch's sharedMem). Returns false on
+    // a fault.
     virtual bool launch(const Extent& grid, const Extent& block,
-                        void* const* args, int numArgs) = 0;
+                        void* const* args, int numArgs, size_t dynSharedBytes = 0) = 0;
 
     // The number of kernel parameters (== the required numArgs).
     virtual int numParams() const = 0;

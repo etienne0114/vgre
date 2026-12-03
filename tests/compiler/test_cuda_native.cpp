@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -220,7 +221,14 @@ static std::string srcI(const Node* n) {
 }
 
 int main() {
-    // First: is the native tier even available here? (Only x86-64 Linux.)
+    // First: is the native tier even available here? (x86-64 hosts.)
+    std::printf("native ABI: %s\n", NativeKernel::abi());
+    if (const char* want = std::getenv("VGRE_EXPECT_NATIVE_ABI")) {
+        if (std::string(want) != NativeKernel::abi()) {
+            std::printf("FAIL: expected native ABI %s, got %s\n", want, NativeKernel::abi());
+            return 1;
+        }
+    }
     std::string err;
     {
         auto probe = NativeKernel::compileSource(

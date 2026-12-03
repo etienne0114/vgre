@@ -10,8 +10,8 @@
  *   - MemcpyOps(...)                   : direction, size, start/end ns
  *   - NvtxEvents(...)                  : domain, range name, start/end ns
  *
- * SQLite is linked from the system library; only the small, ABI-stable subset of
- * the C API used here is declared locally (no -dev header required).
+ * SQLite is resolved at runtime from the copy the OS ships (see
+ * vgre/common/sqlite_runtime.h) — VGRE has no link-time SQLite dependency.
  */
 
 #include "vgre/api/vgre_c_api.h"
@@ -24,36 +24,13 @@
 #include <unordered_map>
 #include <vector>
 
-#if !defined(VGRE_HAS_SQLITE)
-// SQLite unavailable at build time: provide a clear, non-crashing no-op so the
-// API symbol still exists and reports the missing capability.
-extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
-    (void)output_path;
-    VGRE_LOG_ERROR("nsight_exporter",
-                   "Nsight .nsys-rep export unavailable: VGRE was built without "
-                   "SQLite. Install libsqlite3 and rebuild.");
-    return VGRE_ERROR_NOT_SUPPORTED;
-}
-#else
+#include "vgre/common/sqlite_runtime.h"
 
-// ── Minimal SQLite C API (ABI-stable; avoids a build-time -dev dependency) ────
-extern "C" {
-typedef struct sqlite3 sqlite3;
-typedef struct sqlite3_stmt sqlite3_stmt;
-int  sqlite3_open(const char *filename, sqlite3 **ppDb);
-int  sqlite3_close(sqlite3 *db);
-int  sqlite3_exec(sqlite3 *, const char *sql,
-                  int (*cb)(void *, int, char **, char **), void *, char **errmsg);
-int  sqlite3_prepare_v2(sqlite3 *db, const char *zSql, int nByte,
-                        sqlite3_stmt **ppStmt, const char **pzTail);
-int  sqlite3_bind_int64(sqlite3_stmt *, int, long long);
-int  sqlite3_bind_text(sqlite3_stmt *, int, const char *, int,
-                       void (*)(void *));
-int  sqlite3_step(sqlite3_stmt *);
-int  sqlite3_reset(sqlite3_stmt *);
-int  sqlite3_finalize(sqlite3_stmt *);
-const char *sqlite3_errmsg(sqlite3 *);
-}
+// SQLite is resolved at RUNTIME (dlopen/LoadLibrary) instead of being linked:
+// the library carries no SQLite dependency, yet the export works on every host
+// that ships SQLite — macOS (always, /usr/lib/libsqlite3.dylib), Windows 10+
+// (system winsqlite3.dll), and Linux (libsqlite3.so.0, present on virtually
+// every distribution). Only the ABI-stable subset of the C API is used.
 
 #define SQLITE_OK    0
 #define SQLITE_ROW   100
@@ -63,11 +40,12 @@ const char *sqlite3_errmsg(sqlite3 *);
 
 namespace {
 
-bool execOrLog(sqlite3 *db, const char *sql) {
+bool execOrLog(const vgre::common::SqliteApi &sq, sqlite3 *db, const char *sql) {
     char *err = nullptr;
-    if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+    if (sq.exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
         VGRE_LOG_ERROR("nsight_exporter",
                        std::string("SQL failed: ") + (err ? err : "?"));
+        if (err) sq.free(err);
         return false;
     }
     return true;
@@ -84,14 +62,24 @@ uint64_t toNs(const std::chrono::steady_clock::time_point &tp) {
 extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
     if (!output_path) return VGRE_ERROR_INVALID_VALUE;
 
+    const vgre::common::SqliteApi *api = vgre::common::sqliteApi();
+    if (!api) {
+        VGRE_LOG_ERROR("nsight_exporter",
+                       "Nsight .nsys-rep export needs the system SQLite library "
+                       "(libsqlite3 / winsqlite3.dll), which could not be loaded; "
+                       "set VGRE_SQLITE_LIBRARY to its path.");
+        return VGRE_ERROR_NOT_SUPPORTED;
+    }
+    const vgre::common::SqliteApi &sq = *api;
+
     auto &prof = vgre::advanced::RuntimeProfiler::instance();
     std::vector<vgre::advanced::ProfileEvent> events = prof.getAllEvents();
 
     sqlite3 *db = nullptr;
-    if (sqlite3_open(output_path, &db) != SQLITE_OK || !db) {
+    if (sq.open(output_path, &db) != SQLITE_OK || !db) {
         VGRE_LOG_ERROR("nsight_exporter",
                        std::string("Cannot open .nsys-rep for write: ") + output_path);
-        if (db) sqlite3_close(db);
+        if (db) sq.close(db);
         return VGRE_ERROR_IO;
     }
 
@@ -108,34 +96,42 @@ extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
         " direction INTEGER, bytes INTEGER, start INTEGER, end INTEGER);"
         "CREATE TABLE NvtxEvents("
         " domain TEXT, rangeName TEXT, start INTEGER, end INTEGER);";
-    if (!execOrLog(db, schema)) { sqlite3_close(db); return VGRE_ERROR_IO; }
+    if (!execOrLog(sq, db, schema)) { sq.close(db); return VGRE_ERROR_IO; }
 
     uint64_t base_ns = events.empty() ? 0 : toNs(events[0].timestamp);
 
     // Intern names into StringIds.
     std::unordered_map<std::string, int64_t> stringIds;
     sqlite3_stmt *insStr = nullptr;
-    sqlite3_prepare_v2(db, "INSERT INTO StringIds(id,value) VALUES(?,?);", -1, &insStr, nullptr);
+    sq.prepare_v2(db, "INSERT INTO StringIds(id,value) VALUES(?,?);", -1, &insStr, nullptr);
     auto internString = [&](const std::string &s) -> int64_t {
         auto it = stringIds.find(s);
         if (it != stringIds.end()) return it->second;
         int64_t id = static_cast<int64_t>(stringIds.size());
         stringIds[s] = id;
-        sqlite3_reset(insStr);
-        sqlite3_bind_int64(insStr, 1, id);
-        sqlite3_bind_text(insStr, 2, s.c_str(), -1, SQLITE_TRANSIENT_FN);
-        sqlite3_step(insStr);
+        sq.reset(insStr);
+        sq.bind_int64(insStr, 1, id);
+        sq.bind_text(insStr, 2, s.c_str(), -1, SQLITE_TRANSIENT_FN);
+        sq.step(insStr);
         return id;
     };
 
     sqlite3_stmt *insKernel = nullptr;
-    sqlite3_prepare_v2(db,
+    sq.prepare_v2(db,
         "INSERT INTO KernelLaunches(nameId,start,end,gridX,gridY,gridZ,blockX,blockY,blockZ)"
         " VALUES(?,?,?,?,?,?,?,?,?);", -1, &insKernel, nullptr);
     sqlite3_stmt *insMemcpy = nullptr;
-    sqlite3_prepare_v2(db,
+    sq.prepare_v2(db,
         "INSERT INTO MemcpyOps(direction,bytes,start,end) VALUES(?,?,?,?);",
         -1, &insMemcpy, nullptr);
+    if (!insStr || !insKernel || !insMemcpy) {
+        VGRE_LOG_ERROR("nsight_exporter", "Cannot prepare Nsight trace inserts");
+        if (insStr) sq.finalize(insStr);
+        if (insKernel) sq.finalize(insKernel);
+        if (insMemcpy) sq.finalize(insMemcpy);
+        sq.close(db);
+        return VGRE_ERROR_IO;
+    }
 
     size_t nKernels = 0, nMemcpys = 0;
     for (const auto &ev : events) {
@@ -144,17 +140,17 @@ extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
 
         if (ev.gridDim.x > 0) {
             int64_t nameId = internString(ev.kernelName.empty() ? "kernel" : ev.kernelName);
-            sqlite3_reset(insKernel);
-            sqlite3_bind_int64(insKernel, 1, nameId);
-            sqlite3_bind_int64(insKernel, 2, static_cast<long long>(start));
-            sqlite3_bind_int64(insKernel, 3, static_cast<long long>(end));
-            sqlite3_bind_int64(insKernel, 4, ev.gridDim.x);
-            sqlite3_bind_int64(insKernel, 5, ev.gridDim.y);
-            sqlite3_bind_int64(insKernel, 6, ev.gridDim.z);
-            sqlite3_bind_int64(insKernel, 7, ev.blockDim.x);
-            sqlite3_bind_int64(insKernel, 8, ev.blockDim.y);
-            sqlite3_bind_int64(insKernel, 9, ev.blockDim.z);
-            sqlite3_step(insKernel);
+            sq.reset(insKernel);
+            sq.bind_int64(insKernel, 1, nameId);
+            sq.bind_int64(insKernel, 2, static_cast<long long>(start));
+            sq.bind_int64(insKernel, 3, static_cast<long long>(end));
+            sq.bind_int64(insKernel, 4, ev.gridDim.x);
+            sq.bind_int64(insKernel, 5, ev.gridDim.y);
+            sq.bind_int64(insKernel, 6, ev.gridDim.z);
+            sq.bind_int64(insKernel, 7, ev.blockDim.x);
+            sq.bind_int64(insKernel, 8, ev.blockDim.y);
+            sq.bind_int64(insKernel, 9, ev.blockDim.z);
+            sq.step(insKernel);
             ++nKernels;
         } else if (ev.memoryBytes > 0) {
             // Direction is not tracked per-event; derive a hint from the name
@@ -164,21 +160,21 @@ extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
             if      (n.find("H2D") != std::string::npos) dir = 1;
             else if (n.find("D2H") != std::string::npos) dir = 2;
             else if (n.find("D2D") != std::string::npos) dir = 3;
-            sqlite3_reset(insMemcpy);
-            sqlite3_bind_int64(insMemcpy, 1, dir);
-            sqlite3_bind_int64(insMemcpy, 2, static_cast<long long>(ev.memoryBytes));
-            sqlite3_bind_int64(insMemcpy, 3, static_cast<long long>(start));
-            sqlite3_bind_int64(insMemcpy, 4, static_cast<long long>(end));
-            sqlite3_step(insMemcpy);
+            sq.reset(insMemcpy);
+            sq.bind_int64(insMemcpy, 1, dir);
+            sq.bind_int64(insMemcpy, 2, static_cast<long long>(ev.memoryBytes));
+            sq.bind_int64(insMemcpy, 3, static_cast<long long>(start));
+            sq.bind_int64(insMemcpy, 4, static_cast<long long>(end));
+            sq.step(insMemcpy);
             ++nMemcpys;
         }
     }
 
-    sqlite3_finalize(insStr);
-    sqlite3_finalize(insKernel);
-    sqlite3_finalize(insMemcpy);
-    execOrLog(db, "COMMIT;");
-    sqlite3_close(db);
+    sq.finalize(insStr);
+    sq.finalize(insKernel);
+    sq.finalize(insMemcpy);
+    execOrLog(sq, db, "COMMIT;");
+    sq.close(db);
 
     VGRE_LOG_INFO("nsight_exporter",
                   "Exported " + std::to_string(nKernels) + " kernels, " +
@@ -187,4 +183,3 @@ extern "C" VGRE_EXPORT int vgre_export_nsight_trace(const char *output_path) {
     return VGRE_SUCCESS;
 }
 
-#endif // VGRE_HAS_SQLITE

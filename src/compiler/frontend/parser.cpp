@@ -5,6 +5,7 @@
 
 #include "vgre/compiler/frontend/lexer.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <set>
 #include <string>
@@ -79,6 +80,44 @@ int64_t decodeCharLiteral(const std::string& s) {
     }
 }
 
+// Decode the raw body of a "…" literal (the lexer keeps escapes verbatim).
+std::string decodeStringLiteral(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 >= s.size()) { out.push_back(s[i]); continue; }
+        const char e = s[++i];
+        switch (e) {
+            case 'n': out.push_back('\n'); break;  case 't': out.push_back('\t'); break;
+            case 'r': out.push_back('\r'); break;  case 'a': out.push_back('\a'); break;
+            case 'b': out.push_back('\b'); break;  case 'f': out.push_back('\f'); break;
+            case 'v': out.push_back('\v'); break;  case '\\': out.push_back('\\'); break;
+            case '\'': out.push_back('\''); break; case '"': out.push_back('"'); break;
+            case '?': out.push_back('?'); break;
+            case 'x': {                                   // \xHH…
+                unsigned v = 0; size_t n = 0;
+                while (i + 1 < s.size() && std::isxdigit((unsigned char)s[i + 1])) {
+                    const char h = s[++i];
+                    v = v * 16 + (unsigned)(std::isdigit((unsigned char)h) ? h - '0'
+                                            : (std::tolower((unsigned char)h) - 'a' + 10));
+                    ++n;
+                }
+                out.push_back(n ? (char)(v & 0xFF) : 'x');
+                break;
+            }
+            default:
+                if (e >= '0' && e <= '7') {                // \ooo (up to 3 octal digits)
+                    unsigned v = (unsigned)(e - '0');
+                    for (int k = 0; k < 2 && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '7'; ++k)
+                        v = v * 8 + (unsigned)(s[++i] - '0');
+                    out.push_back((char)(v & 0xFF));
+                } else {
+                    out.push_back(e);                      // unknown escape → the character
+                }
+        }
+    }
+    return out;
+}
+
 bool isAssignOp(TokenKind k) {
     return k == TokenKind::Assign || k == TokenKind::PlusEq || k == TokenKind::MinusEq ||
            k == TokenKind::StarEq || k == TokenKind::SlashEq || k == TokenKind::PercentEq ||
@@ -130,6 +169,9 @@ struct Parser {
     const Token& cur() const { return toks[pos]; }
     TokenKind kind() const { return toks[pos].kind; }
     bool at(TokenKind k) const { return kind() == k; }
+    TokenKind peekKind(size_t ahead) const {
+        return pos + ahead < toks.size() ? toks[pos + ahead].kind : TokenKind::End;
+    }
 
     void fail(const std::string& msg) {
         if (failed) return;
@@ -313,6 +355,24 @@ struct Parser {
             default:
                 // "unsigned"/"const" alone implies int.
                 out.base = Type::Int; break;
+        }
+        // Multi-word specifiers in any C-legal order: `short int`, `long int`,
+        // `long long [int]`, `long double`, `long unsigned int`, `unsigned long long`, …
+        // Under CUDA's LP64 device model `long` and `long long` are both 64-bit;
+        // device `long double` is `double`.
+        for (;;) {
+            if ((out.base == Type::Short || out.base == Type::Long) && accept(TokenKind::KwInt)) continue;
+            if (out.base == Type::Long && accept(TokenKind::KwLong)) continue;
+            if (out.base == Type::Long && accept(TokenKind::KwDouble)) { out.base = Type::Double; continue; }
+            if (out.base == Type::Int && accept(TokenKind::KwLong)) { out.base = Type::Long; continue; }   // `unsigned long`
+            if (out.base == Type::Int && accept(TokenKind::KwShort)) { out.base = Type::Short; continue; } // `unsigned short`
+            if (out.base == Type::Int && accept(TokenKind::KwChar)) { out.base = Type::Char; continue; }   // `signed char`
+            if ((out.base == Type::Short || out.base == Type::Long || out.base == Type::Char) &&
+                accept(TokenKind::KwUnsigned)) { out.isUnsigned = true; continue; }                   // `long unsigned`
+            if ((out.base == Type::Short || out.base == Type::Long || out.base == Type::Char) &&
+                accept(TokenKind::KwSigned)) { out.isUnsigned = false; continue; }
+            if (accept(TokenKind::KwConst)) { out.isConst = true; continue; }                        // `int const`
+            break;
         }
         // pointer stars with trailing const/volatile/__restrict__ qualifiers
         while (accept(TokenKind::Star)) {
@@ -566,6 +626,11 @@ struct Parser {
                 auto e = mkExpr(Expr::IntLit);
                 e->ival = decodeCharLiteral(advance().text);   // 'a' -> 97, '\n' -> 10
                 e->wide = false;
+                return e;
+            }
+            case TokenKind::StringLiteral: {                    // "…" "…" (adjacent literals join)
+                auto e = mkExpr(Expr::StrLit);
+                while (at(TokenKind::StringLiteral)) e->str += decodeStringLiteral(advance().text);
                 return e;
             }
             case TokenKind::KwTrue: case TokenKind::KwFalse: {
@@ -877,8 +942,10 @@ struct Parser {
         k->name = advance().text;
         if (!k->tparams.empty()) templateNames_.insert(k->name);   // so callers parse `name<…>(…)`
         expect(TokenKind::LParen, "'('");
+        bool variadic = false;
         if (!at(TokenKind::RParen)) {
             for (;;) {
+                if (accept(TokenKind::Ellipsis)) { variadic = true; break; }   // `…, ...)`
                 Param p;
                 if (!parseType(p.type)) { fail("expected a parameter type"); return nullptr; }
                 if (at(TokenKind::Identifier)) p.name = advance().text;  // name optional
@@ -891,7 +958,10 @@ struct Parser {
         // Function prototype / forward declaration: `ret name(params);` with no body.
         // The name is now known (so a later mutually-recursive definition can call it —
         // e.g. isEven↔isOdd); the prototype itself carries no code and is skipped.
+        // Variadic prototypes (`int printf(const char*, ...);`) declare library
+        // functions the device runtime provides.
         if (accept(TokenKind::Semicolon)) { sawPrototype_ = true; return nullptr; }
+        if (variadic) { fail("variadic device functions cannot be defined (only declared)"); return nullptr; }
         // Body block.
         StmtPtr block = parseBlockStmt();
         if (!block) return nullptr;
@@ -933,13 +1003,23 @@ struct Parser {
     std::unique_ptr<Module> parseModule() {
         auto m = std::make_unique<Module>();
         mod_ = m.get();  // so parseType/parseKernel can resolve struct names
+        int linkageDepth = 0;   // open `extern "C" {` blocks
         while (!at(TokenKind::End) && !failed) {
             if (accept(TokenKind::Semicolon)) continue;
+            // `extern "C" { … }` linkage block: its declarations are top-level items.
+            if (at(TokenKind::KwExtern) && peekKind(1) == TokenKind::StringLiteral &&
+                peekKind(2) == TokenKind::LBrace) {
+                advance(); advance(); advance();
+                ++linkageDepth;
+                continue;
+            }
+            if (linkageDepth > 0 && accept(TokenKind::RBrace)) { --linkageDepth; continue; }
             if (at(TokenKind::KwStruct)) { if (!parseStructDef()) return nullptr; continue; }
             auto k = parseKernel();
             if (!k) { if (sawPrototype_ && !failed) { sawPrototype_ = false; continue; } return nullptr; }
             m->kernels.push_back(std::move(k));
         }
+        if (!failed && linkageDepth > 0) fail("unterminated extern \"C\" { block");
         return failed ? nullptr : std::move(m);
     }
 };

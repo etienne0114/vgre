@@ -537,17 +537,22 @@ extern "C" __global__ void )" << ir.name << R"(_fused_transformer(
     int offset = (b * seq_len + s) * d_model;
     int d3 = d_model * 3;
 
-    // Thread-local Q, K, V (stack-allocated, max 768 dims)
-    float q[256], k[256], v[256];
+    // Per-thread activations live in fixed local arrays sized for d_model <= 256
+    // (fc1 holds 4*d_model <= 1024). Larger models cannot be represented by this
+    // fused kernel: every output of the row is set to NaN so the caller sees the
+    // failure instead of silently corrupted values.
+    if (d_model <= 0 || d_model > 256) {
+        for (int d = 0; d < d_model; ++d) out[offset + d] = __int_as_float(0x7fc00000);
+        return;
+    }
+
+    // Q projection for this position: q = x[s] · W_q  (W_qkv columns [0, d_model)).
+    float q[256];
     for (int d = 0; d < d_model; ++d) {
-        float xd = x[offset + d];
-        q[d] = 0.0f; k[d] = 0.0f; v[d] = 0.0f;
-        for (int j = 0; j < d_model; ++j) {
-            float w = w_qkv[j * d3 + d];
-            q[d] += xd * w;
-            k[d] += xd * w_qkv[j * d3 + d_model + d];
-            v[d] += xd * w_qkv[j * d3 + d_model * 2 + d];
-        }
+        float acc = 0.0f;
+        for (int j = 0; j < d_model; ++j)
+            acc += x[offset + j] * w_qkv[j * d3 + d];
+        q[d] = acc;
     }
 
     // Scaled dot-product attention (self-attention on this sequence position)

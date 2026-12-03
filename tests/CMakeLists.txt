@@ -1,6 +1,17 @@
 # Test CMakeLists.txt
 # Unit tests and integration tests for VGRE
 
+# Tests check results with assert(). Release-type configurations add -DNDEBUG /
+# /DNDEBUG, which would compile every check out and let a broken build "pass".
+# Strip it for every target defined in this directory (the libraries under test
+# keep their release flags).
+foreach(_vgre_cfg RELEASE RELWITHDEBINFO MINSIZEREL)
+    foreach(_vgre_lang C CXX)
+        string(REGEX REPLACE "(^| )[/-]DNDEBUG( |$)" " "
+               CMAKE_${_vgre_lang}_FLAGS_${_vgre_cfg} "${CMAKE_${_vgre_lang}_FLAGS_${_vgre_cfg}}")
+    endforeach()
+endforeach()
+
 vgre_test_library_path_env(VGRE_TEST_LIB_ENV)
 
 # ── Pre-test cleanup fixture ─────────────────────────────────────────────────
@@ -1496,6 +1507,15 @@ add_executable(test_cuda_native compiler/test_cuda_native.cpp)
 target_link_libraries(test_cuda_native PRIVATE vgre Threads::Threads)
 add_test(NAME CudaNative COMMAND test_cuda_native)
 set_tests_properties(CudaNative PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+# Same differential suite with the Win64 code shape (prologue/frame/unwind layout,
+# Win64 argument registers, ms_abi libm calls). Windows runs it natively; System V
+# x86-64 hosts execute it through an ms_abi call, so every x86-64 lane covers the
+# Windows code path. Skipped by the test itself on non-x86-64 hosts.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    add_test(NAME CudaNativeWin64Abi COMMAND test_cuda_native)
+    set_tests_properties(CudaNativeWin64Abi PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
+        ENVIRONMENT "VGRE_NATIVE_ABI=win64;VGRE_EXPECT_NATIVE_ABI=win64")
+endif()
 
 # Native tier speedup demo: times native vs compiled vs interpreter on saxpy.
 # Gate is cross-tier bit-exactness (timing is printed, never asserted). RUN_SERIAL
@@ -1522,6 +1542,20 @@ set_tests_properties(CudaTemplates PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
 # Texture/surface intrinsics on the from-scratch tiers (tex1D/2D/1Dfetch, surf2D
 # read/write) — compiled tier + interpreter, both via the shared TextureManager.
+# Atomics on plain pointer targets and &sharedScalar; scalar and dynamic
+# extern __shared__ — compiled tier and interpreter must agree.
+add_executable(test_cuda_shared_atomics compiler/test_cuda_shared_atomics.cpp)
+target_link_libraries(test_cuda_shared_atomics PRIVATE vgre Threads::Threads)
+add_test(NAME CudaSharedAtomics COMMAND test_cuda_shared_atomics)
+set_tests_properties(CudaSharedAtomics PROPERTIES TIMEOUT 60)
+
+# Device printf: shared formatter vs the C library, and identical output from the
+# compiled tier and the PTX interpreter (extern "C" blocks, variadic prototype).
+add_executable(test_cuda_printf compiler/test_cuda_printf.cpp)
+target_link_libraries(test_cuda_printf PRIVATE vgre Threads::Threads)
+add_test(NAME CudaPrintf COMMAND test_cuda_printf)
+set_tests_properties(CudaPrintf PROPERTIES TIMEOUT 60)
+
 add_executable(test_cuda_texture compiler/test_cuda_texture.cpp)
 target_link_libraries(test_cuda_texture PRIVATE vgre Threads::Threads)
 add_test(NAME CudaTexture COMMAND test_cuda_texture)
@@ -1575,6 +1609,15 @@ add_executable(test_native_backend api/test_native_backend.cpp)
 target_link_libraries(test_native_backend PRIVATE vgre Threads::Threads)
 add_test(NAME NativeBackend COMMAND test_native_backend)
 set_tests_properties(NativeBackend PROPERTIES TIMEOUT 60)
+
+# VGRE_EXEC_BACKEND=interp|cp|unset select where the engine's tier ladder starts
+# (LLVM-free engine path; the JIT build routes these through its side dispatch).
+if(NOT VGRE_ENABLE_JIT)
+    add_executable(test_exec_backend_modes api/test_exec_backend_modes.cpp)
+    target_link_libraries(test_exec_backend_modes PRIVATE vgre Threads::Threads)
+    add_test(NAME ExecBackendModes COMMAND test_exec_backend_modes)
+    set_tests_properties(ExecBackendModes PROPERTIES TIMEOUT 60)
+endif()
 
 # Tier-2 SSA backend wired into the runtime: VGRE_EXEC_BACKEND=ssa routes C-ABI
 # kernel launches onto the SSA optimizing backend (bit-exact), and a __syncthreads
@@ -1711,19 +1754,24 @@ target_link_libraries(test_etl PRIVATE vgre)
 add_test(NAME ETLPipeline COMMAND test_etl)
 set_tests_properties(ETLPipeline PROPERTIES TIMEOUT 30)
 
-if(VGRE_ENABLE_JIT AND SQLITE3_LIBRARY)  # JIT-only / broader-CUDA-C-subset / dual-registry follow-on
-    # Calls the real sqlite3 C API directly (unlike vgre_api, which falls back
-    # to a no-op stub when SQLite isn't found — see VGRE_HAS_SQLITE). Gate the
-    # whole target on SQLite being present so the build doesn't try to link a
-    # binary whose symbols nothing can provide.
-    add_executable(test_nsight_export api/test_nsight_export.cpp)
-    target_link_libraries(test_nsight_export PRIVATE vgre SQLite::SQLite3)
-    add_test(NAME NsightExport COMMAND test_nsight_export)
-    set_tests_properties(NsightExport PROPERTIES
-        TIMEOUT 120
-        FIXTURES_REQUIRED KMPRegistrationClean
-        RESOURCE_LOCK vgre_llvm_jit)
-endif()
+# IPCManager: a second OS process authenticates the shared state written by the
+# first (shared per-user HMAC secret; fresh-segment initialization).
+add_executable(test_ipc_manager advanced/test_ipc_manager.cpp)
+target_link_libraries(test_ipc_manager PRIVATE vgre)
+add_test(NAME IPCManagerCrossProcess COMMAND test_ipc_manager)
+set_tests_properties(IPCManagerCrossProcess PROPERTIES TIMEOUT 60
+    RESOURCE_LOCK vgre_tcp_cluster_port)
+
+# Nsight export: the runtime resolves the OS SQLite at runtime (no link
+# dependency), and the test reads the database back through the same API, so
+# it runs in every build configuration, including the LLVM-free one.
+add_executable(test_nsight_export api/test_nsight_export.cpp)
+target_link_libraries(test_nsight_export PRIVATE vgre ${CMAKE_DL_LIBS})
+add_test(NAME NsightExport COMMAND test_nsight_export)
+set_tests_properties(NsightExport PROPERTIES
+    TIMEOUT 120
+    FIXTURES_REQUIRED KMPRegistrationClean
+    RESOURCE_LOCK vgre_llvm_jit)
 
 add_executable(test_ptx_cross_module_link api/test_ptx_cross_module_link.cpp)
 target_link_libraries(test_ptx_cross_module_link PRIVATE vgre_cudart)
@@ -2539,8 +2587,12 @@ endif()
 # stale system-installed libvgre (e.g. /usr/local/lib/libvgre.so.0) would
 # otherwise be loaded instead of the current build — causing ABI mismatches
 # and hard-to-diagnose SEGFAULTs.
+#
+# APPEND (not set_tests_properties, which REPLACES the property) so per-test
+# variables declared with add_test above — e.g. VGRE_NATIVE_ABI for
+# CudaNativeWin64Abi, PYTHONPATH for the Python suites — survive.
 get_directory_property(vgre_full_test_list TESTS)
-set_tests_properties(${vgre_full_test_list} PROPERTIES
+set_property(TEST ${vgre_full_test_list} APPEND PROPERTY
     ENVIRONMENT "VGRE_BENCHMARK=OFF;VGRE_IPC_MODE=OFF;VGRE_BUILD_DIR=${CMAKE_BINARY_DIR};LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}"
 )
 

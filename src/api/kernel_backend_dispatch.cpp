@@ -70,7 +70,7 @@ bool backendModeActive() {
 bool tryRegisterBackendKernel(const std::string& name, const std::string& source, uint64_t& outId) {
     if (!backendModeActive()) return false;
     const std::string mode = modeName();
-    // The tier ladder is uniform: native → compiled → interpreter. "native"/"nv"
+    // The tier ladder is uniform: native → SSA-native → compiled → interpreter. "native"/"nv"
     // and "compiled"/"cp" both walk the whole ladder (they only document intent);
     // e.g. a __syncthreads kernel is rejected by native but taken by the compiled
     // fiber tier before the interpreter, in every mode.
@@ -100,7 +100,7 @@ bool tryRegisterBackendKernel(const std::string& name, const std::string& source
 
     // Native x86-64 JIT (fastest): tried first when the native/compiled tier is
     // selected. It's a strict, differentially-proven-bit-exact subset, so on
-    // anything it rejects (or any non-x86-64/Linux host) we fall through.
+    // anything it rejects (or any non-x86-64 host) we fall through.
     if (wantsNative && !entry.ssa) {
         std::string err;
         auto nk = fe::NativeKernel::compileSource(source, name, err);
@@ -110,6 +110,22 @@ bool tryRegisterBackendKernel(const std::string& name, const std::string& source
         } else {
             VGRE_LOG_INFO("BackendDispatch",
                           "kernel '" + name + "' not native-tier eligible (" + err + ")");
+        }
+    }
+
+    // SSA native code next (register-allocated x86-64 Linux / AArch64, including
+    // loops, shared memory, barriers and warp ops the elementwise JIT rejects) —
+    // the same ladder as RuntimeEngine::makeBackendKernel. Only taken when it
+    // produced machine code; its portable evaluator is slower than Tier-1.
+    if (wantsNative && !entry.ssa && !entry.native) {
+        std::string err;
+        auto sp = fe::SsaProgram::compile(source, name, err);
+        if (sp && sp->usedNative()) {
+            if (auto pr = fe::parse(source); pr.ok && pr.module)
+                for (const auto &k : pr.module->kernels)
+                    if (k->name == name) { entry.numArgs = static_cast<int>(k->params.size()); break; }
+            entry.ssa = std::move(sp);
+            VGRE_LOG_INFO("BackendDispatch", "kernel '" + name + "' on the native SSA tier");
         }
     }
 
@@ -181,7 +197,7 @@ int tryLaunchBackendKernel(uint64_t kid, const uint32_t grid[3], const uint32_t 
     if (ck) {
         fe::Extent g{nz(grid[0]), nz(grid[1]), nz(grid[2])};
         fe::Extent b{nz(block[0]), nz(block[1]), nz(block[2])};
-        return ck->launch(g, b, args, num_args) ? 0 : 1;
+        return ck->launch(g, b, args, num_args, shared_mem) ? 0 : 1;
     }
     if (pk) {
         be::ExecutionBackend* b = interpreter();

@@ -333,19 +333,22 @@ VGREResult KernelParser::parseParameters(const std::vector<Token>& tokens,
             }
         }
         
+        const size_t ptrDepth = static_cast<size_t>(std::count(typeStr.begin(), typeStr.end(), '*'));
         typeStr.erase(std::remove(typeStr.begin(), typeStr.end(), '*'), typeStr.end());
         nameStr.erase(std::remove(nameStr.begin(), nameStr.end(), '*'), nameStr.end());
         if (typeStr.empty()) typeStr = nameStr;
-        
-        pp.typeName = typeStr;
+
         pp.name = nameStr;
         bool recognized = false;
-        pp.argType = mapType(pp.typeName, pp.isPointer, recognized);
-        
+        pp.argType = mapType(typeStr, pp.isPointer, recognized);
+
         if (!recognized) {
-             VGRE_LOG_ERROR("KernelParser", "Unsupported type: " + pp.typeName);
+             VGRE_LOG_ERROR("KernelParser", "Unsupported type: " + typeStr);
              return VGREResult::ERR_INVALID_KERNEL;
         }
+        // Spell the type the way Clang prints it ("float *", "int **") so both
+        // parsers produce identical KernelIR::argTypeNames.
+        pp.typeName = ptrDepth ? typeStr + " " + std::string(ptrDepth, '*') : typeStr;
         outParams.push_back(pp);
         return VGREResult::SUCCESS;
     };

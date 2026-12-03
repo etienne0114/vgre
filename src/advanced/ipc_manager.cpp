@@ -17,17 +17,15 @@
 
 #include "vgre/common/os_backend.h"
 
-// Platform-specific crypto includes
+// HMAC-SHA256 comes from VGRE's in-tree crypto (secure_channel_crypto.cpp);
+// only the OS random source is platform-specific.
 #if defined(_WIN32)
 #include <windows.h>
 #include <wincrypt.h>
-#elif defined(__APPLE__)
-#include <CommonCrypto/CommonHMAC.h>
-#include <CommonCrypto/CommonDigest.h>
-#else
-#include <openssl/hmac.h>
-#include <openssl/sha.h>
 #endif
+#include <cstdlib>
+#include <fstream>
+#include <string>
 
 // Platform-specific shared memory includes
 #if defined(__APPLE__)
@@ -114,13 +112,75 @@ IPCManager &IPCManager::instance() {
   return inst;
 }
 
+namespace {
+// The HMAC key every cooperating VGRE process of this user must share: the
+// shared-memory state is authenticated with it, so a per-process random key
+// would make every second process reject the state. It lives in a file only the
+// user can read (0600 / the user's profile), created atomically on first use, so
+// it is exactly as private as the owner-only shared-memory segment it protects.
+std::string userSecretPath() {
+#if defined(_WIN32)
+  const char *base = std::getenv("LOCALAPPDATA");
+  if (!base || !*base) return {};
+  return std::string(base) + "\\VGRE\\ipc_secret";
+#else
+  const char *home = std::getenv("HOME");
+  if (!home || !*home) return {};
+  return std::string(home) + "/.vgre/ipc_secret";
+#endif
+}
+
+bool readSecretFile(const std::string &path, std::string &out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (data.size() != 32) return false;
+  out = std::move(data);
+  return true;
+}
+
+// Returns false only when no per-user location is usable at all.
+bool loadOrCreateUserSecret(std::string &out, void (*fillRandom)(uint8_t *, size_t)) {
+  const std::string path = userSecretPath();
+  if (path.empty()) return false;
+  if (readSecretFile(path, out)) return true;
+  const std::string dir = path.substr(0, path.find_last_of("/\\"));
+#if defined(_WIN32)
+  CreateDirectoryA(dir.c_str(), nullptr);
+#else
+  mkdir(dir.c_str(), 0700);
+#endif
+  uint8_t key[32];
+  fillRandom(key, sizeof(key));
+#if defined(_WIN32)
+  HANDLE h = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(h, key, sizeof(key), &written, nullptr);
+    CloseHandle(h);
+  }
+#else
+  // O_EXCL: if another process won the race, read its key instead.
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+  if (fd >= 0) {
+    ssize_t n = write(fd, key, sizeof(key));
+    (void)n;
+    close(fd);
+  }
+#endif
+  return readSecretFile(path, out);
+}
+} // namespace
+
 IPCManager::IPCManager() {
-    // Initialize authentication secret from environment or generate random
+    // Authentication secret: VGRE_IPC_SECRET if set, else the per-user secret
+    // shared by all of this user's VGRE processes, else (no usable profile
+    // directory) a per-process key — IPC then stays private to this process.
     const char* secret = vgre_get_config("VGRE_IPC_SECRET");
     if (secret) {
         auth_secret_ = secret;
-    } else {
-        // Generate random secret if not provided
+    } else if (!loadOrCreateUserSecret(auth_secret_, generateRandomToken)) {
         uint8_t random_bytes[32];
         generateRandomToken(random_bytes, 32);
         auth_secret_.assign(reinterpret_cast<char*>(random_bytes), 32);
@@ -209,6 +269,12 @@ bool IPCManager::initialize(bool isMaster) {
   }
 
   isMaster_ = isMaster;
+  // Whatever happens below (including early failure returns), a client→master
+  // upgrade is over when initialize() returns; never leave waiters spinning.
+  struct UpgradeDone {
+    std::atomic<bool> &flag;
+    ~UpgradeDone() { flag.store(false, std::memory_order_release); }
+  } upgradeDone{upgrading_};
 
 #if defined(_WIN32)
   std::string shmName = "Local\\VGRE_GLOBAL_STATE";
@@ -326,11 +392,35 @@ bool IPCManager::initialize(bool isMaster) {
   // Update local auth token with actual PID
   generateAuthToken(local_auth_, myPid);
 
-  // Verify state integrity before accessing
+  // Verify state integrity before accessing. A segment nobody has initialized
+  // yet (no master, version 0) is simply set up here. A segment written under a
+  // different key whose writer is gone (e.g. left by an older VGRE, or after the
+  // secret changed) is stale and safely re-initialized. Only a segment owned by
+  // a live master that we cannot authenticate is refused.
   if (!verifyStateIntegrity()) {
-    VGRE_LOG_ERROR("IPCManager", "State integrity check failed - possible hijacking attempt");
-    cleanupPosix();
-    return false;
+    const bool fresh = state_->state_version == 0 && state_->master_pid == 0;
+    const bool stale = !fresh && !processIsAlive(state_->master_pid);
+    if (fresh || stale) {
+      if (stale)
+        VGRE_LOG_INFO("IPCManager", "Re-initializing stale VGRE shared state "
+                                    "(written under a different key by an exited process)");
+      memset(state_, 0, sizeof(GlobalState));
+      if (isMaster_) {
+#if defined(_WIN32)
+        state_->master_pid = static_cast<int32_t>(GetCurrentProcessId());
+#else
+        state_->master_pid = (int32_t)getpid();
+#endif
+        generateAuthToken(state_->master_auth, state_->master_pid);
+      }
+      updateStateHMAC();
+    } else {
+      VGRE_LOG_WARN("IPCManager",
+                    "VGRE shared state belongs to a running process using a different "
+                    "VGRE_IPC_SECRET; cross-process telemetry is disabled for this process");
+      cleanupPosix();
+      return false;
+    }
   }
   
   // Reclaim stale slots left by dead processes.

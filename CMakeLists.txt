@@ -98,6 +98,8 @@ option(VGRE_USE_LAPACK
     ${_vgre_lapack_default})
 option(VGRE_USE_FFTW3
     "Use FFTW3 as cuFFT backend; falls back to built-in Cooley-Tukey"    ON)
+option(VGRE_USE_SYSTEM_CBLAS
+    "Route HLO/nn GEMM through a system CBLAS when found; else the in-tree SIMD GEMM" ON)
 # Auto-detect libibverbs so RDMA defaults ON when the library is present.
 find_library(_rdma_autodetect  NAMES ibverbs)
 find_path   (_rdma_inc_autodetect NAMES infiniband/verbs.h)
@@ -175,18 +177,24 @@ option(VGRE_ENABLE_ZLIB
     "Use system zlib to decompress compressed PTX sections in fat binaries"
     ON)
 
-# ── Minimal profile: force every optional integration OFF ─────────────────────
+# ── Minimal profile: force every optional third-party integration OFF ─────────
 # Applied after the optional options are declared so it overrides their defaults
-# (and any cached value) to give a reproducible lean build. The core runtime
-# (CUDA/cuBLAS/cuSOLVER via LAPACK, LLVM JIT, scheduler) is always retained.
+# (and any cached value) to give a reproducible lean build that links nothing
+# beyond the C/C++ runtime. Every capability keeps working through its in-tree
+# implementation: SIMD GEMM instead of CBLAS, Cooley-Tukey/Bluestein FFT instead
+# of FFTW, the in-tree LAPACK subset for cuSOLVER, in-tree AES/HMAC/SHA for the
+# cluster channel instead of OpenSSL, uncompressed fat-binary PTX only. This is
+# the profile the PyPI wheels ship. Tests/examples stay buildable so the lean
+# profile is verified by the same suite.
 if(VGRE_MINIMAL)
     foreach(_opt
-            VGRE_BUILD_TESTS VGRE_BUILD_EXAMPLES VGRE_BUILD_DASHBOARD
-            VGRE_BUILD_SLURM_GRES VGRE_ENABLE_RDMA VGRE_ENABLE_GRPC
+            VGRE_BUILD_DASHBOARD VGRE_BUILD_SLURM_GRES
+            VGRE_ENABLE_RDMA VGRE_ENABLE_GRPC VGRE_USE_LAPACK
             VGRE_USE_FFTW3 VGRE_USE_OPENCL_BACKEND VGRE_USE_TPM2
-            VGRE_USE_LIBSECRET VGRE_ENABLE_ZLIB)
+            VGRE_USE_LIBSECRET VGRE_ENABLE_ZLIB VGRE_USE_SYSTEM_CBLAS)
         set(${_opt} OFF CACHE BOOL "disabled by VGRE_MINIMAL" FORCE)
     endforeach()
+    set(CMAKE_DISABLE_FIND_PACKAGE_OpenSSL TRUE)
     message(STATUS "VGRE_MINIMAL=ON → optional integrations disabled (lean core runtime)")
 endif()
 
@@ -809,11 +817,13 @@ if(APPLE)
         list(APPEND _VGRE_CBLAS_LIB_SEARCH "${_VGRE_OPENBLAS_PREFIX}/lib")
     endif()
 endif()
-find_path(_VGRE_CBLAS_INCLUDE cblas.h PATHS ${_VGRE_CBLAS_SEARCH_PATHS})
-find_library(_VGRE_CBLAS_LIB
-    NAMES openblas cblas blas
-    PATHS ${_VGRE_CBLAS_LIB_SEARCH})
-if(_VGRE_CBLAS_INCLUDE AND _VGRE_CBLAS_LIB)
+if(VGRE_USE_SYSTEM_CBLAS)
+    find_path(_VGRE_CBLAS_INCLUDE cblas.h PATHS ${_VGRE_CBLAS_SEARCH_PATHS})
+    find_library(_VGRE_CBLAS_LIB
+        NAMES openblas cblas blas
+        PATHS ${_VGRE_CBLAS_LIB_SEARCH})
+endif()
+if(VGRE_USE_SYSTEM_CBLAS AND _VGRE_CBLAS_INCLUDE AND _VGRE_CBLAS_LIB)
     set(_VGRE_XLA_BLAS_FOUND TRUE)
     set(_VGRE_XLA_BLAS_INCLUDE "${_VGRE_CBLAS_INCLUDE}")
     set(_VGRE_XLA_BLAS_LIBS    "${_VGRE_CBLAS_LIB}")
@@ -824,10 +834,10 @@ endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
 # §8a  SQLite3  (Nsight Systems .nsys-rep export — Track Q)
-# Accept the versioned runtime (libsqlite3.so.0) when no -dev symlink is present;
-# only the ABI-stable C API is used (declared locally in nsight_exporter.cpp).
-# Always provide a SQLite::SQLite3 interface target so link lines stay uniform;
-# the exporter degrades gracefully (returns an error) if SQLite is unavailable.
+# The runtime does NOT link SQLite: vgre/common/sqlite_runtime.h resolves the C
+# API at first use from the OS copy (macOS libsqlite3.dylib, Windows
+# winsqlite3.dll, Linux libsqlite3.so.0). SQLITE3_LIBRARY is located only so the
+# NsightExport test can read the exported database back independently.
 # ──────────────────────────────────────────────────────────────────────────────
 find_library(SQLITE3_LIBRARY
     NAMES sqlite3 libsqlite3.so.0 libsqlite3.so
@@ -837,15 +847,6 @@ if(APPLE AND NOT SQLITE3_LIBRARY)
     if(_VGRE_SQLITE_PREFIX)
         find_library(SQLITE3_LIBRARY NAMES sqlite3
             PATHS "${_VGRE_SQLITE_PREFIX}/lib" NO_DEFAULT_PATH)
-    endif()
-endif()
-if(NOT TARGET SQLite::SQLite3)
-    add_library(SQLite::SQLite3 INTERFACE IMPORTED)
-    if(SQLITE3_LIBRARY)
-        target_link_libraries(SQLite::SQLite3 INTERFACE ${SQLITE3_LIBRARY})
-        message(STATUS "  SQLite3 for Nsight export: ${SQLITE3_LIBRARY}")
-    else()
-        message(STATUS "  SQLite3 not found — Nsight .nsys-rep export will be a no-op")
     endif()
 endif()
 
@@ -1231,7 +1232,6 @@ target_include_directories(vgre
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 _vgre_configure_library(vgre PUBLIC)
-target_link_libraries(vgre PUBLIC SQLite::SQLite3)  # Track Q: Nsight export
 
 if(WIN32)
     target_sources(vgre PRIVATE "${PROJECT_SOURCE_DIR}/src/api/vgre_api.def")
@@ -1355,12 +1355,6 @@ _vgre_configure_library(vgre_cudart PRIVATE)
 # cuSOLVER shim — link system LAPACK if available, else compile built-in fallback.
 # LAPACK::LAPACK is always a valid target (interface stub when fallback is used).
 target_link_libraries(vgre_cudart PRIVATE LAPACK::LAPACK)
-target_link_libraries(vgre_cudart PUBLIC SQLite::SQLite3)  # Track Q: Nsight export
-# build_info.cpp + nsight_exporter.cpp are also compiled into vgre_cudart; mirror
-# the VGRE_HAS_SQLITE define so the SQLite path is enabled there too (Track 5/Q).
-if(SQLITE3_LIBRARY)
-    target_compile_definitions(vgre_cudart PRIVATE VGRE_HAS_SQLITE)
-endif()
 if(VGRE_LAPACK_FALLBACK)
     target_compile_definitions(vgre_cudart PRIVATE VGRE_LAPACK_FALLBACK)
 endif()

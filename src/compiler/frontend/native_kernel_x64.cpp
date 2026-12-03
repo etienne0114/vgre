@@ -1,12 +1,23 @@
-// Native execution tier — a from-scratch, LLVM-free x86-64 (System V / Linux) JIT
-// for the elementwise kernel idiom. See include/vgre/compiler/frontend/native_kernel.h.
+// Native execution tier — a from-scratch, LLVM-free x86-64 JIT for the
+// elementwise kernel idiom. See include/vgre/compiler/frontend/native_kernel.h.
 //
-// The emitted function has signature `void fn(void* const* args, uint32_t i)`:
-// rdi = args (one pointer per kernel param, pointing at its value), esi = the flat
-// global thread index. The kernel's `blockIdx.x*blockDim.x+threadIdx.x` is that
-// index. Float expression values live in xmm0 (accumulator) / xmm1 (temp); nested
-// operands spill to the red zone below rsp (the function is a leaf, so that's
-// safe). Anything outside the subset returns nullptr → the caller falls back.
+// Targets every x86-64 host: Linux and macOS (System V ABI) and Windows (Win64 ABI).
+//
+// The emitted function has signature `void fn(void* const* args, uint32_t x, uint32_t y)`.
+// The body is written against one internal register convention — rdi = args (one
+// pointer per kernel param, pointing at its value), esi = the flat x thread index,
+// edx = the y index on entry — and float expression values live in xmm0
+// (accumulator) / xmm1 (temp).
+//
+//   System V: those ARE the argument registers; spills go to the 128-byte red zone
+//             below rsp, and a libm call reserves a 152-byte frame around itself.
+//   Win64:    a prologue saves the callee-saved rdi/rsi, moves rcx/edx/r8d into
+//             rdi/esi/edx and reserves a fixed 168-byte frame (32-byte shadow space
+//             + the spill area), so no memory below rsp is ever used and every libm
+//             call already has an aligned frame with shadow space. The prologue is
+//             described to the OS with RtlAddFunctionTable unwind data.
+//
+// Anything outside the subset returns nullptr → the caller falls back.
 
 #include "vgre/compiler/frontend/native_kernel.h"
 
@@ -19,23 +30,44 @@
 #include <unordered_map>
 #include <vector>
 
-#if defined(__x86_64__) && defined(__linux__)
+#if defined(__x86_64__) || defined(_M_X64)
+#define VGRE_NATIVE_X64 1
 #include "vgre/xla/thread_pool.h"
+#include <cstdlib>
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
+#endif
+
+// ms_abi lets a System V host (Linux/macOS) execute the Win64-ABI code shape
+// (VGRE_NATIVE_ABI=win64), so the Windows code path is differential-tested on
+// every CI lane, not only on Windows. On Windows it is the default convention.
+#if defined(_WIN32)
+#define VGRE_MSABI
+#else
+#define VGRE_MSABI __attribute__((ms_abi))
 #endif
 
 namespace vgre {
 namespace compiler {
 namespace frontend {
 
-#if defined(__x86_64__) && defined(__linux__)
+#if defined(VGRE_NATIVE_X64)
 
 namespace {
+
+// Win64 frame: [rsp, rsp+32) shadow space for callees, [rsp+40, rsp+168) the spill
+// area. A System V red-zone offset `off` (1..128) maps to [rsp + kWinFrame - off].
+constexpr int32_t kWinFrame = 168;
 
 // ── x86-64 byte emitter (only the instructions this JIT needs) ───────────────
 // GPRs: rax=0, rcx=1, rdx=2 (all we scratch). xmm regs by number.
 struct X64 {
     std::vector<uint8_t> code;
+    bool win64 = false;   // emit the Win64 code shape (see the file header)
+    size_t prologEnd = 0; // byte offset just past the Win64 prologue (unwind data)
     void u8(uint8_t b) { code.push_back(b); }
     void u32(uint32_t v) { for (int i = 0; i < 4; ++i) u8((uint8_t)(v >> (8 * i))); }
 
@@ -57,7 +89,33 @@ struct X64 {
     void cdq() { u8(0x99); }                              // sign-extend eax into edx:eax
     void idivEcx() { u8(0xF7); u8(0xF9); }                // idiv ecx: eax=quotient, edx=remainder
     void movEaxEdx() { u8(0x89); u8(0xD0); }              // mov eax, edx
-    void ret() { u8(0xC3); }
+    // Function exit. Win64 tears down its frame with the canonical epilogue
+    // (add rsp; pop; pop; ret) so the OS unwinder recognises it.
+    void ret() {
+        if (win64) {
+            u8(0x48); u8(0x81); u8(0xC4); u32((uint32_t)kWinFrame);   // add rsp, 168
+            u8(0x5E);                                                 // pop rsi
+            u8(0x5F);                                                 // pop rdi
+        }
+        u8(0xC3);
+    }
+    // Win64 entry: save callee-saved rdi/rsi, move the Win64 argument registers into
+    // the body's convention, reserve the fixed frame (keeps rsp 16-byte aligned).
+    void win64Prologue() {
+        u8(0x57);                                                     // push rdi
+        u8(0x56);                                                     // push rsi
+        u8(0x48); u8(0x81); u8(0xEC); u32((uint32_t)kWinFrame);       // sub rsp, 168
+        prologEnd = code.size();
+        u8(0x48); u8(0x89); u8(0xCF);                                 // mov rdi, rcx (args)
+        u8(0x89); u8(0xD6);                                           // mov esi, edx (x)
+        u8(0x44); u8(0x89); u8(0xC2);                                 // mov edx, r8d (y)
+    }
+    // ModRM/SIB/disp for a spill slot: System V [rsp - off] (red zone, disp8);
+    // Win64 [rsp + kWinFrame - off] (inside the reserved frame, disp32).
+    void slot(int reg, int off) {
+        if (win64) { u8((uint8_t)(0x84 | (reg << 3))); u8(0x24); u32((uint32_t)(kWinFrame - off)); }
+        else       { u8((uint8_t)(0x44 | (reg << 3))); u8(0x24); u8((uint8_t)(-off)); }
+    }
 
     // movss xmm, [base + rsi*4]   /   movss [base + rsi*4], xmm   (base in rcx/rdx)
     void movssLoadIdx(int xmm, int base) { u8(0xF3); u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }
@@ -71,11 +129,11 @@ struct X64 {
     void movStoreEcxIdxRax(int base) { u8(0x89); u8(0x0C); u8((uint8_t)(0x80 | base)); }              // mov [base + rax*4], ecx
     void movssStoreIdxRax(int base, int xmm) { u8(0xF3); u8(0x0F); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }  // movss [base + rax*4], xmm
     // spill/reload via the red zone: movss [rsp-off], xmm0 ; movss xmm, [rsp-off]
-    void spillXmm(int xmm, int off) { u8(0xF3); u8(0x0F); u8(0x11); u8((uint8_t)(0x44 | (xmm << 3))); u8(0x24); u8((uint8_t)(-off)); }
-    void reloadXmm(int xmm, int off) { u8(0xF3); u8(0x0F); u8(0x10); u8((uint8_t)(0x44 | (xmm << 3))); u8(0x24); u8((uint8_t)(-off)); }
+    void spillXmm(int xmm, int off) { u8(0xF3); u8(0x0F); u8(0x11); slot(xmm, off); }
+    void reloadXmm(int xmm, int off) { u8(0xF3); u8(0x0F); u8(0x10); slot(xmm, off); }
     // double (8-byte) spill/reload — for holding a converted argument across a 2-arg call.
-    void spillXmmD(int xmm, int off) { u8(0xF2); u8(0x0F); u8(0x11); u8((uint8_t)(0x44 | (xmm << 3))); u8(0x24); u8((uint8_t)(-off)); }
-    void reloadXmmD(int xmm, int off) { u8(0xF2); u8(0x0F); u8(0x10); u8((uint8_t)(0x44 | (xmm << 3))); u8(0x24); u8((uint8_t)(-off)); }
+    void spillXmmD(int xmm, int off) { u8(0xF2); u8(0x0F); u8(0x11); slot(xmm, off); }
+    void reloadXmmD(int xmm, int off) { u8(0xF2); u8(0x0F); u8(0x10); slot(xmm, off); }
 
     void movImmEax(uint32_t bits) { u8(0xB8); u32(bits); }        // mov eax, imm32
 
@@ -83,10 +141,10 @@ struct X64 {
     void movEaxMem(int base) { u8(0x8B); u8((uint8_t)(0x00 | base)); }        // mov eax, [base]   (base rax/rcx/rdx)
     void movEaxIdx(int base) { u8(0x8B); u8(0x04); u8((uint8_t)(0x80 | (6 << 3) | base)); }  // mov eax, [base + rsi*4]
     void movStoreIdxEax(int base) { u8(0x89); u8(0x04); u8((uint8_t)(0x80 | (6 << 3) | base)); } // mov [base + rsi*4], eax
-    void spillEax(int off) { u8(0x89); u8(0x44); u8(0x24); u8((uint8_t)(-off)); }   // mov [rsp-off], eax
-    void spillEdx(int off) { u8(0x89); u8(0x54); u8(0x24); u8((uint8_t)(-off)); }   // mov [rsp-off], edx (the y index)
-    void reloadEcx(int off) { u8(0x8B); u8(0x4C); u8(0x24); u8((uint8_t)(-off)); }  // mov ecx, [rsp-off]
-    void movEaxFromSlot(int off) { u8(0x8B); u8(0x44); u8(0x24); u8((uint8_t)(-off)); }  // mov eax, [rsp-off]
+    void spillEax(int off) { u8(0x89); slot(0, off); }        // mov [slot], eax
+    void spillEdx(int off) { u8(0x89); slot(2, off); }        // mov [slot], edx (the y index)
+    void reloadEcx(int off) { u8(0x8B); slot(1, off); }       // mov ecx, [slot]
+    void movEaxFromSlot(int off) { u8(0x8B); slot(0, off); }  // mov eax, [slot]
     void addEaxEcx() { u8(0x01); u8(0xC8); }                       // add eax, ecx   (eax = eax + ecx)
     void subEcxEaxToEax() { u8(0x29); u8(0xC1); u8(0x89); u8(0xC8); } // sub ecx,eax ; mov eax,ecx  (eax = ecx - eax)
     void subEaxEcx() { u8(0x29); u8(0xC8); }                       // sub eax, ecx   (eax = eax - ecx)
@@ -134,11 +192,15 @@ struct X64 {
     // Calling a libm function (turns the leaf into a caller): free the red zone above
     // rsp and re-align, save the two regs we keep live (rdi=args, rsi=index), then
     // restore. Entry rsp%16==8, and 152%16==8, so `sub rsp,152` also aligns to 16.
-    void subRsp152() { u8(0x48); u8(0x81); u8(0xEC); u32(152); }   // sub rsp, 152
-    void addRsp152() { u8(0x48); u8(0x81); u8(0xC4); u32(152); }   // add rsp, 152
-    void saveArgsIdx() { u8(0x48); u8(0x89); u8(0x3C); u8(0x24);   // mov [rsp], rdi
+    // Win64 needs none of this: the prologue's frame is already aligned with shadow
+    // space below the spill area, and rdi/rsi are callee-saved under Win64.
+    void subRsp152() { if (!win64) { u8(0x48); u8(0x81); u8(0xEC); u32(152); } }   // sub rsp, 152
+    void addRsp152() { if (!win64) { u8(0x48); u8(0x81); u8(0xC4); u32(152); } }   // add rsp, 152
+    void saveArgsIdx() { if (win64) return;
+                         u8(0x48); u8(0x89); u8(0x3C); u8(0x24);   // mov [rsp], rdi
                          u8(0x48); u8(0x89); u8(0x74); u8(0x24); u8(0x08); }  // mov [rsp+8], rsi
-    void restoreArgsIdx() { u8(0x48); u8(0x8B); u8(0x3C); u8(0x24);   // mov rdi, [rsp]
+    void restoreArgsIdx() { if (win64) return;
+                            u8(0x48); u8(0x8B); u8(0x3C); u8(0x24);   // mov rdi, [rsp]
                             u8(0x48); u8(0x8B); u8(0x74); u8(0x24); u8(0x08); }  // mov rsi, [rsp+8]
     void movabsRax(uint64_t v) { u8(0x48); u8(0xB8); for (int i = 0; i < 8; ++i) u8((uint8_t)(v >> (8 * i))); }  // movabs rax, imm64
     void callRax() { u8(0xFF); u8(0xD0); }                         // call rax
@@ -159,24 +221,58 @@ struct X64 {
 // libm double→double functions the compiled tier also uses (std::exp/… on a double).
 // Resolving them here fixes their addresses for the process; the JIT embeds the
 // address and calls the SAME function, so (float)fn((double)x) is bit-exact.
-inline uint64_t libmDoubleUnary(const std::string& fn) {
-    double (*p)(double) = nullptr;
-    if (fn == "expf")   p = std::exp;
-    else if (fn == "logf")   p = std::log;
-    else if (fn == "sinf")   p = std::sin;
-    else if (fn == "cosf")   p = std::cos;
-    else if (fn == "floorf") p = std::floor;
-    else if (fn == "ceilf")  p = std::ceil;
-    else if (fn == "exp2f")  p = std::exp2;
-    else if (fn == "log2f")  p = std::log2;
-    else if (fn == "tanhf")  p = std::tanh;
-    else if (fn == "erff")   p = std::erf;
-    return reinterpret_cast<uint64_t>(reinterpret_cast<void*>(p));
+//
+// Win64-shaped code expects Win64 callees. On Windows the C runtime already is
+// Win64; on a System V host running the Win64 shape (VGRE_NATIVE_ABI=win64) the
+// call goes through an ms_abi thunk that forwards to the very same libm function.
+namespace msabi {
+#define VGRE_MSABI_THUNK1(N, F) VGRE_MSABI double N(double x) { return F(x); }
+VGRE_MSABI_THUNK1(exp_, std::exp)
+VGRE_MSABI_THUNK1(log_, std::log)
+VGRE_MSABI_THUNK1(sin_, std::sin)
+VGRE_MSABI_THUNK1(cos_, std::cos)
+VGRE_MSABI_THUNK1(floor_, std::floor)
+VGRE_MSABI_THUNK1(ceil_, std::ceil)
+VGRE_MSABI_THUNK1(exp2_, std::exp2)
+VGRE_MSABI_THUNK1(log2_, std::log2)
+VGRE_MSABI_THUNK1(tanh_, std::tanh)
+VGRE_MSABI_THUNK1(erf_, std::erf)
+#undef VGRE_MSABI_THUNK1
+VGRE_MSABI double pow_(double a, double b) { return std::pow(a, b); }
+}  // namespace msabi
+
+inline bool useMsabiThunks(bool win64) {
+#if defined(_WIN32)
+    (void)win64; return false;
+#else
+    return win64;
+#endif
 }
-inline uint64_t libmDoubleBinary(const std::string& fn) {
-    double (*p)(double, double) = nullptr;
-    if (fn == "powf" || fn == "pow") p = std::pow;
-    return reinterpret_cast<uint64_t>(reinterpret_cast<void*>(p));
+
+inline uint64_t libmDoubleUnary(const std::string& fn, bool win64) {
+    const bool t = useMsabiThunks(win64);
+    void* p = nullptr;
+    auto pick = [&](double (*sysv)(double), double (VGRE_MSABI *ms)(double)) {
+        p = t ? reinterpret_cast<void*>(ms) : reinterpret_cast<void*>(sysv);
+    };
+    if (fn == "expf")        pick(static_cast<double (*)(double)>(std::exp), msabi::exp_);
+    else if (fn == "logf")   pick(static_cast<double (*)(double)>(std::log), msabi::log_);
+    else if (fn == "sinf")   pick(static_cast<double (*)(double)>(std::sin), msabi::sin_);
+    else if (fn == "cosf")   pick(static_cast<double (*)(double)>(std::cos), msabi::cos_);
+    else if (fn == "floorf") pick(static_cast<double (*)(double)>(std::floor), msabi::floor_);
+    else if (fn == "ceilf")  pick(static_cast<double (*)(double)>(std::ceil), msabi::ceil_);
+    else if (fn == "exp2f")  pick(static_cast<double (*)(double)>(std::exp2), msabi::exp2_);
+    else if (fn == "log2f")  pick(static_cast<double (*)(double)>(std::log2), msabi::log2_);
+    else if (fn == "tanhf")  pick(static_cast<double (*)(double)>(std::tanh), msabi::tanh_);
+    else if (fn == "erff")   pick(static_cast<double (*)(double)>(std::erf), msabi::erf_);
+    return reinterpret_cast<uint64_t>(p);
+}
+inline uint64_t libmDoubleBinary(const std::string& fn, bool win64) {
+    if (fn != "powf" && fn != "pow") return 0;
+    return useMsabiThunks(win64)
+               ? reinterpret_cast<uint64_t>(reinterpret_cast<void*>(msabi::pow_))
+               : reinterpret_cast<uint64_t>(reinterpret_cast<void*>(
+                     static_cast<double (*)(double, double)>(std::pow)));
 }
 
 // ── The elementwise-subset compiler ──────────────────────────────────────────
@@ -195,7 +291,7 @@ struct Lowerer {
     int scratchBase = 0;                 // = 8 * (number of locals)
     int evalSlot(int depth) const { return scratchBase + 8 * (depth + 1); }
 
-    Lowerer(const Kernel& kern) : k(kern) {}
+    Lowerer(const Kernel& kern, bool win64) : k(kern) { asm_.win64 = win64; }
     void fail(const std::string& m) { if (ok) { ok = false; err = m; } }
 
     int paramIndex(const std::string& name) const {
@@ -335,7 +431,7 @@ struct Lowerer {
                 if (e.args.size() == 1) {
                     // 1-arg libm transcendentals: compute (float)fn((double)x) by calling
                     // the very libm function the compiled tier uses — bit-exact.
-                    uint64_t fp = libmDoubleUnary(e.str);
+                    uint64_t fp = libmDoubleUnary(e.str, asm_.win64);
                     if (fp) {
                         emitFloat(*e.args[0], depth);          // xmm0 = x (float)
                         asm_.cvtss2sd(0, 0);                   // xmm0 = (double)x
@@ -355,7 +451,7 @@ struct Lowerer {
                     asm_.movapsXmm(1, 0);                                                        // xmm1 = (double)b
                     asm_.reloadXmmD(0, off);                                                     // xmm0 = (double)a
                     asm_.subRsp152(); asm_.saveArgsIdx();
-                    asm_.movabsRax(libmDoubleBinary(e.str)); asm_.callRax();                     // xmm0 = pow(a,b)
+                    asm_.movabsRax(libmDoubleBinary(e.str, asm_.win64)); asm_.callRax();                     // xmm0 = pow(a,b)
                     asm_.restoreArgsIdx(); asm_.addRsp152();
                     asm_.cvtsd2ss(0, 0);
                     return;
@@ -830,7 +926,9 @@ struct Lowerer {
         }
         scratchBase = 8 * nLocals;
 
-        // Prologue: col in esi (zero-extended); park the y index (edx) into row's slot.
+        // Prologue: (Win64: frame + argument moves) col in esi (zero-extended);
+        // park the y index (edx) into row's slot.
+        if (asm_.win64) asm_.win64Prologue();
         asm_.movEsiEsi();
         if (is2D) asm_.spillEdx(rowSlot);
 
@@ -859,27 +957,119 @@ struct Lowerer {
     }
 };
 
-using KernelFn = void (*)(void* const*, uint32_t, uint32_t);   // (args, x-index, y-index)
+using SysvFn  = void (*)(void* const*, uint32_t, uint32_t);              // (args, x, y)
+using MsabiFn = void (VGRE_MSABI *)(void* const*, uint32_t, uint32_t);
+
+// Which code shape to emit. Windows hosts always use Win64. On System V hosts
+// VGRE_NATIVE_ABI=win64 selects the Win64 shape (executed through an ms_abi call)
+// so the Windows path is differential-tested by the same suites on Linux/macOS.
+inline bool hostWantsWin64() {
+#if defined(_WIN32)
+    return true;
+#else
+    const char* e = std::getenv("VGRE_NATIVE_ABI");
+    return e && std::string(e) == "win64";
+#endif
+}
+
+// Executable memory holding the code (plus, on Windows, its unwind data), with
+// W^X: written while read-write, then flipped to read-execute before first use.
+class ExecBuffer {
+public:
+    bool create(const std::vector<uint8_t>& code, bool win64, size_t prologEnd) {
+        size_t need = code.size();
+#if defined(_WIN32)
+        // UNWIND_INFO (4-byte aligned) + RUNTIME_FUNCTION follow the code.
+        const size_t uwOff = (need + 3) & ~size_t(3);
+        need = uwOff + 16 /*UNWIND_INFO*/ + sizeof(RUNTIME_FUNCTION);
+#endif
+        size_ = ((need + 4095) / 4096) * 4096;
+#if defined(_WIN32)
+        mem_ = VirtualAlloc(nullptr, size_, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!mem_) return false;
+        auto* base = static_cast<uint8_t*>(mem_);
+        std::memcpy(base, code.data(), code.size());
+        if (win64) {
+            // push rdi @1, push rsi @2, sub rsp,168 @prologEnd (UWOP_ALLOC_LARGE, size/8).
+            uint8_t* uw = base + uwOff;
+            uw[0] = 1;                                   // Version 1, no flags
+            uw[1] = (uint8_t)prologEnd;                  // SizeOfProlog
+            uw[2] = 4;                                   // CountOfCodes (slots)
+            uw[3] = 0;                                   // no frame register
+            uw[4] = (uint8_t)prologEnd; uw[5] = 0x01;    // UWOP_ALLOC_LARGE, OpInfo 0
+            const uint16_t slots = (uint16_t)(kWinFrame / 8);
+            std::memcpy(uw + 6, &slots, 2);
+            uw[8] = 2;  uw[9]  = (uint8_t)(0x00 | (6 << 4));  // UWOP_PUSH_NONVOL rsi
+            uw[10] = 1; uw[11] = (uint8_t)(0x00 | (7 << 4));  // UWOP_PUSH_NONVOL rdi
+            auto* rf = reinterpret_cast<RUNTIME_FUNCTION*>(uw + 16);
+            rf->BeginAddress = 0;
+            rf->EndAddress = (DWORD)code.size();
+            rf->UnwindData = (DWORD)uwOff;
+            fnTable_ = rf;
+        }
+        DWORD old = 0;
+        if (!VirtualProtect(mem_, size_, PAGE_EXECUTE_READ, &old)) return false;
+        FlushInstructionCache(GetCurrentProcess(), mem_, size_);
+        if (fnTable_ && !RtlAddFunctionTable(static_cast<RUNTIME_FUNCTION*>(fnTable_), 1,
+                                             reinterpret_cast<DWORD64>(mem_)))
+            fnTable_ = nullptr;
+        return true;
+#else
+        (void)win64; (void)prologEnd;
+        void* m = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#if defined(__APPLE__)
+        // Hardened-runtime hosts (signed Python builds) only allow executable
+        // mappings created with MAP_JIT; plain hosts accept either.
+        if (m == MAP_FAILED)
+            m = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+#endif
+        if (m == MAP_FAILED) return false;
+        mem_ = m;
+        std::memcpy(mem_, code.data(), code.size());
+        return mprotect(mem_, size_, PROT_READ | PROT_EXEC) == 0;   // W^X
+#endif
+    }
+    ~ExecBuffer() {
+        if (!mem_) return;
+#if defined(_WIN32)
+        if (fnTable_) RtlDeleteFunctionTable(static_cast<RUNTIME_FUNCTION*>(fnTable_));
+        VirtualFree(mem_, 0, MEM_RELEASE);
+#else
+        munmap(mem_, size_);
+#endif
+    }
+    void* data() const { return mem_; }
+
+private:
+    void* mem_ = nullptr;
+    size_t size_ = 0;
+#if defined(_WIN32)
+    void* fnTable_ = nullptr;
+#endif
+};
 
 class NativeKernelImpl : public NativeKernel {
 public:
-    NativeKernelImpl(std::vector<uint8_t> bytes, int nparams) : nparams_(nparams) {
-        size_ = ((bytes.size() + 4095) / 4096) * 4096;
-        mem_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        std::memcpy(mem_, bytes.data(), bytes.size());
-        mprotect(mem_, size_, PROT_READ | PROT_EXEC);   // W^X
-        fn_ = reinterpret_cast<KernelFn>(mem_);
+    NativeKernelImpl(int nparams, bool win64) : nparams_(nparams), win64_(win64) {}
+    bool init(const std::vector<uint8_t>& code, size_t prologEnd) {
+        return buf_.create(code, win64_, prologEnd);
     }
-    ~NativeKernelImpl() override { if (mem_ && mem_ != MAP_FAILED) munmap(mem_, size_); }
 
     int numParams() const override { return nparams_; }
 
     bool launch(const Extent& grid, const Extent& block, void* const* args, int numArgs) override {
-        if (numArgs != nparams_ || mem_ == MAP_FAILED) return false;
+        if (numArgs != nparams_ || !buf_.data()) return false;
+        if (win64_) run(reinterpret_cast<MsabiFn>(buf_.data()), grid, block, args);
+        else        run(reinterpret_cast<SysvFn>(buf_.data()), grid, block, args);
+        return true;
+    }
+
+private:
+    template <typename Fn>
+    static void run(Fn fn, const Extent& grid, const Extent& block, void* const* args) {
         const uint32_t totalX = grid.x * block.x;         // x-index range
         const uint32_t totalY = grid.y * block.y;         // y-index range (1 for 1-D kernels)
         const uint64_t total = (uint64_t)totalX * (uint64_t)totalY;
-        KernelFn fn = fn_;
         auto& pool = xla::ThreadPool::global();
         if (total <= 1024 || pool.concurrency() <= 1) {
             for (uint32_t iy = 0; iy < totalY; ++iy)
@@ -890,17 +1080,16 @@ public:
                 fn(args, (uint32_t)((uint64_t)idx % totalX), (uint32_t)((uint64_t)idx / totalX));
             });
         }
-        return true;
     }
 
-private:
-    void* mem_ = MAP_FAILED;
-    size_t size_ = 0;
-    KernelFn fn_ = nullptr;
+    ExecBuffer buf_;
     int nparams_ = 0;
+    bool win64_ = false;
 };
 
 }  // namespace
+
+const char* NativeKernel::abi() { return hostWantsWin64() ? "win64" : "sysv"; }
 
 std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string& source,
                                                          const std::string& name,
@@ -912,15 +1101,23 @@ std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string& sou
     else { for (auto& kp : pr.module->kernels) if (kp->isGlobal) { target = kp.get(); break; } }
     if (!target) { err = "kernel not found"; return nullptr; }
 
-    Lowerer low(*target);
+    const bool win64 = hostWantsWin64();
+    Lowerer low(*target, win64);
     if (!low.compile()) { err = low.err; return nullptr; }
-    return std::unique_ptr<NativeKernel>(new NativeKernelImpl(std::move(low.asm_.code), (int)target->params.size()));
+    auto impl = std::make_unique<NativeKernelImpl>((int)target->params.size(), win64);
+    if (!impl->init(low.asm_.code, low.asm_.prologEnd)) {
+        err = "native: could not map executable memory";
+        return nullptr;
+    }
+    return impl;
 }
 
-#else   // not x86-64 Linux — no native tier; callers fall back.
+#else   // not x86-64 — this tier emits x86-64 only; AArch64 hosts use the SSA tier.
+
+const char* NativeKernel::abi() { return "none"; }
 
 std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string&, const std::string&, std::string& err) {
-    err = "native tier: only x86-64 Linux is supported";
+    err = "native tier: x86-64 hosts only (AArch64 uses the SSA native backend)";
     return nullptr;
 }
 

@@ -14,21 +14,14 @@
 #include <filesystem>
 #include <string>
 
-// Minimal SQLite read-back API (ABI-stable).
-extern "C" {
-typedef struct sqlite3 sqlite3;
-typedef struct sqlite3_stmt sqlite3_stmt;
-int sqlite3_open(const char *, sqlite3 **);
-int sqlite3_close(sqlite3 *);
-int sqlite3_prepare_v2(sqlite3 *, const char *, int, sqlite3_stmt **, const char **);
-int sqlite3_step(sqlite3_stmt *);
-long long sqlite3_column_int64(sqlite3_stmt *, int);
-const unsigned char *sqlite3_column_text(sqlite3_stmt *, int);
-int sqlite3_finalize(sqlite3_stmt *);
-}
+// Read-back goes through the same runtime-resolved SQLite API the exporter
+// uses (no link-time SQLite dependency).
+#include "vgre/common/sqlite_runtime.h"
 #define SQLITE_ROW 100
 
 using namespace vgre;
+
+static const common::SqliteApi *g_sq = nullptr;
 
 static int g_pass = 0, g_total = 0;
 static void check(const char *name, bool ok) {
@@ -39,21 +32,25 @@ static void check(const char *name, bool ok) {
 
 static long long scalarQuery(sqlite3 *db, const char *sql, std::string *firstText = nullptr) {
     sqlite3_stmt *st = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) != 0 || !st) return -1;
+    if (g_sq->prepare_v2(db, sql, -1, &st, nullptr) != 0 || !st) return -1;
     long long v = -1;
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        v = sqlite3_column_int64(st, 0);
+    if (g_sq->step(st) == SQLITE_ROW) {
+        v = g_sq->column_int64(st, 0);
         if (firstText) {
-            const unsigned char *t = sqlite3_column_text(st, 1);
+            const unsigned char *t = g_sq->column_text(st, 1);
             if (t) *firstText = reinterpret_cast<const char *>(t);
         }
     }
-    sqlite3_finalize(st);
+    g_sq->finalize(st);
     return v;
 }
 
 int main() {
     printf("=== Nsight .nsys-rep Export Tests (Track Q) ===\n");
+
+    g_sq = common::sqliteApi();
+    check("system SQLite resolved at runtime", g_sq != nullptr);
+    if (!g_sq) { printf("\n%d / %d passed\n", g_pass, g_total); return 1; }
 
     advanced::RuntimeProfiler::instance().setEnabled(true);
 
@@ -83,7 +80,7 @@ int main() {
     check("export returns success", rc == VGRE_SUCCESS);
 
     sqlite3 *db = nullptr;
-    bool opened = (sqlite3_open(path, &db) == 0 && db);
+    bool opened = (g_sq->open(path, &db) == 0 && db);
     check("exported .nsys-rep opens as SQLite", opened);
 
     if (opened) {
@@ -111,7 +108,7 @@ int main() {
             "SELECT COUNT(*) FROM KernelLaunches WHERE end >= start;");
         check("kernel start<=end", ordered == kcount);
 
-        sqlite3_close(db);
+        g_sq->close(db);
     }
 
     mm.free(devOut);

@@ -37,6 +37,13 @@
 // its compilation (and its runtime selection) on that: such a build cleanly uses
 // the AVX2/scalar kernels instead — the AVX-512 path is a runtime-optional fast
 // path, so dropping it changes speed, never correctness.
+// AArch64: Advanced SIMD (NEON) is architecturally mandatory, so its
+// micro-kernel needs no runtime check (Apple Silicon, Graviton, Ampere, Pi 4/5).
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#  define VGRE_GEMM_NEON 1
+#endif
+
 #if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__)) && \
     (!defined(_MSC_VER) || defined(__AVX512F__))
 #  define VGRE_GEMM_HAS_AVX512 1
@@ -57,9 +64,12 @@ constexpr int MC = 192;
 constexpr int NC = 3072;
 
 // ── Runtime ISA detection ────────────────────────────────────────────────────
-enum class Isa { Scalar, Avx2, Avx512 };
+enum class Isa { Scalar, Avx2, Avx512, Neon };
 
 Isa detectIsa() {
+#if defined(VGRE_GEMM_NEON)
+    return Isa::Neon;
+#endif
 #if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
     // AVX-512F micro-kernel is selected only when present; otherwise AVX2+FMA.
 #ifdef VGRE_GEMM_HAS_AVX512
@@ -184,7 +194,37 @@ void microAvx512(int kc, const float* Ap, const float* Bp, float* cbuf) {
 #endif  // VGRE_GEMM_HAS_AVX512
 #endif
 
+#if defined(VGRE_GEMM_NEON)
+// ── NEON micro-kernel: 6×16 (6 rows × four float32x4 columns) ───────────────
+// 24 accumulators + 4 B vectors fit AArch64's 32 vector registers; one fused
+// multiply-add per lane per k, the same algorithm as the AVX2 kernel.
+inline void microNeon(int kc, const float* Ap, const float* Bp, float* cbuf) {
+    float32x4_t c[MR][4];
+    for (int r = 0; r < MR; ++r)
+        for (int j = 0; j < 4; ++j) c[r][j] = vdupq_n_f32(0.0f);
+    for (int k = 0; k < kc; ++k) {
+        const float* a = Ap + (int64_t)k * MR;
+        const float* b = Bp + (int64_t)k * NR;
+        const float32x4_t b0 = vld1q_f32(b), b1 = vld1q_f32(b + 4);
+        const float32x4_t b2 = vld1q_f32(b + 8), b3 = vld1q_f32(b + 12);
+        for (int r = 0; r < MR; ++r) {
+            const float32x4_t av = vdupq_n_f32(a[r]);
+            c[r][0] = vfmaq_f32(c[r][0], av, b0);
+            c[r][1] = vfmaq_f32(c[r][1], av, b1);
+            c[r][2] = vfmaq_f32(c[r][2], av, b2);
+            c[r][3] = vfmaq_f32(c[r][3], av, b3);
+        }
+    }
+    for (int r = 0; r < MR; ++r)
+        for (int j = 0; j < 4; ++j) vst1q_f32(cbuf + r * NR + j * 4, c[r][j]);
+}
+#endif
+
 inline void microKernel(int kc, const float* Ap, const float* Bp, float* cbuf) {
+#if defined(VGRE_GEMM_NEON)
+    microNeon(kc, Ap, Bp, cbuf);
+    return;
+#endif
 #if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
 #ifdef VGRE_GEMM_HAS_AVX512
     if (g_isa == Isa::Avx512) { microAvx512(kc, Ap, Bp, cbuf); return; }
@@ -321,6 +361,7 @@ const char* gemm_f32_isa() {
     switch (g_isa) {
         case Isa::Avx512: return "avx512";
         case Isa::Avx2:   return "avx2";
+        case Isa::Neon:   return "neon";
         default:          return "scalar";
     }
 }

@@ -15,8 +15,9 @@ std::unique_ptr<ExecutionBackend> makeBackend(const std::string& name) {
     if (name == "interpreter") {
         return std::unique_ptr<ExecutionBackend>(new InterpreterBackend());
     }
-    // "copy-patch" (Tier 1) and "jit" (LLVM ORC) are registered here in later
-    // Track Z increments.
+    // Only the PTX interpreter is an ExecutionBackend. The faster tiers (native
+    // x86-64 JIT, SSA backend, compiled closures) compile CUDA-C directly and are
+    // selected by RuntimeEngine::makeBackendKernel / tryRegisterBackendKernel.
     VGRE_LOG_WARN("BackendRegistry", "unknown execution backend '" + name + "'");
     return nullptr;
 }

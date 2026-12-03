@@ -209,10 +209,74 @@ jobs:
           name: linux-llvm-free-test-logs
           path: build_nollvm/Testing/Temporary/
 
+  # ── Lean wheel profile on x86-64 and Arm64 Linux (required) ──────────────
+  # Builds exactly what the PyPI wheels ship (VGRE_MINIMAL + LLVM-free +
+  # OpenMP-free, portable SIMD baseline) and runs the full suite against it, on
+  # both x86-64 and native Arm64 (Raspberry Pi / Graviton class) runners. It also
+  # asserts the runtime links nothing beyond the C/C++ runtime.
+  linux-minimal:
+    name: linux-${{ matrix.arch }}-minimal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install compiler only
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build clang-18 libkeyutils-dev ccache python3-numpy
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+
+      - name: ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-linux-minimal-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: ccache-linux-minimal-${{ matrix.arch }}-
+
+      - name: Configure (wheel profile)
+        run: >
+          cmake -S . -B build_min -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DVGRE_MINIMAL=ON -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF
+          -DVGRE_SIMD_BASELINE=off
+          -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build_min --parallel
+
+      - name: Assert lean link set
+        # Only the C/C++ runtime (and libkeyutils for the kernel keyring token
+        # store) may appear; anything else means an optional integration leaked.
+        run: |
+          ldd build_min/libvgre.so
+          extra=$(ldd build_min/libvgre.so | awk '{print $1}' | grep -Ev '^(linux-vdso|linux-gate|/lib.*/ld-linux|ld-linux|libc\.so|libm\.so|libstdc\+\+|libgcc_s|libkeyutils|libdl\.so|libpthread|librt\.so)' || true)
+          if [ -n "$extra" ]; then echo "Unexpected runtime dependencies:"; echo "$extra"; exit 1; fi
+
+      - name: Test
+        working-directory: build_min
+        run: >
+          ctest --output-on-failure -j 2 --test-load 4 --timeout 300
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: linux-${{ matrix.arch }}-minimal-test-logs
+          path: build_min/Testing/Temporary/
+
   # ── macOS: Apple Silicon native build and test ────────────────────────────
   macos:
     name: macos-arm64
-    runs-on: macos-14
+    runs-on: macos-15
     # Bound the job so a stuck build/test produces an actionable failure within
     # the workflow's 45-minute budget.
     timeout-minutes: 45

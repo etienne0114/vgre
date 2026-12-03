@@ -303,6 +303,130 @@ static void testLayerNormFusedExecution() {
               << std::endl;
 }
 
+
+// ── Test: fused transformer block executes and matches a CPU reference ─────
+// Covers the Q projection (x[s]·W_q), bidirectional online-softmax attention,
+// output projection, residual + LayerNorm and the tanh-GELU MLP, plus the
+// d_model > 256 guard (outputs NaN rather than overflowing local arrays).
+static void testTransformerBlockExecution() {
+    std::cout << "\n--- Test: Fused Transformer Block Execution ---" << std::endl;
+
+    KernelIR ir;
+    ir.name = "tblock";
+    ir.source = R"(
+        extern "C" __global__ void tblock(const float* x, const float* qkv,
+                                          float* attn, float* mlp_fc1, float* out) {
+            // attention + softmax over qkv, then mlp fc1/fc2
+        }
+    )";
+    auto& fusion = KernelFusionEngine::instance();
+    auto meta = fusion.tryFuse(ir);
+    assert(meta.pattern == FusionPattern::TRANSFORMER_BLOCK && "must detect transformer block");
+
+    const int B = 2, S = 3, D = 8, D3 = 3 * D, D4 = 4 * D;
+    std::vector<float> x(B * S * D), wqkv(D * D3), wo(D * D), w1(D * D4), w2(D4 * D),
+                       out(B * S * D, -999.0f);
+    auto fill = [](std::vector<float>& v, float a, float b) {
+        for (size_t i = 0; i < v.size(); ++i) v[i] = a * std::sin(0.37f * (float)i + b);
+    };
+    fill(x, 0.8f, 0.1f); fill(wqkv, 0.3f, 0.7f); fill(wo, 0.25f, 1.3f);
+    fill(w1, 0.2f, 2.1f); fill(w2, 0.15f, 0.4f);
+
+    KernelId k = 0;
+    if (RuntimeEngine::instance().registerKernel(meta.fusedKernelName, meta.fusedSource, k) !=
+            VGREResult::SUCCESS || k == 0) {
+        std::cerr << "[FAIL] could not register fused transformer kernel" << std::endl;
+        std::abort();
+    }
+    auto& mm = RuntimeEngine::instance().getMemoryManager();
+    auto up = [&](const std::vector<float>& h) {
+        MemoryHandle d = nullptr; mm.allocate(h.size() * sizeof(float), d);
+        mm.copyHostToDevice(d, h.data(), h.size() * sizeof(float)); return d;
+    };
+    MemoryHandle dx = up(x), dq = up(wqkv), dwo = up(wo), d1 = up(w1), d2 = up(w2), dout = up(out);
+
+    auto run = [&](int dmodel) {
+        int b = B, s = S, dm = dmodel;
+        void* args[] = {&dx, &dq, &dwo, &d1, &d2, &dout, &b, &s, &dm};
+        dim3 grid(1, 1, 1), block((unsigned)(B * S), 1, 1);
+        RuntimeEngine::instance().launchKernel(k, grid, block, args, 0, 0, dim3(0, 0, 0));
+        RuntimeEngine::instance().synchronize();
+        mm.copyDeviceToHost(out.data(), dout, out.size() * sizeof(float));
+    };
+    run(D);
+
+    double maxErr = 0.0;
+    for (int b = 0; b < B; ++b)
+        for (int s = 0; s < S; ++s) {
+            const float* xs = &x[(b * S + s) * D];
+            std::vector<double> q(D, 0.0), att(D, 0.0), proj(D, 0.0);
+            for (int d = 0; d < D; ++d)
+                for (int j = 0; j < D; ++j) q[d] += (double)xs[j] * wqkv[j * D3 + d];
+            std::vector<double> score(S);
+            double mx = -1e300;
+            for (int p = 0; p < S; ++p) {
+                const float* xp = &x[(b * S + p) * D];
+                double dot = 0.0;
+                for (int d = 0; d < D; ++d) {
+                    double kd = 0.0;
+                    for (int j = 0; j < D; ++j) kd += (double)xp[j] * wqkv[j * D3 + D + d];
+                    dot += q[d] * kd;
+                }
+                score[p] = dot / std::sqrt((double)D);
+                mx = std::max(mx, score[p]);
+            }
+            double sum = 0.0;
+            for (int p = 0; p < S; ++p) {
+                const float* xp = &x[(b * S + p) * D];
+                const double e = std::exp(score[p] - mx);
+                sum += e;
+                for (int d = 0; d < D; ++d) {
+                    double vd = 0.0;
+                    for (int j = 0; j < D; ++j) vd += (double)xp[j] * wqkv[j * D3 + 2 * D + d];
+                    att[d] += e * vd;
+                }
+            }
+            for (int d = 0; d < D; ++d) att[d] /= sum;
+            for (int d = 0; d < D; ++d)
+                for (int j = 0; j < D; ++j) proj[d] += att[j] * wo[j * D + d];
+            double mean = 0.0, var = 0.0;
+            for (int d = 0; d < D; ++d) { double v = xs[d] + proj[d]; mean += v; var += v * v; }
+            mean /= D; var = var / D - mean * mean;
+            const double rstd = 1.0 / std::sqrt(var + 1e-5);
+            std::vector<double> ln(D), h(D4);
+            for (int d = 0; d < D; ++d) ln[d] = (xs[d] + proj[d] - mean) * rstd;
+            for (int d = 0; d < D4; ++d) {
+                double a = 0.0;
+                for (int j = 0; j < D; ++j) a += ln[j] * w1[j * D4 + d];
+                const double t = std::tanh(0.7978845608 * (a + 0.044715 * a * a * a));
+                h[d] = 0.5 * a * (1.0 + t);
+            }
+            for (int d = 0; d < D; ++d) {
+                double a = 0.0;
+                for (int j = 0; j < D4; ++j) a += h[j] * w2[j * D + d];
+                maxErr = std::max(maxErr, std::fabs(ln[d] + a - out[(b * S + s) * D + d]));
+            }
+        }
+    printf("  [info] fused transformer max abs err vs CPU ref = %.2e\n", maxErr);
+    assert(maxErr < 1e-3 && "fused transformer block must match CPU reference");
+
+    // d_model beyond the fused kernel's local-array capacity → NaN, never garbage.
+    // Only the first rows' worth of the buffer is meaningful at d_model=257; the
+    // kernel writes d_model NaNs per row, so check the first element of row 0.
+    std::vector<float> big(B * S * 257, 0.0f);
+    MemoryHandle dbig = up(big);
+    {
+        int b = 1, s = 1, dm = 257;
+        void* args[] = {&dx, &dq, &dwo, &d1, &d2, &dbig, &b, &s, &dm};
+        dim3 grid(1, 1, 1), block(1, 1, 1);
+        RuntimeEngine::instance().launchKernel(k, grid, block, args, 0, 0, dim3(0, 0, 0));
+        RuntimeEngine::instance().synchronize();
+        mm.copyDeviceToHost(big.data(), dbig, big.size() * sizeof(float));
+    }
+    assert(std::isnan(big[0]) && std::isnan(big[256]) && "oversized d_model must report NaN");
+    std::cout << "[PASS] Fused transformer block matches the CPU reference" << std::endl;
+}
+
 // ── Main ───────────────────────────────────────────────────────────────────
 int main() {
     std::cout << "========================================" << std::endl;
@@ -317,6 +441,7 @@ int main() {
     testNoPlaceholders();
     testFlashAttentionGQA();
     testLayerNormFusedExecution();
+    testTransformerBlockExecution();
 
     std::cout << "\n========================================" << std::endl;
     std::cout << "ALL TESTS PASSED" << std::endl;

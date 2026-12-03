@@ -10,6 +10,7 @@
 #include "vgre/xla/ternary_gemm.h"
 #include "vgre/common/cpu_features.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -18,6 +19,11 @@
     (!defined(_MSC_VER) || defined(__AVX2__))
 #  include <immintrin.h>
 #  define VGRE_TERNARY_AVX2 1
+#endif
+// AArch64: NEON is architecturally mandatory — no runtime check needed.
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#  define VGRE_TERNARY_NEON 1
 #endif
 
 namespace vgre {
@@ -210,6 +216,98 @@ void gemm_packed_panel_avx2(int64_t N, int64_t K, int mb, const float* Apanel,
 bool cpu_has_avx2() { return vgre::cpu::supports("avx2"); }
 #endif  // VGRE_TERNARY_AVX2
 
+#if defined(VGRE_TERNARY_NEON)
+// NEON versions of the M-blocked panels: identical algorithm and accumulation
+// order to the AVX2 kernels (add the activation where the code is +1, subtract
+// where it is -1, via bit masks — no multiply), 8 columns per step as two
+// float32x4 halves.
+constexpr int kTernMBn = 8;
+constexpr int kTernNTn = 512;
+
+inline void neonMaskedAddSub(float* ar, float32x4_t va, uint32x4_t pos, uint32x4_t neg) {
+    float32x4_t v = vld1q_f32(ar);
+    const uint32x4_t ab = vreinterpretq_u32_f32(va);
+    v = vaddq_f32(v, vreinterpretq_f32_u32(vandq_u32(ab, pos)));
+    v = vsubq_f32(v, vreinterpretq_f32_u32(vandq_u32(ab, neg)));
+    vst1q_f32(ar, v);
+}
+
+void gemm_panel_neon(int64_t N, int64_t K, int mb, const float* Apanel,
+                     const int8_t* codes, const float* colScale, float* Cpanel) {
+    std::vector<float> acc((size_t)mb * kTernNTn);
+    const int32x4_t zero = vdupq_n_s32(0);
+    for (int64_t n0 = 0; n0 < N; n0 += kTernNTn) {
+        const int nt = (int)std::min<int64_t>(kTernNTn, N - n0);
+        std::fill(acc.begin(), acc.begin() + (size_t)mb * nt, 0.0f);
+        for (int64_t k = 0; k < K; ++k) {
+            const int8_t* crow = codes + k * N + n0;
+            float32x4_t va[kTernMBn];
+            for (int r = 0; r < mb; ++r) va[r] = vdupq_n_f32(Apanel[(size_t)r * K + k]);
+            int nn = 0;
+            for (; nn + 8 <= nt; nn += 8) {
+                const int16x8_t c16 = vmovl_s8(vld1_s8(crow + nn));
+                const int32x4_t lo = vmovl_s16(vget_low_s16(c16)), hi = vmovl_s16(vget_high_s16(c16));
+                const uint32x4_t posLo = vcgtq_s32(lo, zero), negLo = vcltq_s32(lo, zero);
+                const uint32x4_t posHi = vcgtq_s32(hi, zero), negHi = vcltq_s32(hi, zero);
+                for (int r = 0; r < mb; ++r) {
+                    float* ar = &acc[(size_t)r * nt + nn];
+                    neonMaskedAddSub(ar, va[r], posLo, negLo);
+                    neonMaskedAddSub(ar + 4, va[r], posHi, negHi);
+                }
+            }
+            for (; nn < nt; ++nn) {   // tail column
+                const int8_t cc = crow[nn];
+                if (cc > 0)      for (int r = 0; r < mb; ++r) acc[(size_t)r * nt + nn] += Apanel[(size_t)r * K + k];
+                else if (cc < 0) for (int r = 0; r < mb; ++r) acc[(size_t)r * nt + nn] -= Apanel[(size_t)r * K + k];
+            }
+        }
+        for (int r = 0; r < mb; ++r)
+            for (int nn = 0; nn < nt; ++nn)
+                Cpanel[(size_t)r * N + n0 + nn] = acc[(size_t)r * nt + nn] * colScale[n0 + nn];
+    }
+}
+
+void gemm_packed_panel_neon(int64_t N, int64_t K, int mb, const float* Apanel,
+                            const uint8_t* packed, const float* colScale, float* Cpanel) {
+    const int64_t rb = (N + 3) / 4;
+    const int32_t shiftv[4] = {-6, -4, -2, 0};             // right shifts, MSB-first codes
+    const int32x4_t shifts = vld1q_s32(shiftv);
+    const uint32x4_t three = vdupq_n_u32(3);
+    const int32x4_t one = vdupq_n_s32(1), zero = vdupq_n_s32(0);
+    std::vector<float> acc((size_t)mb * kTernNTn);
+    for (int64_t n0 = 0; n0 < N; n0 += kTernNTn) {
+        const int nt = (int)std::min<int64_t>(kTernNTn, N - n0);
+        std::fill(acc.begin(), acc.begin() + (size_t)mb * nt, 0.0f);
+        for (int64_t k = 0; k < K; ++k) {
+            const uint8_t* prow = packed + k * rb + (n0 >> 2);
+            float32x4_t va[kTernMBn];
+            for (int r = 0; r < mb; ++r) va[r] = vdupq_n_f32(Apanel[(size_t)r * K + k]);
+            int nn = 0;
+            for (; nn + 8 <= nt; nn += 8) {
+                const uint32x4_t b0 = vdupq_n_u32(prow[nn >> 2]), b1 = vdupq_n_u32(prow[(nn >> 2) + 1]);
+                const int32x4_t lo = vsubq_s32(vreinterpretq_s32_u32(vandq_u32(vshlq_u32(b0, shifts), three)), one);
+                const int32x4_t hi = vsubq_s32(vreinterpretq_s32_u32(vandq_u32(vshlq_u32(b1, shifts), three)), one);
+                const uint32x4_t posLo = vcgtq_s32(lo, zero), negLo = vcltq_s32(lo, zero);
+                const uint32x4_t posHi = vcgtq_s32(hi, zero), negHi = vcltq_s32(hi, zero);
+                for (int r = 0; r < mb; ++r) {
+                    float* ar = &acc[(size_t)r * nt + nn];
+                    neonMaskedAddSub(ar, va[r], posLo, negLo);
+                    neonMaskedAddSub(ar + 4, va[r], posHi, negHi);
+                }
+            }
+            for (; nn < nt; ++nn) {   // tail column
+                const int code = (prow[nn >> 2] >> (6 - 2 * (nn & 3))) & 3;
+                if (code == 2)      for (int r = 0; r < mb; ++r) acc[(size_t)r * nt + nn] += Apanel[(size_t)r * K + k];
+                else if (code == 0) for (int r = 0; r < mb; ++r) acc[(size_t)r * nt + nn] -= Apanel[(size_t)r * K + k];
+            }
+        }
+        for (int r = 0; r < mb; ++r)
+            for (int nn = 0; nn < nt; ++nn)
+                Cpanel[(size_t)r * N + n0 + nn] = acc[(size_t)r * nt + nn] * colScale[n0 + nn];
+    }
+}
+#endif  // VGRE_TERNARY_NEON
+
 }  // namespace
 
 void gemm(int64_t M, int64_t N, int64_t K,
@@ -225,6 +323,13 @@ void gemm(int64_t M, int64_t N, int64_t K,
         return;
     }
 #endif
+#if defined(VGRE_TERNARY_NEON)
+    for (int64_t m0 = 0; m0 < M; m0 += kTernMBn) {
+        const int mb = (int)std::min<int64_t>(kTernMBn, M - m0);
+        gemm_panel_neon(N, K, mb, A + m0 * K, codes, colScale, C + m0 * N);
+    }
+    return;
+#endif
     for (int64_t m = 0; m < M; ++m)
         gemm_row_scalar(N, K, A + m * K, codes, colScale, C + m * N);
 }
@@ -232,6 +337,8 @@ void gemm(int64_t M, int64_t N, int64_t K,
 const char* isa() {
 #if defined(VGRE_TERNARY_AVX2)
     return cpu_has_avx2() ? "avx2" : "scalar";
+#elif defined(VGRE_TERNARY_NEON)
+    return "neon";
 #else
     return "scalar";
 #endif
@@ -267,6 +374,13 @@ void gemm_packed(int64_t M, int64_t N, int64_t K,
         }
         return;
     }
+#endif
+#if defined(VGRE_TERNARY_NEON)
+    for (int64_t m0 = 0; m0 < M; m0 += kTernMBn) {
+        const int mb = (int)std::min<int64_t>(kTernMBn, M - m0);
+        gemm_packed_panel_neon(N, K, mb, A + m0 * K, packed, colScale, C + m0 * N);
+    }
+    return;
 #endif
     const int64_t rb = (N + 3) / 4;   // scalar fallback
     for (int64_t m = 0; m < M; ++m) {

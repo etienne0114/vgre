@@ -6,13 +6,14 @@
 // per thread), this emits real host machine code for a kernel and executes it —
 // the foundation of the copy-and-patch / SSA backends on the roadmap.
 //
-// This first cut is a direct x86-64 (System V, Linux) emitter for the elementwise
-// idiom that dominates real compute kernels:
+// It is a direct x86-64 emitter (Linux, macOS and Windows; System V and Win64
+// ABIs) for the elementwise idiom that dominates real compute kernels:
 //
 //     int i = blockIdx.x*blockDim.x + threadIdx.x;
 //     if (i < n) { p[i] = <float expression over q[i], scalars, literals>; ... }
 //
-// Anything outside that subset — or any non-x86-64/Linux host — makes
+// Anything outside that subset — or a non-x86-64 host (AArch64 uses the SSA
+// tier's native backend instead) — makes
 // compileSource return nullptr, so callers fall back to the compiled/interpreter
 // tiers. It shares the parser + AST with the other tiers, so correctness is
 // checked by differential tests against them.
@@ -45,6 +46,11 @@ public:
                         void* const* args, int numArgs) = 0;
 
     virtual int numParams() const = 0;
+
+    // The calling convention generated code uses on this host: "sysv", "win64",
+    // or "none" when the host is not x86-64. VGRE_NATIVE_ABI=win64 selects the
+    // Win64 shape on System V hosts (for cross-ABI testing).
+    static const char* abi();
 };
 
 }  // namespace frontend

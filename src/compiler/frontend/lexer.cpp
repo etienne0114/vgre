@@ -3,10 +3,38 @@
 #include "vgre/compiler/frontend/lexer.h"
 
 #include <cctype>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace vgre {
 namespace compiler {
 namespace frontend {
+
+namespace {
+const std::vector<std::pair<TokenKind, const char*>>* typedefExpansion(const std::string& id) {
+    using V = std::vector<std::pair<TokenKind, const char*>>;
+    static const V kU8{{TokenKind::KwUnsigned, "unsigned"}, {TokenKind::KwChar, "char"}};
+    static const V kS8{{TokenKind::KwSigned, "signed"}, {TokenKind::KwChar, "char"}};
+    static const V kU16{{TokenKind::KwUnsigned, "unsigned"}, {TokenKind::KwShort, "short"}};
+    static const V kS16{{TokenKind::KwShort, "short"}};
+    static const V kU32{{TokenKind::KwUnsigned, "unsigned"}, {TokenKind::KwInt, "int"}};
+    static const V kS32{{TokenKind::KwInt, "int"}};
+    static const V kU64{{TokenKind::KwUnsigned, "unsigned"}, {TokenKind::KwLong, "long"}};
+    static const V kS64{{TokenKind::KwLong, "long"}};
+    if (id.size() < 4 || id.size() > 9) return nullptr;
+    if (id == "uint8_t")  return &kU8;
+    if (id == "int8_t")   return &kS8;
+    if (id == "uint16_t") return &kU16;
+    if (id == "int16_t")  return &kS16;
+    if (id == "uint32_t") return &kU32;
+    if (id == "int32_t")  return &kS32;
+    if (id == "uint64_t" || id == "size_t" || id == "uintptr_t") return &kU64;
+    if (id == "int64_t" || id == "ssize_t" || id == "intptr_t" || id == "ptrdiff_t") return &kS64;
+    return nullptr;
+}
+}  // namespace
+
 
 // tokenKindName / tokenSpelling / keywordLookup live in token.cpp (the single
 // source of truth for the token vocabulary); this file only produces tokens.
@@ -133,6 +161,14 @@ struct Lexer {
                 const char* start = p;
                 while (p < end && isIdentCont(*p)) advance();
                 std::string id(start, p);
+                // <stdint.h>/<stddef.h> fixed-width typedefs: expand to the
+                // equivalent C keyword sequence under CUDA's LP64 device model
+                // (long = 64-bit), so every declaration/cast/param path that
+                // understands `unsigned long` also understands `uint64_t`.
+                if (const std::vector<std::pair<TokenKind, const char*>>* exp = typedefExpansion(id)) {
+                    for (const auto& kw : *exp) push(kw.first, kw.second, l, c);
+                    continue;
+                }
                 push(keywordLookup(id), id, l, c);   // centralized keyword vocabulary
                 continue;
             }

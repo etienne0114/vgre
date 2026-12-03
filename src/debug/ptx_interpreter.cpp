@@ -3,7 +3,8 @@
 #include "vgre/debug/ptx_interpreter.h"
 
 #include "vgre/common/atomic_rmw.h"
-#include "vgre/core/texture_manager.h"   // shared sampler for vgretex*/vgresurf* ops
+#include "vgre/core/texture_manager.h"
+#include "vgre/common/device_printf.h"   // shared sampler for vgretex*/vgresurf* ops
 #include "vgre/xla/half.h"   // f16<->f32 codec (header-only, dependency-free)
 #include "vgre/compiler/cpu_cuda_intrinsics.h"   // __mul64hi/__umul64hi (64-bit high multiply)
 
@@ -1303,6 +1304,36 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
             out = zeroExtend((uint64_t)v, typeSize(dstT));
         }
         t.regs[A(0)].u = out;
+    } else if (mnem == "vgreprintf") {
+        // In-house device printf (see codegen emitPrintf):
+        //   vgreprintf.<k1>.<k2>… x<fmt-hex>, a1, a2, …
+        // with k ∈ s32 u32 s64 u64 f64 p64 str (str operands are x<hex> literals).
+        using ::vgre::common::PrintfArg;
+        std::string fmt;
+        if (!::vgre::common::decodePtxString(A(0), fmt))
+            throw std::runtime_error("PTX: vgreprintf has a malformed format operand");
+        std::vector<std::string> strs;     // keeps decoded %s literals alive for the call
+        strs.reserve(parts.size());
+        std::vector<PrintfArg> av;
+        for (size_t k = 1; k < parts.size(); ++k) {
+            const std::string& kind = parts[k];
+            if (k >= I.args.size()) throw std::runtime_error("PTX: vgreprintf operand count mismatch");
+            const std::string& op = I.args[k];
+            if (kind == "s32")      av.push_back(PrintfArg::i32((int32_t)evalOperand(t, tid, op, 4)));
+            else if (kind == "u32") av.push_back(PrintfArg::u32((uint32_t)evalOperand(t, tid, op, 4)));
+            else if (kind == "s64") av.push_back(PrintfArg::i64((int64_t)evalOperand(t, tid, op, 8)));
+            else if (kind == "u64") av.push_back(PrintfArg::u64(evalOperand(t, tid, op, 8)));
+            else if (kind == "f64") av.push_back(PrintfArg::f64(asF64(evalOperand(t, tid, op, 8))));
+            else if (kind == "p64") av.push_back(PrintfArg::ptr(evalOperand(t, tid, op, 8)));
+            else if (kind == "str") {
+                strs.emplace_back();
+                if (!::vgre::common::decodePtxString(op, strs.back()))
+                    throw std::runtime_error("PTX: vgreprintf has a malformed string operand");
+                av.push_back(PrintfArg::ptr((uint64_t)(uintptr_t)strs.back().c_str()));
+            }
+            else throw std::runtime_error("PTX: vgreprintf unknown argument kind ." + kind);
+        }
+        ::vgre::common::devicePrintf(fmt, av.data(), av.size());
     } else if (mnem == "vgretex1d" || mnem == "vgretex1dfetch" || mnem == "vgretex2d" ||
                mnem == "vgretex3d" || mnem == "vgresurf2dread") {
         // In-house texture/surface fetch (see codegen emitTex): dest, handle(u64),

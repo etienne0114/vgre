@@ -5,6 +5,7 @@
 // needs no phi nodes. Types are inferred bottom-up as we emit. Only the
 // supported subset is accepted; anything else fails with a located error.
 
+#include "vgre/common/device_printf.h"
 #include "vgre/compiler/frontend/codegen.h"
 
 #include "vgre/compiler/frontend/parser.h"
@@ -407,6 +408,9 @@ struct Codegen {
             case Expr::Call: return emitCall(e);
             case Expr::Cast: return emitCast(e);
             case Expr::Ternary: return emitTernary(e);
+            case Expr::StrLit:
+                fail("a string literal is only supported as the format argument of printf");
+                return {};
         }
         fail("unsupported expression");
         return {};
@@ -471,8 +475,10 @@ struct Codegen {
             }
             case Expr::Assign:  return estimateType(*e.args[0]);
             case Expr::Ternary: return promote(estimateType(*e.args[1]), estimateType(*e.args[2]));
+            case Expr::StrLit: { Type t; t.base = Type::Char; t.ptr = 1; t.isConst = true; return t; }
             case Expr::Call: {
                 const std::string& fn = e.str;
+                if (fn == "printf") return intType();
                 if (fn == "min" || fn == "max" || fn == "abs")
                     return e.args.empty() ? intType() : estimateType(*e.args[0]);
                 if (fn == "atomicAdd")
@@ -1327,11 +1333,33 @@ struct Codegen {
             fail("atomic" + op + " has the wrong number of arguments"); return {};
         }
         const Expr& a0 = *e.args[0];
-        if (a0.kind != Expr::Unary || a0.str != "&" || a0.args.empty() || a0.args[0]->kind != Expr::Index) {
-            fail("atomic" + op + " expects &array[index] as its first argument");
-            return {};
+        Addr addr;
+        if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
+            a0.args[0]->kind == Expr::Index) {
+            addr = emitAddress(*a0.args[0]);                       // &array[index]
+        } else if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
+                   a0.args[0]->kind == Expr::Ident) {
+            // &sharedScalar — a block-wide `__shared__ T x;` cell.
+            auto vit = vars.find(a0.args[0]->str);
+            if (vit == vars.end() || !isScalarShared(vit->second)) {
+                fail("atomic" + op + ": '&" + a0.args[0]->str +
+                     "' is not a __shared__ variable or global address");
+                return {};
+            }
+            addr.reg = fresh(RC::R32);
+            emit("mov.u32 " + addr.reg + ", " + vit->second.sharedName + ";");
+            addr.pointee = vit->second.type;
+            addr.shared = true;
+        } else {
+            // Any pointer expression: `atomicAdd(counter, 1)`, `atomicAdd(p + i, v)`.
+            Val p = emitExpr(a0);
+            if (failed) return {};
+            if (!p.type.isPointer()) { fail("atomic" + op + " needs a pointer or &array[index] target"); return {}; }
+            addr.reg = p.reg;
+            addr.pointee = p.type; addr.pointee.ptr -= 1;
+            addr.shared = (p.space == Space::Shared);
+            addr.local = (p.space == Space::Local);
         }
-        Addr addr = emitAddress(*a0.args[0]);
         if (failed) return {};
         const Type pt = addr.pointee;
 
@@ -1742,8 +1770,52 @@ struct Codegen {
         return {};
     }
 
+    // Device printf → the in-house `vgreprintf.<k1>.<k2>… x<fmt-hex>, a1, a2, …` op.
+    // The format (and any string-literal argument) travels inside the PTX as a
+    // hex operand, so the PTX is self-contained. Each argument is promoted as C
+    // variadics promote it (float → double, sub-int → int) and tagged with its
+    // kind so the interpreter formats it with the right C type. The result is the
+    // argument count, as CUDA returns.
+    Val emitPrintf(const Expr& e) {
+        if (e.args.empty() || e.args[0]->kind != Expr::StrLit) {
+            fail("printf needs a string-literal format as its first argument"); return {};
+        }
+        std::string kinds, operands;
+        for (size_t i = 1; i < e.args.size(); ++i) {
+            if (e.args[i]->kind == Expr::StrLit) {           // printf("%s", "literal")
+                kinds += ".str";
+                operands += ", " + ::vgre::common::encodePtxString(e.args[i]->str);
+                continue;
+            }
+            Val v = emitExpr(*e.args[i]);
+            if (failed) return {};
+            const Type& t = v.type;
+            std::string kind, reg = v.reg;
+            if (t.isPointer()) {
+                kind = "p64";
+            } else if (t.base == Type::Struct) {
+                fail("printf cannot format a struct argument"); return {};
+            } else if (t.base == Type::Double) {
+                kind = "f64";
+            } else if (t.base == Type::Float || t.base == Type::Half) {
+                Val d = coerce(v, doubleType());
+                reg = d.reg; kind = "f64";
+            } else if (t.base == Type::Long) {
+                kind = t.isUnsigned ? "u64" : "s64";
+            } else {
+                // bool/char/short promote to int; only `unsigned int` stays unsigned.
+                kind = (t.base == Type::Int && t.isUnsigned) ? "u32" : "s32";
+            }
+            kinds += "." + kind;
+            operands += ", " + reg;
+        }
+        emit("vgreprintf" + kinds + " " + ::vgre::common::encodePtxString(e.args[0]->str) + operands + ";");
+        return emitConstInt((int64_t)(e.args.size() - 1), intType());
+    }
+
     Val emitCall(const Expr& e) {
         const std::string& fn = e.str;
+        if (fn == "printf") return emitPrintf(e);
         // ── Cache-hinted global loads/stores: plain load/store on the CPU ──
         if (fn == "__ldg" || fn == "__ldca" || fn == "__ldcs" || fn == "__ldcg" ||
             fn == "__ldlu" || fn == "__ldcv" || fn == "__ldg_nc")

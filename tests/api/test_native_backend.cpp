@@ -97,29 +97,45 @@ int main() {
     for (int i = 0; i < N; ++i) maxErr = std::fmax(maxErr, std::fabs(hy[i] - ref[i]));
     CHECK(maxErr == 0.0f, "saxpy via native tier is bit-exact vs reference");
 
-    // The native x86-64 JIT emits hand-written SysV machine code (native_kernel_x64.cpp,
-    // guarded #if defined(__x86_64__) && defined(__linux__)), so it is the top tier only
-    // on Linux/x86-64. Elsewhere — macOS arm64 (wrong ISA), Windows (Microsoft x64 ABI),
-    // any non-x86-64 — that backend isn't built and saxpy lands on the portable Tier-1
-    // compiled backend (tier 1), still bit-exact (asserted just above).
+    // Tier ladder (fastest first): the native x86-64 JIT (tier 2) on every x86-64
+    // host (System V on Linux/macOS, Win64 on Windows); the SSA backend's native
+    // code (tier 3) on AArch64, where it is native by default; otherwise the
+    // portable compiled tier (tier 1).
     int st = tierOf("saxpy", kid);
-#if defined(__x86_64__) && defined(__linux__)
+#if defined(__x86_64__) || defined(_M_X64)
     const int expectSaxpy = 2;   // native x86-64 JIT
+#elif defined(__aarch64__)
+    const int expectSaxpy = 3;   // SSA native AArch64
 #else
-    const int expectSaxpy = 1;   // compiled tier — native JIT not built on this host
+    const int expectSaxpy = 1;   // compiled tier
 #endif
     if (st >= 0) CHECK(st == expectSaxpy, "saxpy landed on the expected fast tier for this host");
-    std::printf("  saxpy: maxErr=%.3e  tier=%d (expected %d; 2=native, 1=compiled)\n", maxErr, st, expectSaxpy);
+    std::printf("  saxpy: maxErr=%.3e  tier=%d (expected %d; 3=ssa-native, 2=native, 1=compiled)\n", maxErr, st, expectSaxpy);
 
-    // A __syncthreads kernel never takes the native tier. It lands on the Tier-1
-    // compiled fiber executor (tier 1) on every host — the executor is portable
-    // (ucontext on POSIX, the Win32 Fibers API on Windows), so no interpreter fallback.
+    // A __syncthreads kernel is rejected by the elementwise native JIT. Where the
+    // SSA backend emits native code for barriers (x86-64 Linux and AArch64, on
+    // ucontext fibers) it takes it (tier 3); elsewhere the portable compiled fiber
+    // executor does (tier 1). Either way it must compute the right answer.
     uint64_t sid = 0;
     CHECK(vgre_register_kernel("smem", kSmem, &sid) == VGRE_SUCCESS, "register smem");
     int tt = tierOf("smem", sid);
+#if (defined(__x86_64__) && defined(__linux__)) || (defined(__aarch64__) && !defined(_WIN32))
+    const int expectSmem = 3;   // SSA native code on fibers
+#else
     const int expectSmem = 1;   // compiled fiber tier
-    if (tt >= 0) CHECK(tt == expectSmem, "smem (__syncthreads) runs on the compiled fiber tier");
+#endif
+    if (tt >= 0) CHECK(tt == expectSmem, "smem (__syncthreads) runs on the expected tier");
     std::printf("  smem : tier=%d (expected %d)\n", tt, expectSmem);
+
+    std::vector<float> hs(N, -1.0f);
+    CHECK(vgre_memcpy(dy, hs.data(), bytes, VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS, "H2D y (smem)");
+    void* sargs[] = {&dx, &dy, &n};
+    CHECK(vgre_launch_kernel(sid, grid, block, sargs, 3, 0, 0) == VGRE_SUCCESS, "launch smem");
+    CHECK(vgre_synchronize() == VGRE_SUCCESS, "synchronize smem");
+    CHECK(vgre_memcpy(hs.data(), dy, bytes, VGRE_MEMCPY_DEVICE_TO_HOST) == VGRE_SUCCESS, "D2H y (smem)");
+    bool smemOk = true;
+    for (int i = 0; i < N; ++i) if (hs[i] != hx[i]) { smemOk = false; break; }
+    CHECK(smemOk, "smem kernel copies x through shared memory exactly");
 
     vgre_free(dx); vgre_free(dy);
     vgre_shutdown();

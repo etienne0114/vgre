@@ -68,7 +68,7 @@ struct StructDef {
 
 // ── Expressions ───────────────────────────────────────────────────────────────
 struct Expr {
-    enum Kind { IntLit, FloatLit, Ident, Member, Index, Unary, Binary, Assign, Call, Cast, Ternary };
+    enum Kind { IntLit, FloatLit, Ident, Member, Index, Unary, Binary, Assign, Call, Cast, Ternary, StrLit };
     Kind kind;
     int line = 0, col = 0;
 
@@ -83,6 +83,8 @@ struct Expr {
     // Unary: str=op, args[0].  Binary: str=op, args[0],args[1].
     // Assign: str=op ("="/"+="/…), args[0]=lhs, args[1]=rhs.  Call: str=callee, args=params.
     // Cast: args[0]=operand, castType=target.  Ternary: args[0]=cond,args[1]=then,args[2]=else.
+    // StrLit: str=the decoded bytes (escapes resolved, adjacent literals joined);
+    //         only valid as the format argument of device printf.
 };
 using ExprPtr = std::unique_ptr<Expr>;
 

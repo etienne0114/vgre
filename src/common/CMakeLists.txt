@@ -7,6 +7,7 @@ add_library(vgre_common OBJECT
     config_registry.cpp
     json.cpp
     fault_injector.cpp
+    device_printf.cpp
 )
 
 target_include_directories(vgre_common PUBLIC

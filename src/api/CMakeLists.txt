@@ -84,10 +84,6 @@ target_include_directories(vgre_api PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )
 
-# Track Q: enable the real Nsight SQLite exporter only when SQLite was found.
-if(SQLITE3_LIBRARY)
-    target_compile_definitions(vgre_api PRIVATE VGRE_HAS_SQLITE)
-endif()
 
 # clang-cl only (see the note in src/core/CMakeLists): its __AVX__-gated
 # <immintrin.h> needs /arch:AVX(2) to declare __m256/__m256i for the AVX/AVX2

@@ -66,6 +66,22 @@ static bool preferSsa() {
     return e && (std::string(e) == "ssa");
 }
 
+// VGRE_EXEC_BACKEND=interp|interpreter runs only the PTX interpreter (the
+// reference oracle); =cp|compiled starts the ladder at the compiled tier
+// (skipping both native-code tiers). Unset / "native" / "ssa": full ladder.
+static std::string execMode() {
+    const char *e = std::getenv("VGRE_EXEC_BACKEND");
+    return (e && e[0]) ? std::string(e) : std::string();
+}
+static bool interpreterOnly() {
+    const std::string m = execMode();
+    return m == "interp" || m == "interpreter";
+}
+static bool startAtCompiled() {
+    const std::string m = execMode();
+    return m == "cp" || m == "compiled";
+}
+
 std::shared_ptr<RuntimeEngine::BackendKernel>
 RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &source) {
     auto bk = std::make_shared<BackendKernel>();
@@ -74,7 +90,9 @@ RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &sou
     // Tier-2 SSA backend (opt-in via VGRE_EXEC_BACKEND=ssa): tried first when
     // selected. compile() succeeds for the scalar per-thread subset on every host
     // (native machine code on x86-64/Linux, the portable evaluator elsewhere).
-    if (preferSsa()) {
+    const bool interpOnly = interpreterOnly();
+    const bool skipNative = interpOnly || startAtCompiled() || nativeDisabled();
+    if (!interpOnly && preferSsa()) {
         if (auto sp = fe::SsaProgram::compile(source, name, err)) {
             if (auto pr = fe::parse(source); pr.ok && pr.module)
                 for (const auto &k : pr.module->kernels)
@@ -90,8 +108,8 @@ RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &sou
     // Native x86-64 JIT (fastest default): the first choice for the elementwise/
     // reduction subset it accepts — a strict, differentially-proven-bit-exact
     // subset of the compiled tier. Falls through on anything it rejects (or any
-    // non-x86-64/Linux host, where compileSource returns nullptr).
-    if (!nativeDisabled()) {
+    // non-x86-64 host, where compileSource returns nullptr).
+    if (!skipNative) {
         if (auto nk = fe::NativeKernel::compileSource(source, name, err)) {
             bk->numArgs = nk->numParams();
             bk->native = std::move(nk);
@@ -100,12 +118,33 @@ RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &sou
         }
     }
 
+    // Tier-2 SSA backend, automatically, whenever it produces NATIVE machine code
+    // for this kernel: register-allocated x86-64 (Linux) or AArch64 — including
+    // loops, shared memory, barriers and warp intrinsics that the elementwise
+    // native JIT above rejects. This is what gives AArch64 hosts (Apple Silicon,
+    // Arm Linux) native code by default. When SSA would only run on its portable
+    // evaluator, the compiled tier below is the better choice, so it's skipped.
+    // VGRE_DISABLE_NATIVE=1 opts out of both native tiers.
+    if (!preferSsa() && !skipNative) {
+        std::string ssaErr;
+        if (auto sp = fe::SsaProgram::compile(source, name, ssaErr); sp && sp->usedNative()) {
+            if (auto pr = fe::parse(source); pr.ok && pr.module)
+                for (const auto &k : pr.module->kernels)
+                    if (k->name == name) { bk->numArgs = static_cast<int>(k->params.size()); break; }
+            bk->ssa = std::move(sp);
+            VGRE_LOG_INFO("RuntimeEngine", "backend kernel '" + name + "' on the native SSA tier");
+            return bk;
+        }
+    }
+
     // Tier-1 compiled tier next (fast; barrier-free kernels).
-    if (auto ck = fe::CompiledKernel::compileSource(source, name, err)) {
-        bk->numArgs = ck->numParams();
-        bk->compiled = std::move(ck);
-        VGRE_LOG_INFO("RuntimeEngine", "backend kernel '" + name + "' on the compiled tier (no LLVM)");
-        return bk;
+    if (!interpOnly) {
+        if (auto ck = fe::CompiledKernel::compileSource(source, name, err)) {
+            bk->numArgs = ck->numParams();
+            bk->compiled = std::move(ck);
+            VGRE_LOG_INFO("RuntimeEngine", "backend kernel '" + name + "' on the compiled tier (no LLVM)");
+            return bk;
+        }
     }
 
     // Tier-0 interpreter fallback (e.g. __shared__ / __syncthreads kernels).
@@ -150,7 +189,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     } else if (bk->compiled) {
         fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
         fe::Extent b{blockDim.x, blockDim.y, blockDim.z};
-        result = bk->compiled->launch(g, b, args, bk->numArgs)
+        result = bk->compiled->launch(g, b, args, bk->numArgs, sharedMem)
                      ? VGREResult::SUCCESS : VGREResult::ERR_LAUNCH_FAILURE;
     } else if (bk->prepared) {
         be::ExecutionBackend *b = interpBackend();

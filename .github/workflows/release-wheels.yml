@@ -38,8 +38,11 @@ jobs:
           # Build the Linux wheel on the oldest supported glibc (22.04 = 2.35) so
           # auditwheel can stamp a broadly-compatible manylinux_2_35 tag that
           # installs on current distros (Ubuntu 22.04+, Debian 12, RHEL 9, …).
-          - { os: ubuntu-22.04, name: linux-x86_64 }
-          - { os: macos-14,     name: macos-universal2 }  # one wheel: arm64 + x86_64
+          - { os: ubuntu-22.04,     name: linux-x86_64 }
+          # Native Arm64 runner: Raspberry Pi 4/5 (64-bit OS), AWS Graviton,
+          # Ampere, Jetson CPUs. Same glibc floor (2.35) as the x86-64 wheel.
+          - { os: ubuntu-22.04-arm, name: linux-aarch64 }
+          - { os: macos-15,     name: macos-universal2 }  # one wheel: arm64 + x86_64
           - { os: windows-2022, name: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -95,7 +98,7 @@ jobs:
       # add the official LLVM apt channel — this keeps the compiler identical to the
       # known-good 24.04 lane while lowering the glibc floor for a portable wheel.
       - name: Build native + wheel (Linux, LLVM-free)
-        if: matrix.os == 'ubuntu-22.04'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
@@ -104,13 +107,13 @@ jobs:
           sudo ./llvm.sh 18
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build \
-            libsqlite3-dev liblapack-dev libkeyutils-dev libssl-dev zlib1g-dev
+            libkeyutils-dev
           # patchelf from PyPI (>= 0.17) — 22.04's apt patchelf (0.14.3) is too old
           # for auditwheel (needs >= 0.14.5).
           python -m pip install --upgrade build wheel setuptools numpy auditwheel patchelf
           cmake -S . -B build_rel -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVGRE_MINIMAL=ON -DVGRE_BUILD_TESTS=OFF -DVGRE_BUILD_EXAMPLES=OFF \
             -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF -DVGRE_SIMD_BASELINE=off \
-            -DVGRE_USE_LAPACK=OFF \
             -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18
           cmake --build build_rel --target vgre vgre_cudart --parallel
           bash bindings/python/build_wheel.sh "$PWD/build_rel"
@@ -124,7 +127,7 @@ jobs:
           echo "==> Final Linux wheel:"; ls -1 bindings/python/dist/*.whl
 
       # ── macOS: Apple clang, LLVM-free — one universal2 wheel (arm64 + x86_64) ──
-      # Built on macos-14 (Apple Silicon) targeting both arches, so it installs on
+      # Built on macos-15 (Apple Silicon) targeting both arches, so it installs on
       # Intel and Apple-Silicon Macs from a single wheel. No Homebrew libs (which
       # are single-arch); LAPACK/OpenSSL are disabled and SQLite comes from the
       # universal macOS SDK, so every linked library is universal.
@@ -137,9 +140,9 @@ jobs:
           brew install cmake ninja || true
           python -m pip install --upgrade build wheel setuptools numpy
           cmake -S . -B build_rel -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVGRE_MINIMAL=ON -DVGRE_BUILD_TESTS=OFF -DVGRE_BUILD_EXAMPLES=OFF \
             -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF -DVGRE_SIMD_BASELINE=off \
-            -DVGRE_USE_LAPACK=OFF -DVGRE_WARNINGS_AS_ERRORS=OFF \
-            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE \
+            -DVGRE_WARNINGS_AS_ERRORS=OFF \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)"
           cmake --build build_rel --target vgre vgre_cudart --parallel
@@ -158,6 +161,7 @@ jobs:
           export PATH="/c/Program Files/LLVM/bin:$PATH"
           python -m pip install --upgrade build wheel setuptools numpy
           cmake -S . -B build_rel -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVGRE_MINIMAL=ON -DVGRE_BUILD_TESTS=OFF -DVGRE_BUILD_EXAMPLES=OFF \
             -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF -DVGRE_SIMD_BASELINE=off \
             -DVGRE_WARNINGS_AS_ERRORS=OFF \
             -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
@@ -208,7 +212,8 @@ jobs:
             lm  = vgre.LanguageModel(vocab=tok.vocab_size, n_layer=6, d_model=256, n_head=8)
             # train_step / generate — CPU only, no GPU, no LLVM, no external BLAS.
             ```
-            Wheels are built with `VGRE_ENABLE_JIT=OFF` (no LLVM runtime dependency);
+            Wheels are built with the lean `VGRE_MINIMAL` profile and `VGRE_ENABLE_JIT=OFF`:
+            no LLVM, BLAS, OpenSSL, or other third-party runtime dependency;
             the bundled native library runs CUDA-C kernels and the in-tree transformer LM
             on CPU. See the README for the full CUDA-emulation API.
 

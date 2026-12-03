@@ -1,0 +1,62 @@
+/**
+ * @file device_printf.h
+ * @brief CUDA device-side printf for the CPU execution tiers.
+ *
+ * Kernels call `printf(fmt, args...)` exactly as on a GPU. Each execution tier
+ * evaluates the arguments with their C types and hands them here; formatting
+ * follows the C/CUDA rules (`%d %i %u %x %X %o %c %s %p %f %F %e %E %g %G %a %A %%`,
+ * flags, width, precision, `*` width/precision, and the `hh h l ll j z t L`
+ * length modifiers). Each call is written to stdout as one unit, so lines from
+ * concurrently running threads never interleave mid-call (CUDA's guarantee too).
+ *
+ * Arguments arrive already promoted the way C variadics promote them: integers
+ * narrower than int become int, float becomes double.
+ */
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace vgre {
+namespace common {
+
+struct PrintfArg {
+    enum Kind : uint8_t { Signed, Unsigned, Double, Pointer };
+    Kind kind = Signed;
+    uint8_t bytes = 4;     // 4 or 8 for integers; 8 for Double/Pointer
+    uint64_t bits = 0;     // the raw value (sign/zero-extended integers, IEEE double bits)
+
+    static PrintfArg i32(int32_t v)  { PrintfArg a; a.kind = Signed;   a.bytes = 4; a.bits = (uint64_t)(int64_t)v; return a; }
+    static PrintfArg i64(int64_t v)  { PrintfArg a; a.kind = Signed;   a.bytes = 8; a.bits = (uint64_t)v; return a; }
+    static PrintfArg u32(uint32_t v) { PrintfArg a; a.kind = Unsigned; a.bytes = 4; a.bits = v; return a; }
+    static PrintfArg u64(uint64_t v) { PrintfArg a; a.kind = Unsigned; a.bytes = 8; a.bits = v; return a; }
+    static PrintfArg f64(double v);
+    static PrintfArg ptr(uint64_t v) { PrintfArg a; a.kind = Pointer;  a.bytes = 8; a.bits = v; return a; }
+};
+
+/// Format `fmt` with `args` into `out`. Returns the number of arguments the
+/// format consumed, or -1 if it needed more arguments than were supplied
+/// (the partially formatted text is still produced up to that point).
+int formatDevicePrintf(const std::string& fmt, const PrintfArg* args, size_t nargs,
+                       std::string& out);
+
+/// Format and write to the output sink (stdout by default) as a single unit.
+/// Returns the value CUDA's device printf returns: the number of arguments
+/// parsed, or -1 on a format error.
+int devicePrintf(const std::string& fmt, const PrintfArg* args, size_t nargs);
+
+/// Redirect device printf output (e.g. to capture it in a host application, a
+/// notebook, or a test). Pass an empty function to restore stdout. The sink is
+/// called with one complete printf call's text at a time, serialized.
+void setDevicePrintfSink(std::function<void(const std::string&)> sink);
+
+/// Strings embedded in generated PTX (`vgreprintf` format / `%s` literals) are
+/// carried as `x<hex bytes>` operands so the PTX stays self-contained and
+/// position-independent. These encode/decode that spelling.
+std::string encodePtxString(const std::string& bytes);
+bool decodePtxString(const std::string& operand, std::string& bytes);
+
+}  // namespace common
+}  // namespace vgre

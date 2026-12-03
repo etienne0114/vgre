@@ -4,6 +4,7 @@
 
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/common/build_config.h"  // generated: version, git hash, build type
+#include "vgre/common/sqlite_runtime.h"
 
 #include <string>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
@@ -60,12 +61,8 @@ const char *simdLevel() {
 
 std::string buildInfoJson() {
     auto b = [](bool v) { return v ? "true" : "false"; };
-    bool has_sqlite =
-#ifdef VGRE_HAS_SQLITE
-        true;
-#else
-        false;
-#endif
+    // SQLite is resolved at runtime from the OS copy (no link dependency).
+    bool has_sqlite = vgre::common::sqliteApi() != nullptr;
     bool has_grpc =
 #if defined(VGRE_ENABLE_GRPC) || defined(ENABLE_VGRE_GRPC)
         true;
