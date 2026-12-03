@@ -13,6 +13,10 @@
 #  include <immintrin.h>
 #  define VGRE_MXFP4_AVX2 1
 #endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  include <arm_neon.h>
+#  define VGRE_MXFP4_NEON 1
+#endif
 
 
 namespace vgre {
@@ -112,6 +116,45 @@ struct PairLut {
 };
 const PairLut& pairLut() { static const PairLut l; return l; }
 
+constexpr int64_t kStrip = 64;
+
+#if defined(VGRE_MXFP4_NEON)
+// NEON decode strips: the same structure as the AVX2 kernel below, 4 columns per
+// vector (16 accumulators per 64-column strip).
+void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
+                    const uint8_t* scales, float* C, int64_t c0, int64_t c1) {
+    const PairLut& L = pairLut();
+    const int64_t nblk = (K + kBlock - 1) / kBlock;
+    const uint32x4_t sub0 = vdupq_n_u32(0x00200000u);
+    for (int64_t s0 = c0; s0 < c1; s0 += kStrip) {
+        float out[kStrip] = {};
+        for (int64_t b = 0; b < nblk; ++b) {
+            const int64_t k0 = b * kBlock, k1 = std::min(k0 + kBlock, K);
+            float32x4_t acc[16];
+            for (int j = 0; j < 16; ++j) acc[j] = vdupq_n_f32(0.0f);
+            for (int64_t k = k0; k < k1; ++k) {
+                const float32x4_t xv = vdupq_n_f32(x[k]);
+                const uint8_t* p = codes + ((k * N + s0) >> 1);
+                for (int j = 0; j < 16; ++j) {
+                    const float32x4_t w = vcombine_f32(vld1_f32(L.v[p[2 * j]]), vld1_f32(L.v[p[2 * j + 1]]));
+                    acc[j] = vaddq_f32(acc[j], vmulq_f32(xv, w));
+                }
+            }
+            const uint8_t* sb = scales + b * N + s0;
+            for (int j = 0; j < 16; ++j) {
+                const uint8_t* e8 = sb + 4 * j;
+                const uint32_t ev[4] = {e8[0], e8[1], e8[2], e8[3]};
+                const uint32x4_t e = vld1q_u32(ev);
+                const uint32x4_t bits = vbslq_u32(vceqq_u32(e, vdupq_n_u32(0)), sub0, vshlq_n_u32(e, 23));
+                float* o = out + 4 * j;
+                vst1q_f32(o, vaddq_f32(vld1q_f32(o), vmulq_f32(acc[j], vreinterpretq_f32_u32(bits))));
+            }
+        }
+        std::memcpy(C + s0, out, sizeof out);
+    }
+}
+#endif
+
 #if defined(VGRE_MXFP4_AVX2)
 // Decode GEMV (M = 1, N even): a 64-column strip keeps its 32-row block sums in
 // eight registers; each code byte becomes two values through the pair table, and
@@ -119,7 +162,6 @@ const PairLut& pairLut() { static const PairLut l; return l; }
 // including the e = 0 subnormal). Per column the operations are those of the
 // generic path — block sum += x·w (multiply, then add), out += sum·scale — so the
 // result is bit-identical to it.
-constexpr int64_t kStrip = 64;
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((target("avx2")))
 #endif
@@ -164,12 +206,23 @@ void gemvStripsAvx2(int64_t N, int64_t K, const float* x, const uint8_t* codes,
 void gemm(int64_t M, int64_t N, int64_t K,
           const float* A, const uint8_t* codes, const uint8_t* scales, float* C) {
     if (M <= 0 || N <= 0 || K <= 0) return;
+#if defined(VGRE_MXFP4_AVX2) || defined(VGRE_MXFP4_NEON)
 #if defined(VGRE_MXFP4_AVX2)
-    if (M == 1 && (N % 2) == 0 && N >= kStrip && vgre::cpu::supports("avx2")) {
+    const bool simd = vgre::cpu::supports("avx2");
+#else
+    const bool simd = true;   // NEON is mandatory on AArch64
+#endif
+    if (M == 1 && (N % 2) == 0 && N >= kStrip && simd) {
         const int64_t full = N / kStrip * kStrip;
         ThreadPool& pool = ThreadPool::global();
         const int64_t per = 4 * kStrip, tasks = (full + per - 1) / per;
-        auto strip = [&](int64_t t) { gemvStripsAvx2(N, K, A, codes, scales, C, t * per, std::min(full, t * per + per)); };
+        auto strip = [&](int64_t t) {
+#if defined(VGRE_MXFP4_AVX2)
+            gemvStripsAvx2(N, K, A, codes, scales, C, t * per, std::min(full, t * per + per));
+#else
+            gemvStripsNeon(N, K, A, codes, scales, C, t * per, std::min(full, t * per + per));
+#endif
+        };
         if (tasks > 1 && pool.concurrency() > 1) pool.parallelFor(tasks, 1, strip);
         else for (int64_t t = 0; t < tasks; ++t) strip(t);
         if (full == N) return;

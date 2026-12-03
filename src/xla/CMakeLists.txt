@@ -158,3 +158,10 @@ if(VGRE_BUILD_NN_LIB)
             $<IF:$<BOOL:${MSVC}>,/O2,-O3>)
     endif()
 endif()
+
+# MXFP4 block sums are a multiply followed by an add in every kernel (generic,
+# AVX2 and NEON decode strips). Keep the compiler from contracting them into FMA
+# so the paths stay bit-identical on every ISA and baseline (e.g. -march=native).
+if(NOT MSVC)
+    set_source_files_properties(gemm/mxfp4.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
