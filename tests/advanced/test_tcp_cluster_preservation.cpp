@@ -72,27 +72,22 @@ namespace {
     // then closing — the port is immediately available for the caller.
     // Uses SO_REUSEADDR so the test can rebind quickly after release.
     int findFreePort() {
-        int sock = ::socket(AF_INET, SOCK_STREAM, 0);
-        assert(sock >= 0);
+        vgre::common::vgre_ensure_winsock();   // Windows: sockets need WSAStartup first
+        vgre::common::vgre_socket_t sock = ::socket(AF_INET, SOCK_STREAM, 0);
+        assert(sock != vgre::common::VGRE_INVALID_SOCKET);
         int opt = 1;
-#if defined(_WIN32)
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&opt), sizeof(opt));
-#else
-        setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-#endif
+        vgre::common::vgre_setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
         struct sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = INADDR_ANY;
         addr.sin_port = 0;
-        assert(::bind(sock, (struct sockaddr*)&addr, sizeof(addr)) == 0);
+        const int bound = ::bind(sock, (struct sockaddr*)&addr, sizeof(addr));
+        assert(bound == 0);
+        (void)bound;
         socklen_t len = sizeof(addr);
         getsockname(sock, (struct sockaddr*)&addr, &len);
         int port = ntohs(addr.sin_port);
-#if defined(_WIN32)
-        closesocket(sock);
-#else
-        ::close(sock);
-#endif
+        vgre::common::vgre_close_socket(sock);
         return port;
     }
 }

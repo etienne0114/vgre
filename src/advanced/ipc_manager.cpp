@@ -23,6 +23,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #endif
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -36,6 +37,29 @@ namespace vgre {
 namespace advanced {
 
 namespace {
+#if !defined(_WIN32)
+// POSIX shared-memory object name: VGRE_SHM_NAME plus the optional
+// VGRE_SHM_SUFFIX (per-test/per-deployment isolation). macOS limits these names
+// to 31 characters (PSHMNAMLEN) and rejects longer ones with ENAMETOOLONG, so a
+// name over the limit is replaced by a fixed-length FNV-1a digest of itself —
+// still unique per suffix and identical in every process that computes it.
+std::string posixShmName() {
+  std::string name = VGRE_SHM_NAME;
+  if (name.empty() || name[0] != '/') name = "/" + name;
+  if (const char* suffix = vgre_get_config("VGRE_SHM_SUFFIX"); suffix && *suffix)
+    name += "_" + std::string(suffix);
+  constexpr size_t kMaxPortableShmName = 31;
+  if (name.size() > kMaxPortableShmName) {
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : name) { h ^= c; h *= 1099511628211ULL; }
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "/vgre_%016llx", (unsigned long long)h);
+    name = buf;
+  }
+  return name;
+}
+#endif
+
 static bool processIsAlive(int32_t pid) {
   if (pid <= 0) {
     return false;
@@ -308,18 +332,7 @@ bool IPCManager::initialize(bool isMaster) {
     }
   };
 
-  // Phase 10: Dynamic SHM name for test isolation
-  // macOS requires shared memory names to start with '/' for shm_open
-  std::string fullShmName = VGRE_SHM_NAME;
-#if defined(__APPLE__)
-  if (fullShmName[0] != '/') {
-      fullShmName = "/" + fullShmName;
-  }
-#endif
-  const char* shmSuffix = vgre_get_config("VGRE_SHM_SUFFIX");
-  if (shmSuffix) {
-      fullShmName += "_" + std::string(shmSuffix);
-  }
+  const std::string fullShmName = posixShmName();
 
   // Restrict shared memory to owner-only: prevents unauthorized processes
   // from reading or corrupting VGRE global state.
@@ -561,12 +574,7 @@ void IPCManager::shutdown() {
   }
 
   if (isMaster_) {
-    std::string fullShmName = VGRE_SHM_NAME;
-    const char* shmSuffix = vgre_get_config("VGRE_SHM_SUFFIX");
-    if (shmSuffix) {
-        fullShmName += "_" + std::string(shmSuffix);
-    }
-    shm_unlink(fullShmName.c_str());
+    shm_unlink(posixShmName().c_str());
   }
 #endif
 
