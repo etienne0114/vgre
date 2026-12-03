@@ -6,6 +6,12 @@ Chronological record of notable changes. The current state of the project is in
 
 ## 2026-12 (continued) — continuous batching in `vgre serve`
 
+- **SSA native code on Intel macOS.** The SSA backend's x86-64 emitter (System V, like
+  Linux) is enabled on macOS x86-64, with the native JIT's MAP_JIT fallback for
+  hardened hosts. With no Intel macOS runners left, the macOS CI lane now builds an
+  x86-64 lean configuration and runs the native-code differential suites (SSA, native
+  JIT, fibers, fuzzers) under Rosetta 2.
+
 - **`BatchDecoder` (C++), `vgre_lm_batch_*` (C), `LanguageModel.batch()` (Python).** Each
   step runs one forward over the next token of every active request plus pending prompt
   tokens of new ones (chunked prefill, `max_prefill_rows` per step), so the weights are

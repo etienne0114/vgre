@@ -37,10 +37,11 @@
 #include <unordered_set>
 #include <vector>
 
-// Tier-2 native machine-code emission is available on x86-64 Linux (SysV ABI, mmap
-// W^X). Everywhere else the portable reference evaluator runs the SSA, so Tier-2
-// still works — just not as native code.
-#if defined(__x86_64__) && defined(__linux__) && !defined(VGRE_SSA_NO_NATIVE)
+// Tier-2 native machine-code emission is available on x86-64 Linux and Intel macOS
+// (both System V ABI, mmap W^X; CI executes the macOS build under Rosetta 2).
+// Everywhere else the portable reference evaluator runs the SSA, so Tier-2 still
+// works — just not as native code.
+#if defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__)) && !defined(VGRE_SSA_NO_NATIVE)
 #include <sys/mman.h>
 #include <ucontext.h>   // ucontext fibers for native __shared__/__syncthreads scheduling
 #define VGRE_SSA_X64 1
@@ -2378,6 +2379,12 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
         if (asmb.build() && !asmb.c.empty()) {
             size_t sz = ((asmb.c.size() + 4095) / 4096) * 4096;
             void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#if defined(__APPLE__)
+            // Hardened-runtime hosts only allow executable mappings made with
+            // MAP_JIT (same policy as the native x86-64 JIT).
+            if (mem == MAP_FAILED)
+                mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+#endif
             if (mem != MAP_FAILED) {
                 std::memcpy(mem, asmb.c.data(), asmb.c.size());
                 if (mprotect(mem, sz, PROT_READ | PROT_EXEC) == 0) {

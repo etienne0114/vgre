@@ -357,6 +357,25 @@ jobs:
           VGRE_LOG_LEVEL: ERROR
         run: ctest --output-on-failure -j 1 --timeout 300
 
+      - name: Intel macOS native code (x86-64 build under Rosetta 2)
+        # GitHub has no Intel macOS runners left. Apple Silicon executes x86-64
+        # binaries through Rosetta 2, which runs the native x86-64 JIT and the
+        # SSA backend's x86-64 emitter (System V ABI, Mach-O W^X) as an Intel Mac
+        # would, against the differential suites.
+        run: |
+          sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
+          arch -x86_64 /usr/bin/true
+          cmake -S . -B build-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DVGRE_MINIMAL=ON -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF -DVGRE_SIMD_BASELINE=off \
+            -DVGRE_WARNINGS_AS_ERRORS=OFF
+          cmake --build build-x64 --parallel --target test_ssa_ir test_ssa_backend test_cuda_native \
+            test_cuda_coop test_compiled_control_flow test_cuda_fuzz_diff test_cuda_fuzz_float \
+            test_cuda_fuzz_loop test_cuda_fuzz_array test_cuda_fuzz_device test_cuda_fuzz_compiled \
+            test_native_backend
+          file build-x64/tests/test_ssa_ir | grep -q x86_64
+          cd build-x64 && ctest --output-on-failure -j 2 --timeout 300 \
+            -R "^(SsaIr|SsaBackend|NativeBackend|CudaNative|CudaCoop|CompiledControlFlow|CudaFuzzDiff|CudaFuzzFloat|CudaFuzzLoop|CudaFuzzArray|CudaFuzzDevice|CudaFuzzCompiled)$"
+
       - name: Python GGUF and CLI integration
         env:
           VGRE_LIB_PATH: ${{ github.workspace }}/build/libvgre.dylib

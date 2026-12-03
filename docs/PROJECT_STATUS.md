@@ -47,9 +47,9 @@ IPC shared-state key.
 
 | | Linux x86-64 | Linux Arm64 | macOS Arm64 | macOS x86-64 | Windows x86-64 |
 |---|---|---|---|---|---|
-| Builds and passes CI | ✅ | ✅ (lean lane) | ✅ | universal2 wheel, not CI-tested on Intel | ✅ |
+| Builds and passes CI | ✅ | ✅ (lean lane) | ✅ | native-code suites run under Rosetta 2 on the macOS lane | ✅ |
 | PyPI wheel | ✅ manylinux_2_35 | ✅ (next release) | ✅ universal2 | ✅ universal2 | ✅ |
-| Native kernel code | x86-64 JIT + SSA | SSA (AArch64) | SSA (AArch64) | x86-64 JIT | x86-64 JIT (Win64 ABI) |
+| Native kernel code | x86-64 JIT + SSA | SSA (AArch64) | SSA (AArch64) | x86-64 JIT + SSA | x86-64 JIT (Win64 ABI) |
 | GEMM micro-kernel | AVX2/AVX-512, AMX/VNNI paths | NEON | NEON | AVX2/AVX-512 | AVX2/AVX-512 |
 
 Kernels run on every host; "native kernel code" is where they compile to machine code
