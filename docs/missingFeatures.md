@@ -24,7 +24,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 2.1 | **Pointers into `__shared__` / per-thread arrays on the CPU tiers** (`float* p = xs + i;`) | a located error — the compiled tier stores those arrays as typed cells, not addressable bytes (the Vulkan tier supports them) | byte-addressable shared/local storage on the compiled tier and shared-space pointer registers in the PTX code generator |
+| 2.1 | **Pointers into `__shared__` / per-thread arrays on the compiled tier** (`float* p = xs + i;`) | such kernels run correctly on the PTX interpreter (generic addresses) and the Vulkan tier; the compiled tier stores those arrays as typed cells, so it declines them and they run at interpreter speed | byte-addressable shared/local storage on the compiled tier |
 | 2.2 | **More GGUF architectures** (Phi-3, Gemma, Mistral sliding window) | Llama, Qwen2, BitNet b1.58, Mamba | per-architecture tensor maps and attention variants |
 
 ## 3. Real GPU execution

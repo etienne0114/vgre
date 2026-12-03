@@ -11,8 +11,11 @@ Chronological record of notable changes. The current state of the project is in
   stepped `p += n` / `++p` / `p--` by bytes instead of elements; the PTX code generator
   emitted invalid PTX for `p += n`. All fixed, and `CudaPointerLocals` checks `&p[i]`,
   pointer stepping, row pointers, pointer differences and output pointers against a C++
-  reference on every tier that accepts them. A pointer into a `__shared__`/per-thread
-  array, previously an internal codegen error or silently wrong, is now a located error.
+  reference on every tier that accepts them. Pointers into `__shared__`/per-thread arrays
+  (`xs + i`, `&xs[i]`), previously an internal codegen error (and silently wrong on the
+  compiled tier), now work: the code generator takes their generic address
+  (`cvta.shared`/`cvta.local`, which the interpreter maps to its host buffers) and the
+  compiled tier declines them with a located error so they run on the interpreter.
 - **Vulkan tier: pointer variables** as (buffer or array, element offset) pairs.
 - **CI:** the Rosetta 2 step builds with Apple's clang (Homebrew's libc++ is arm64-only),
   and the build adds Homebrew's libc++ only when compiling with Homebrew's clang.

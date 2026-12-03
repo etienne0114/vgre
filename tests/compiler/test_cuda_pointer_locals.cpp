@@ -5,6 +5,8 @@
 // and must equal an independent C++ reference exactly. Regression test for the
 // compiled tier returning the element VALUE for `&p[i]` and stepping pointers
 // by bytes instead of elements, and the interpreter's invalid PTX for `p += n`.
+// Pointers into __shared__ / per-thread arrays run on the interpreter (generic
+// addresses via cvta); the compiled tier declines them with a located error.
 #undef NDEBUG
 #include "vgre/compiler/backend/backend_registry.h"
 #include "vgre/compiler/backend/execution_backend.h"
@@ -100,7 +102,43 @@ static void run(const char* name, const std::string& body,
     std::printf("%-10s checked on %d tiers\n", name, tiers);
 }
 
+// (float* y), one block of 64 threads: interpreter result vs `want`, and the
+// compiled tier must decline (not crash, not compute garbage).
+static void runShared(const char* name, const std::string& body, const std::function<float(int)>& want) {
+    const std::string src = std::string("extern \"C\" __global__ void ") + name + "(float* y) {\n" + body + "\n}\n";
+    auto cg = fe::compileToPtx(src, name);
+    CHECK(cg.ok, std::string(name) + ": codegen: " + cg.error);
+    auto ib = be::makeBackend("interpreter");
+    auto pk = (cg.ok && ib) ? ib->preparePtx(cg.ptx, name) : nullptr;
+    CHECK(pk != nullptr, std::string(name) + ": interpreter accepts it");
+    if (pk) {
+        std::vector<float> y(64, -1.0f);
+        float* yp = y.data();
+        void* args[] = {&yp};
+        be::LaunchConfig lc;
+        lc.blockDim[0] = 64;
+        CHECK(ib->launch(*pk, lc, args, 1), name);
+        int bad = 0;
+        for (int i = 0; i < 64; ++i) bad += y[i] != want(i);
+        CHECK(bad == 0, std::string(name) + " on the interpreter");
+    }
+    std::string err;
+    auto ck = fe::CompiledKernel::compileSource(src, name, err);
+    CHECK(!ck && err.find("not supported") != std::string::npos,
+          std::string(name) + ": the compiled tier declines with a located error: " + err);
+    std::printf("%-10s interpreter + compiled-tier decline\n", name);
+}
+
 int main() {
+    runShared("shptr", "__shared__ float xs[64]; float* sp = xs + threadIdx.x; *sp = (float)threadIdx.x;\n"
+                       " __syncthreads(); y[threadIdx.x] = xs[63 - threadIdx.x];",
+              [](int i) { return (float)(63 - i); });
+    runShared("shaddr", "__shared__ float xs[64]; xs[threadIdx.x] = (float)threadIdx.x; __syncthreads();\n"
+                        " float* sp = &xs[threadIdx.x]; y[threadIdx.x] = sp[0] + *(sp + (threadIdx.x < 63 ? 1 : 0));",
+              [](int i) { return (float)(i + (i < 63 ? i + 1 : i)); });
+    runShared("localptr", "float t[4]; float* p = t + 1; *p = 2.0f; p[1] = 3.0f; t[0] = 1.0f; t[3] = 4.0f;\n"
+                          " y[threadIdx.x] = t[1] + t[2] * 10.0f + (float)threadIdx.x;",
+              [](int i) { return 32.0f + (float)i; });
     run("addrof", "const float* p = &A[i * 3 + 1]; y[i] = *p + p[1];",
         [](const std::vector<float>& A, int i) { return A[i * 3 + 1] + A[i * 3 + 2]; });
     run("stepping", "const float* p = A + i * 4; float s = 0.0f;\n"

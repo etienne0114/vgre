@@ -346,9 +346,17 @@ struct Codegen {
                 if (it == vars.end()) { fail("use of undeclared identifier '" + e.str + "'"); return {}; }
                 if (isScalarShared(it->second)) return loadSharedScalar(it->second);
                 if (arrayDims_.count(e.str) && it->second.reg.empty()) {
-                    fail("a pointer into the __shared__/local array '" + e.str +
-                         "' is not supported; index the array directly (" + e.str + "[i])");
-                    return {};
+                    // A __shared__/local array used as a pointer value: its generic
+                    // address (cvta), so it can be stored, offset and dereferenced.
+                    const Val& arr = it->second;
+                    Addr a;
+                    a.shared = arr.space == Space::Shared;
+                    a.local = arr.space == Space::Local;
+                    if (!a.shared && !a.local) { fail("array '" + e.str + "' has no address"); return {}; }
+                    a.pointee = arr.type; a.pointee.ptr -= 1;
+                    a.reg = fresh(RC::R32);
+                    emit("mov.u32 " + a.reg + ", " + (a.shared ? arr.sharedName : arr.localName) + ";");
+                    return genericPointer(a);
                 }
                 return it->second;
             }
@@ -713,6 +721,16 @@ struct Codegen {
         return a;
     }
 
+    // The generic (flat) address of a 32-bit __shared__/.local window address, so
+    // the element can be reached through an ordinary pointer.
+    Val genericPointer(const Addr& a) {
+        std::string w = fresh(RC::RD64), g = fresh(RC::RD64);
+        emit("cvt.u64.u32 " + w + ", " + a.reg + ";");
+        emit(std::string(a.shared ? "cvta.shared.u64 " : "cvta.local.u64 ") + g + ", " + w + ";");
+        Val r; r.reg = g; r.type = a.pointee; r.type.ptr += 1; r.space = Space::Global;
+        return r;
+    }
+
     Val emitLoad(const Expr& index) {
         Addr a = emitAddress(index);
         if (failed) return {};
@@ -826,7 +844,7 @@ struct Codegen {
             if (operand.kind != Expr::Index) { fail("'&' requires an array element (e.g. &a[i])"); return {}; }
             Addr a = emitAddress(operand);
             if (failed) return {};
-            if (a.shared || a.local) { fail("'&' of a __shared__/local element is unsupported"); return {}; }
+            if (a.shared || a.local) return genericPointer(a);
             Type ptr = a.pointee; ptr.ptr += 1;
             Val r; r.reg = a.reg; r.type = ptr; r.space = Space::Global;
             return r;

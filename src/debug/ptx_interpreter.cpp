@@ -1154,6 +1154,12 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
         const uint64_t base = (uint64_t)(uintptr_t)t.local.data();
         const uint64_t v = val(1);
         setReg(A(0), has("to") ? v - base : base + v);
+    } else if (mnem == "cvta" && has("shared")) {
+        // Shared window ↔ generic address: the block's shared memory is host
+        // memory, so a generic pointer into it is a host pointer.
+        const uint64_t base = (uint64_t)(uintptr_t)shared_.data();
+        const uint64_t v = val(1);
+        setReg(A(0), has("to") ? v - base : base + v);
     } else if (mnem == "mov" || mnem == "cvta") {
         // cvta(.to).global on a flat CPU address space is the identity.
         setReg(A(0), val(1));
