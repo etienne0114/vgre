@@ -813,7 +813,7 @@ def page_cli():
              "<code>vgre pull smollm2</code> · <code>vgre pull smollm2 --directory ./models</code>"],
             ["<code>vgre chat</code>", "Start an interactive conversation with a local checkpoint or supported preset. The default preset is downloaded on first use.",
              "<code>vgre chat</code> · <code>vgre chat ./model.gguf --max-tokens 128</code> · <code>--system-prompt \"Be concise.\"</code>"],
-            ["<code>vgre serve</code>", "Serve a model through an OpenAI-compatible HTTP API (<code>/v1/completions</code>, <code>/v1/chat/completions</code>, <code>/v1/models</code>, <code>/health</code>) with token streaming over Server-Sent Events. Requests are served one at a time.",
+            ["<code>vgre serve</code>", "Serve a model through an OpenAI-compatible HTTP API (<code>/v1/completions</code>, <code>/v1/chat/completions</code>, <code>/v1/models</code>, <code>/health</code>) with token streaming over Server-Sent Events. Concurrent requests are decoded together by continuous batching.",
              "<code>vgre serve</code> · <code>vgre serve ./model.gguf --port 8000</code> · <code>curl localhost:8000/v1/chat/completions -d '{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}'</code>"],
             ["<code>vgre generate</code>", "Generate text; trains a tiny demo model when no <code>--model</code> is given, so it works right after install.",
              "<code>vgre generate --prompt \"…\" --max-tokens 64</code> · <code>--model model.gguf</code> · <code>--temperature 0.8 --top-k 40</code>"],

@@ -32,7 +32,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 407 / 407 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
+| LLVM-free Release (`build_portable`) | 408 / 408 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
 | Full build with LLVM 18 + OpenMP (`build`) | 424 / 424 passed |
 
@@ -93,7 +93,8 @@ Mamba-130M (cosine similarity 1.0 vs a NumPy reference), BitNet b1.58 2B (I2_S).
 
 ### Serving and identity
 `vgre serve` exposes a model through an OpenAI-compatible HTTP API with token streaming
-(one request at a time). OIDC/JWT verification (RS256/384/512, ES256/384) uses an in-tree
+(concurrent requests are decoded together by continuous batching — one forward per step for
+every active request, each request's tokens identical to running it alone). OIDC/JWT verification (RS256/384/512, ES256/384) uses an in-tree
 RSA/ECDSA implementation, so it works in every build without OpenSSL.
 
 ### Distribution

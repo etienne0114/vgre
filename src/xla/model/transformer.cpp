@@ -1069,6 +1069,366 @@ std::vector<int> generate(GPT& model, std::vector<int> prompt, int n_new,
     return prompt;
 }
 
+// ── BatchDecoder ─────────────────────────────────────────────────────────────
+// The per-row math below is generate_cached's decode()/run_chunk() applied to
+// rows that may belong to different sequences: projections run as one GEMM over
+// all rows (bit-identical to the single-row GEMV), while RoPE, the KV write and
+// the causal attention use each row's own sequence and position.
+struct BatchDecoder::Impl {
+    using Layer = GPT::Layer;
+    using Q8 = GPT::Q8;
+    using TernW = GPT::TernW;
+
+    struct Seq {
+        int id = 0;
+        std::vector<int> tokens;         // prompt + generated (sampling history)
+        int pos = 0;                     // positions already in the KV cache
+        int n_new = 0, produced = 0;
+        GPT::SampleConfig sc;
+        std::mt19937 rng;
+        std::vector<int> stop;
+        std::vector<int> pending;        // tokens still to run: prompt rest or the last sample
+        size_t pendingDone = 0;          // how many of `pending` are already in the cache
+        std::vector<float> logits;
+        bool ready = false;              // logits predict position `pos`
+        bool emptyFinish = false;        // finishes without generating (n_new == 0, …)
+        int capacity = 0;                // KV positions allocated
+        std::vector<std::vector<float>>   Kc, Vc;
+        std::vector<std::vector<int8_t>>  Kq, Vq;
+        std::vector<std::vector<uint8_t>> Kp4, Vp4;
+        std::vector<std::vector<float>>   Ks, Vs;
+    };
+    struct Row { Seq* s; int token; int pos; };
+
+    GPT& m;
+    const Config& cfg;
+    int maxPrefill;
+    int D, H, Dh, F, V, L, KVH, KVD, group;
+    float scale;
+    bool kv4, kv8, bf16, int8, tern;
+    std::vector<float> invFreq;
+    std::vector<std::unique_ptr<Seq>> seqs;
+    int nextId = 0;
+    std::vector<uint16_t> xbfB;
+    std::vector<float> i8accB;
+
+    Impl(GPT& model, int maxPrefillRows)
+        : m(model), cfg(model.cfg_), maxPrefill(std::max(1, maxPrefillRows)) {
+        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.ff(); V = cfg.vocab;
+        L = cfg.n_layer; KVH = cfg.kv_heads(); KVD = cfg.kv_dim(); group = H / KVH;
+        scale = 1.0f / std::sqrt((float)Dh);
+        kv4 = m.int4_kv_cache_ && (D % 2 == 0) && (Dh % 2 == 0);
+        kv8 = m.int8_kv_cache_ && !kv4;
+        bf16 = m.bf16_inference_; int8 = m.int8_inference_; tern = m.ternary_inference_;
+        invFreq.resize(Dh / 2);
+        for (int i = 0; i < Dh / 2; ++i) invFreq[i] = std::pow(cfg.rope_base, -2.0f * (float)i / (float)Dh);
+    }
+
+    void ensureKV(Seq& s, int need) {
+        if (need <= s.capacity) return;
+        int cap = std::max(need, std::max(64, 2 * s.capacity));
+        cap = std::min(cap, cfg.max_seq);
+        auto grow = [&](auto& per, size_t width) {
+            per.resize(L);
+            for (auto& v : per) v.resize((size_t)cap * width);
+        };
+        if (kv4) { grow(s.Kp4, KVD / 2); grow(s.Vp4, KVD / 2); grow(s.Ks, KVH); grow(s.Vs, KVH); }
+        else if (kv8) { grow(s.Kq, KVD); grow(s.Vq, KVD); grow(s.Ks, KVH); grow(s.Vs, KVH); }
+        else { grow(s.Kc, KVD); grow(s.Vc, KVD); }
+        s.capacity = cap;
+    }
+
+    // Y[P,N] = X[P,K]·W — generate_cached's mvB.
+    void mvB(const float* Xf, int P, const float* Wf, const uint16_t* Wb, const Q8* q8,
+             float* Y, int K, int N, const TernW* tw) {
+        if (tern && tw) {
+            ternary::gemm_packed(P, N, K, Xf, tw->packed.data(), tw->scale.data(), Y);
+        } else if (int8) {
+            gemm_int8_rows(Xf, P, q8->w.data(), q8->scale.data(), Y, K, N, i8accB);
+        } else if (bf16) {
+            xbfB.resize((size_t)P * K);
+            for (int i = 0; i < P * K; ++i) xbfB[i] = f32_to_bf16(Xf[i]);
+            intree::gemm_bf16_rows(false, false, P, N, K, xbfB.data(), Wb, Y, 0, P);
+        } else {
+            intree::gemm_f32_threaded(false, false, P, N, K, Xf, Wf, Y);
+        }
+    }
+
+    void writeKV(Seq& s, int l, int pos, const float* k, const float* v) {
+        if (kv4) {
+            for (int hh = 0; hh < KVH; ++hh) {
+                const int off = hh * Dh;
+                core::kvQuantInt4(&k[off], &s.Kp4[l][(size_t)pos * (KVD / 2)], s.Ks[l][(size_t)pos * KVH + hh], off, Dh);
+                core::kvQuantInt4(&v[off], &s.Vp4[l][(size_t)pos * (KVD / 2)], s.Vs[l][(size_t)pos * KVH + hh], off, Dh);
+            }
+        } else if (kv8) {
+            for (int hh = 0; hh < KVH; ++hh) {
+                const int off = hh * Dh;
+                core::kvQuantInt8(&k[off], &s.Kq[l][(size_t)pos * KVD + off], s.Ks[l][(size_t)pos * KVH + hh], Dh);
+                core::kvQuantInt8(&v[off], &s.Vq[l][(size_t)pos * KVD + off], s.Vs[l][(size_t)pos * KVH + hh], Dh);
+            }
+        } else {
+            std::memcpy(&s.Kc[l][(size_t)pos * KVD], k, sizeof(float) * KVD);
+            std::memcpy(&s.Vc[l][(size_t)pos * KVD], v, sizeof(float) * KVD);
+        }
+    }
+
+    // Causal attention of one query row (position `pos`) over s's cache 0..pos —
+    // the exact loop order of generate_cached's decode().
+    void attend(const Seq& s, int l, int pos, const float* q, float* out, std::vector<float>& scores) {
+        for (int hd = 0; hd < H; ++hd) {
+            const int off = hd * Dh, koff = (hd / group) * Dh, ksc = hd / group;
+            float mx = -1e30f;
+            for (int j = 0; j <= pos; ++j) {
+                float sum = 0.0f;
+                if (kv4) {
+                    const uint8_t* kp = &s.Kp4[l][(size_t)j * (KVD / 2)];
+                    const float ks = s.Ks[l][(size_t)j * KVH + ksc];
+                    for (int d = 0; d < Dh; ++d) sum += q[off + d] * core::kvDequantInt4(kp, koff + d, ks);
+                } else if (kv8) {
+                    const int8_t* kj = &s.Kq[l][(size_t)j * KVD + koff];
+                    const float ks = s.Ks[l][(size_t)j * KVH + ksc];
+                    for (int d = 0; d < Dh; ++d) sum += q[off + d] * ((float)kj[d] * ks);
+                } else {
+                    const float* kj = &s.Kc[l][(size_t)j * KVD + koff];
+                    for (int d = 0; d < Dh; ++d) sum += q[off + d] * kj[d];
+                }
+                sum *= scale; scores[j] = sum; if (sum > mx) mx = sum;
+            }
+            float tot = 0.0f;
+            for (int j = 0; j <= pos; ++j) { scores[j] = std::exp(scores[j] - mx); tot += scores[j]; }
+            const float inv = 1.0f / tot;
+            for (int d = 0; d < Dh; ++d) {
+                float acc = 0.0f;
+                if (kv4) {
+                    for (int j = 0; j <= pos; ++j)
+                        acc += scores[j] * inv * core::kvDequantInt4(&s.Vp4[l][(size_t)j * (KVD / 2)], koff + d, s.Vs[l][(size_t)j * KVH + ksc]);
+                } else if (kv8) {
+                    for (int j = 0; j <= pos; ++j)
+                        acc += scores[j] * inv * ((float)s.Vq[l][(size_t)j * KVD + koff + d] * s.Vs[l][(size_t)j * KVH + ksc]);
+                } else {
+                    for (int j = 0; j <= pos; ++j) acc += scores[j] * inv * s.Vc[l][(size_t)j * KVD + koff + d];
+                }
+                out[off + d] = acc;
+            }
+        }
+    }
+
+    // Final RMSNorm + LM head for `S` hidden rows → logits [S, V]; the same
+    // kernels as generate_cached's emitLogits, batched where rows are independent.
+    void head(const float* X, int S, float* logits) {
+        std::vector<float> Hn((size_t)S * D);
+        for (int r = 0; r < S; ++r)
+            rmsNormVec(&X[(size_t)r * D], m.final_g_->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+        if (cfg.tie_embeddings) {
+            if (tern) {
+                ternary::gemm_packed(S, V, D, Hn.data(), m.tok_emb_head_tern_.packed.data(),
+                                     m.tok_emb_head_tern_.scale.data(), logits);
+            } else if (int8) {
+                for (int r = 0; r < S; ++r) {
+                    const float* h = &Hn[(size_t)r * D];
+                    for (int v = 0; v < V; ++v) {
+                        const int8_t* row = &m.tok_emb_q8_.w[(size_t)v * D];
+                        float acc = 0.0f;
+                        for (int d = 0; d < D; ++d) acc += h[d] * (float)row[d];
+                        logits[(size_t)r * V + v] = acc * m.tok_emb_q8_.scale[v];
+                    }
+                }
+            } else if (bf16) {
+                xbfB.resize((size_t)S * D);
+                for (int i = 0; i < S * D; ++i) xbfB[i] = f32_to_bf16(Hn[i]);
+                intree::gemm_bf16_rows(false, true, S, V, D, xbfB.data(), m.tok_emb_bf16_.data(), logits, 0, S);
+            } else {
+                intree::gemm_f32_threaded(false, true, S, V, D, Hn.data(), m.tok_emb_->data.data(), logits);
+            }
+        } else {
+            mvB(Hn.data(), S, m.lm_head_ ? m.lm_head_->data.data() : nullptr, m.lm_head_bf16_.data(),
+                &m.lm_head_q8_, logits, D, V, &m.lm_head_tern_);
+        }
+    }
+
+    void embed(int token, float* x) {
+        if (int8) {
+            const int8_t* row = &m.tok_emb_q8_.w[(int64_t)token * D];
+            const float sc = m.tok_emb_q8_.scale[token];
+            for (int i = 0; i < D; ++i) x[i] = (float)row[i] * sc;
+        } else if (bf16) {
+            const uint16_t* row = &m.tok_emb_bf16_[(int64_t)token * D];
+            for (int i = 0; i < D; ++i) x[i] = bf16_to_f32(row[i]);
+        } else {
+            std::memcpy(x, &m.tok_emb_->data[(int64_t)token * D], sizeof(float) * D);
+        }
+    }
+
+    // One forward over `rows` (each sequence's rows in increasing position):
+    // fills the KV caches and returns the final hidden state of every row.
+    std::vector<float> forward(const std::vector<Row>& rows) {
+        const int B = (int)rows.size();
+        std::vector<float> X((size_t)B * D), Hn((size_t)B * D), Qb((size_t)B * D), Kb((size_t)B * KVD),
+            Vb((size_t)B * KVD), Ao((size_t)B * D), Pj((size_t)B * D), Gt((size_t)B * F), Up((size_t)B * F),
+            Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
+        for (int r = 0; r < B; ++r) {
+            ensureKV(*rows[r].s, rows[r].pos + 1);
+            embed(rows[r].token, &X[(size_t)r * D]);
+        }
+        auto& pool = vgre::xla::ThreadPool::global();
+        for (int l = 0; l < L; ++l) {
+            const Layer& Ly = m.layers_[l];
+            for (int r = 0; r < B; ++r)
+                rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+            mvB(Hn.data(), B, Ly.Wq ? Ly.Wq->data.data() : nullptr, Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, D, &Ly.Wq_tern);
+            mvB(Hn.data(), B, Ly.Wk ? Ly.Wk->data.data() : nullptr, Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
+            mvB(Hn.data(), B, Ly.Wv ? Ly.Wv->data.data() : nullptr, Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+            for (int r = 0; r < B; ++r) {
+                float* q = &Qb[(size_t)r * D];
+                float* k = &Kb[(size_t)r * KVD];
+                float* v = &Vb[(size_t)r * KVD];
+                if (Ly.bq) {
+                    for (int i = 0; i < D; ++i) q[i] += Ly.bq->data[i];
+                    for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
+                }
+                ropeVec(q, H, Dh, rows[r].pos, invFreq.data(), rc.data(), rs.data());
+                ropeVec(k, KVH, Dh, rows[r].pos, invFreq.data(), rc.data(), rs.data());
+                writeKV(*rows[r].s, l, rows[r].pos, k, v);
+            }
+            auto attendRow = [&](int64_t r) {
+                std::vector<float> scores((size_t)rows[(size_t)r].pos + 1);
+                attend(*rows[(size_t)r].s, l, rows[(size_t)r].pos, &Qb[(size_t)r * D], &Ao[(size_t)r * D], scores);
+            };
+            if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendRow);
+            else for (int r = 0; r < B; ++r) attendRow(r);
+            if (Ly.attn_sub_g)
+                for (int r = 0; r < B; ++r)
+                    rmsNormVec(&Ao[(size_t)r * D], Ly.attn_sub_g->data.data(), &Ao[(size_t)r * D], D, cfg.norm_eps);
+            mvB(Ao.data(), B, Ly.Wo ? Ly.Wo->data.data() : nullptr, Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), D, D, &Ly.Wo_tern);
+            for (size_t i = 0; i < X.size(); ++i) X[i] += Pj[i];
+            for (int r = 0; r < B; ++r)
+                rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+            mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
+            mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);
+            for (size_t i = 0; i < Gt.size(); ++i) Gt[i] = siluf(Gt[i]) * Up[i];
+            if (Ly.ffn_sub_g)
+                for (int r = 0; r < B; ++r)
+                    rmsNormVec(&Gt[(size_t)r * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)r * F], F, cfg.norm_eps);
+            mvB(Gt.data(), B, Ly.Wdown ? Ly.Wdown->data.data() : nullptr, Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Fb.data(), F, D, &Ly.Wdown_tern);
+            for (size_t i = 0; i < X.size(); ++i) X[i] += Fb[i];
+        }
+        return X;
+    }
+};
+
+BatchDecoder::BatchDecoder(GPT& model, int maxPrefillRows)
+    : impl_(std::make_unique<Impl>(model, maxPrefillRows)) {}
+BatchDecoder::~BatchDecoder() = default;
+
+int BatchDecoder::add(std::vector<int> prompt, int n_new, const GPT::SampleConfig& sc,
+                      std::vector<int> stopIds) {
+    Impl& I = *impl_;
+    validateGenerationInputs(I.cfg, prompt, n_new, sc, 0);
+    auto s = std::make_unique<Impl::Seq>();
+    s->id = I.nextId++;
+    s->n_new = n_new;
+    s->sc = sc;
+    s->sc.on_token = nullptr;
+    s->rng.seed(sc.seed);
+    s->stop = std::move(stopIds);
+    // generate_cached returns the prompt unchanged in these cases.
+    s->emptyFinish = prompt.empty() || n_new == 0 || prompt.size() == (size_t)I.cfg.max_seq;
+    s->tokens = prompt;
+    if (!s->emptyFinish) s->pending = std::move(prompt);
+    const int id = s->id;
+    I.seqs.push_back(std::move(s));
+    return id;
+}
+
+void BatchDecoder::cancel(int id) {
+    auto& v = impl_->seqs;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const std::unique_ptr<Impl::Seq>& s) { return s->id == id; }),
+            v.end());
+}
+
+int BatchDecoder::active() const { return (int)impl_->seqs.size(); }
+
+std::vector<BatchDecoder::Event> BatchDecoder::step() {
+    Impl& I = *impl_;
+    std::vector<Event> events;
+    // Rows: every decoding sequence's one pending token first, then prompt
+    // chunks up to the prefill budget (a prompt that does not fit continues next
+    // step; each step makes progress on at least one prompt).
+    std::vector<Impl::Row> rows;
+    std::vector<std::pair<Impl::Seq*, size_t>> taken;   // rows consumed per sequence
+    for (auto& sp : I.seqs) {
+        Impl::Seq& s = *sp;
+        if (s.emptyFinish || s.pending.size() - s.pendingDone != 1 || s.pos < (int)s.tokens.size() - 1) continue;
+        rows.push_back({&s, s.pending[s.pendingDone], s.pos});
+        taken.push_back({&s, 1});
+    }
+    int budget = I.maxPrefill;
+    for (auto& sp : I.seqs) {
+        Impl::Seq& s = *sp;
+        if (s.emptyFinish || s.pendingDone >= s.pending.size()) continue;
+        bool already = false;
+        for (auto& t : taken) already |= t.first == &s;
+        if (already) continue;
+        if (budget <= 0) break;
+        const size_t n = std::min(s.pending.size() - s.pendingDone, (size_t)budget);
+        for (size_t i = 0; i < n; ++i) rows.push_back({&s, s.pending[s.pendingDone + i], s.pos + (int)i});
+        taken.push_back({&s, n});
+        budget -= (int)n;
+    }
+
+    if (!rows.empty()) {
+        std::vector<float> X = I.forward(rows);
+        // Sequences whose pending tokens are now all cached get logits from
+        // their last row.
+        std::vector<Impl::Seq*> ready;
+        std::vector<float> lastRows;
+        size_t r = 0;
+        for (auto& t : taken) {
+            Impl::Seq& s = *t.first;
+            r += t.second;
+            s.pos += (int)t.second;
+            s.pendingDone += t.second;
+            if (s.pendingDone == s.pending.size()) {
+                ready.push_back(&s);
+                lastRows.insert(lastRows.end(), X.begin() + (long)(r - 1) * I.D, X.begin() + (long)r * I.D);
+            }
+        }
+        if (!ready.empty()) {
+            std::vector<float> logits((size_t)ready.size() * I.V);
+            I.head(lastRows.data(), (int)ready.size(), logits.data());
+            for (size_t i = 0; i < ready.size(); ++i) {
+                Impl::Seq& s = *ready[i];
+                s.logits.assign(logits.begin() + (long)i * I.V, logits.begin() + (long)(i + 1) * I.V);
+                s.ready = true;
+                s.pending.clear();
+                s.pendingDone = 0;
+            }
+        }
+    }
+
+    // Sample one token for every sequence whose logits are ready.
+    for (auto& sp : I.seqs) {
+        Impl::Seq& s = *sp;
+        if (s.emptyFinish) { events.push_back({s.id, -1, true}); continue; }
+        if (!s.ready) continue;
+        const int next = sampleToken(s.logits, s.tokens, s.sc, s.rng);
+        s.tokens.push_back(next);
+        ++s.produced;
+        s.ready = false;
+        const bool stopHit = std::find(s.stop.begin(), s.stop.end(), next) != s.stop.end();
+        const bool done = s.produced >= s.n_new || stopHit || s.pos + 1 >= I.cfg.max_seq;
+        events.push_back({s.id, next, done});
+        if (!done) s.pending.assign(1, next);
+    }
+    auto& v = I.seqs;
+    for (const Event& e : events)
+        if (e.finished)
+            v.erase(std::remove_if(v.begin(), v.end(), [&](const std::unique_ptr<Impl::Seq>& s) { return s->id == e.id; }),
+                    v.end());
+    return events;
+}
+
 }  // namespace model
 }  // namespace xla
 }  // namespace vgre

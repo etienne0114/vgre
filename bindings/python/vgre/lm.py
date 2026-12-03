@@ -21,7 +21,7 @@ Example
 
 import ctypes
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from ._native import _lib, NATIVE_AVAILABLE
 
@@ -77,6 +77,21 @@ def _bind() -> None:
             c.c_void_p, P(c.c_int), c.c_int, c.c_int, c.c_float, c.c_int, c.c_float,
             c.c_float, c.c_uint, c.c_int, _TOKEN_CB, c.c_void_p, P(c.c_int), c.c_int]
         _lib.vgre_lm_generate_stream.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_batch_create"):   # continuous batching (newer libraries)
+        _lib.vgre_lm_batch_create.argtypes = [c.c_void_p, c.c_int]
+        _lib.vgre_lm_batch_create.restype = c.c_void_p
+        _lib.vgre_lm_batch_free.argtypes = [c.c_void_p]
+        _lib.vgre_lm_batch_free.restype = None
+        _lib.vgre_lm_batch_add.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int, c.c_float,
+                                           c.c_int, c.c_float, c.c_float, c.c_uint,
+                                           P(c.c_int), c.c_int]
+        _lib.vgre_lm_batch_add.restype = c.c_int
+        _lib.vgre_lm_batch_step.argtypes = [c.c_void_p, P(c.c_int), P(c.c_int), P(c.c_int), c.c_int]
+        _lib.vgre_lm_batch_step.restype = c.c_int
+        _lib.vgre_lm_batch_cancel.argtypes = [c.c_void_p, c.c_int]
+        _lib.vgre_lm_batch_cancel.restype = None
+        _lib.vgre_lm_batch_active.argtypes = [c.c_void_p]
+        _lib.vgre_lm_batch_active.restype = c.c_int
     _lib.vgre_lm_save.argtypes = [c.c_void_p, c.c_char_p]
     _lib.vgre_lm_save.restype = c.c_int
     _lib.vgre_lm_load.argtypes = [c.c_void_p, c.c_char_p]
@@ -751,6 +766,10 @@ class LanguageModel:
         if status.get("n", -1) < 0:
             raise RuntimeError("streaming generation failed")
 
+    def batch(self, max_prefill_rows: int = 512) -> "Batch":
+        """A continuous-batching decoder over this model (see :class:`Batch`)."""
+        return Batch(self, max_prefill_rows)
+
     def save(self, path: str) -> None:
         if not _lib.vgre_lm_save(self._h, str(path).encode("utf-8")):
             raise RuntimeError("save failed")
@@ -807,3 +826,69 @@ class LanguageModel:
 
     def __del__(self):
         self.close()
+
+
+class Batch:
+    """Continuous batching: decode many requests with one forward pass per step.
+
+    Each :meth:`step` advances every active request by one token (and prefills
+    newly added prompts, at most ``max_prefill_rows`` prompt tokens per step), so
+    the model's weights are read once per step for the whole batch. Every
+    request's tokens are identical to :meth:`LanguageModel.generate` with the same
+    arguments. Not thread-safe: drive a batch from one thread.
+    """
+
+    def __init__(self, lm: "LanguageModel", max_prefill_rows: int = 512):
+        if not hasattr(_lib, "vgre_lm_batch_create"):
+            raise RuntimeError("the loaded native library predates continuous batching; reinstall vgre")
+        self._lm = lm                     # the native batch points into the model
+        self._h = _lib.vgre_lm_batch_create(lm._h, int(max_prefill_rows))
+        if not self._h:
+            raise RuntimeError("could not create a batch")
+
+    def add(self, prompt: List[int], n_new: int = 32, temperature: float = 0.0,
+            top_k: int = 0, top_p: float = 1.0, repetition_penalty: float = 1.0,
+            seed: int = 0, stop_ids: Optional[List[int]] = None) -> int:
+        """Queue a request; returns its id. Ends after ``n_new`` tokens, at the
+        model's maximum length, or right after a token in ``stop_ids``."""
+        if not prompt:
+            raise ValueError("prompt must not be empty")
+        stops = [int(t) for t in (stop_ids or [])]
+        p = (ctypes.c_int * len(prompt))(*prompt)
+        sp = (ctypes.c_int * max(1, len(stops)))(*stops)
+        rid = _lib.vgre_lm_batch_add(self._h, p, len(prompt), int(n_new), float(temperature),
+                                     int(top_k), float(top_p), float(repetition_penalty),
+                                     int(seed) & 0xFFFFFFFF, sp, len(stops))
+        if rid < 0:
+            raise ValueError("invalid generation request")
+        return rid
+
+    def step(self) -> List[Tuple[int, int, bool]]:
+        """Advance every active request; returns ``(id, token, finished)`` events
+        (``token`` is -1 for a request that ended without generating)."""
+        cap = max(1, self.active)
+        ids = (ctypes.c_int * cap)()
+        toks = (ctypes.c_int * cap)()
+        fin = (ctypes.c_int * cap)()
+        n = _lib.vgre_lm_batch_step(self._h, ids, toks, fin, cap)
+        if n < 0:
+            raise RuntimeError("batch step failed")
+        return [(ids[i], toks[i], bool(fin[i])) for i in range(n)]
+
+    def cancel(self, rid: int) -> None:
+        _lib.vgre_lm_batch_cancel(self._h, int(rid))
+
+    @property
+    def active(self) -> int:
+        return _lib.vgre_lm_batch_active(self._h)
+
+    def close(self) -> None:
+        if getattr(self, "_h", None):
+            _lib.vgre_lm_batch_free(self._h)
+            self._h = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass

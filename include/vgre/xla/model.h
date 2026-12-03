@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "vgre/xla/autograd.h"
@@ -166,6 +167,7 @@ public:
     int64_t num_parameters() const;
 
 private:
+    friend class BatchDecoder;
     // int8 weight + per-output-channel scale, for weight-only int8 inference.
     struct Q8 { std::vector<int8_t> w; std::vector<float> scale; };
     // 2-bit packed ternary weight + per-output-column scale, for BitNet inference.
@@ -206,6 +208,49 @@ private:
     // Ternary output-head caches. Untied: lm_head [D,V]. Tied: tok_embᵀ [D,V]
     // (a separate packed copy so tok_emb stays fp32 for the embedding gather).
     TernW                 lm_head_tern_, tok_emb_head_tern_;
+};
+
+// ── Continuous batching ──────────────────────────────────────────────────────
+// Decodes many independent requests together: every step() runs ONE forward
+// over the latest token of each active sequence plus pending prompt tokens of
+// newly added ones (chunked prefill), so each weight matrix is read once per
+// step for the whole batch instead of once per request — the decode regime is
+// bound by weight bandwidth, so B concurrent requests cost far less than B× one.
+// Each sequence has its own KV cache (fp32, or int8/int4 per the model's
+// setting at construction) and sampling state, and its tokens are identical to
+// GPT::generate_cached on the same prompt and SampleConfig (the batched
+// projections are bit-identical to the single-row ones; tested per weight mode).
+// SampleConfig::on_token is not used — step() returns the tokens instead; a
+// token listed in `stopIds` is returned and then ends its sequence (as an
+// on_token callback returning false would). Not thread-safe: one owner thread.
+class BatchDecoder {
+public:
+    struct Event {
+        int  id;        // the sequence add() returned
+        int  token;     // generated token, or -1 when it finished without one
+        bool finished;  // the sequence ended with this event (removed)
+    };
+    // `maxPrefillRows` caps the prompt tokens processed per step (longer
+    // prompts prefill over several steps while other sequences keep decoding).
+    explicit BatchDecoder(GPT& model, int maxPrefillRows = 512);
+    ~BatchDecoder();
+    BatchDecoder(const BatchDecoder&) = delete;
+    BatchDecoder& operator=(const BatchDecoder&) = delete;
+
+    // Queue a request; throws the same exceptions as generate_cached for invalid
+    // input. Returns its id.
+    int add(std::vector<int> prompt, int n_new, const GPT::SampleConfig& sc,
+            std::vector<int> stopIds = {});
+    // One batched forward + one sampled token per ready sequence.
+    std::vector<Event> step();
+    // Drop a sequence (no further events). Unknown ids are ignored.
+    void cancel(int id);
+    // Sequences added and not yet finished or cancelled.
+    int active() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // Autoregressive generation. temperature<=0 → greedy argmax; otherwise sample

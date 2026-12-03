@@ -2,9 +2,12 @@
 
 * stream() yields exactly the tokens generate() returns (greedy and sampled),
   honours stop ids, and can be abandoned early.
+* Batch (continuous batching) gives every request the tokens generate() gives
+  it alone, with requests of different lengths and sampling settings.
 * `vgre serve`'s HTTP API: /health, /v1/models, /v1/completions and
   /v1/chat/completions, both buffered and streamed (SSE); streamed text equals
-  the buffered text; malformed requests get OpenAI-style 400 errors.
+  the buffered text; concurrent clients are batched and each still gets its
+  own generate() output; malformed requests get OpenAI-style 400 errors.
 
 Runs offline against a small randomly initialised byte-level model.
 """
@@ -64,6 +67,21 @@ it = lm.stream(prompt, n_new=200, temperature=0.0)
 first = [next(it) for _ in range(3)]
 it.close()
 check(first == full[:3], "early tokens must match")
+
+# ── continuous batching ──────────────────────────────────────────────────────
+batch = lm.batch(max_prefill_rows=8)
+reqs = [(list(b"abc"), {"temperature": 0.0}),
+        (list(b"the virtual gpu runs cuda kernels"), {"temperature": 0.8, "top_k": 10, "seed": 5}),
+        (list(b"x"), {"temperature": 1.0, "top_p": 0.8, "seed": 9, "repetition_penalty": 1.2})]
+ids = {batch.add(p, n_new=20, **kw): (p, kw) for p, kw in reqs}
+got = {rid: [] for rid in ids}
+while batch.active:
+    for rid, tok, fin in batch.step():
+        if tok >= 0:
+            got[rid].append(tok)
+for rid, (p, kw) in ids.items():
+    check(got[rid] == lm.generate(p, n_new=20, **kw)[len(p):], f"batched request {kw} == generate()")
+batch.close()
 
 # ── chat rendering ───────────────────────────────────────────────────────────
 msgs = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}]
@@ -131,6 +149,24 @@ try:
     check(events[0]["choices"][0]["delta"].get("role") == "assistant", "first chat chunk has role")
     streamed = "".join(e["choices"][0]["delta"].get("content", "") for e in events)
     check(streamed == msg["content"], "streamed chat == buffered chat")
+
+    # concurrent clients share one batch; each gets exactly its own generate() output
+    prompts = [f"request number {i} " * (1 + i % 3) for i in range(6)]
+    results = {}
+
+    def client(i):
+        _, _, r = post("/v1/completions", {"prompt": prompts[i], "max_tokens": 20})
+        results[i] = r["choices"][0]["text"]
+
+    threads = [threading.Thread(target=client, args=(i,)) for i in range(len(prompts))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for i, ptxt in enumerate(prompts):
+        ids_i = list(ptxt.encode())
+        want = ByteTok().decode(lm.generate(ids_i, n_new=20, temperature=0.0)[len(ids_i):])
+        check(results.get(i) == want, f"concurrent request {i} == its own generate()")
 
     # errors
     for bad in ({"prompt": 5}, {"prompt": "x", "max_tokens": 0}, {"messages": []}):

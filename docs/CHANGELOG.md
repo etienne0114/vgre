@@ -4,6 +4,21 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — continuous batching in `vgre serve`
+
+- **`BatchDecoder` (C++), `vgre_lm_batch_*` (C), `LanguageModel.batch()` (Python).** Each
+  step runs one forward over the next token of every active request plus pending prompt
+  tokens of new ones (chunked prefill, `max_prefill_rows` per step), so the weights are
+  read once per step for the whole batch. Every request keeps its own KV cache (fp32,
+  int8 or int4) and sampling state, and its tokens are identical to running it alone —
+  `XlaBatchDecoder` checks that for fp32/bf16/int8/ternary weights, all KV modes, tied
+  heads, GQA + biases, SubLN, greedy/top-k/top-p/repetition sampling, mid-flight joins,
+  chunked prefill, stop tokens, `max_seq` and cancellation.
+- **`vgre serve` batches concurrent requests.** One engine thread drives the batch; HTTP
+  handlers submit requests and stream their tokens from per-request queues; a client
+  that disconnects is cancelled. On an 8-layer, d=768 model, 8 concurrent requests
+  decode at 2.4× the aggregate throughput of serving them one after another.
+
 ## 2026-12 (continued) — Vulkan GPU tier, compiled-tier control flow
 
 - **Vulkan compute tier.** `VGRE_EXEC_BACKEND=vulkan` runs CUDA-C kernels on a real GPU:

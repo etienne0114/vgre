@@ -107,6 +107,30 @@ VGRE_PUBLIC_API int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int p
                                             vgre_lm_token_cb on_token, void* user,
                                             int* out, int max_out);
 
+// ── Continuous batching ──────────────────────────────────────────────────────
+// Serve many requests with one batched forward per step (see
+// vgre::xla::model::BatchDecoder): each request's tokens are identical to
+// vgre_lm_generate with the same arguments. The batch keeps a pointer to the
+// model, which must outlive it; the model's weight/KV-cache modes are captured
+// at creation. Not thread-safe: drive one batch from one thread.
+typedef struct vgre_lm_batch vgre_lm_batch;
+VGRE_PUBLIC_API vgre_lm_batch* vgre_lm_batch_create(vgre_lm* m, int max_prefill_rows);
+VGRE_PUBLIC_API void vgre_lm_batch_free(vgre_lm_batch* b);
+// Queue a request; generation stops after n_new tokens, at the model's maximum
+// sequence length, or after emitting any of the `n_stop` ids in `stop_ids`.
+// Returns the request id (>= 0) or -1 on invalid input.
+VGRE_PUBLIC_API int vgre_lm_batch_add(vgre_lm_batch* b, const int* prompt, int prompt_len,
+                                      int n_new, float temperature, int top_k, float top_p,
+                                      float repetition_penalty, unsigned seed,
+                                      const int* stop_ids, int n_stop);
+// One step. Writes up to `cap` events as parallel arrays (request id, token or
+// -1, finished flag) and returns how many were written, or -1 on error. A step
+// produces at most one event per active request, so cap >= active is enough.
+VGRE_PUBLIC_API int vgre_lm_batch_step(vgre_lm_batch* b, int* ids, int* tokens, int* finished,
+                                       int cap);
+VGRE_PUBLIC_API void vgre_lm_batch_cancel(vgre_lm_batch* b, int id);
+VGRE_PUBLIC_API int vgre_lm_batch_active(const vgre_lm_batch* b);
+
 // Checkpoint I/O (standard safetensors). Return 1 on success, 0 on failure.
 VGRE_PUBLIC_API int vgre_lm_save(vgre_lm* m, const char* path);
 VGRE_PUBLIC_API int vgre_lm_load(vgre_lm* m, const char* path);

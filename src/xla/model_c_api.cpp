@@ -218,6 +218,62 @@ int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int prompt_len, int n
     } LM_CATCH(return -1)
 }
 
+struct vgre_lm_batch {
+    std::unique_ptr<model::BatchDecoder> dec;
+    std::vector<model::BatchDecoder::Event> backlog;   // events beyond a caller's cap
+};
+
+vgre_lm_batch* vgre_lm_batch_create(vgre_lm* m, int max_prefill_rows) {
+    if (!m || !m->gpt) return nullptr;
+    try {
+        auto* b = new vgre_lm_batch();
+        b->dec = std::make_unique<model::BatchDecoder>(*m->gpt, max_prefill_rows > 0 ? max_prefill_rows : 512);
+        return b;
+    } LM_CATCH(return nullptr)
+}
+
+void vgre_lm_batch_free(vgre_lm_batch* b) { delete b; }
+
+int vgre_lm_batch_add(vgre_lm_batch* b, const int* prompt, int prompt_len, int n_new,
+                      float temperature, int top_k, float top_p, float repetition_penalty,
+                      unsigned seed, const int* stop_ids, int n_stop) {
+    if (!b || !prompt || prompt_len <= 0 || n_stop < 0 || (n_stop > 0 && !stop_ids)) return -1;
+    try {
+        model::GPT::SampleConfig sc;
+        sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
+        sc.repetition_penalty = repetition_penalty; sc.seed = seed;
+        return b->dec->add(std::vector<int>(prompt, prompt + prompt_len), n_new, sc,
+                           std::vector<int>(stop_ids, stop_ids + n_stop));
+    } LM_CATCH(return -1)
+}
+
+int vgre_lm_batch_step(vgre_lm_batch* b, int* ids, int* tokens, int* finished, int cap) {
+    if (!b || !ids || !tokens || !finished || cap <= 0) return -1;
+    try {
+        if (b->backlog.empty()) b->backlog = b->dec->step();
+        const int n = (int)std::min<size_t>(b->backlog.size(), (size_t)cap);
+        for (int i = 0; i < n; ++i) {
+            ids[i] = b->backlog[(size_t)i].id;
+            tokens[i] = b->backlog[(size_t)i].token;
+            finished[i] = b->backlog[(size_t)i].finished ? 1 : 0;
+        }
+        b->backlog.erase(b->backlog.begin(), b->backlog.begin() + n);
+        return n;
+    } LM_CATCH(return -1)
+}
+
+void vgre_lm_batch_cancel(vgre_lm_batch* b, int id) {
+    if (!b) return;
+    try {
+        b->dec->cancel(id);
+        auto& bl = b->backlog;
+        bl.erase(std::remove_if(bl.begin(), bl.end(), [id](const model::BatchDecoder::Event& e) { return e.id == id; }),
+                 bl.end());
+    } LM_CATCH()
+}
+
+int vgre_lm_batch_active(const vgre_lm_batch* b) { return b ? b->dec->active() : 0; }
+
 int vgre_lm_save(vgre_lm* m, const char* path) {
     if (!m || !path) return 0;
     try { return model::save_checkpoint(*m->gpt, path) ? 1 : 0; } LM_CATCH(return 0)

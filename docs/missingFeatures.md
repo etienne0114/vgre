@@ -25,7 +25,6 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 2.1 | **Batched serving** — run concurrent HTTP requests through the continuous-batching scheduler | `vgre serve` provides an OpenAI-compatible API with token streaming (SSE), serving one request at a time; the scheduler, paged int8/int4 KV cache and cancellation are done and tested separately | a model executor for `ContinuousBatchScheduler` so `vgre serve` decodes concurrent requests in one batch |
 | 2.2 | **More GGUF architectures** (Phi-3, Gemma, Mistral sliding window) | Llama, Qwen2, BitNet b1.58, Mamba | per-architecture tensor maps and attention variants |
 
 ## 3. Real GPU execution

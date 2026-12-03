@@ -151,8 +151,10 @@ kernel.
   and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
   byte-level BPE tokenizer compatible with Hugging Face `tokenizer.json`.
-- **Serving primitives:** paged KV cache with int8/int4 storage, a continuous-batching
-  scheduler with capacity-indexed admission and safe-point cancellation.
+- **Serving:** `BatchDecoder` continuous batching (one forward per step over every active
+  request's next token plus chunked prompt prefill, per-request KV caches in fp32/int8/int4,
+  tokens identical to single-request generation) behind `vgre serve`; also a paged KV cache
+  and a continuous-batching scheduler with capacity-indexed admission and cancellation.
 - **Frameworks:** a StableHLO interpreter runs JAX/TensorFlow programs; PyTorch runs through the
   CUDA interception layer.
 

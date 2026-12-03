@@ -13,13 +13,17 @@ Endpoints:
 Both POST endpoints accept ``max_tokens``, ``temperature``, ``top_p``,
 ``top_k`` (extension), ``seed`` and ``stream``. With ``"stream": true`` tokens
 are sent as Server-Sent Events as soon as the engine decodes them, ending with
-``data: [DONE]``. The model is not re-entrant, so requests are served one at a
-time; concurrent clients wait their turn.
+``data: [DONE]``. Concurrent requests are decoded together by continuous
+batching: one engine thread runs a single batched forward per step for every
+active request (new requests join between steps), so the weights are read once
+per step for all clients. Each request's tokens are the same as if it ran alone.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import queue
 import threading
 import time
 import uuid
@@ -80,15 +84,97 @@ class _IncrementalDecoder:
         return delta
 
 
+class _BatchEngine:
+    """Runs every request through one continuous batch on a dedicated thread."""
+
+    def __init__(self, lm):
+        self.batch = lm.batch()
+        self.cv = threading.Condition()
+        self.incoming: list = []      # (prompt ids, kwargs, queue, handle)
+        self.cancels: list = []       # handles of abandoned requests
+        self.queues: Dict[int, "queue.Queue"] = {}
+        self.thread = threading.Thread(target=self._run, name="vgre-batch", daemon=True)
+        self.thread.start()
+
+    def submit(self, ids: List[int], kwargs: dict) -> Iterator[int]:
+        q: "queue.Queue" = queue.Queue()
+        handle = {"rid": None, "done": False, "accepted": threading.Event(), "error": None}
+        with self.cv:
+            self.incoming.append((ids, kwargs, q, handle))
+            self.cv.notify()
+        handle["accepted"].wait()            # admission result: raise invalid requests here
+        if handle["error"] is not None:
+            raise handle["error"]
+        return self._tokens(q, handle)
+
+    def _tokens(self, q, handle) -> Iterator[int]:
+        try:
+            while True:
+                item = q.get()
+                if item is None:
+                    handle["done"] = True
+                    return
+                if isinstance(item, Exception):
+                    handle["done"] = True
+                    raise item
+                yield item
+        finally:
+            if not handle["done"]:            # the consumer stopped early → cancel
+                with self.cv:
+                    self.cancels.append(handle)
+                    self.cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self.cv:
+                while not self.incoming and not self.cancels and self.batch.active == 0:
+                    self.cv.wait()
+                incoming, self.incoming = self.incoming, []
+                cancels, self.cancels = self.cancels, []
+            for ids, kwargs, q, handle in incoming:
+                try:
+                    rid = self.batch.add(ids, **kwargs)
+                except Exception as exc:  # invalid request → that client only
+                    handle["error"] = exc
+                    handle["accepted"].set()
+                    continue
+                handle["rid"] = rid
+                self.queues[rid] = q
+                handle["accepted"].set()
+            for handle in cancels:
+                rid = handle["rid"]
+                if rid is not None and self.queues.pop(rid, None) is not None:
+                    self.batch.cancel(rid)
+            if self.batch.active == 0:
+                continue
+            try:
+                events = self.batch.step()
+            except Exception as exc:  # engine failure → fail the in-flight requests
+                for rid, q in list(self.queues.items()):
+                    self.batch.cancel(rid)
+                    q.put(RuntimeError(f"generation failed: {exc}"))
+                self.queues.clear()
+                continue
+            for rid, token, finished in events:
+                q = self.queues.get(rid)
+                if q is None:
+                    continue
+                if token >= 0:
+                    q.put(token)
+                if finished:
+                    q.put(None)
+                    del self.queues[rid]
+
+
 class ModelServer:
-    """Owns the model, its tokenizer and the request lock."""
+    """Owns the model, its tokenizer and the decoding engine."""
 
     def __init__(self, lm, tokenizer, model_name: str, defaults: Optional[dict] = None):
         self.lm = lm
         self.tok = tokenizer
         self.model_name = model_name
         self.defaults = dict(defaults or {})
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()     # serializes requests only without batching
         self.created = int(time.time())
         self.stop_ids = []
         special = getattr(tokenizer, "special_id", None)
@@ -97,6 +183,17 @@ class ModelServer:
                 sid = special(name)
                 if sid is not None and sid >= 0:
                     self.stop_ids.append(int(sid))
+        # Continuous batching when the native library provides it; otherwise
+        # requests take turns on the model.
+        self.engine = None
+        try:
+            self.engine = _BatchEngine(lm)
+        except (AttributeError, RuntimeError):
+            self.engine = None
+
+    def request_slot(self):
+        """Context for one request: free with batching, the model lock without."""
+        return contextlib.nullcontext() if self.engine is not None else self.lock
 
     # ── request → generation ────────────────────────────────────────────────
     def _params(self, body: dict) -> dict:
@@ -125,6 +222,12 @@ class ModelServer:
         # OpenAI semantics: temperature 0 is greedy decoding. (The engine treats
         # temperature<=0 with top-k/top-p filters as filtered sampling at T=1.)
         greedy = params["temperature"] == 0
+        if self.engine is not None:
+            return ids, self.engine.submit(ids, dict(
+                n_new=params["max_tokens"], temperature=params["temperature"],
+                top_k=0 if greedy else params["top_k"], top_p=1.0 if greedy else params["top_p"],
+                repetition_penalty=params["repetition_penalty"], seed=params["seed"],
+                stop_ids=self.stop_ids))
         stream = self.lm.stream(
             ids, n_new=params["max_tokens"], temperature=params["temperature"],
             top_k=0 if greedy else params["top_k"], top_p=1.0 if greedy else params["top_p"],
@@ -204,7 +307,7 @@ def _make_handler(server: ModelServer):
             rid = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex
             created = int(time.time())
             obj = "chat.completion" if chat else "text_completion"
-            with server.lock:
+            with server.request_slot():
                 try:
                     prompt_ids, stream = server.tokens(prompt, params)
                 except Exception as exc:  # engine refused the request
