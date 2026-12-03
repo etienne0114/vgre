@@ -70,7 +70,7 @@ with the fastest tier that accepts it, falling through on rejection:
 |---|---|---|---|
 | 1 | **Native x86-64 JIT** (`native_kernel_x64.cpp`) | every x86-64 host: System V (Linux, macOS) and Win64 (Windows) | elementwise / gather / scatter / bounded-loop / 2-D GEMM kernels |
 | 2 | **SSA optimizing backend** (`ssa_ir.cpp`) — taken when it produced machine code | x86-64 Linux and AArch64 (macOS, Linux) | the scalar subset plus loops, `__shared__`, barriers, warp intrinsics |
-| 3 | **Compiled-closure tier** (`compiled_kernel.cpp`) | portable C++ closures; cooperative kernels on fibers (ucontext / Win32 Fibers) | everything the front-end accepts except `__half` element memory |
+| 3 | **Compiled-closure tier** (`compiled_kernel.cpp`) | portable C++ closures; cooperative kernels on fibers (ucontext / Win32 Fibers) | everything the front-end accepts |
 | 4 | **PTX interpreter** (`src/debug/ptx_interpreter.cpp`, via `codegen.cpp`) | portable | everything the front-end accepts |
 
 `VGRE_EXEC_BACKEND=ssa` puts the SSA backend first (including its portable evaluator);

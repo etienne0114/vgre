@@ -15,12 +15,13 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 1.1 | **Warp-as-SIMD execution** — run 8/16 CUDA threads per AVX2/AVX-512/NEON instruction | every tier runs threads one at a time (the native tiers emit scalar code per thread) | vectorize the native x86-64 JIT's elementwise subset across lanes with per-lane masks; then the SSA backend |
+| 1.1 | **Warp-as-SIMD execution** — run 8/16 CUDA threads per AVX2/AVX-512/NEON instruction | the native x86-64 JIT runs a whole x-range of threads per call (no per-thread call overhead; saxpy at ~56% of the memory roofline, `bench_roofline`), but each thread is still scalar code | vectorize the native JIT's thread loop across lanes with per-lane masks; then the SSA backend |
 | 1.2 | **Native SSA code on Windows and Intel macOS** | the elementwise native JIT covers these hosts; SSA kernels with loops/shared memory/barriers run on the compiled tier there | Win64 calling convention + Win32 fibers for the SSA x86-64 emitter; enable it on macOS x86-64 |
 | 1.3 | **Reduced-precision matmul by default** — AMX-BF16 and AVX-VNNI/NEON-dot int8 micro-kernels inside the in-tree GEMM | AMX/VNNI exist in `vector_engine_amx` and the C API; the in-tree GEMM packs to f32 | add bf16/int8 micro-kernels to `intree_gemm_f32.cpp` behind the same runtime dispatch |
-| 1.4 | **SIMD quantized-weight kernels on every ISA** | ternary (AVX2 + NEON) and MXFP4 (AVX2+FMA + NEON) are vectorized; the int8 weight GEMV has AVX2 but no NEON; GGUF block formats (Q4_0/Q8_0/K-quants) decode scalar before a compiler-vectorized update | NEON int8 GEMV; AVX2/NEON nibble/block decode in `quant_gemm.cpp` |
+| 1.4 | **Quantized-weight decode at the memory roofline** | ternary (AVX2/NEON, multi-threaded), MXFP4 (table decode, multi-threaded) and int8 (AVX2/NEON) GEMVs are vectorized; ternary and MXFP4 decode reach ~6–10% of their compute bound (`bench_roofline`); the standalone GGUF block GEMM (`gemm_q`) decodes scalar (models dequantize at load) | VNNI/NEON-dot integer dot products for the quantized GEMVs |
 | 1.5 | **Fusion by default** for elementwise → GEMM → activation → norm chains | pattern-based fusion (flash attention, LayerNorm, GEMM+GELU, transformer block) on the LLVM path | graph-level fusion in the from-scratch tiers |
-| 1.6 | **Roofline benchmark** reporting achieved vs peak FLOP/s and GB/s per kernel | ad-hoc benches (`NativePerf`, `BenchTernaryGemm`, generation bench) | a `bench_roofline` tool run in the nightly workflow |
+| 1.6 | **NUMA affinity for the in-tree thread pool** | the memory manager binds allocations to the local node (`mbind`); the work-stealing pool used by GEMM and the execution tiers does not pin threads | node-aware worker placement and first-touch initialization in the pool |
+| 1.7 | **Cache-size-driven GEMM tiles** | the in-tree GEMM uses fixed MR/NR/KC/MC/NC blocking tuned for a typical 32 KB L1 / 1 MB L2 | derive KC/MC/NC from the detected cache sizes at start-up and validate with `bench_roofline` |
 
 ## 2. Breadth — in-tree, buildable now
 
@@ -28,8 +29,6 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 |---|---|---|---|
 | 2.1 | **Batched serving** — run concurrent HTTP requests through the continuous-batching scheduler | `vgre serve` provides an OpenAI-compatible API with token streaming (SSE), serving one request at a time; the scheduler, paged int8/int4 KV cache and cancellation are done and tested separately | a model executor for `ContinuousBatchScheduler` so `vgre serve` decodes concurrent requests in one batch |
 | 2.2 | **More GGUF architectures** (Phi-3, Gemma, Mistral sliding window) | Llama, Qwen2, BitNet b1.58, Mamba | per-architecture tensor maps and attention variants |
-| 2.4 | **`__half` element memory on the compiled tier**, and dynamic `extern __shared__` arrays that alias different element types | the compiled tier declines these kernels and the interpreter runs them (correct, slower) | f16↔f32 load/store closures; byte-addressed dynamic shared memory |
-| 2.6 | **Sparse direct factorization with fill-in** (cuSOLVER sparse LU/Cholesky) | sparse systems are solved through a dense factorization | an in-tree supernodal or left-looking sparse LU |
 
 ## 3. Real GPU execution (new track)
 

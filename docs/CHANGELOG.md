@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — roofline-driven performance, sparse solver, `__half`
+
+- **`bench_roofline`.** Measures this machine's memory bandwidth (STREAM triad) and fp32
+  compute ceiling, then reports each hot kernel's GFLOP/s, GB/s, arithmetic intensity and
+  percentage of its roofline bound (`--json` for tracking; `BenchRooflineSmoke` runs it).
+  Its first run exposed the fixes below (numbers on an 8-thread Alder Lake laptop):
+  - **fp32 decode GEMV 1.5 → 8.1 GFLOP/s (≈78% of the bandwidth bound).** `M ≤ 4` products
+    no longer pack the whole weight on one thread; a streaming multi-threaded path keeps
+    results bit-identical to the blocked GEMM (`XlaGemmSmallM`).
+  - **MXFP4 GEMV 0.1 → 7.9 GFLOP/s** — row-streaming, table-decoded, multi-threaded.
+  - **Ternary 2-bit GEMV 3.5 → 9.1 GFLOP/s** — row panels × column tiles in parallel
+    (bit-identical).
+  - **CUDA kernels on the native JIT 0.67 → 1.9 GFLOP/s on saxpy** — each generated
+    function now runs a contiguous range of threads instead of being called per thread
+    (System V and Win64 shapes, differential suites unchanged).
+- **NEON int8 weight GEMV** (bit-identical to the scalar block; verified under QEMU).
+- **Sparse direct solver.** `cusolverSp*csrlsvlu` / `csrlsvchol` use an in-tree
+  left-looking (Gilbert–Peierls) sparse LU with partial pivoting and optional reverse
+  Cuthill–McKee ordering instead of densifying the matrix; one-based CSR and singularity
+  reporting follow cuSOLVER. Added `cusparseGetMatType/IndexBase/FillMode/DiagType`.
+- **`__half` on the compiled tier.** Half loads/stores, parameters, locals, implicit
+  conversions and the arithmetic, comparison and math intrinsics run on the compiled tier,
+  bit-identical to the interpreter (`CudaHalfCompiled`).
+
 ## 2026-12 (continued) — PTX execution, serving, in-tree crypto
 
 - **Raw PTX modules now execute.** `cuModuleLoadData` + `cuModuleGetFunction` on nvcc

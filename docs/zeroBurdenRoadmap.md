@@ -342,12 +342,14 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
 - [x] **NEON fp32 GEMM micro-kernel** for Arm64 (2026-12).
 - [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
-- [ ] **Unpack kernels** — ternary has AVX2; MXFP4 / int4 AVX2 and all NEON versions remain.
+- [x] **Quantized-weight GEMVs vectorized and multi-threaded** — ternary (AVX2/NEON), MXFP4
+      (table decode), int8 (AVX2/NEON), fp32 decode streaming path (2026-12).
 - [ ] **Fusion by default** for elementwise→GEMM→activation→norm chains (cut DRAM passes).
-- [ ] **NUMA-aware allocation + affinity** so bandwidth scales across sockets.
-- [ ] **Autotuned tile sizes** per CPU (cache-size-driven), like the GEMM autotuner.
-- [ ] A **roofline / bandwidth benchmark** (`bench_*`) reporting achieved-vs-peak FLOP/s and
-      GB/s per kernel, so every optimization is measured against the hardware ceiling.
+- [ ] **NUMA affinity for the in-tree thread pool** (the memory manager already binds
+      allocations with `mbind`), so bandwidth scales across sockets.
+- [ ] **Autotuned tile sizes** per CPU (cache-size-driven) for the in-tree GEMM.
+- [x] **Roofline / bandwidth benchmark** — `tools/bench_roofline` reports achieved vs peak
+      FLOP/s and GB/s per kernel; run nightly (2026-12).
 
 ### 7.6 Research basis (performance)
 - **Roofline model**, Williams, Waterman & Patterson (CACM 2009) — the achieved-vs-peak
