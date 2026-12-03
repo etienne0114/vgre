@@ -58,7 +58,8 @@ To upgrade, use `python -m pip install --upgrade vgre`. Version tags publish new
 through the release workflow; the latest published version is 0.1.4.
 
 Run a real pretrained model with `vgre chat` (downloads SmolLM2-135M on first use) or
-`vgre chat path/to/model.gguf`.
+`vgre chat path/to/model.gguf`, or serve it to any OpenAI-compatible client with
+`vgre serve` (`http://127.0.0.1:8000/v1`, token streaming included).
 
 The wheels use the lean `VGRE_MINIMAL` profile: no third-party runtime dependency. They are
 compiled at the universal ISA baseline, so they load on any x86-64 or Arm64 CPU, and the hot

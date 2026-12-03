@@ -4,6 +4,29 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — PTX execution, serving, in-tree crypto
+
+- **Raw PTX modules now execute.** `cuModuleLoadData` + `cuModuleGetFunction` on nvcc
+  PTX (as in fat binaries) used to turn the kernel into a parameter-only C++ wrapper in
+  LLVM builds — the launch reported success and did nothing — and failed outright in
+  LLVM-free builds. Raw PTX now runs on the PTX interpreter in every build
+  (`PTXModuleExec`), and the kernel IR keeps the PTX text instead of a wrapper.
+- **nvcc `printf`.** The PTX interpreter supports module-scope initialized `.global`
+  data, call-frame `.param` storage, `cvta.local`, multi-line call sequences and the
+  device `vprintf` ABI, so nvcc-compiled kernels that print work.
+- **Faster interpreter memory access.** The per-access `mincore` probe is now done
+  once per page range per thread.
+- **`vgre serve`.** An OpenAI-compatible HTTP API (`/v1/completions`,
+  `/v1/chat/completions`, `/v1/models`, `/health`) with token streaming over SSE, built
+  on the standard library. `LanguageModel.stream()` and the C API
+  `vgre_lm_generate_stream` deliver tokens as they are decoded, with stop tokens and
+  early cancellation.
+- **JWT verification without OpenSSL.** In-tree SHA-384/512, RSASSA-PKCS1-v1_5 and
+  ECDSA P-256/P-384 (`vgre/identity/pk_verify.h`) verify RS256/384/512 and ES256/384 in
+  every build, including the dependency-free wheels; checked against OpenSSL-signed
+  tokens and fixed vectors (`IdentityPkVerify`).
+- **SIMD MXFP4.** The MXFP4 block dot product uses AVX2+FMA (runtime-selected) and NEON.
+
 ## 2026-12 — Lean, fast-everywhere release profile
 
 - **CI restored on macOS.** GitHub retired the `macos-14` runner image (every macOS job

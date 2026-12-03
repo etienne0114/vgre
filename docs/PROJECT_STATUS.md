@@ -67,8 +67,10 @@ runtime (see [`missingFeatures.md`](missingFeatures.md) §3 for the GPU-backend 
   (convolution, pooling, activations with exact GELU, normalization, softmax, dropout, RNN,
   attention, CTC, backend API), cuFFT, cuRAND, cuSOLVER (dense; sparse via dense), cuSPARSE,
   NCCL (all collectives and point-to-point over TCP, optional RDMA).
-- **PTX:** translation of the mapped instruction set, including `mma.sync`, WGMMA, `tcgen05`,
-  TMA, FP8/BF16/TF32 conversions with explicit rounding; a PTX interpreter with a GDB stub.
+- **PTX:** raw PTX modules (nvcc output, fat binaries) execute on the in-house PTX
+  interpreter in every build, including nvcc's `printf` (`vprintf`) lowering; inline-asm
+  PTX translation of the mapped instruction set (including `mma.sync`, WGMMA, `tcgen05`,
+  TMA, FP8/BF16/TF32 conversions with explicit rounding); a GDB stub for the interpreter.
 - **Profiling:** VGRE-specific CUPTI-shaped counters (launch count, duration, threads), Chrome
   trace and Nsight `.nsys-rep` export (SQLite resolved at run time from the OS).
 
@@ -86,9 +88,14 @@ safetensors/GGUF/GPTQ loaders and a Hugging Face–compatible BPE tokenizer. Ver
 against real checkpoints: GPT-2 124M (matches Hugging Face), SmolLM2-135M (GGUF Q8_0/Q4_K),
 Mamba-130M (cosine similarity 1.0 vs a NumPy reference), BitNet b1.58 2B (I2_S).
 
+### Serving and identity
+`vgre serve` exposes a model through an OpenAI-compatible HTTP API with token streaming
+(one request at a time). OIDC/JWT verification (RS256/384/512, ES256/384) uses an in-tree
+RSA/ECDSA implementation, so it works in every build without OpenSSL.
+
 ### Distribution
-`pip install vgre` (0.1.4 on PyPI) with a `vgre` CLI (`chat`, `pull`, `generate`, `train`,
-`tokenize`, `info`); Docker images for amd64/arm64; Helm, Terraform, Kubernetes device plugin
+`pip install vgre` (0.1.4 on PyPI) with a `vgre` CLI (`chat`, `serve`, `pull`, `generate`,
+`train`, `tokenize`, `info`); Docker images for amd64/arm64; Helm, Terraform, Kubernetes device plugin
 and SLURM GRES plugin; a public demo at https://vgrengine.streamlit.app; documentation at
 https://vgre.vercel.app.
 
