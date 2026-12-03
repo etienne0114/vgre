@@ -60,7 +60,12 @@ function(vgre_apply_macos_link_flags)
         return()
     endif()
     set(_libcxx "${_llvm18}/lib/c++")
-    if(EXISTS "${_libcxx}")
+    # Only Homebrew's clang needs its own libc++ (its headers target it); Apple's
+    # clang uses the SDK's, and Homebrew's libc++ is host-architecture only.
+    get_filename_component(_vgre_cxx_real "${CMAKE_CXX_COMPILER}" REALPATH)
+    get_filename_component(_vgre_llvm_real "${_llvm18}" REALPATH)
+    string(FIND "${_vgre_cxx_real}" "${_vgre_llvm_real}" _vgre_is_brew_clang)
+    if(EXISTS "${_libcxx}" AND _vgre_is_brew_clang EQUAL 0)
         add_link_options(
             "LINKER:-L${_libcxx}"
             "LINKER:-rpath,${_libcxx}")

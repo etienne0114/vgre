@@ -2772,6 +2772,11 @@ add_executable(test_compiled_control_flow compiler/test_compiled_control_flow.cp
 target_link_libraries(test_compiled_control_flow PRIVATE vgre Threads::Threads)
 add_test(NAME CompiledControlFlow COMMAND test_compiled_control_flow)
 
+# Pointer variables into global memory (&p[i], p += n, ++p, p - q) on every tier.
+add_executable(test_cuda_pointer_locals compiler/test_cuda_pointer_locals.cpp)
+target_link_libraries(test_cuda_pointer_locals PRIVATE vgre Threads::Threads)
+add_test(NAME CudaPointerLocals COMMAND test_cuda_pointer_locals)
+
 # Must run last: patches every test added above (Windows only — see the
 # function's definition for why).
 vgre_fixup_test_dll_search_path()

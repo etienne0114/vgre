@@ -345,6 +345,11 @@ struct Codegen {
                 auto it = vars.find(e.str);
                 if (it == vars.end()) { fail("use of undeclared identifier '" + e.str + "'"); return {}; }
                 if (isScalarShared(it->second)) return loadSharedScalar(it->second);
+                if (arrayDims_.count(e.str) && it->second.reg.empty()) {
+                    fail("a pointer into the __shared__/local array '" + e.str +
+                         "' is not supported; index the array directly (" + e.str + "[i])");
+                    return {};
+                }
                 return it->second;
             }
             case Expr::Member: {
@@ -887,7 +892,38 @@ struct Codegen {
     // Emit a binary arithmetic/bitwise op, promoting both operands to their
     // common type (width-aware: f64/f32/s64/s32/b64/b32). Shared by emitBinary
     // and compound assignment so the op-suffix logic lives in one place.
+    // Pointer arithmetic: p + i / i + p / p - i scale the integer index by the
+    // pointee size and keep 64-bit addressing (and the pointer's memory space);
+    // p - q is the element-count difference. Shared by binary +/- and the
+    // compound assignments p += i / p -= i.
+    Val pointerArith(const std::string& op, const Val& a, const Val& b) {
+        // pointer - pointer → element-count difference (ptrdiff): byte diff / size.
+        if (a.type.isPointer() && b.type.isPointer()) {
+            if (op != "-") { fail("cannot add two pointers"); return {}; }
+            Type pointee = a.type; pointee.ptr -= 1;
+            const int elem = pointeeBytes(pointee);
+            std::string bd = fresh(RC::RD64), res = fresh(RC::RD64);
+            emit("sub.s64 " + bd + ", " + a.reg + ", " + b.reg + ";");
+            emit("div.s64 " + res + ", " + bd + ", " + std::to_string(elem) + ";");
+            return {res, longType()};
+        }
+        const bool aPtr = a.type.isPointer();
+        if (op == "-" && !aPtr) { fail("cannot subtract a pointer from an integer"); return {}; }
+        const Val& ptr = aPtr ? a : b;
+        const Val& idx = aPtr ? b : a;
+        Type pointee = ptr.type; pointee.ptr -= 1;
+        Val i32 = coerce(idx, intType()); if (failed) return {};
+        std::string off = fresh(RC::RD64), res = fresh(RC::RD64);
+        emit("mul.wide.s32 " + off + ", " + i32.reg + ", " + std::to_string(pointeeBytes(pointee)) + ";");
+        emit(std::string(op == "+" ? "add.s64 " : "sub.s64 ") + res + ", " + ptr.reg + ", " + off + ";");
+        Val r; r.reg = res; r.type = ptr.type; r.space = ptr.space;
+        return r;
+
+    }
+
     Val emitArith(const std::string& op, Val a, Val b) {
+        if ((op == "+" || op == "-") && (a.type.isPointer() || b.type.isPointer()))
+            return pointerArith(op, a, b);
         Type ct = promote(a.type, b.type);
         const bool fp = ct.isFloating();
         a = coerce(a, ct); b = coerce(b, ct);
@@ -975,33 +1011,6 @@ struct Codegen {
         Val a = emitExpr(*e.args[0]); if (failed) return {};
         Val b = emitExpr(*e.args[1]); if (failed) return {};
 
-        // Pointer arithmetic: p + i / i + p / p - i scale the integer index by
-        // the pointee size and keep 64-bit addressing (and the pointer's memory
-        // space), matching C pointer semantics. This mirrors the address folding
-        // that a[i] does, but for an explicit pointer value.
-        if ((op == "+" || op == "-") && (a.type.isPointer() || b.type.isPointer())) {
-            // pointer - pointer → element-count difference (ptrdiff): byte diff / size.
-            if (a.type.isPointer() && b.type.isPointer()) {
-                if (op != "-") { fail("cannot add two pointers"); return {}; }
-                Type pointee = a.type; pointee.ptr -= 1;
-                const int elem = pointeeBytes(pointee);
-                std::string bd = fresh(RC::RD64), res = fresh(RC::RD64);
-                emit("sub.s64 " + bd + ", " + a.reg + ", " + b.reg + ";");
-                emit("div.s64 " + res + ", " + bd + ", " + std::to_string(elem) + ";");
-                return {res, longType()};
-            }
-            const bool aPtr = a.type.isPointer();
-            if (op == "-" && !aPtr) { fail("cannot subtract a pointer from an integer"); return {}; }
-            const Val& ptr = aPtr ? a : b;
-            const Val& idx = aPtr ? b : a;
-            Type pointee = ptr.type; pointee.ptr -= 1;
-            Val i32 = coerce(idx, intType()); if (failed) return {};
-            std::string off = fresh(RC::RD64), res = fresh(RC::RD64);
-            emit("mul.wide.s32 " + off + ", " + i32.reg + ", " + std::to_string(pointeeBytes(pointee)) + ";");
-            emit(std::string(op == "+" ? "add.s64 " : "sub.s64 ") + res + ", " + ptr.reg + ", " + off + ";");
-            Val r; r.reg = res; r.type = ptr.type; r.space = ptr.space;
-            return r;
-        }
         return emitArith(op, a, b);
     }
 

@@ -24,6 +24,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
+| 2.1 | **Pointers into `__shared__` / per-thread arrays on the CPU tiers** (`float* p = xs + i;`) | a located error — the compiled tier stores those arrays as typed cells, not addressable bytes (the Vulkan tier supports them) | byte-addressable shared/local storage on the compiled tier and shared-space pointer registers in the PTX code generator |
 | 2.2 | **More GGUF architectures** (Phi-3, Gemma, Mistral sliding window) | Llama, Qwen2, BitNet b1.58, Mamba | per-architecture tensor maps and attention variants |
 
 ## 3. Real GPU execution
@@ -34,7 +35,7 @@ time) runs the scalar/pointer/shared-memory subset of CUDA-C on any Vulkan GPU �
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 3.1 | **Wider GPU subset** | kernels with pointer variables, structs/vector types, 8/16/64-bit integers, `__half`, float atomics, warp intrinsics, textures or `printf` stay on the CPU tiers | pointer locals as (buffer, offset) pairs; struct/vector types; warp intrinsics through subgroup operations; `VK_EXT_shader_atomic_float`; `Int64`/`Float16` capabilities where the device has them |
+| 3.1 | **Wider GPU subset** | kernels with pointers re-pointed between buffers, structs/vector types, 8/16/64-bit integers, `__half`, float atomics, warp intrinsics, textures or `printf` stay on the CPU tiers | struct/vector types; warp intrinsics through subgroup operations; `VK_EXT_shader_atomic_float`; `Int64`/`Float16` capabilities where the device has them |
 | 3.2 | **GPU-resident memory** | each launch copies the argument allocations to host-visible GPU memory and back | keep allocations resident in device-local memory between launches and copy only on host access, so chains of kernels stay on the GPU |
 | 3.3 | **Default-on GPU selection** | opt-in, because results follow Vulkan's (not IEEE-exact) precision for transcendental functions | a per-kernel cost model that picks the GPU for compute-heavy launches, with an exact-math mode |
 | 3.4 | **Metal backend** for Apple GPUs without MoltenVK | Apple GPUs run the Vulkan tier through MoltenVK when it is installed | MSL emission from the same front-end |

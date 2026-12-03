@@ -15,6 +15,7 @@
 
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -82,14 +83,21 @@ struct Val { uint32_t id = 0; VK k = VK::Void; };
 
 // A named storage location.
 struct Var {
-    enum Kind { Scalar, Array, Buffer, PushScalar } kind = Scalar;
+    // Ptr: a pointer local — a fixed base (buffer or array, `base`) plus an element
+    // offset held in the Function variable `var` (SPIR-V's logical addressing has
+    // no free pointers, so `p + i` becomes (base, offset)).
+    enum Kind { Scalar, Array, Buffer, PushScalar, Ptr } kind = Scalar;
     uint32_t var = 0;      // OpVariable id
     uint32_t sc = SC_Function;
     VK k = VK::I32;        // value / element kind
     Type ctype;            // declared C type (bool normalisation)
     int param = -1;        // Buffer / PushScalar: kernel parameter index
     uint32_t member = 0;   // PushScalar: member of the push-constant block
+    std::shared_ptr<Var> base;   // Ptr: what it points into
 };
+
+// A pointer value: an element offset into a buffer or array.
+struct PtrVal { Var base; Val off; };
 
 // An addressable element: a pointer id + what it holds.
 struct LRef {
@@ -574,6 +582,77 @@ private:
         }
         return r;
     }
+    LRef element(const PtrVal& p, Val idx) {
+        if (!isInt(promote(idx.k))) reject("array index must be an integer");
+        idx = conv(idx, promote(idx.k));
+        return element(p.base, bin(OpIAdd, VK::I32, p.off.id, idx.id));
+    }
+
+    // Is `e` a pointer-valued expression (decided without emitting code)?
+    bool isPointerExpr(const Expr& e) const {
+        switch (e.kind) {
+            case Expr::Ident: {
+                const Var* v = lookup(e.str);
+                return v && (v->kind == Var::Buffer || v->kind == Var::Array || v->kind == Var::Ptr);
+            }
+            case Expr::Binary:
+                return (e.str == "+" && (isPointerExpr(*e.args[0]) || isPointerExpr(*e.args[1]))) ||
+                       (e.str == "-" && isPointerExpr(*e.args[0]) && !isPointerExpr(*e.args[1]));
+            case Expr::Unary: return e.str == "&";
+            case Expr::Cast: return e.castType.ptr > 0;
+            default: return false;
+        }
+    }
+    // Evaluate a pointer expression to (base, element offset).
+    PtrVal ptrOf(const Expr& e) {
+        switch (e.kind) {
+            case Expr::Ident: {
+                const Var* v = lookup(e.str);
+                if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) return {*v, {constU(0), VK::I32}};
+                if (v && v->kind == Var::Ptr) {
+                    const uint32_t id = newId();
+                    body(OpLoad, {tInt_, id, v->var});
+                    return {*v->base, {id, VK::I32}};
+                }
+                break;
+            }
+            case Expr::Binary: {
+                const bool leftPtr = isPointerExpr(*e.args[0]);
+                if (leftPtr && isPointerExpr(*e.args[1])) reject("pointer differences are not supported on the GPU tier");
+                PtrVal p = ptrOf(*e.args[leftPtr ? 0 : 1]);
+                Val n = rv(*e.args[leftPtr ? 1 : 0]);
+                if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
+                n = conv(n, promote(n.k));
+                p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, n.id);
+                return p;
+            }
+            case Expr::Unary:
+                if (e.str == "&") {
+                    const Expr& t = *e.args[0];
+                    if (t.kind == Expr::Index) {
+                        PtrVal p = ptrOf(*t.args[0]);
+                        Val i = rv(*t.args[1]);
+                        if (!isInt(promote(i.k))) reject("array index must be an integer");
+                        i = conv(i, promote(i.k));
+                        p.off = bin(OpIAdd, VK::I32, p.off.id, i.id);
+                        return p;
+                    }
+                    if (t.kind == Expr::Unary && t.str == "*") return ptrOf(*t.args[0]);
+                    reject("the address of a scalar variable is not supported on the GPU tier");
+                }
+                break;
+            case Expr::Cast: {
+                PtrVal p = ptrOf(*e.args[0]);
+                Type want = e.castType;
+                want.ptr = 0;
+                if (e.castType.ptr != 1 || scalarKind(want, true) != p.base.k)
+                    reject("pointer casts that change the element type are not supported on the GPU tier");
+                return p;
+            }
+            default: break;
+        }
+        reject("unsupported pointer expression");
+    }
     LRef lv(const Expr& e) {
         if (e.kind == Expr::Ident) {
             const Var* v = lookup(e.str);
@@ -583,52 +662,44 @@ private:
             reject("'" + e.str + "' is not assignable as a scalar");
         }
         if (e.kind == Expr::Index) {
-            const Expr& base = *e.args[0];
-            if (base.kind != Expr::Ident) reject("only name[index] array accesses are supported");
-            const Var* v = lookup(base.str);
-            if (!v) reject("unknown identifier '" + base.str + "'");
-            if (v->kind != Var::Buffer && v->kind != Var::Array) reject("'" + base.str + "' is not an array");
-            const Var copy = *v;
-            return element(copy, rv(*e.args[1]));
+            if (!isPointerExpr(*e.args[0])) reject("indexing a non-pointer");
+            const PtrVal p = ptrOf(*e.args[0]);
+            return element(p, rv(*e.args[1]));
         }
-        if (e.kind == Expr::Unary && e.str == "*") {
-            const Expr& p = *e.args[0];
-            if (p.kind == Expr::Ident) {
-                const Var* v = lookup(p.str);
-                if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) {
-                    const Var copy = *v;
-                    return element(copy, {constU(0), VK::I32});
-                }
-            }
-            if (p.kind == Expr::Binary && p.str == "+") return pointerSum(p);
-            reject("unsupported dereference");
-        }
+        if (e.kind == Expr::Unary && e.str == "*") return element(ptrOf(*e.args[0]), {constU(0), VK::I32});
         reject("unsupported assignment target");
-    }
-    // `p + i` / `i + p` where p is a buffer or array → &p[i].
-    LRef pointerSum(const Expr& sum) {
-        for (int side = 0; side < 2; ++side) {
-            const Expr& p = *sum.args[side];
-            if (p.kind != Expr::Ident) continue;
-            const Var* v = lookup(p.str);
-            if (!v || (v->kind != Var::Buffer && v->kind != Var::Array)) continue;
-            const Var copy = *v;
-            return element(copy, rv(*sum.args[1 - side]));
-        }
-        reject("pointer arithmetic is not supported on the GPU tier");
     }
     // The address argument of an atomic / pointer intrinsic.
     LRef address(const Expr& a) {
         if (a.kind == Expr::Unary && a.str == "&") return lv(*a.args[0]);
-        if (a.kind == Expr::Ident) {
-            const Var* v = lookup(a.str);
-            if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) {
-                const Var copy = *v;
-                return element(copy, {constU(0), VK::I32});
+        return element(ptrOf(a), {constU(0), VK::I32});
+    }
+    // Assignments to a pointer local: p = <pointer>, p += n, p -= n, ++p, p++, …
+    // Returns false when `target` is not a pointer local.
+    bool pointerUpdate(const Expr& target, const std::string& op, const Expr* rhs) {
+        if (target.kind != Expr::Ident) return false;
+        const Var* v = lookup(target.str);
+        if (!v || v->kind != Var::Ptr) return false;
+        const Var pv = *v;
+        uint32_t nv = 0;
+        if (op == "=") {
+            const PtrVal p = ptrOf(*rhs);
+            if (p.base.var != pv.base->var) reject("a pointer variable must keep pointing into the same buffer on the GPU tier");
+            nv = p.off.id;
+        } else {
+            const uint32_t cur = newId();
+            body(OpLoad, {tInt_, cur, pv.var});
+            Val n = {constU(1), VK::I32};
+            if (rhs) {
+                n = rv(*rhs);
+                if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
+                n = conv(n, promote(n.k));
             }
+            const bool add = op == "+=" || op == "++";
+            nv = bin(add ? OpIAdd : OpISub, VK::I32, cur, n.id).id;
         }
-        if (a.kind == Expr::Binary && a.str == "+") return pointerSum(a);
-        reject("unsupported pointer argument");
+        body(OpStore, {pv.var, nv});
+        return true;
     }
 
     // ── Expressions ────────────────────────────────────────────────────────────
@@ -690,6 +761,8 @@ private:
     Val unary(const Expr& e) {
         const std::string& op = e.str;
         if (op == "pre++" || op == "pre--" || op == "post++" || op == "post--") {
+            if (pointerUpdate(*e.args[0], op[op.size() - 1] == '+' ? "++" : "--", nullptr))
+                return {0, VK::Void};   // pointer step (its value is not usable as an integer)
             const LRef r = lv(*e.args[0]);
             const Val old = load(r);
             const bool inc = op[op.size() - 1] == '+';
@@ -776,6 +849,7 @@ private:
     }
 
     Val assign(const Expr& e) {
+        if (pointerUpdate(*e.args[0], e.str, e.args[1].get())) return {0, VK::Void};
         const LRef r = lv(*e.args[0]);
         Val v;
         if (e.str == "=") {
@@ -1069,7 +1143,23 @@ private:
 
     void declare(const Stmt& s) {
         if (s.isExternShared) reject("dynamic extern __shared__ memory is not supported on the GPU tier");
-        if (s.type.ptr != 0) reject("pointer variables are not supported on the GPU tier");
+        if (s.type.ptr != 0) {
+            if (s.type.ptr != 1 || s.arraySize > 0 || s.isShared) reject("this pointer variable is not supported on the GPU tier");
+            if (!s.expr) reject("pointer variables must be initialised on the GPU tier");
+            const PtrVal p = ptrOf(*s.expr);
+            Type elem = s.type;
+            elem.ptr = 0;
+            if (scalarKind(elem, true) != p.base.k) reject("pointer variable of a different element type");
+            Var v;
+            v.kind = Var::Ptr;
+            v.k = p.base.k;
+            v.ctype = elem;
+            v.base = std::make_shared<Var>(p.base);
+            v.var = localVar(tInt_);
+            body(OpStore, {v.var, p.off.id});
+            fn_.scopes.back()[s.name] = v;
+            return;
+        }
         if (s.arrayDims.size() > 1) reject("multi-dimensional arrays are not supported on the GPU tier");
         Var v;
         v.k = storageKind(s.type);

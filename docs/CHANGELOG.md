@@ -4,6 +4,19 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — pointer fixes, Vulkan pointer variables, CI fixes
+
+- **Pointer variables were wrong on the CPU tiers.** The compiled tier returned the
+  element's *value* for `&p[i]` (a later `*p` then dereferenced garbage and crashed) and
+  stepped `p += n` / `++p` / `p--` by bytes instead of elements; the PTX code generator
+  emitted invalid PTX for `p += n`. All fixed, and `CudaPointerLocals` checks `&p[i]`,
+  pointer stepping, row pointers, pointer differences and output pointers against a C++
+  reference on every tier that accepts them. A pointer into a `__shared__`/per-thread
+  array, previously an internal codegen error or silently wrong, is now a located error.
+- **Vulkan tier: pointer variables** as (buffer or array, element offset) pairs.
+- **CI:** the Rosetta 2 step builds with Apple's clang (Homebrew's libc++ is arm64-only),
+  and the build adds Homebrew's libc++ only when compiling with Homebrew's clang.
+
 ## 2026-12 (continued) — continuous batching in `vgre serve`
 
 - **SSA native code on Windows.** The x86-64 emitter now runs on Windows (clang-cl /

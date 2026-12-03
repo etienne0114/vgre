@@ -848,7 +848,15 @@ struct Compiler {
                     return [b](TS& ts) { return ts.shared[b]; };
                 }
                 auto it = slot.find(e.str);
-                if (it == slot.end()) { fail("undeclared identifier '" + e.str + "'"); return {}; }
+                if (it == slot.end()) {
+                    if (arrays.count(e.str)) {
+                        fail("a pointer into the __shared__/local array '" + e.str +
+                             "' is not supported; index the array directly (" + e.str + "[i])");
+                        return {};
+                    }
+                    fail("undeclared identifier '" + e.str + "'");
+                    return {};
+                }
                 size_t s = it->second;
                 return [s](TS& ts) { return ts.regs[s]; };
             }
@@ -1169,6 +1177,32 @@ struct Compiler {
             Type pointee = pt; pointee.ptr -= 1;
             return [a, pointee](TS& ts) { return memLoad(a(ts).asI(), pointee); };
         }
+        // `&x` — an address. Global memory only: `&p[i]`, `&*p`, `&p->field`.
+        // (Shared/local storage is held as typed cells, not addressable bytes.)
+        if (e.str == "&") {
+            const Expr& t = *e.args[0];
+            if (t.kind == Expr::Unary && t.str == "*") return compileExpr(*t.args[0]);
+            if (t.kind == Expr::Index) {
+                ExprFn flat;
+                if (localArrayAccess(t, flat)) { fail("'&' of a __shared__/local array element is not supported"); return {}; }
+                if (failed) return {};
+                const Type bt = estimateType(*t.args[0]);
+                if (!bt.isPointer()) { fail("'&' of an element of a non-pointer"); return {}; }
+                Type pt = bt; pt.ptr -= 1;
+                const int64_t stride = strideOf(pt);
+                ExprFn base = compileExpr(*t.args[0]);
+                ExprFn idx = compileExpr(*t.args[1]);
+                if (failed) return {};
+                return [base, idx, stride](TS& ts) { return Cell::I(base(ts).asI() + idx(ts).asI() * stride); };
+            }
+            if (t.kind == Expr::Member) {
+                MemAcc ma = structPtrMember(t);
+                if (failed) return {};
+                if (ma.ok) return ma.addr;
+            }
+            fail("'&' is only supported on global memory (&p[i], &*p, &p->field)");
+            return {};
+        }
         ExprFn a = compileExpr(*e.args[0]);
         if (failed) return {};
         if (e.str == "+") return a;
@@ -1203,10 +1237,15 @@ struct Compiler {
         size_t s = it->second;
         bool inc = e.str.find("++") != std::string::npos;
         bool pre = e.str.compare(0, 3, "pre") == 0;
-        return [s, inc, pre](TS& ts) -> Cell {
+        int64_t step = 1;                                      // a pointer steps one element
+        if (auto vt = vtype.find(operand.str); vt != vtype.end() && vt->second.isPointer()) {
+            Type pt = vt->second; pt.ptr -= 1;
+            step = strideOf(pt);
+        }
+        return [s, inc, pre, step](TS& ts) -> Cell {
             Cell before = ts.regs[s];
             Cell& r = ts.regs[s];
-            if (r.isFloat) r.f += inc ? 1.0 : -1.0; else r.i += inc ? 1 : -1;
+            if (r.isFloat) r.f += inc ? 1.0 : -1.0; else r.i += inc ? step : -step;
             return pre ? r : before;
         };
     }
@@ -1328,7 +1367,11 @@ struct Compiler {
             // `x op= rhs` is `x = (x op rhs)` computed at the common type of x and
             // rhs (usual arithmetic conversions), then narrowed back to x's type.
             ExprFn value = rhs;
-            if (op != "=") {
+            if (vt.isPointer() && (op == "+=" || op == "-=")) {   // p ± n steps n elements
+                Type pt = vt; pt.ptr -= 1;
+                const int64_t stride = strideOf(pt) * (op == "+=" ? 1 : -1);
+                value = [s, rhs, stride](TS& ts) { return Cell::I(ts.regs[s].asI() + rhs(ts).asI() * stride); };
+            } else if (op != "=") {
                 std::string bop = op.substr(0, op.size() - 1);   // "+=" -> "+", "<<=" -> "<<"
                 Type ct = promoteT(vt, estimateType(*e.args[1]));
                 ExprFn cur = [s](TS& ts) { return ts.regs[s]; };

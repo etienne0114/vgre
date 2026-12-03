@@ -365,7 +365,10 @@ jobs:
         run: |
           sudo softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           arch -x86_64 /usr/bin/true
+          # Apple's clang + SDK libc++ ship both architectures; Homebrew's llvm@18
+          # libc++ (used by the arm64 build above) is arm64-only.
           cmake -S . -B build-x64 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
             -DVGRE_MINIMAL=ON -DVGRE_ENABLE_JIT=OFF -DVGRE_ENABLE_OPENMP=OFF -DVGRE_SIMD_BASELINE=off \
             -DVGRE_WARNINGS_AS_ERRORS=OFF
           cmake --build build-x64 --parallel --target test_ssa_ir test_ssa_backend test_cuda_native \

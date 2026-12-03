@@ -196,6 +196,37 @@ extern "C" __global__ void sw(int* o, const int* a, int n) {
         c.order = {0, 1, -1};
         runCase(c);
     }
+    {   // pointer locals: row pointers, pointer stepping, &p[i], *(p + i)
+        Case c;
+        c.name = "ptrs";
+        c.src = R"(
+extern "C" __global__ void ptrs(float* y, const float* A, const float* x, int n, int K) {
+  __shared__ float xs[64];
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  xs[threadIdx.x] = threadIdx.x < K ? x[threadIdx.x] : 0.0f;
+  __syncthreads();
+  if (i >= n) return;
+  const float* row = A + i * K;
+  float acc = 0.0f;
+  for (int k = 0; k < K; ++k) acc += row[k] * xs[k];
+  const float* p = &A[i * K];
+  float alt = 0.0f;
+  for (int k = 0; k < K; k += 2) { alt += *p; p += 2; }
+  const float* q = A + (i * K + K - 1);
+  q--;
+  float* o = y + i;
+  *o = acc + 0.5f * alt + *(q + 1);
+})";
+        const int n = 300, K = 48;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        c.bufs = {std::vector<uint32_t>(n, 0), floats((size_t)n * K, rng, -1, 1), floats(K, rng, -1, 1)};
+        c.isFloat = {true, true, true};
+        c.scalars = {scalar(n), scalar(K)};
+        c.order = {0, 1, 2, -1, -2};
+        c.cmp = Cmp::Loose;
+        runCase(c);
+    }
     {   // float math library + a float helper (Vulkan precision → loose compare)
         Case c;
         c.name = "math";
@@ -342,8 +373,8 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
     {   // Kernels outside the GPU subset are rejected with a reason.
         std::string err;
         CHECK(!fe::VulkanKernel::compileSource(
-                  "extern \"C\" __global__ void k(float* a) { float* q = a + 1; q[0] = 1.0f; }", "k", err),
-              "pointer locals are rejected");
+                  "extern \"C\" __global__ void k(float* a, float* b, int s) { float* q = a; if (s) q = b; q[0] = 1.0f; }", "k", err),
+              "a pointer re-pointed at another buffer is rejected");
         CHECK(!err.empty(), "rejection carries a reason");
         CHECK(!fe::VulkanKernel::compileSource(
                   "extern \"C\" __global__ void k(int* a) { printf(\"%d\\n\", a[0]); }", "k", err),
