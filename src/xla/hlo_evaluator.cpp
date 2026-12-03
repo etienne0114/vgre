@@ -71,7 +71,7 @@ float applyUnary(HloOp op, float a) {
     }
 }
 // Parallelize a 0..n loop over the shared work-stealing pool when the work is
-// large enough. The pool is sized by VGRE_XLA_THREADS (default min(hw,8); set 1
+// large enough. The pool is sized by VGRE_XLA_THREADS (default: the CPUs the process may use; set 1
 // for deterministic serial execution) so a multi-tenant host can bound cores per
 // executable. `body(i)` must be independent across i (the interpreter writes
 // disjoint output elements) and must not throw.

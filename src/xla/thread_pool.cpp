@@ -5,6 +5,22 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#elif defined(__linux__)
+#  include <pthread.h>
+#  include <sched.h>
+#endif
 
 namespace vgre {
 namespace xla {
@@ -13,7 +29,135 @@ namespace {
 // Which pool worker the current thread is (-1 = an external/caller thread).
 // Used to push a job's tasks onto the submitter's own deque for locality.
 thread_local int g_worker_index = -1;
+
+// One NUMA node's CPUs (only those this process may use).
+struct NumaNode {
+#if defined(_WIN32)
+    GROUP_AFFINITY affinity{};
+#else
+    std::vector<int> cpus;
+#endif
+    unsigned count = 0;
+};
+
+#if defined(__linux__)
+// "0-3,8,10-11" → {0,1,2,3,8,10,11}
+std::vector<int> parseCpuList(const std::string& text) {
+    std::vector<int> out;
+    std::stringstream ss(text);
+    std::string part;
+    while (std::getline(ss, part, ',')) {
+        if (part.empty()) continue;
+        const size_t dash = part.find('-');
+        const int lo = std::atoi(part.c_str());
+        const int hi = dash == std::string::npos ? lo : std::atoi(part.c_str() + dash + 1);
+        for (int c = lo; c <= hi && c >= 0; ++c) out.push_back(c);
+    }
+    return out;
+}
+#endif
+
+// The machine's NUMA nodes that hold CPUs this process may run on. Fewer than
+// two → nothing to place.
+std::vector<NumaNode> numaNodes() {
+    std::vector<NumaNode> nodes;
+#if defined(__linux__)
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return nodes;
+    for (int n = 0; n < 1024; ++n) {
+        std::ifstream f("/sys/devices/system/node/node" + std::to_string(n) + "/cpulist");
+        if (!f) {
+            if (n > 0) {   // node ids can be sparse; stop after a long gap
+                bool any = false;
+                for (int k = n + 1; k < n + 64 && !any; ++k)
+                    any = (bool)std::ifstream("/sys/devices/system/node/node" + std::to_string(k) + "/cpulist");
+                if (!any) break;
+            }
+            continue;
+        }
+        std::string list;
+        std::getline(f, list);
+        NumaNode node;
+        for (int c : parseCpuList(list))
+            if (c < CPU_SETSIZE && CPU_ISSET(c, &allowed)) node.cpus.push_back(c);
+        node.count = (unsigned)node.cpus.size();
+        if (node.count) nodes.push_back(std::move(node));
+    }
+#elif defined(_WIN32)
+    ULONG highest = 0;
+    if (!GetNumaHighestNodeNumber(&highest)) return nodes;
+    for (USHORT n = 0; n <= (USHORT)highest; ++n) {
+        NumaNode node;
+        if (!GetNumaNodeProcessorMaskEx(n, &node.affinity) || node.affinity.Mask == 0) continue;
+        KAFFINITY m = node.affinity.Mask;
+        while (m) { node.count += (unsigned)(m & 1); m >>= 1; }
+        nodes.push_back(node);
+    }
+#endif
+    if (nodes.size() < 2) nodes.clear();
+    return nodes;
+}
 }  // namespace
+
+unsigned ThreadPool::availableCpus() {
+#if defined(__linux__)
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+        const int n = CPU_COUNT(&allowed);
+        if (n > 0) return (unsigned)n;
+    }
+#endif
+    return std::max(1u, std::thread::hardware_concurrency());
+}
+
+std::vector<int> ThreadPool::planNodes(const std::vector<unsigned>& nodeCpus, unsigned workers) {
+    std::vector<int> plan;
+    if (nodeCpus.empty()) return plan;
+    std::vector<unsigned> load(nodeCpus.size(), 0);
+    for (unsigned w = 0; w < workers; ++w) {
+        int best = -1;
+        for (size_t n = 0; n < nodeCpus.size(); ++n) {
+            if (!nodeCpus[n]) continue;
+            // compare load[n]/cpus[n] < load[best]/cpus[best] without division
+            if (best < 0 || (uint64_t)load[n] * nodeCpus[(size_t)best] < (uint64_t)load[(size_t)best] * nodeCpus[n])
+                best = (int)n;
+        }
+        if (best < 0) break;
+        ++load[(size_t)best];
+        plan.push_back(best);
+    }
+    return plan;
+}
+
+void ThreadPool::pinToNumaNodes() {
+    workerNode_.assign(threads_.size(), -1);
+    if (const char* e = std::getenv("VGRE_XLA_NUMA"); e && e[0] == '0') return;
+    const std::vector<NumaNode> nodes = numaNodes();
+    if (nodes.empty()) return;
+    std::vector<unsigned> sizes;
+    for (const auto& n : nodes) sizes.push_back(n.count);
+    // The caller thread is worker "−1" and stays where the OS put it; plan the
+    // pool's workers plus one slot for it so the split covers every thread.
+    const std::vector<int> plan = planNodes(sizes, (unsigned)threads_.size() + 1);
+    for (size_t i = 0; i < threads_.size() && i + 1 < plan.size(); ++i) {
+        const NumaNode& node = nodes[(size_t)plan[i + 1]];
+#if defined(__linux__)
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        for (int c : node.cpus) CPU_SET(c, &set);
+        if (pthread_setaffinity_np(threads_[i].native_handle(), sizeof(set), &set) == 0)
+            workerNode_[i] = plan[i + 1];
+#elif defined(_WIN32)
+        GROUP_AFFINITY ga = node.affinity;
+        if (SetThreadGroupAffinity((HANDLE)threads_[i].native_handle(), &ga, nullptr))
+            workerNode_[i] = plan[i + 1];
+#else
+        (void)node;
+#endif
+    }
+}
 
 ThreadPool::ThreadPool(unsigned workers) {
     workers_.reserve(workers);
@@ -21,6 +165,7 @@ ThreadPool::ThreadPool(unsigned workers) {
     threads_.reserve(workers);
     for (unsigned i = 0; i < workers; ++i)
         threads_.emplace_back([this, i] { workerLoop(static_cast<int>(i)); });
+    pinToNumaNodes();
 }
 
 ThreadPool::~ThreadPool() {
@@ -116,8 +261,8 @@ ThreadPool& ThreadPool::global() {
     // Worker count from VGRE_XLA_THREADS (total threads incl. caller). The pool
     // holds total-1 workers; total==1 → 0 workers → everything runs serially.
     static ThreadPool pool([] {
-        unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-        unsigned total = std::min(hw, 8u);
+        const unsigned hw = availableCpus();
+        unsigned total = hw;
         if (const char* e = std::getenv("VGRE_XLA_THREADS")) {
             long v = std::strtol(e, nullptr, 10);
             if (v >= 1) total = std::min<unsigned>(static_cast<unsigned>(v), hw);

@@ -21,7 +21,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Platform detection
@@ -411,6 +413,64 @@ inline std::size_t get_l2_cache_size() noexcept {
         }
     }
     return kDefault;
+#endif
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// vgre::os::get_data_cache_size — size in bytes of the level-`level` data (or
+// unified) cache seen by one core: L1d for 1, L2 for 2, L3 for 3. Returns 0 when
+// the OS does not report that level (callers pick their own default).
+// On Apple Silicon the performance cores' caches are reported.
+// ─────────────────────────────────────────────────────────────────────────────
+inline std::size_t get_data_cache_size(int level) noexcept {
+    if (level < 1 || level > 3) return 0;
+#if defined(_WIN32)
+    DWORD bufSz = 0;
+    ::GetLogicalProcessorInformation(nullptr, &bufSz);
+    if (bufSz == 0) return 0;
+    std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> buf(
+        bufSz / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+    if (!::GetLogicalProcessorInformation(buf.data(), &bufSz)) return 0;
+    for (auto& info : buf)
+        if (info.Relationship == RelationCache && info.Cache.Level == level &&
+            (info.Cache.Type == CacheData || info.Cache.Type == CacheUnified))
+            return static_cast<std::size_t>(info.Cache.Size);
+    return 0;
+#elif defined(__APPLE__)
+    static const char* kPerf[] = {"hw.perflevel0.l1dcachesize", "hw.perflevel0.l2cachesize", "hw.perflevel0.l3cachesize"};
+    static const char* kAll[] = {"hw.l1dcachesize", "hw.l2cachesize", "hw.l3cachesize"};
+    for (const char* name : {kPerf[level - 1], kAll[level - 1]}) {
+        std::uint64_t val = 0;
+        std::size_t len = sizeof(val);
+        if (::sysctlbyname(name, &val, &len, nullptr, 0) == 0 && val > 0)
+            return static_cast<std::size_t>(val);
+    }
+    return 0;
+#else
+    // sysfs: /sys/devices/system/cpu/cpu0/cache/index*/{level,type,size}.
+    for (int idx = 0; idx < 8; ++idx) {
+        const std::string dir = "/sys/devices/system/cpu/cpu0/cache/index" + std::to_string(idx) + "/";
+        std::ifstream lf(dir + "level"), tf(dir + "type"), sf(dir + "size");
+        if (!lf || !tf || !sf) break;
+        int lv = 0;
+        std::string type, size;
+        lf >> lv;
+        tf >> type;
+        sf >> size;
+        if (lv != level || (type != "Data" && type != "Unified") || size.empty()) continue;
+        const char unit = size.back();
+        const long v = std::atol(size.c_str());
+        if (v <= 0) return 0;
+        if (unit == 'K' || unit == 'k') return static_cast<std::size_t>(v) * 1024;
+        if (unit == 'M' || unit == 'm') return static_cast<std::size_t>(v) * 1024 * 1024;
+        return static_cast<std::size_t>(v);
+    }
+#  if defined(_SC_LEVEL1_DCACHE_SIZE) && defined(_SC_LEVEL2_CACHE_SIZE) && defined(_SC_LEVEL3_CACHE_SIZE)
+    const long v = ::sysconf(level == 1 ? _SC_LEVEL1_DCACHE_SIZE
+                             : level == 2 ? _SC_LEVEL2_CACHE_SIZE : _SC_LEVEL3_CACHE_SIZE);
+    if (v > 0) return static_cast<std::size_t>(v);
+#  endif
+    return 0;
 #endif
 }
 

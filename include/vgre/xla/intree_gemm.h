@@ -50,6 +50,10 @@ void gemm_bf16_rows(bool transA, bool transB,
 // For tests/telemetry only.
 const char* gemm_f32_isa();
 
+// The cache blocking the GEMM derived from this machine's L1/L2/L3 (or from
+// VGRE_GEMM_BLOCKING=kc,mc,nc). For benchmarks/telemetry.
+void gemm_f32_blocking(int* kc, int* mc, int* nc);
+
 }  // namespace intree
 }  // namespace xla
 }  // namespace vgre

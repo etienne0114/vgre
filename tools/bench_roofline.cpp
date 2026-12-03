@@ -90,8 +90,10 @@ int main(int argc, char** argv) {
     });
     const double peakFlops = 2.0 * (double)G * G * G / tPeak;
 
-    std::printf("machine ceilings (%u threads, GEMM micro-kernel: %s)\n", pool.concurrency(),
-                vgre::xla::intree::gemm_f32_isa());
+    int kc = 0, mc = 0, nc = 0;
+    vgre::xla::intree::gemm_f32_blocking(&kc, &mc, &nc);
+    std::printf("machine ceilings (%u threads, GEMM micro-kernel: %s, blocking KC=%d MC=%d NC=%d)\n",
+                pool.concurrency(), vgre::xla::intree::gemm_f32_isa(), kc, mc, nc);
     std::printf("  memory bandwidth (triad, %zu MB arrays): %8.2f GB/s\n",
                 nStream * 4 / (1 << 20), peakBw / 1e9);
     std::printf("  compute (fp32 GEMM %lld^3):               %8.2f GFLOP/s\n", (long long)G, peakFlops / 1e9);

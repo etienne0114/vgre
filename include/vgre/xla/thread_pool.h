@@ -46,8 +46,24 @@ public:
     // Returns only after every index has been processed.
     void parallelFor(int64_t count, int64_t grain, const std::function<void(int64_t)>& body);
 
-    // Process-wide pool, sized from VGRE_XLA_THREADS (default min(hw,8)-1 workers).
+    // Process-wide pool: VGRE_XLA_THREADS total threads (including the caller),
+    // default = the CPUs this process may run on (its affinity mask / cgroup
+    // cpuset, not the whole machine). On a multi-node NUMA machine the workers
+    // are spread over the nodes in proportion to their CPUs and each is pinned
+    // to its node's CPUs, so the pages it first touches (packed GEMM panels,
+    // per-thread buffers) stay local. VGRE_XLA_NUMA=0 disables the pinning.
     static ThreadPool& global();
+
+    // Number of CPUs this process is allowed to run on (≥ 1).
+    static unsigned availableCpus();
+
+    // Worker → NUMA node assignment for `workers` workers over nodes with the
+    // given CPU counts: each worker goes to the node with the lowest
+    // workers-per-CPU load so far (ties → lower index). Exposed for tests.
+    static std::vector<int> planNodes(const std::vector<unsigned>& nodeCpus, unsigned workers);
+
+    // NUMA node each worker was pinned to (-1 = not pinned). For tests/telemetry.
+    std::vector<int> workerNodes() const { return workerNode_; }
 
 private:
     struct Worker {
@@ -60,10 +76,12 @@ private:
     std::condition_variable wake_cv_;
     std::atomic<int64_t> pending_{0};
     std::atomic<bool> stop_{false};
+    std::vector<int> workerNode_;
 
     void push(int worker, std::function<void()> task);
     bool tryRunOne(int self);   // own deque, then steal; runs one task if found
     void workerLoop(int index);
+    void pinToNumaNodes();
 };
 
 }  // namespace xla

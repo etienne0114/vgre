@@ -25,6 +25,26 @@ Chronological record of notable changes. The current state of the project is in
   through a switch, control flow inside helpers and cooperative kernels). A misplaced
   `break`/`continue` is a compile error.
 - `MemoryManager::findAllocationRange` (the allocation containing a pointer).
+- **GEMM blocking from the machine's caches, and a parallel prefill.** KC/MC/NC are derived
+  from the detected L1d/L2/L3 (`vgre::os::get_data_cache_size`, the analytical BLIS model)
+  instead of fixed constants; `VGRE_GEMM_BLOCKING=kc,mc,nc` overrides. The threaded driver
+  now packs the shared B panel in parallel and splits rows so every worker gets a block —
+  a 256-row prefill previously ran on two of eight threads. On the 8-thread Alder Lake
+  laptop: prefill GEMM (256×4096×4096) 53.6 → 96 GFLOP/s, peak GEMM 141 → ~152 GFLOP/s.
+  All paths stay bit-identical to each other under any blocking (`XlaGemmSmallM`, plus
+  `XlaGemmSmallMOddBlocking` with deliberately odd blocks).
+- **The in-tree thread pool uses every CPU it may, NUMA-aware.** It was capped at 8
+  threads regardless of the machine; it now defaults to the CPUs in the process's affinity
+  mask / cgroup cpuset (`VGRE_XLA_THREADS` still overrides). On multi-node machines
+  (Linux sysfs topology, Windows NUMA API) workers are spread over the nodes in proportion
+  to their CPUs and pinned to them, so first-touched pages stay local (`VGRE_XLA_NUMA=0`
+  disables; `XlaThreadPoolNuma`). Prefill GEMM on the 12-thread laptop: 96 → 139 GFLOP/s
+  (2.6× the start of this round).
+- **Linux LLVM builds keep their LLVM private.** `libvgre` no longer exports its statically
+  linked LLVM/Clang symbols (`--exclude-libs`); exported, they interposed on Mesa's own
+  `libLLVM` when a Vulkan/OpenGL driver was loaded and crashed the process (caught by the
+  new Vulkan test in CI). `VGRE_EXEC_BACKEND=vulkan` also works in LLVM builds now (the
+  engine pairs the GPU tier with a from-scratch CPU tier, the JIT as last resort).
 
 ## 2026-12 (continued) — roofline-driven performance, sparse solver, `__half`
 

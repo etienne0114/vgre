@@ -515,7 +515,17 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
   kernelIRCache_[id] = ir;
 
 #ifdef VGRE_ENABLE_JIT
-  if (isPtxModuleSource(source)) {
+  const char *execMode = std::getenv("VGRE_EXEC_BACKEND");
+  const bool vulkanMode = execMode && std::string(execMode) == "vulkan";
+  std::shared_ptr<BackendKernel> vulkanBk;
+  if (vulkanMode && !isPtxModuleSource(source)) {
+    // VGRE_EXEC_BACKEND=vulkan: the GPU tier plus its from-scratch CPU tier; a
+    // kernel outside the front-end's subset still gets the LLVM JIT below.
+    vulkanBk = makeBackendKernel(name, source);
+  }
+  if (vulkanBk) {
+    backendKernels_[id] = std::move(vulkanBk);
+  } else if (isPtxModuleSource(source)) {
     // Raw PTX runs on the PTX interpreter (Clang cannot compile PTX text).
     auto bk = makeBackendKernel(name, source);
     if (!bk) return VGREResult::ERR_INVALID_KERNEL;

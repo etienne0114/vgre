@@ -17,9 +17,12 @@
 #include "vgre/xla/half.h"
 #include "vgre/xla/thread_pool.h"
 #include "vgre/common/cpu_features.h"
+#include "vgre/common/os_backend.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <vector>
@@ -57,12 +60,55 @@ namespace intree {
 namespace {
 
 // Micro-tile + cache blocking. MR×NR is the register tile; KC/MC/NC the cache
-// blocks. Tuned for a typical 32 KB L1 / 256 KB–1 MB L2.
+// blocks, derived once from this machine's caches (see blocking()).
 constexpr int MR = 6;
 constexpr int NR = 16;     // 2 × 8-wide AVX2 vectors
-constexpr int KC = 384;
-constexpr int MC = 192;
-constexpr int NC = 3072;
+
+// The analytical BLIS model (Low et al., "Analytical Modeling Is Enough for
+// High-Performance BLIS", TOMS 2016):
+//   KC — an NR×KC packed B micro-panel fills about half of L1d, leaving room for
+//        the MR×KC A micro-panel and the C tile streaming through;
+//   MC — the MC×KC packed A block fills about a quarter of L2 (two hardware
+//        threads may share it, and B micro-panels pass through it), in whole
+//        groups of four MR micro-panels;
+//   NC — the KC×NC packed B block (shared by every worker) fills half of L3.
+// Missing levels fall back to 32 KB / 1 MB / 4×L2. VGRE_GEMM_BLOCKING=kc,mc,nc
+// overrides (rounded to the micro-tile and clamped). The blocking only changes
+// speed and the K-blocked summation order — every path in this file uses the
+// same KC, so decode (small-M) and prefill results stay bit-identical.
+struct Blocking { int kc, mc, nc; };
+
+int roundClamp(long v, int mult, int lo, int hi) {
+    v = v / mult * mult;
+    return (int)std::max<long>(lo, std::min<long>(hi, v));
+}
+
+Blocking computeBlocking() {
+    size_t l1 = vgre::os::get_data_cache_size(1);
+    size_t l2 = vgre::os::get_data_cache_size(2);
+    size_t l3 = vgre::os::get_data_cache_size(3);
+    if (l1 < 8 * 1024) l1 = 32 * 1024;
+    if (l2 < l1) l2 = 1024 * 1024;
+    if (l3 < l2) l3 = 4 * l2;
+    Blocking b;
+    b.kc = roundClamp((long)(l1 / 2 / (NR * sizeof(float))), 16, 128, 1024);
+    b.mc = roundClamp((long)(l2 / 4 / ((size_t)b.kc * sizeof(float))), 4 * MR, 8 * MR, 1020);
+    b.nc = roundClamp((long)(l3 / 2 / ((size_t)b.kc * sizeof(float))), NR, 16 * NR, 8192);
+    if (const char* env = std::getenv("VGRE_GEMM_BLOCKING"); env && env[0]) {
+        long kc = 0, mc = 0, nc = 0;
+        if (std::sscanf(env, "%ld,%ld,%ld", &kc, &mc, &nc) == 3 && kc > 0 && mc > 0 && nc > 0) {
+            b.kc = roundClamp(kc, 1, 16, 4096);
+            b.mc = roundClamp(mc, MR, MR, 4096);
+            b.nc = roundClamp(nc, NR, NR, 65536);
+        }
+    }
+    return b;
+}
+
+const Blocking& blocking() {
+    static const Blocking b = computeBlocking();
+    return b;
+}
 
 // ── Runtime ISA detection ────────────────────────────────────────────────────
 enum class Isa { Scalar, Avx2, Avx512, Neon };
@@ -246,6 +292,8 @@ void gemm_rows_impl(bool transA, bool transB,
                     int64_t m0, int64_t m1) {
     (void)M;
     if (m1 <= m0 || N <= 0 || K <= 0) return;
+    const int KC = blocking().kc, MC = blocking().mc, NC = blocking().nc;
+    (void)MC; (void)NC;
 
     // Thread-local pack buffers (reused across tiles; sized to the cache blocks).
     std::vector<float> Apack((size_t)MC * KC);
@@ -310,6 +358,8 @@ void gemm_threaded_impl(bool transA, bool transB,
                         const TA* A, const TB* B, float* C) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     vgre::xla::ThreadPool& pool = vgre::xla::ThreadPool::global();
+    const int KC = blocking().kc, MC = blocking().mc, NC = blocking().nc;
+    (void)MC; (void)NC;
 
     std::vector<float> Bpack((size_t)KC * NC);   // shared, read-only during the parallel region
     for (int64_t jc = 0; jc < N; jc += NC) {
@@ -318,16 +368,26 @@ void gemm_threaded_impl(bool transA, bool transB,
             const int kc = (int)std::min<int64_t>(KC, K - pc);
             const bool firstK = (pc == 0);
 
-            for (int jr = 0; jr < nc; jr += NR) {
+            // Pack the shared B panel in parallel (NR-column micro-panels are disjoint).
+            const int64_t nPanels = (nc + NR - 1) / NR;
+            pool.parallelFor(nPanels, 8, [&](int64_t p) {
+                const int jr = (int)p * NR;
                 const int nr = std::min(NR, nc - jr);
                 packB(transB, N, K, B, pc, kc, jc + jr, nr, Bpack.data() + (size_t)jr * KC);
-            }
+            });
 
-            const int64_t nIc = (M + MC - 1) / MC;
+            // Row blocks: at most MC rows, but small enough that every worker gets
+            // one (a 256-row prefill would otherwise be only two MC blocks on an
+            // 8-thread machine). The row split never changes any C element's
+            // summation order.
+            const int64_t workers = std::max<int64_t>(1, (int64_t)pool.concurrency());
+            const int64_t perWorker = ((M + workers - 1) / workers + MR - 1) / MR * MR;
+            const int64_t mcB = std::max<int64_t>(MR, std::min<int64_t>(MC, perWorker));
+            const int64_t nIc = (M + mcB - 1) / mcB;
             const float* Bp0 = Bpack.data();
             std::function<void(int64_t)> body = [&](int64_t blk) {
-                const int64_t ic = blk * MC;
-                const int mc = (int)std::min<int64_t>(MC, M - ic);
+                const int64_t ic = blk * mcB;
+                const int mc = (int)std::min<int64_t>(mcB, M - ic);
                 thread_local std::vector<float> Apack;
                 if ((int64_t)Apack.size() < (int64_t)MC * KC) Apack.assign((size_t)MC * KC, 0.0f);
                 alignas(64) float cbuf[MR * NR];
@@ -431,6 +491,8 @@ inline void smallMAccumNeon(int kc, const float* x, const float* B, int64_t ldb,
 #endif
 
 void gemmSmallM(int64_t M, int64_t N, int64_t K, const float* A, const float* B, float* C) {
+    const int KC = blocking().kc, MC = blocking().mc, NC = blocking().nc;
+    (void)MC; (void)NC;
     vgre::xla::ThreadPool& pool = vgre::xla::ThreadPool::global();
     const int64_t nChunks = (N + kColChunk - 1) / kColChunk;
     std::function<void(int64_t)> body = [&](int64_t ci) {
@@ -463,6 +525,13 @@ void gemmSmallM(int64_t M, int64_t N, int64_t K, const float* A, const float* B,
 }
 
 }  // namespace
+
+void gemm_f32_blocking(int* kc, int* mc, int* nc) {
+    const Blocking& b = blocking();
+    if (kc) *kc = b.kc;
+    if (mc) *mc = b.mc;
+    if (nc) *nc = b.nc;
+}
 
 const char* gemm_f32_isa() {
     switch (g_isa) {

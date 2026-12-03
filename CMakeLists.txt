@@ -1242,6 +1242,25 @@ if(WIN32)
     target_link_libraries(vgre PRIVATE dbghelp)
 endif()
 
+# Keep the statically linked LLVM/Clang private to libvgre on ELF platforms.
+# Exported, they interpose on any other LLVM loaded into the process — e.g.
+# Mesa's Vulkan/OpenGL drivers (libLLVM.so.N) bind their static constructors to
+# libvgre's LLVM 18 and crash at dlopen. macOS (two-level namespaces) and
+# Windows (explicit exports) do not interpose.
+if(VGRE_ENABLE_JIT AND UNIX AND NOT APPLE AND DEFINED LLVM_LIBRARY_DIR)
+    file(GLOB _vgre_llvm_archives "${LLVM_LIBRARY_DIR}/libLLVM*.a" "${LLVM_LIBRARY_DIR}/libclang*.a")
+    set(_vgre_llvm_archive_names "")
+    foreach(_a ${_vgre_llvm_archives})
+        get_filename_component(_n "${_a}" NAME)
+        list(APPEND _vgre_llvm_archive_names "${_n}")
+    endforeach()
+    if(_vgre_llvm_archive_names)
+        # ':'-separated (LINKER: would split a ','-separated list into words).
+        string(REPLACE ";" ":" _vgre_llvm_exclude "${_vgre_llvm_archive_names}")
+        target_link_options(vgre PRIVATE "LINKER:--exclude-libs=${_vgre_llvm_exclude}")
+    endif()
+endif()
+
 # ──────────────────────────────────────────────────────────────────────────────
 # §17  vgre_cudart  (LD_PRELOAD CUDA runtime shim)
 # ──────────────────────────────────────────────────────────────────────────────

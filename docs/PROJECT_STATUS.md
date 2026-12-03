@@ -32,9 +32,9 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 405 / 405 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
+| LLVM-free Release (`build_portable`) | 407 / 407 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full Debug with LLVM 18 + OpenMP (`build`) | 414 / 414 passed |
+| Full build with LLVM 18 + OpenMP (`build`) | 424 / 424 passed |
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).

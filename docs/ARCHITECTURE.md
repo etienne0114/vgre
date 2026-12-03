@@ -142,7 +142,8 @@ kernel.
 ## In-tree ML stack (`src/xla`, `include/vgre/core`)
 
 - **GEMM:** BLIS-style register-blocked fp32/bf16 kernels with runtime CPU dispatch (AVX2,
-  AVX-512, AMX, VNNI, NEON), packed ternary (2-bit) and MXFP4 kernels.
+  AVX-512, AMX, VNNI, NEON), cache blocking derived at start-up from the detected L1/L2/L3
+  sizes (`VGRE_GEMM_BLOCKING=kc,mc,nc` overrides), packed ternary (2-bit) and MXFP4 kernels.
 - **Autograd and training:** reverse-mode autograd over a full transformer, AdamW/SGD,
   gradient clipping, cosine schedules, checkpointing, data/tensor/expert parallelism over the
   cluster collectives.

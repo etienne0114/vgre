@@ -948,6 +948,12 @@ add_executable(test_gemm_small_m xla/test_gemm_small_m.cpp)
 target_link_libraries(test_gemm_small_m PRIVATE vgre Threads::Threads)
 add_test(NAME XlaGemmSmallM COMMAND test_gemm_small_m)
 set_tests_properties(XlaGemmSmallM PROPERTIES TIMEOUT 120)
+add_test(NAME XlaGemmSmallMOddBlocking COMMAND test_gemm_small_m)
+set_tests_properties(XlaGemmSmallMOddBlocking PROPERTIES TIMEOUT 120 ENVIRONMENT "VGRE_GEMM_BLOCKING=112,30,80")
+
+add_executable(test_thread_pool_numa xla/test_thread_pool_numa.cpp)
+target_link_libraries(test_thread_pool_numa PRIVATE vgre Threads::Threads)
+add_test(NAME XlaThreadPoolNuma COMMAND test_thread_pool_numa)
 
 add_executable(test_gemm_bf16 xla/test_gemm_bf16.cpp)
 target_link_libraries(test_gemm_bf16 PRIVATE vgre Threads::Threads)
@@ -2743,10 +2749,6 @@ if(_vgre_intpy)
                          SKIP_REGULAR_EXPRESSION "ModuleNotFoundError|ImportError|No module named|SKIP:")
 endif()
 
-# Must run last: patches every test added above (Windows only — see the
-# function's definition for why).
-vgre_fixup_test_dll_search_path()
-
 # Vulkan compute tier: the in-tree Vulkan ABI declarations against the official
 # headers (skips without them), and the SPIR-V tier against the compiled CPU tier
 # on whatever Vulkan device is present (skips without one).
@@ -2763,3 +2765,7 @@ set_tests_properties(VulkanBackend PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRU
 add_executable(test_compiled_control_flow compiler/test_compiled_control_flow.cpp)
 target_link_libraries(test_compiled_control_flow PRIVATE vgre Threads::Threads)
 add_test(NAME CompiledControlFlow COMMAND test_compiled_control_flow)
+
+# Must run last: patches every test added above (Windows only — see the
+# function's definition for why).
+vgre_fixup_test_dll_search_path()
