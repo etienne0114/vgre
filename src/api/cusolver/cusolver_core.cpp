@@ -8,6 +8,8 @@
 //   potrf (Cholesky), geqrf (QR), gesvd (SVD), syevd (eigenvalues).
 
 #include "vgre/api/cusolver_shim.h"
+#include "vgre/api/cusparse_shim.h"
+#include "sparse_lu.h"
 #include "vgre/common/logger.h"
 
 #include <algorithm>
@@ -805,86 +807,69 @@ cusolverStatus_t cusolverSpSetStream(cusolverSpHandle_t /*h*/, void * /*stream*/
     return CUSOLVER_STATUS_SUCCESS;
 }
 
-// ── Sparse LU solve (general): A*x = b ───────────────────────────────────────
-cusolverStatus_t cusolverSpScsrlsvlu(cusolverSpHandle_t /*h*/, int m, int nnz,
-                                      const cusparseMatDescr_t /*descr*/,
-                                      const float *csrVal, const int *csrRowPtr,
-                                      const int *csrColInd, const float *b,
-                                      float /*tol*/, int /*reorder*/,
-                                      float *x, int *singularity) {
-    (void)nnz; // nnz derived from csrRowPtr in csr_to_dense_colmajor
-    if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
-    std::vector<float> A; csr_to_dense_colmajor(m, m, csrVal, csrRowPtr, csrColInd, A);
-    std::vector<int> ipiv(m);
-    std::vector<float> rhs(b, b + m);
-    int info = 0;
-    sgetrf_(&m, &m, A.data(), &m, ipiv.data(), &info);
-    if (info != 0) { if (singularity) *singularity = info - 1; return CUSOLVER_STATUS_SUCCESS; }
-    char trans = 'N'; int nrhs = 1;
-    sgetrs_(&trans, &m, &nrhs, A.data(), &m, ipiv.data(), rhs.data(), &m, &info);
-    memcpy(x, rhs.data(), static_cast<size_t>(m) * sizeof(float));
-    if (singularity) *singularity = -1;
+// ── Sparse direct solves: A*x = b ─────────────────────────────────────────────
+// In-tree left-looking sparse LU (sparse_lu.cpp): work and memory scale with the
+// factors' nonzeros, not m²/m³. `reorder` != 0 applies reverse Cuthill–McKee.
+// `tol` is the singularity threshold on |pivot| (LU) or on the pivot value (Cholesky).
+extern "C++" {
+namespace {
+template <typename T>
+cusolverStatus_t sparseSolve(int m, int nnz, const cusparseMatDescr_t descr, const T* csrVal,
+                             const int* csrRowPtr, const int* csrColInd, const T* b, T tol,
+                             int reorder, T* x, int* singularity,
+                             vgre::cusolver_sparse::Pivoting piv) {
+    if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0 || nnz < 0 || tol < T(0))
+        return CUSOLVER_STATUS_INVALID_VALUE;
+    const int base = cusparseGetMatIndexBase(descr) == CUSPARSE_INDEX_BASE_ONE ? 1 : 0;
+    if (csrRowPtr[m] - csrRowPtr[0] != nnz) return CUSOLVER_STATUS_INVALID_VALUE;
+    std::vector<int> rowPtr((size_t)m + 1), colInd((size_t)nnz);
+    for (int r = 0; r <= m; ++r) rowPtr[(size_t)r] = csrRowPtr[r] - csrRowPtr[0];
+    for (int q = 0; q < nnz; ++q) {
+        colInd[(size_t)q] = csrColInd[q] - base;
+        if (colInd[(size_t)q] < 0 || colInd[(size_t)q] >= m) return CUSOLVER_STATUS_INVALID_VALUE;
+    }
+    const int sing = vgre::cusolver_sparse::solveCsr<T>(m, csrVal,
+                                                        rowPtr.data(), colInd.data(), b, tol,
+                                                        reorder, piv, x);
+    if (singularity) *singularity = sing;
     return CUSOLVER_STATUS_SUCCESS;
 }
+}  // namespace
+}  // extern "C++"
+
+cusolverStatus_t cusolverSpScsrlsvlu(cusolverSpHandle_t /*h*/, int m, int nnz,
+                                      const cusparseMatDescr_t descr,
+                                      const float *csrVal, const int *csrRowPtr,
+                                      const int *csrColInd, const float *b,
+                                      float tol, int reorder, float *x, int *singularity) {
+    return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+                       singularity, vgre::cusolver_sparse::Pivoting::Partial);
+}
 cusolverStatus_t cusolverSpDcsrlsvlu(cusolverSpHandle_t /*h*/, int m, int nnz,
-                                      const cusparseMatDescr_t /*descr*/,
+                                      const cusparseMatDescr_t descr,
                                       const double *csrVal, const int *csrRowPtr,
                                       const int *csrColInd, const double *b,
-                                      double /*tol*/, int /*reorder*/,
-                                      double *x, int *singularity) {
-    (void)nnz;
-    if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
-    std::vector<double> A; csr_to_dense_colmajor(m, m, csrVal, csrRowPtr, csrColInd, A);
-    std::vector<int> ipiv(m);
-    std::vector<double> rhs(b, b + m);
-    int info = 0;
-    dgetrf_(&m, &m, A.data(), &m, ipiv.data(), &info);
-    if (info != 0) { if (singularity) *singularity = info - 1; return CUSOLVER_STATUS_SUCCESS; }
-    char trans = 'N'; int nrhs = 1;
-    dgetrs_(&trans, &m, &nrhs, A.data(), &m, ipiv.data(), rhs.data(), &m, &info);
-    memcpy(x, rhs.data(), static_cast<size_t>(m) * sizeof(double));
-    if (singularity) *singularity = -1;
-    return CUSOLVER_STATUS_SUCCESS;
+                                      double tol, int reorder, double *x, int *singularity) {
+    return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+                       singularity, vgre::cusolver_sparse::Pivoting::Partial);
 }
 
 // ── Sparse Cholesky solve (SPD): A*x = b ─────────────────────────────────────
 cusolverStatus_t cusolverSpScsrlsvchol(cusolverSpHandle_t /*h*/, int m, int nnz,
-                                        const cusparseMatDescr_t /*descr*/,
+                                        const cusparseMatDescr_t descr,
                                         const float *csrVal, const int *csrRowPtr,
                                         const int *csrColInd, const float *b,
-                                        float /*tol*/, int /*reorder*/,
-                                        float *x, int *singularity) {
-    (void)nnz;
-    if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
-    std::vector<float> A; csr_to_dense_colmajor(m, m, csrVal, csrRowPtr, csrColInd, A);
-    std::vector<float> rhs(b, b + m);
-    int info = 0; char uplo = 'L';
-    spotrf_(&uplo, &m, A.data(), &m, &info);
-    if (info != 0) { if (singularity) *singularity = info - 1; return CUSOLVER_STATUS_SUCCESS; }
-    int nrhs = 1;
-    spotrs_(&uplo, &m, &nrhs, A.data(), &m, rhs.data(), &m, &info);
-    memcpy(x, rhs.data(), static_cast<size_t>(m) * sizeof(float));
-    if (singularity) *singularity = -1;
-    return CUSOLVER_STATUS_SUCCESS;
+                                        float tol, int reorder, float *x, int *singularity) {
+    return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+                       singularity, vgre::cusolver_sparse::Pivoting::Diagonal);
 }
 cusolverStatus_t cusolverSpDcsrlsvchol(cusolverSpHandle_t /*h*/, int m, int nnz,
-                                        const cusparseMatDescr_t /*descr*/,
+                                        const cusparseMatDescr_t descr,
                                         const double *csrVal, const int *csrRowPtr,
                                         const int *csrColInd, const double *b,
-                                        double /*tol*/, int /*reorder*/,
-                                        double *x, int *singularity) {
-    (void)nnz;
-    if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
-    std::vector<double> A; csr_to_dense_colmajor(m, m, csrVal, csrRowPtr, csrColInd, A);
-    std::vector<double> rhs(b, b + m);
-    int info = 0; char uplo = 'L';
-    dpotrf_(&uplo, &m, A.data(), &m, &info);
-    if (info != 0) { if (singularity) *singularity = info - 1; return CUSOLVER_STATUS_SUCCESS; }
-    int nrhs = 1;
-    dpotrs_(&uplo, &m, &nrhs, A.data(), &m, rhs.data(), &m, &info);
-    memcpy(x, rhs.data(), static_cast<size_t>(m) * sizeof(double));
-    if (singularity) *singularity = -1;
-    return CUSOLVER_STATUS_SUCCESS;
+                                        double tol, int reorder, double *x, int *singularity) {
+    return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+                       singularity, vgre::cusolver_sparse::Pivoting::Diagonal);
 }
 
 // ── Sparse least-squares QR: min_x ||A*x - b||_2 ────────────────────────────

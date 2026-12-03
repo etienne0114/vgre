@@ -19,6 +19,7 @@
 #include "vgre/common/cpu_features.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <vector>
@@ -355,6 +356,112 @@ void gemm_threaded_impl(bool transA, bool transB,
     }
 }
 
+// ── Small-M path (decode GEMV / tiny batches) ──────────────────────────────
+// The blocked driver packs the whole B panel on one thread and then has a
+// single MC row block to hand out, so an M=1 product runs on one core and moves
+// B through memory twice. Here B (row-major, K×N) is streamed once, with the
+// columns split across the pool. The arithmetic per output element is exactly
+// the micro-kernel's: within each KC block an accumulator starting at 0 adds
+// x[k]·b[k][n] in k order (fused multiply-add on the SIMD ISAs, plain
+// multiply+add on the scalar one), then the block's sum is stored (first block)
+// or added to C — so results are bit-identical to the blocked path, and M=1
+// decode equals the corresponding row of a batched prefill.
+constexpr int kSmallM = 4;          // rows handled by the small-M path
+constexpr int64_t kColChunk = 512;  // columns per task (multiple of NR)
+
+template <int ISA>   // 0 scalar, 1 fma (AVX2 / AVX-512 / NEON)
+inline void smallMAccum(int kc, const float* x, const float* B, int64_t ldb, int64_t c0,
+                        int width, float* acc) {
+    for (int c = 0; c < width; ++c) acc[c] = 0.0f;
+    for (int k = 0; k < kc; ++k) {
+        const float a = x[k];
+        const float* b = B + (int64_t)k * ldb + c0;
+        if (ISA == 1) for (int c = 0; c < width; ++c) acc[c] = std::fma(a, b[c], acc[c]);
+        else          for (int c = 0; c < width; ++c) acc[c] += a * b[c];
+    }
+}
+
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+__attribute__((target("avx2,fma")))
+void smallMAccumAvx2(int kc, const float* x, const float* B, int64_t ldb, int64_t c0,
+                     int width, float* acc) {
+    int c = 0;
+    for (; c + 16 <= width; c += 16) {
+        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+        for (int k = 0; k < kc; ++k) {
+            const __m256 xv = _mm256_broadcast_ss(x + k);
+            const float* b = B + (int64_t)k * ldb + c0 + c;
+            a0 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(b), a0);
+            a1 = _mm256_fmadd_ps(xv, _mm256_loadu_ps(b + 8), a1);
+        }
+        _mm256_storeu_ps(acc + c, a0);
+        _mm256_storeu_ps(acc + c + 8, a1);
+    }
+    for (; c < width; ++c) {
+        float v = 0.0f;
+        for (int k = 0; k < kc; ++k) v = std::fma(x[k], B[(int64_t)k * ldb + c0 + c], v);
+        acc[c] = v;
+    }
+}
+#endif
+
+#if defined(VGRE_GEMM_NEON)
+inline void smallMAccumNeon(int kc, const float* x, const float* B, int64_t ldb, int64_t c0,
+                            int width, float* acc) {
+    int c = 0;
+    for (; c + 16 <= width; c += 16) {
+        float32x4_t a0 = vdupq_n_f32(0.0f), a1 = a0, a2 = a0, a3 = a0;
+        for (int k = 0; k < kc; ++k) {
+            const float32x4_t xv = vdupq_n_f32(x[k]);
+            const float* b = B + (int64_t)k * ldb + c0 + c;
+            a0 = vfmaq_f32(a0, xv, vld1q_f32(b));
+            a1 = vfmaq_f32(a1, xv, vld1q_f32(b + 4));
+            a2 = vfmaq_f32(a2, xv, vld1q_f32(b + 8));
+            a3 = vfmaq_f32(a3, xv, vld1q_f32(b + 12));
+        }
+        vst1q_f32(acc + c, a0); vst1q_f32(acc + c + 4, a1);
+        vst1q_f32(acc + c + 8, a2); vst1q_f32(acc + c + 12, a3);
+    }
+    for (; c < width; ++c) {
+        float v = 0.0f;
+        for (int k = 0; k < kc; ++k) v = std::fma(x[k], B[(int64_t)k * ldb + c0 + c], v);
+        acc[c] = v;
+    }
+}
+#endif
+
+void gemmSmallM(int64_t M, int64_t N, int64_t K, const float* A, const float* B, float* C) {
+    vgre::xla::ThreadPool& pool = vgre::xla::ThreadPool::global();
+    const int64_t nChunks = (N + kColChunk - 1) / kColChunk;
+    std::function<void(int64_t)> body = [&](int64_t ci) {
+        const int64_t c0 = ci * kColChunk;
+        const int width = (int)std::min<int64_t>(kColChunk, N - c0);
+        alignas(64) float acc[kColChunk];
+        for (int64_t m = 0; m < M; ++m) {
+            const float* x = A + m * K;
+            float* crow = C + m * N + c0;
+            for (int64_t pc = 0; pc < K; pc += KC) {
+                const int kc = (int)std::min<int64_t>(KC, K - pc);
+                const float* Bk = B + pc * N;
+#if defined(VGRE_GEMM_NEON)
+                smallMAccumNeon(kc, x + pc, Bk, N, c0, width, acc);
+#elif defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+                if (g_isa == Isa::Avx2 || g_isa == Isa::Avx512)
+                    smallMAccumAvx2(kc, x + pc, Bk, N, c0, width, acc);
+                else
+                    smallMAccum<0>(kc, x + pc, Bk, N, c0, width, acc);
+#else
+                smallMAccum<0>(kc, x + pc, Bk, N, c0, width, acc);
+#endif
+                if (pc == 0) for (int c = 0; c < width; ++c) crow[c] = acc[c];
+                else         for (int c = 0; c < width; ++c) crow[c] += acc[c];
+            }
+        }
+    };
+    if (nChunks > 1 && pool.concurrency() > 1) pool.parallelFor(nChunks, 1, body);
+    else for (int64_t ci = 0; ci < nChunks; ++ci) body(ci);
+}
+
 }  // namespace
 
 const char* gemm_f32_isa() {
@@ -383,6 +490,10 @@ void gemm_bf16_rows(bool transA, bool transB,
 void gemm_f32_threaded(bool transA, bool transB,
                        int64_t M, int64_t N, int64_t K,
                        const float* A, const float* B, float* C) {
+    if (!transA && !transB && M > 0 && M <= kSmallM && N > 0 && K > 0) {
+        gemmSmallM(M, N, K, A, B, C);
+        return;
+    }
     gemm_threaded_impl<float, float>(transA, transB, M, N, K, A, B, C);
 }
 

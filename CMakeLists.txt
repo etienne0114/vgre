@@ -1296,6 +1296,7 @@ set(_VGRE_CUDART_SOURCES
     src/api/cusparse/cusparse_spvec.cpp
     src/api/cusparse/sparse_view.cpp
     src/api/cusolver/cusolver_core.cpp
+    src/api/cusolver/sparse_lu.cpp
     src/api/cusolver/cusolver_type_erasure.cpp
     $<$<BOOL:${VGRE_LAPACK_FALLBACK}>:src/api/cusolver/lapack_fallback.cpp>
     src/api/cublaslt/cublaslt_core.cpp

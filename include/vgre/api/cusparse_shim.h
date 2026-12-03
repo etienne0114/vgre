@@ -470,6 +470,10 @@ cusparseStatus_t cusparseSetMatType(cusparseMatDescr_t descr, cusparseMatrixType
 cusparseStatus_t cusparseSetMatIndexBase(cusparseMatDescr_t descr, cusparseIndexBase_t base);
 cusparseStatus_t cusparseSetMatFillMode(cusparseMatDescr_t descr, cusparseFillMode_t fillMode);
 cusparseStatus_t cusparseSetMatDiagType(cusparseMatDescr_t descr, cusparseDiagType_t diagType);
+cusparseMatrixType_t cusparseGetMatType(const cusparseMatDescr_t descr);
+cusparseIndexBase_t  cusparseGetMatIndexBase(const cusparseMatDescr_t descr);
+cusparseFillMode_t   cusparseGetMatFillMode(const cusparseMatDescr_t descr);
+cusparseDiagType_t   cusparseGetMatDiagType(const cusparseMatDescr_t descr);
 
 // ── Legacy Level-2: CSR matrix-vector multiply ────────────────────────────────
 cusparseStatus_t cusparseScsrmv(cusparseHandle_t handle, cusparseOperation_t transA,

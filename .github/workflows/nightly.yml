@@ -55,6 +55,12 @@ jobs:
         run: |
           python3 benchmarks/bench_generate.py --n-new 64 --json bench.json | tee bench.txt
 
+      - name: Roofline benchmark
+        env:
+          VGRE_IPC_MODE: "OFF"
+          VGRE_LOG_LEVEL: ERROR
+        run: ./build/tools/bench_roofline --json roofline.json | tee roofline.txt
+
       - name: Upload benchmark
         uses: actions/upload-artifact@v6
         with:
@@ -62,6 +68,8 @@ jobs:
           path: |
             bench.json
             bench.txt
+            roofline.json
+            roofline.txt
 
       - name: Deployed server health check (best-effort)
         continue-on-error: true

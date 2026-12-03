@@ -23,6 +23,7 @@
 
 #include "vgre/compiler/frontend/parser.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -109,6 +110,7 @@ struct X64 {
         u8(0x48); u8(0x89); u8(0xCF);                                 // mov rdi, rcx (args)
         u8(0x89); u8(0xD6);                                           // mov esi, edx (x)
         u8(0x44); u8(0x89); u8(0xC2);                                 // mov edx, r8d (y)
+        u8(0x44); u8(0x89); u8(0xC9);                                 // mov ecx, r9d (x end)
     }
     // ModRM/SIB/disp for a spill slot: System V [rsp - off] (red zone, disp8);
     // Win64 [rsp + kWinFrame - off] (inside the reserved frame, disp32).
@@ -143,6 +145,9 @@ struct X64 {
     void movStoreIdxEax(int base) { u8(0x89); u8(0x04); u8((uint8_t)(0x80 | (6 << 3) | base)); } // mov [base + rsi*4], eax
     void spillEax(int off) { u8(0x89); slot(0, off); }        // mov [slot], eax
     void spillEdx(int off) { u8(0x89); slot(2, off); }        // mov [slot], edx (the y index)
+    void spillEcx(int off) { u8(0x89); slot(1, off); }        // mov [slot], ecx (the x range end)
+    void cmpEsiSlot(int off) { u8(0x3B); slot(6, off); }      // cmp esi, [slot]
+    void incEsi() { u8(0x83); u8(0xC6); u8(0x01); }           // add esi, 1
     void reloadEcx(int off) { u8(0x8B); slot(1, off); }       // mov ecx, [slot]
     void movEaxFromSlot(int off) { u8(0x8B); slot(0, off); }  // mov eax, [slot]
     void addEaxEcx() { u8(0x01); u8(0xC8); }                       // add eax, ecx   (eax = eax + ecx)
@@ -918,6 +923,10 @@ struct Lowerer {
         // `row` is a hidden int local, initialised from the y index (edx) at entry.
         int rowSlot = 0;
         if (is2D) { rowSlot = 8 * (nLocals + 1); locals[rowVar] = Local{false, rowSlot}; ++nLocals; }
+        // The function runs a whole x range [x, xEnd) per call (no per-thread call
+        // overhead); xEnd lives in this hidden slot.
+        const int endSlot = 8 * (nLocals + 1);
+        ++nLocals;
         for (const StmtPtr& s : body) {
             if (s->kind == Stmt::VarDecl) { if (!registerLocal(*s)) return false; }
             else if (s->kind == Stmt::For && s->forInit && s->forInit->kind == Stmt::VarDecl) {
@@ -931,6 +940,12 @@ struct Lowerer {
         if (asm_.win64) asm_.win64Prologue();
         asm_.movEsiEsi();
         if (is2D) asm_.spillEdx(rowSlot);
+        asm_.spillEcx(endSlot);
+
+        // Thread loop: for (col = x; col < xEnd; ++col) { guarded body }.
+        const size_t loopTop = asm_.code.size();
+        asm_.cmpEsiSlot(endSlot);
+        const size_t jmpExit = asm_.jgePlaceholder();
 
         // Guard(s): skip the body unless col < A (and, for 2-D, row < B).
         emitInt(*xBound, 0); if (!ok) { err = err.empty() ? "native: bad guard bound" : err; return false; }  // eax = A
@@ -949,16 +964,19 @@ struct Lowerer {
             if (!emitStmt(*s)) return false;
             if (!ok) { if (err.empty()) err = "native: unsupported body"; return false; }
         }
-        // Epilogue.
+        // Next thread, then the epilogue.
         asm_.patchRel32(jmpX, asm_.code.size());
         if (is2D) asm_.patchRel32(jmpY, asm_.code.size());
+        asm_.incEsi();
+        asm_.jmpBackTo(loopTop);
+        asm_.patchRel32(jmpExit, asm_.code.size());
         asm_.ret();
         return true;
     }
 };
 
-using SysvFn  = void (*)(void* const*, uint32_t, uint32_t);              // (args, x, y)
-using MsabiFn = void (VGRE_MSABI *)(void* const*, uint32_t, uint32_t);
+using SysvFn  = void (*)(void* const*, uint32_t, uint32_t, uint32_t);   // (args, x, y, xEnd)
+using MsabiFn = void (VGRE_MSABI *)(void* const*, uint32_t, uint32_t, uint32_t);
 
 // Which code shape to emit. Windows hosts always use Win64. On System V hosts
 // VGRE_NATIVE_ABI=win64 selects the Win64 shape (executed through an ms_abi call)
@@ -1070,16 +1088,22 @@ private:
         const uint32_t totalX = grid.x * block.x;         // x-index range
         const uint32_t totalY = grid.y * block.y;         // y-index range (1 for 1-D kernels)
         const uint64_t total = (uint64_t)totalX * (uint64_t)totalY;
+        // Each call runs a contiguous x range of one row: [x0, x1) at y.
+        auto span = [&](uint64_t lo, uint64_t hi) {
+            while (lo < hi) {
+                const uint32_t iy = (uint32_t)(lo / totalX), x0 = (uint32_t)(lo % totalX);
+                const uint32_t x1 = (uint32_t)std::min<uint64_t>((uint64_t)totalX, x0 + (hi - lo));
+                fn(args, x0, iy, x1);
+                lo += x1 - x0;
+            }
+        };
         auto& pool = xla::ThreadPool::global();
-        if (total <= 1024 || pool.concurrency() <= 1) {
-            for (uint32_t iy = 0; iy < totalY; ++iy)
-                for (uint32_t ix = 0; ix < totalX; ++ix) fn(args, ix, iy);
-        } else {
-            // Flatten the 2-D iteration space; a 1-D kernel simply ignores the y index.
-            pool.parallelFor((int64_t)total, 256, [&](int64_t idx) {
-                fn(args, (uint32_t)((uint64_t)idx % totalX), (uint32_t)((uint64_t)idx / totalX));
-            });
-        }
+        constexpr uint64_t kSpan = 4096;
+        if (total <= kSpan || pool.concurrency() <= 1) { span(0, total); return; }
+        const int64_t chunks = (int64_t)((total + kSpan - 1) / kSpan);
+        pool.parallelFor(chunks, 1, [&](int64_t c) {
+            span((uint64_t)c * kSpan, std::min(total, (uint64_t)(c + 1) * kSpan));
+        });
     }
 
     ExecBuffer buf_;

@@ -72,3 +72,8 @@ endif()
 # Must run last: patches every test added above (Windows only — see the
 # function's definition for why).
 vgre_fixup_test_dll_search_path()
+
+# bench_roofline: measured machine ceilings (memory bandwidth, fp32 compute) and
+# each hot kernel's achieved FLOP/s and GB/s against its roofline bound.
+add_executable(bench_roofline bench_roofline.cpp)
+target_link_libraries(bench_roofline PRIVATE vgre Threads::Threads)

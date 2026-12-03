@@ -818,6 +818,19 @@ cusparseStatus_t cusparseSetMatDiagType(cusparseMatDescr_t descr, cusparseDiagTy
     descr->diagType = diagType;
     return CUSPARSE_STATUS_SUCCESS;
 }
+// Getters (CUDA returns the field by value; a null descriptor reads the defaults).
+cusparseMatrixType_t cusparseGetMatType(const cusparseMatDescr_t descr) {
+    return descr ? descr->matType : CUSPARSE_MATRIX_TYPE_GENERAL;
+}
+cusparseIndexBase_t cusparseGetMatIndexBase(const cusparseMatDescr_t descr) {
+    return descr ? descr->idxBase : CUSPARSE_INDEX_BASE_ZERO;
+}
+cusparseFillMode_t cusparseGetMatFillMode(const cusparseMatDescr_t descr) {
+    return descr ? descr->fillMode : CUSPARSE_FILL_MODE_LOWER;
+}
+cusparseDiagType_t cusparseGetMatDiagType(const cusparseMatDescr_t descr) {
+    return descr ? descr->diagType : CUSPARSE_DIAG_TYPE_NON_UNIT;
+}
 
 // ── Legacy Level-2: CSR matrix-vector multiply ────────────────────────────────
 // y = alpha * op(A) * x + beta * y

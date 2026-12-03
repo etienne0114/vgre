@@ -24,6 +24,7 @@
 #include "vgre/common/atomic_rmw.h"
 #include "vgre/core/texture_manager.h"
 #include "vgre/xla/thread_pool.h"
+#include "vgre/xla/half.h"   // IEEE binary16 codec shared with the interpreter
 
 #include <algorithm>
 #include <cmath>
@@ -302,8 +303,16 @@ int64_t satFloatToInt(double d, const Type& t) {
 // intermediate `float` op would keep double precision and a 32-bit int op would
 // keep 64 bits (both diverging from the PTX interpreter / real hardware, which
 // round/wrap at the operand width). Pointers keep the full 64 bits.
+// A __half value is held as the float it represents (always fp16-exact): narrow
+// through float to binary16 with round-to-nearest-even — the interpreter's
+// `cvt.rn.f16.f32` — and back.
+inline double roundHalf(double v) {
+    return (double)vgre::xla::f16_to_f32(vgre::xla::f32_to_f16((float)v));
+}
+
 Cell coerce(const Cell& v, const Type& t) {
     if (t.isPointer()) return Cell::I(v.asI());
+    if (t.base == Type::Half) return Cell::F(roundHalf(v.asF()));
     if (t.isFloating())
         return t.base == Type::Double ? Cell::F(v.asF())
                                       : Cell::F(static_cast<double>(static_cast<float>(v.asF())));
@@ -323,6 +332,10 @@ Cell coerce(const Cell& v, const Type& t) {
 Cell memLoad(int64_t addr, const Type& t) {
     void* p = reinterpret_cast<void*>(addr);
     if (t.isPointer()) { int64_t v; std::memcpy(&v, p, 8); return Cell::I(v); }
+    if (t.base == Type::Half) {              // binary16 storage → its float value
+        uint16_t h; std::memcpy(&h, p, 2);
+        return Cell::F((double)vgre::xla::f16_to_f32(h));
+    }
     if (t.isFloating()) {
         if (t.elemBytes() == 8) { double d; std::memcpy(&d, p, 8); return Cell::F(d); }
         float f; std::memcpy(&f, p, 4); return Cell::F(static_cast<double>(f));
@@ -340,6 +353,11 @@ Cell memLoad(int64_t addr, const Type& t) {
 void memStore(int64_t addr, const Type& t, const Cell& v) {
     void* p = reinterpret_cast<void*>(addr);
     if (t.isPointer()) { int64_t x = v.asI(); std::memcpy(p, &x, 8); return; }
+    if (t.base == Type::Half) {
+        const uint16_t h = vgre::xla::f32_to_f16((float)v.asF());
+        std::memcpy(p, &h, 2);
+        return;
+    }
     if (t.isFloating()) {
         if (t.elemBytes() == 8) { double d = v.asF(); std::memcpy(p, &d, 8); }
         else { float f = static_cast<float>(v.asF()); std::memcpy(p, &f, 4); }
@@ -972,6 +990,10 @@ struct Compiler {
             case Expr::Call: {
                 const std::string& fn = e.str;
                 if (fn == "printf") return scalar(Type::Int);
+                if (isHalfResultIntrinsic(fn)) return scalar(Type::Half);
+                if (fn == "__half2float") return scalar(Type::Float);
+                if (fn == "__heq" || fn == "__hne" || fn == "__hlt" || fn == "__hle" ||
+                    fn == "__hgt" || fn == "__hge") return scalar(Type::Int);
                 auto df = deviceFns.find(fn);
                 if (df != deviceFns.end()) return df->second->returnType;   // user __device__ helper
                 if (fn == "min" || fn == "max")
@@ -1012,8 +1034,8 @@ struct Compiler {
         if (failed || !fn) return fn;
         Type t = estimateType(e);
         const bool needs = t.ptr == 0 &&
-            (t.base == Type::Float || t.base == Type::Bool || t.base == Type::Char ||
-             t.base == Type::Short || t.base == Type::Int);
+            (t.base == Type::Float || t.base == Type::Half || t.base == Type::Bool ||
+             t.base == Type::Char || t.base == Type::Short || t.base == Type::Int);
         if (!needs) return fn;
         return [fn, t](TS& ts) { return coerce(fn(ts), t); };
     }
@@ -1034,11 +1056,6 @@ struct Compiler {
         ExprFn idx  = compileExpr(*e.args[1]);
         if (failed) return {};
         Type pt = pointee(e);
-        if (pt.base == Type::Half && pt.ptr == 0) {
-            // __half element memory is converted through f32 by the codegen; the
-            // interpreter tier runs these kernels.
-            fail("__half element loads run on the interpreter tier"); return {};
-        }
         const int bytes = pt.isPointer() ? 8 : pt.elemBytes();
         // Width- and sign-exact: 1/2-byte elements (char, uint8_t, short, bool) and
         // `unsigned int` (zero-extended) load exactly as the interpreter/hardware do.
@@ -1076,9 +1093,6 @@ struct Compiler {
         ExprFn idx  = compileExpr(*lhs.args[1]);
         if (failed) return {};
         Type pt = pointee(lhs);
-        if (pt.base == Type::Half && pt.ptr == 0) {
-            fail("__half element stores run on the interpreter tier"); return {};
-        }
         const int bytes = pt.isPointer() ? 8 : pt.elemBytes();
         if (bytes == 1 || bytes == 2) {
             // Sub-word element: store exactly its width (a 4-byte store would
@@ -1756,9 +1770,94 @@ struct Compiler {
         };
     }
 
+    static bool isHalfResultIntrinsic(const std::string& fn) {
+        static const std::set<std::string> k = {
+            "__float2half", "__float2half_rn", "__hadd", "__hsub", "__hmul", "__hdiv", "__hmax",
+            "__hmin", "__hfma", "__hneg", "hsqrt", "hrsqrt", "hrcp", "__habs", "hceil", "hfloor",
+            "htrunc", "hrint", "hexp", "hexp2", "hexp10", "hlog", "hlog2", "hlog10", "hsin", "hcos"};
+        return k.count(fn) != 0;
+    }
+
+    // __half intrinsics, bit-exact with the interpreter: each promotes its
+    // operands to float, computes exactly what the PTX the codegen emits computes
+    // (the f32 result rounded from the double evaluation), then narrows to fp16.
+    ExprFn compileHalfIntrinsic(const Expr& e) {
+        const std::string& fn = e.str;
+        const size_t n = e.args.size();
+        std::vector<ExprFn> a;
+        for (const auto& arg : e.args) { a.push_back(compileExpr(*arg)); if (failed) return {}; }
+        auto f32 = [](double v) { return (double)(float)v; };
+        auto H = [](double v) { return Cell::F(roundHalf((double)(float)v)); };
+        if (fn == "__float2half" || fn == "__float2half_rn") {
+            if (n != 1) { fail(fn + " expects one argument"); return {}; }
+            return [a, H](TS& ts) { return H(a[0](ts).asF()); };
+        }
+        if (fn == "__half2float") {
+            if (n != 1) { fail(fn + " expects one argument"); return {}; }
+            return [a, f32](TS& ts) { return Cell::F(f32(a[0](ts).asF())); };
+        }
+        if (n == 2 && (fn == "__hadd" || fn == "__hsub" || fn == "__hmul" || fn == "__hdiv" ||
+                       fn == "__hmax" || fn == "__hmin")) {
+            const char op = fn == "__hadd" ? '+' : fn == "__hsub" ? '-' : fn == "__hmul" ? '*'
+                          : fn == "__hdiv" ? '/' : fn == "__hmax" ? 'M' : 'm';
+            return [a, op, f32, H](TS& ts) {
+                const double x = f32(a[0](ts).asF()), y = f32(a[1](ts).asF());
+                const double r = op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y
+                               : op == '/' ? x / y : op == 'M' ? std::fmax(x, y) : std::fmin(x, y);
+                return H(r);
+            };
+        }
+        if (n == 2 && (fn == "__heq" || fn == "__hne" || fn == "__hlt" || fn == "__hle" ||
+                       fn == "__hgt" || fn == "__hge")) {
+            const std::string c = fn.substr(3);
+            return [a, c, f32](TS& ts) {
+                const double x = f32(a[0](ts).asF()), y = f32(a[1](ts).asF());
+                const bool r = c == "eq" ? x == y : c == "ne" ? x != y : c == "lt" ? x < y
+                             : c == "le" ? x <= y : c == "gt" ? x > y : x >= y;
+                return Cell::I(r ? 1 : 0);
+            };
+        }
+        if (n == 3 && fn == "__hfma")
+            return [a, H](TS& ts) {
+                return H((double)std::fmaf((float)a[0](ts).asF(), (float)a[1](ts).asF(),
+                                           (float)a[2](ts).asF()));
+            };
+        if (n == 1 && fn == "__hneg") return [a, H](TS& ts) { return H(-a[0](ts).asF()); };
+        if (n == 1) {
+            const double kLog2e = (double)(float)1.4426950408889634, kLog210 = (double)(float)3.3219280948873623;
+            const double kLn2 = (double)(float)0.6931471805599453, kLg2 = (double)(float)0.3010299956639812;
+            std::function<double(double)> g;
+            if (fn == "hsqrt")       g = [](double x) { return std::sqrt(x); };
+            else if (fn == "hrsqrt") g = [](double x) { return 1.0 / std::sqrt(x); };
+            else if (fn == "hrcp")   g = [](double x) { return 1.0 / x; };
+            else if (fn == "__habs") g = [](double x) { return std::fabs(x); };
+            else if (fn == "hceil")  g = [](double x) { return std::ceil(x); };
+            else if (fn == "hfloor") g = [](double x) { return std::floor(x); };
+            else if (fn == "htrunc") g = [](double x) { return std::trunc(x); };
+            else if (fn == "hrint")  g = [](double x) { return std::nearbyint(x); };
+            else if (fn == "hexp2")  g = [](double x) { return std::exp2(x); };
+            else if (fn == "hlog2")  g = [](double x) { return std::log2(x); };
+            else if (fn == "hsin")   g = [](double x) { return std::sin(x); };
+            else if (fn == "hcos")   g = [](double x) { return std::cos(x); };
+            else if (fn == "hexp" || fn == "hexp10") {
+                const double k = fn == "hexp" ? kLog2e : kLog210;
+                g = [k](double x) { return std::exp2((double)(float)(x * k)); };
+            } else if (fn == "hlog" || fn == "hlog10") {
+                const double k = fn == "hlog" ? kLn2 : kLg2;
+                g = [k](double x) { return (double)(float)std::log2(x) * k; };
+            }
+            if (g) return [a, g, f32, H](TS& ts) { return H(g(f32(a[0](ts).asF()))); };
+        }
+        fail("unsupported use of '" + fn + "'");
+        return {};
+    }
+
     ExprFn compileCall(const Expr& e) {
         const std::string& fn = e.str;
         if (fn == "printf") return compilePrintf(e);
+        if (isHalfResultIntrinsic(fn) || fn == "__half2float" || fn == "__heq" || fn == "__hne" ||
+            fn == "__hlt" || fn == "__hle" || fn == "__hgt" || fn == "__hge")
+            return compileHalfIntrinsic(e);
         if (fn == "__syncthreads") return [](TS& ts) -> Cell { coopBarrier(ts); return Cell::I(0); };
         // Warp shuffle: __shfl[_up|_down|_xor]_sync(mask, var, laneArg[, width]).
         if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" || fn == "__shfl_xor_sync") &&

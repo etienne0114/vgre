@@ -943,6 +943,12 @@ set_tests_properties(XlaBlasGemm PROPERTIES TIMEOUT 120)
 
 # In-tree bf16 GEMM: bf16 storage, f32 accumulation — correctness vs a double
 # ground truth computed from the same bf16-rounded inputs.
+# Small-M (decode GEMV) path of the in-tree GEMM: bit-identical to the blocked GEMM.
+add_executable(test_gemm_small_m xla/test_gemm_small_m.cpp)
+target_link_libraries(test_gemm_small_m PRIVATE vgre Threads::Threads)
+add_test(NAME XlaGemmSmallM COMMAND test_gemm_small_m)
+set_tests_properties(XlaGemmSmallM PROPERTIES TIMEOUT 120)
+
 add_executable(test_gemm_bf16 xla/test_gemm_bf16.cpp)
 target_link_libraries(test_gemm_bf16 PRIVATE vgre Threads::Threads)
 add_test(NAME XlaGemmBf16 COMMAND test_gemm_bf16)
@@ -1186,6 +1192,9 @@ set_tests_properties(CudaWarpLegacy PROPERTIES TIMEOUT 30)
 # Mul-free ternary GEMM: correctness gate (+ prints the CPU timing evidence).
 # Small dims keep it fast; the tool itself is in tools/ and reruns at any size.
 add_test(NAME BenchTernaryGemm COMMAND bench_ternary_gemm 16 256 256 5)
+# Roofline benchmark smoke run (small sizes; numbers reported, never asserted).
+add_test(NAME BenchRooflineSmoke COMMAND bench_roofline --quick)
+set_tests_properties(BenchRooflineSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(BenchTernaryGemm PROPERTIES TIMEOUT 30)
 
 # 2-bit packed ternary weight-only inference wired into the GPT decode path.
@@ -1264,6 +1273,12 @@ add_executable(test_cuda_half compiler/test_cuda_half.cpp)
 target_link_libraries(test_cuda_half PRIVATE vgre Threads::Threads)
 add_test(NAME CudaHalf COMMAND test_cuda_half)
 set_tests_properties(CudaHalf PROPERTIES TIMEOUT 30)
+
+# __half on the compiled tier, bit-exact vs the interpreter.
+add_executable(test_cuda_half_compiled compiler/test_cuda_half_compiled.cpp)
+target_link_libraries(test_cuda_half_compiled PRIVATE vgre Threads::Threads)
+add_test(NAME CudaHalfCompiled COMMAND test_cuda_half_compiled)
+set_tests_properties(CudaHalfCompiled PROPERTIES TIMEOUT 120)
 
 add_executable(test_cuda_half_math compiler/test_cuda_half_math.cpp)
 target_link_libraries(test_cuda_half_math PRIVATE vgre Threads::Threads)

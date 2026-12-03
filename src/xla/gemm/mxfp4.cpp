@@ -1,22 +1,13 @@
 // In-tree MXFP4 (OCP Microscaling FP4) codec + matmul — see vgre/xla/mxfp4.h.
 
 #include "vgre/xla/mxfp4.h"
-#include "vgre/common/cpu_features.h"
+#include "vgre/xla/thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <vector>
 
-#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__)) && \
-    (!defined(_MSC_VER) || defined(__AVX2__))   // clang-cl needs /arch:AVX2 to declare __m256
-#  include <immintrin.h>
-#  define VGRE_MXFP4_AVX2 1
-#endif
-#if defined(__aarch64__) || defined(_M_ARM64)
-#  include <arm_neon.h>
-#  define VGRE_MXFP4_NEON 1
-#endif
 
 namespace vgre {
 namespace xla {
@@ -73,65 +64,6 @@ inline uint8_t get_code(const uint8_t* codes, int64_t idx) {
     return (idx & 1) ? (uint8_t)(byte >> 4) : (uint8_t)(byte & 0x0F);
 }
 
-// Dot product of `len` (≤ 32) contiguous fp32 pairs — the GEMM inner kernel over
-// one decoded MXFP4 block. A strict left-to-right float sum cannot be
-// auto-vectorized (that would reassociate it), so the SIMD paths below are
-// explicit: AVX2+FMA chosen at run time on x86-64, NEON on AArch64, and this
-// scalar loop everywhere else.
-inline float block_dot_scalar(const float* a, const float* w, int len) {
-    float r = 0.0f;
-    for (int j = 0; j < len; ++j) r += a[j] * w[j];
-    return r;
-}
-
-#if defined(VGRE_MXFP4_AVX2)
-__attribute__((target("avx2,fma")))
-float block_dot_avx2(const float* a, const float* w, int len) {
-    __m256 acc0 = _mm256_setzero_ps(), acc1 = _mm256_setzero_ps();
-    int j = 0;
-    for (; j + 16 <= len; j += 16) {
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j), _mm256_loadu_ps(w + j), acc0);
-        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j + 8), _mm256_loadu_ps(w + j + 8), acc1);
-    }
-    for (; j + 8 <= len; j += 8)
-        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + j), _mm256_loadu_ps(w + j), acc0);
-    const __m256 acc = _mm256_add_ps(acc0, acc1);
-    const __m128 lo = _mm256_castps256_ps128(acc), hi = _mm256_extractf128_ps(acc, 1);
-    __m128 s = _mm_add_ps(lo, hi);
-    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
-    float r = _mm_cvtss_f32(s);
-    for (; j < len; ++j) r += a[j] * w[j];
-    return r;
-}
-#endif
-
-#if defined(VGRE_MXFP4_NEON)
-inline float block_dot_neon(const float* a, const float* w, int len) {
-    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
-    int j = 0;
-    for (; j + 8 <= len; j += 8) {
-        acc0 = vfmaq_f32(acc0, vld1q_f32(a + j), vld1q_f32(w + j));
-        acc1 = vfmaq_f32(acc1, vld1q_f32(a + j + 4), vld1q_f32(w + j + 4));
-    }
-    float r = vaddvq_f32(vaddq_f32(acc0, acc1));
-    for (; j < len; ++j) r += a[j] * w[j];
-    return r;
-}
-#endif
-
-using DotFn = float (*)(const float*, const float*, int);
-DotFn selectDot() {
-#if defined(VGRE_MXFP4_NEON)
-    return block_dot_neon;
-#elif defined(VGRE_MXFP4_AVX2)
-    if (vgre::cpu::supports("avx2") && vgre::cpu::supports("fma")) return block_dot_avx2;
-    return block_dot_scalar;
-#else
-    return block_dot_scalar;
-#endif
-}
-const DotFn block_dot = selectDot();
 
 }  // namespace
 
@@ -166,28 +98,54 @@ void dequantize(int64_t K, int64_t N, const uint8_t* codes, const uint8_t* scale
 
 void gemm(int64_t M, int64_t N, int64_t K,
           const float* A, const uint8_t* codes, const uint8_t* scales, float* C) {
+    if (M <= 0 || N <= 0 || K <= 0) return;
+    // Weight rows are streamed once, in memory order: codes for (k, n..n+w) are
+    // contiguous nibbles, so each task owns a column chunk and walks k. Within a
+    // 32-row MX block the unscaled E2M1 values are accumulated per row of A
+    // (an axpy the compiler vectorizes), then the block's shared scale is applied
+    // once per column — dequant-in-GEMM, the weights never expand to fp32 rows.
+    // A 256-entry table decodes one code byte (two elements) at a time.
+    struct Lut { float v[256][2]; Lut() { for (int b = 0; b < 256; ++b) { v[b][0] = decode((uint8_t)(b & 0xF)); v[b][1] = decode((uint8_t)(b >> 4)); } } };
+    static const Lut lut;
     const int64_t nblk = (K + kBlock - 1) / kBlock;
-    // Column-major over the weight: decode each 32-element block ONCE (into a
-    // stack buffer) and reuse it across all M rows of A — M× fewer nibble
-    // decodes than a per-(m,n) loop — then take a contiguous, vectorizable fp32
-    // dot per row. The shared block scale still factors out (dequant-in-GEMM:
-    // the E2M1 codes stay 4-bit until multiplied by the activation). `col` is a
-    // contiguous per-column accumulator so the strided C write happens once.
-    std::vector<float> col((size_t)M, 0.0f);
-    for (int64_t n = 0; n < N; ++n) {
-        std::fill(col.begin(), col.end(), 0.0f);
+    constexpr int64_t kChunk = 256;                       // columns per task (even)
+    const int64_t nChunks = (N + kChunk - 1) / kChunk;
+    auto body = [&](int64_t ci) {
+        const int64_t c0 = ci * kChunk;
+        const int64_t w = std::min<int64_t>(kChunk, N - c0);
+        std::vector<float> wrow((size_t)w), blockAcc((size_t)(M * w)), out((size_t)(M * w), 0.0f);
         for (int64_t b = 0; b < nblk; ++b) {
             const int64_t k0 = b * kBlock, k1 = std::min(k0 + kBlock, K);
-            const int len = (int)(k1 - k0);
-            const float s = scale_from_byte(scales[b * N + n]);
-            float wdec[kBlock];
-            for (int j = 0; j < len; ++j)
-                wdec[j] = decode(get_code(codes, (k0 + j) * N + n));   // unscaled E2M1
-            for (int64_t m = 0; m < M; ++m)
-                col[(size_t)m] += block_dot(A + m * K + k0, wdec, len) * s;
+            std::fill(blockAcc.begin(), blockAcc.end(), 0.0f);
+            for (int64_t k = k0; k < k1; ++k) {
+                const int64_t e0 = k * N + c0;           // first element index of this row slice
+                int64_t c = 0;
+                if (e0 & 1) { wrow[0] = decode(get_code(codes, e0)); c = 1; }   // odd start: high nibble
+                for (; c + 1 < w; c += 2) {
+                    const float* pair = lut.v[codes[(e0 + c) >> 1]];
+                    wrow[(size_t)c] = pair[0];
+                    wrow[(size_t)c + 1] = pair[1];
+                }
+                if (c < w) wrow[(size_t)c] = decode(get_code(codes, e0 + c));
+                for (int64_t m = 0; m < M; ++m) {
+                    const float xmk = A[m * K + k];
+                    float* acc = blockAcc.data() + m * w;
+                    for (int64_t j = 0; j < w; ++j) acc[j] += xmk * wrow[(size_t)j];
+                }
+            }
+            const uint8_t* sb = scales + b * N + c0;
+            for (int64_t m = 0; m < M; ++m) {
+                const float* acc = blockAcc.data() + m * w;
+                float* o = out.data() + m * w;
+                for (int64_t j = 0; j < w; ++j) o[j] += acc[j] * scale_from_byte(sb[j]);
+            }
         }
-        for (int64_t m = 0; m < M; ++m) C[m * N + n] = col[(size_t)m];
-    }
+        for (int64_t m = 0; m < M; ++m)
+            std::memcpy(C + m * N + c0, out.data() + m * w, sizeof(float) * (size_t)w);
+    };
+    ThreadPool& pool = ThreadPool::global();
+    if (nChunks > 1 && pool.concurrency() > 1) pool.parallelFor(nChunks, 1, body);
+    else for (int64_t ci = 0; ci < nChunks; ++ci) body(ci);
 }
 
 }  // namespace mxfp4

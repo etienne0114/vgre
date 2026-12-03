@@ -21,6 +21,10 @@
 #  include <immintrin.h>
 #  define VGRE_TX_AVX2 1
 #endif
+#if defined(__aarch64__) || defined(_M_ARM64)   // NEON is mandatory on AArch64
+#  include <arm_neon.h>
+#  define VGRE_TX_NEON 1
+#endif
 
 namespace vgre {
 namespace xla {
@@ -244,6 +248,35 @@ inline void int8_block_avx2(float* acc, const float* Xr, int rb,
 inline bool int8_use_avx2() { static const bool ok = vgre::cpu::supports("avx2"); return ok; }
 #endif
 
+#if defined(VGRE_TX_NEON)
+// NEON: 8 int8 weights decoded once per k (s8→s16→s32→f32), reused across the
+// row block; vmul + vadd (not fused) keeps rounding identical to the scalar
+// block, so P=1 decode and batched prefill stay bit-identical on Arm64 too.
+inline void int8_block_neon(float* acc, const float* Xr, int rb,
+                            const int8_t* W8, int K, int N) {
+    for (int k = 0; k < K; ++k) {
+        const int8_t* row = W8 + (size_t)k * N;
+        float32x4_t xk[kI8RowBlk];
+        for (int r = 0; r < rb; ++r) xk[r] = vdupq_n_f32(Xr[(size_t)r * K + k]);
+        int n = 0;
+        for (; n + 8 <= N; n += 8) {
+            const int16x8_t w16 = vmovl_s8(vld1_s8(row + n));
+            const float32x4_t lo = vcvtq_f32_s32(vmovl_s16(vget_low_s16(w16)));
+            const float32x4_t hi = vcvtq_f32_s32(vmovl_s16(vget_high_s16(w16)));
+            for (int r = 0; r < rb; ++r) {
+                float* ar = acc + (size_t)r * N + n;
+                vst1q_f32(ar, vaddq_f32(vld1q_f32(ar), vmulq_f32(xk[r], lo)));
+                vst1q_f32(ar + 4, vaddq_f32(vld1q_f32(ar + 4), vmulq_f32(xk[r], hi)));
+            }
+        }
+        for (; n < N; ++n) {
+            const float w = (float)row[n];
+            for (int r = 0; r < rb; ++r) acc[(size_t)r * N + n] += Xr[(size_t)r * K + k] * w;
+        }
+    }
+}
+#endif
+
 // Weight-only int8 BATCHED GEMM: Y[P,N] = (X[P,K]·W8[K,N]) · per-column scale.
 // Parallelised over blocks of kI8RowBlk prompt rows; within a block each weight
 // element is decoded once and reused across the rows. Each (p,n) reduction stays
@@ -261,6 +294,8 @@ inline void gemm_int8_rows(const float* X, int P, const int8_t* W8, const float*
 #if defined(VGRE_TX_AVX2)
         if (int8_use_avx2()) int8_block_avx2(ab, xb, rb, W8, K, N);
         else                 int8_block_scalar(ab, xb, rb, W8, K, N);
+#elif defined(VGRE_TX_NEON)
+        int8_block_neon(ab, xb, rb, W8, K, N);
 #else
         int8_block_scalar(ab, xb, rb, W8, K, N);
 #endif
