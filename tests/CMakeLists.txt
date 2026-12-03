@@ -809,7 +809,8 @@ if(Python3_EXECUTABLE)
     # Deploy: validate the VGRE Helm chart (structural + helm lint when present).
     add_test(NAME HelmChart COMMAND ${_vgre_py}
         ${PROJECT_SOURCE_DIR}/deploy/helm/validate_chart.py)
-    set_tests_properties(HelmChart PROPERTIES TIMEOUT 30)
+    # helm lint + template can take >30 s on a loaded Windows runner.
+    set_tests_properties(HelmChart PROPERTIES TIMEOUT 120)
 
     # Deploy: validate Terraform module + GitOps (ArgoCD/Kustomize/Flux) manifests.
     add_test(NAME IaCManifests COMMAND ${_vgre_py}

@@ -162,6 +162,10 @@ endif()
 # MXFP4 block sums are a multiply followed by an add in every kernel (generic,
 # AVX2 and NEON decode strips). Keep the compiler from contracting them into FMA
 # so the paths stay bit-identical on every ISA and baseline (e.g. -march=native).
-if(NOT MSVC)
+if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")      # clang-cl
+    set_source_files_properties(gemm/mxfp4.cpp PROPERTIES COMPILE_OPTIONS /clang:-ffp-contract=off)
+elseif(MSVC)                                              # cl: /fp:precise does not contract
+    set_source_files_properties(gemm/mxfp4.cpp PROPERTIES COMPILE_OPTIONS /fp:precise)
+else()
     set_source_files_properties(gemm/mxfp4.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
