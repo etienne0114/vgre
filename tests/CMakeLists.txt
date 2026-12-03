@@ -2746,3 +2746,20 @@ endif()
 # Must run last: patches every test added above (Windows only — see the
 # function's definition for why).
 vgre_fixup_test_dll_search_path()
+
+# Vulkan compute tier: the in-tree Vulkan ABI declarations against the official
+# headers (skips without them), and the SPIR-V tier against the compiled CPU tier
+# on whatever Vulkan device is present (skips without one).
+add_executable(test_vulkan_abi_layout compiler/test_vulkan_abi_layout.cpp)
+target_include_directories(test_vulkan_abi_layout PRIVATE ${PROJECT_SOURCE_DIR}/include)
+add_test(NAME VulkanAbiLayout COMMAND test_vulkan_abi_layout)
+set_tests_properties(VulkanAbiLayout PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(test_vulkan_backend compiler/test_vulkan_backend.cpp)
+target_link_libraries(test_vulkan_backend PRIVATE vgre Threads::Threads)
+add_test(NAME VulkanBackend COMMAND test_vulkan_backend)
+set_tests_properties(VulkanBackend PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
+
+# break / continue / do-while / switch on the compiled tier == the interpreter.
+add_executable(test_compiled_control_flow compiler/test_compiled_control_flow.cpp)
+target_link_libraries(test_compiled_control_flow PRIVATE vgre Threads::Threads)
+add_test(NAME CompiledControlFlow COMMAND test_compiled_control_flow)

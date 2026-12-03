@@ -44,6 +44,7 @@ verified today is in [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
                  │
                  ▼
  Host CPU: x86-64 (SSE…AVX-512, AMX, VNNI) or Arm64 (NEON), one or many machines
+ Optional: any Vulkan 1.1 GPU through the SPIR-V tier (loader opened at run time)
 ```
 
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
@@ -70,11 +71,21 @@ with the fastest tier that accepts it, falling through on rejection:
 |---|---|---|---|
 | 1 | **Native x86-64 JIT** (`native_kernel_x64.cpp`) | every x86-64 host: System V (Linux, macOS) and Win64 (Windows) | elementwise / gather / scatter / bounded-loop / 2-D GEMM kernels |
 | 2 | **SSA optimizing backend** (`ssa_ir.cpp`) — taken when it produced machine code | x86-64 Linux and AArch64 (macOS, Linux) | the scalar subset plus loops, `__shared__`, barriers, warp intrinsics |
-| 3 | **Compiled-closure tier** (`compiled_kernel.cpp`) | portable C++ closures; cooperative kernels on fibers (ucontext / Win32 Fibers) | everything the front-end accepts |
+| 3 | **Compiled-closure tier** (`compiled_kernel.cpp`) | portable C++ closures; cooperative kernels on fibers (ucontext / Win32 Fibers) | everything the front-end accepts except dynamic `extern __shared__` arrays of structs, `__half` or mixed element types |
 | 4 | **PTX interpreter** (`src/debug/ptx_interpreter.cpp`, via `codegen.cpp`) | portable | everything the front-end accepts |
 
 `VGRE_EXEC_BACKEND=ssa` puts the SSA backend first (including its portable evaluator);
-`VGRE_DISABLE_NATIVE=1` skips both native tiers. All tiers are held bit-exact against each
+`VGRE_DISABLE_NATIVE=1` skips both native tiers.
+
+**Vulkan GPU tier (opt-in, `VGRE_EXEC_BACKEND=vulkan`).** `spirv_codegen.cpp` lowers the AST to
+a SPIR-V 1.3 compute shader (structured control flow, storage buffers per pointer argument,
+push constants for scalars and the launch geometry, Workgroup memory and barriers, integer
+atomics, GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
+at run time against an in-tree declaration of the Vulkan ABI (`vulkan_abi.h`, checked against
+the Khronos headers by `VulkanAbiLayout`). A kernel keeps its CPU tier as well: launches the
+GPU cannot run faithfully (no device, unknown pointers, over-limit shapes) run there without
+any memory having been touched. Each launch copies the argument allocations to host-visible
+GPU memory and back. All tiers are held bit-exact against each
 other by differential fuzzers (`tests/compiler/test_cuda_fuzz*.cpp`, `test_cuda_native.cpp`,
 `test_ssa_*.cpp`).
 

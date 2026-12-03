@@ -1122,6 +1122,22 @@ bool MemoryManager::getPointerAttributes(void *ptr, size_t &outSize,
   return true;
 }
 
+bool MemoryManager::findAllocationRange(const void *ptr, void *&outBase,
+                                        size_t &outSize) const {
+  if (!ptr) return false;
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  uint8_t *target = const_cast<uint8_t *>(static_cast<const uint8_t *>(ptr));
+  auto rit = allocRange_.upper_bound(target);
+  if (rit == allocRange_.begin()) return false;
+  --rit;
+  uint8_t *base = rit->first;
+  const size_t sz = rit->second;
+  if (target < base || target >= base + sz) return false;
+  outBase = base;
+  outSize = sz;
+  return true;
+}
+
 void *MemoryManager::getPointer(MemoryHandle handle) const {
   if (!handle) return nullptr;
   std::shared_lock<std::shared_mutex> lock(mutex_);

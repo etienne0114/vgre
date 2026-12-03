@@ -19,6 +19,12 @@ backend.
 > the tiers differ only in speed. `VGRE_EXEC_BACKEND=ssa` puts the SSA backend first
 > (including its portable evaluator); `VGRE_DISABLE_NATIVE=1` skips both native tiers.
 >
+> **GPU tier (opt-in).** `VGRE_EXEC_BACKEND=vulkan` additionally lowers each kernel to SPIR-V
+> in-tree and runs it on a Vulkan device (any vendor's GPU, Apple GPUs through MoltenVK, or
+> Mesa's lavapipe) — see [GPU execution](#gpu-execution-vulkan) below. Results follow
+> Vulkan's floating-point precision rules rather than being bit-identical; anything outside
+> the GPU subset, and any launch it cannot run faithfully, runs on the CPU tiers.
+>
 > **Performance.** The native tiers remove interpretation overhead (~18–118× over the
 > compiled tier, ~1800–5700× over the interpreter). The next lever — executing a warp as a
 > SIMD vector — is tracked in [`missingFeatures.md`](missingFeatures.md) §1.
@@ -136,7 +142,7 @@ an 8-worker pool, both bit-identical to the serial result.
 |---|---|
 | variable declarations (with init) | ✅ incl. multiple declarators (`int a, b = 1, c;`) |
 | `if` / `else` (chained) | ✅ |
-| `for`, `while`, `do`-`while` | ✅ |
+| `for`, `while`, `do`-`while` | ✅ every tier (the compiled tier gained `do`-`while`, `break`, `continue` and `switch` in 2026-12; `CompiledControlFlow` holds it bit-exact against the interpreter) |
 | `switch` / `case` / `default` | ✅ integer selector; C fall-through (no implicit break); `default` optional; `break` exits the switch. **Validated:** `case` labels are constant-folded (constant expressions like `case 1+2:` work); duplicate case values, a non-constant label, or more than one `default` are located errors. |
 | `break`, `continue` | ✅ `break` exits the nearest loop **or** switch; `continue` targets the nearest enclosing loop (`for`-increment / `while`-retest), skipping switches; misuse outside a loop/switch is a located error |
 | `return` | ✅ |
@@ -219,6 +225,35 @@ operand). `popc`/`clz`/`brev` map to PTX `*.b{32,64}`; `ffs` is composed as
 `clz(brev(x)) + 1` guarded for `x == 0`. All return a 32-bit `int` except `__brev`
 (width-preserving). `__popc(__ballot_sync(mask, pred))` — the canonical count of
 lanes whose predicate is set — works end to end.
+
+## GPU execution (Vulkan)
+
+`src/compiler/frontend/spirv_codegen.cpp` emits a SPIR-V 1.3 compute shader directly from the
+AST, and `vulkan_kernel.cpp` runs it through the Vulkan loader opened at run time (no SDK, no
+link dependency; `VGRE_VULKAN_DEVICE=<index|name>` picks a device, otherwise discrete >
+integrated > virtual > CPU). Enabled with `VGRE_EXEC_BACKEND=vulkan`; every kernel also keeps
+its CPU tier.
+
+| Accepted on the GPU tier | Mapping |
+|---|---|
+| `int`, `unsigned`, `bool`, `float` scalars; `double` where the device has `shaderFloat64` | 32-bit integer / float SPIR-V types; C promotions and signedness select the opcodes |
+| pointer parameters `float*`, `int*`, `unsigned*`, `double*` | storage buffers; pointers into one allocation share a buffer at their element offsets, so aliasing behaves as on a GPU |
+| scalar parameters | push constants (with the launch's `gridDim` and dispatch base) |
+| `threadIdx`, `blockIdx`, `blockDim`, `gridDim`, `warpSize` | built-ins; grids beyond `maxComputeWorkGroupCount` run as several dispatches |
+| locals, per-thread arrays, fixed-size `__shared__` arrays and scalars, `__syncthreads()`, `__threadfence()` | Function / Workgroup variables, `OpControlBarrier`, `OpMemoryBarrier` |
+| `if`, `for`, `while`, `do`-`while`, `switch`, `break`, `continue`, `return`, `&&`, `\|\|`, `?:` | structured control flow (`OpSelectionMerge`, `OpLoopMerge`, `OpSwitch`) |
+| integer `atomicAdd/Sub/Min/Max/And/Or/Xor/Exch/CAS` on buffers and shared memory | `OpAtomic*` |
+| `__device__` helpers with scalar parameters | SPIR-V functions |
+| float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
+
+Rejected with a reason (the kernel then runs on the CPU tiers): pointer variables and pointer
+arithmetic outside `p[i]` / `*(p + i)` / atomic targets, structs and vector types, `char` /
+`short` / `long` / `__half`, float atomics, dynamic `extern __shared__`, multi-dimensional
+arrays, warp intrinsics, textures, `printf` and recursion. A launch is also run on the CPU
+when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared
+memory or parameters exceed the device's limits. `test_vulkan_backend` compares every case
+with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris
+Xe GPU and on lavapipe.
 
 ## Worked example: FlashAttention
 

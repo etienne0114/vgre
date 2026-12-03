@@ -10,6 +10,8 @@ add_library(vgre_frontend OBJECT
     compiled_kernel.cpp
     native_kernel_x64.cpp
     ssa_ir.cpp
+    spirv_codegen.cpp
+    vulkan_kernel.cpp
 )
 
 target_include_directories(vgre_frontend PUBLIC

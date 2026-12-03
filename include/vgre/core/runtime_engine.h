@@ -425,6 +425,8 @@ private:
   std::unordered_map<KernelId, std::shared_ptr<BackendKernel>> backendKernels_;
   std::shared_ptr<BackendKernel> makeBackendKernel(const std::string &name,
                                                    const std::string &source);
+  std::shared_ptr<BackendKernel> makeCpuBackendKernel(const std::string &name,
+                                                      const std::string &source);
   VGREResult launchBackendKernel(const std::shared_ptr<BackendKernel> &bk,
                                  const dim3 &gridDim, const dim3 &blockDim,
                                  void **args, size_t sharedMem,

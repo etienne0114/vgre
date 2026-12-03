@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Vulkan GPU tier, compiled-tier control flow
+
+- **Vulkan compute tier.** `VGRE_EXEC_BACKEND=vulkan` runs CUDA-C kernels on a real GPU:
+  an in-tree SPIR-V 1.3 emitter (`spirv_codegen.cpp`, no glslang/SPIRV-Tools) lowers the
+  front-end's AST — scalars, pointer parameters as storage buffers, push-constant
+  parameters, structured `if`/loops/`switch`/`break`/`continue`/`?:`/short-circuit,
+  `__shared__` + `__syncthreads`, integer atomics, `__device__` helpers, GLSL.std.450 math,
+  `double` where supported — and `vulkan_kernel.cpp` drives the Vulkan loader opened at run
+  time (no SDK, no link dependency; the ABI subset is declared in-tree and pinned to the
+  Khronos headers by `VulkanAbiLayout`). Pointers into one allocation share a GPU buffer at
+  their element offsets, grids beyond `maxComputeWorkGroupCount` are split into several
+  dispatches, and any launch the GPU cannot run faithfully falls back to the CPU tier
+  without touching memory. `VulkanBackend` compares it with the compiled tier on an Intel
+  Iris Xe GPU and on lavapipe (which CI now installs on the Linux lanes).
+- **The compiled tier gained `do`-`while`, `break`, `continue` and `switch`.** Kernels using
+  them previously fell through to the PTX interpreter (~30–200× slower), contrary to what the
+  docs said; they now run on the compiled tier, bit-exact with the interpreter
+  (`CompiledControlFlow`: nested loops, fall-through, default in the middle, `continue`
+  through a switch, control flow inside helpers and cooperative kernels). A misplaced
+  `break`/`continue` is a compile error.
+- `MemoryManager::findAllocationRange` (the allocation containing a pointer).
+
 ## 2026-12 (continued) — roofline-driven performance, sparse solver, `__half`
 
 - **`bench_roofline`.** Measures this machine's memory bandwidth (STREAM triad) and fp32

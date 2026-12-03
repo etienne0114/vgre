@@ -19,6 +19,8 @@
 #include "vgre/compiler/frontend/native_kernel.h"
 #include "vgre/compiler/frontend/parser.h"
 #include "vgre/compiler/frontend/ssa_ir.h"
+#include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/core/memory_manager.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -38,6 +40,7 @@ namespace be = vgre::compiler::backend;
 // closures) → the Tier-0 interpreter (shared-memory / __syncthreads path).
 struct RuntimeEngine::BackendKernel {
     int numArgs = 0;
+    std::unique_ptr<fe::VulkanKernel>     vulkan;     // GPU tier (opt-in); a CPU tier below is always set too
     std::unique_ptr<fe::SsaProgram>       ssa;        // Tier-2 SSA optimizing backend (opt-in)
     std::unique_ptr<fe::NativeKernel>     native;     // native machine-code JIT (fastest default)
     std::unique_ptr<fe::CompiledKernel>   compiled;   // Tier-1
@@ -81,6 +84,10 @@ static bool startAtCompiled() {
     const std::string m = execMode();
     return m == "cp" || m == "compiled";
 }
+// VGRE_EXEC_BACKEND=vulkan runs kernels on a Vulkan GPU when one is present and
+// the kernel is in the GPU subset; every kernel also gets its usual CPU tier,
+// which runs any launch the GPU tier declines.
+static bool preferVulkan() { return execMode() == "vulkan"; }
 
 bool RuntimeEngine::isPtxModuleSource(const std::string &source) {
     return source.find(".version") != std::string::npos &&
@@ -149,7 +156,6 @@ bool RuntimeEngine::parsePtxEntrySignature(const std::string &ptx, const std::st
 std::shared_ptr<RuntimeEngine::BackendKernel>
 RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &source) {
     auto bk = std::make_shared<BackendKernel>();
-    std::string err;
 
     // Raw PTX module (nvcc output, fat-binary PTX, cuModuleLoadData): the PTX
     // interpreter executes it directly — the reference tier for PTX semantics.
@@ -169,6 +175,29 @@ RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &sou
         VGRE_LOG_INFO("RuntimeEngine", "PTX kernel '" + name + "' on the PTX interpreter");
         return bk;
     }
+
+    // Vulkan GPU tier (opt-in): compiled in addition to the CPU tier chosen below.
+    std::unique_ptr<fe::VulkanKernel> gpu;
+    if (preferVulkan()) {
+        std::string gpuErr;
+        gpu = fe::VulkanKernel::compileSource(source, name, gpuErr);
+        if (gpu) {
+            std::string dev;
+            fe::VulkanKernel::deviceAvailable(&dev);
+            VGRE_LOG_INFO("RuntimeEngine", "kernel '" + name + "' on the Vulkan GPU tier (" + dev + ")");
+        } else {
+            VGRE_LOG_INFO("RuntimeEngine", "kernel '" + name + "' stays on the CPU tiers: " + gpuErr);
+        }
+    }
+    auto bkOut = makeCpuBackendKernel(name, source);
+    if (bkOut && gpu) bkOut->vulkan = std::move(gpu);
+    return bkOut;
+}
+
+std::shared_ptr<RuntimeEngine::BackendKernel>
+RuntimeEngine::makeCpuBackendKernel(const std::string &name, const std::string &source) {
+    auto bk = std::make_shared<BackendKernel>();
+    std::string err;
 
     // Tier-2 SSA backend (opt-in via VGRE_EXEC_BACKEND=ssa): tried first when
     // selected. compile() succeeds for the scalar per-thread subset on every host
@@ -259,7 +288,26 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
                                               bool recordProfile) {
     const auto start = std::chrono::steady_clock::now();
     VGREResult result = VGREResult::ERR_NOT_SUPPORTED;
-    if (bk->ssa) {
+    bool ranOnGpu = false;
+    if (bk->vulkan) {
+        // Pointer arguments must be VGRE allocations (on any device's manager).
+        auto resolve = [this](const void *p, const void *&base, size_t &bytes) {
+            for (const auto &mm : deviceMemManagers_) {
+                void *b = nullptr;
+                size_t n = 0;
+                if (mm && mm->findAllocationRange(p, b, n)) { base = b; bytes = n; return true; }
+            }
+            return false;
+        };
+        fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
+        fe::Extent b{blockDim.x, blockDim.y, blockDim.z};
+        std::string why;
+        ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why);
+        if (ranOnGpu) result = VGREResult::SUCCESS;
+        else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
+    }
+    if (ranOnGpu) {
+    } else if (bk->ssa) {
         fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
         fe::Extent b{blockDim.x, blockDim.y, blockDim.z};
         result = bk->ssa->launch(g, b, args, bk->numArgs, sharedMem)
@@ -330,6 +378,7 @@ int RuntimeEngine::backendKernelTierByName(const std::string &name) {
     if (nit == kernelNames_.end()) return -1;
     auto bit = backendKernels_.find(nit->second);
     if (bit == backendKernels_.end() || !bit->second) return -1;
+    if (bit->second->vulkan) return 4;
     if (bit->second->ssa) return 3;
     if (bit->second->native) return 2;
     if (bit->second->compiled) return 1;

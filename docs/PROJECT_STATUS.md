@@ -32,7 +32,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 396 / 396 passed |
+| LLVM-free Release (`build_portable`) | 405 / 405 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
 | Full Debug with LLVM 18 + OpenMP (`build`) | 414 / 414 passed |
 
@@ -53,8 +53,9 @@ IPC shared-state key.
 | GEMM micro-kernel | AVX2/AVX-512, AMX/VNNI paths | NEON | NEON | AVX2/AVX-512 | AVX2/AVX-512 |
 
 Kernels run on every host; "native kernel code" is where they compile to machine code
-rather than the portable compiled-closure tier. Real GPUs are not used: VGRE is a CPU
-runtime (see [`missingFeatures.md`](missingFeatures.md) §3 for the GPU-backend roadmap).
+rather than the portable compiled-closure tier. With `VGRE_EXEC_BACKEND=vulkan`, kernels in
+the GPU subset also run on any Vulkan 1.1 device (verified on an Intel Iris Xe GPU and on
+Mesa's lavapipe; CI runs it on lavapipe on Linux), with no Vulkan SDK at build time.
 
 ## Capabilities
 
@@ -78,7 +79,9 @@ runtime (see [`missingFeatures.md`](missingFeatures.md) §3 for the GPU-backend 
 Own CUDA-C front-end and four bit-exact execution tiers (native x86-64 JIT for System V and
 Win64, SSA backend with x86-64 and AArch64 code generation, compiled closures with fibers, PTX
 interpreter), held together by differential fuzzing. Device `printf` is supported on the
-compiled and interpreter tiers. The accepted language is in
+compiled and interpreter tiers. An opt-in **Vulkan GPU tier** emits SPIR-V in-tree and runs
+kernels on real GPUs (any vendor, Apple through MoltenVK) or lavapipe, falling back to the
+CPU tiers for anything outside its subset. The accepted language is in
 [`supportedCudaSubset.md`](supportedCudaSubset.md).
 
 ### Machine learning on CPU

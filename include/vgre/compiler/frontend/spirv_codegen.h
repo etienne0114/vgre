@@ -1,0 +1,74 @@
+// SPIR-V code generator for VGRE's CUDA-C front-end: lowers a kernel's AST to a
+// Vulkan GLCompute shader module (SPIR-V 1.3), written word by word in-tree — no
+// glslang, no SPIRV-Tools, no Vulkan SDK.
+//
+// Mapping (the "Vulkan compute tier", see vulkan_kernel.h):
+//   * each pointer parameter (float*, int*, unsigned*, double*) → a storage
+//     buffer at descriptor set 0, binding = pointer-parameter ordinal, bound to
+//     the allocation it points into, plus a push-constant element offset (so
+//     pointers into the same allocation share one buffer, as CUDA aliasing needs);
+//   * scalar parameters → a push-constant block after a 24-byte launch header
+//     (gridDim.xyz, then the blockIdx base of the current dispatch chunk);
+//   * threadIdx / blockIdx → LocalInvocationId / WorkgroupId (+ chunk base),
+//     blockDim → the compile-time LocalSize, gridDim → the push constants;
+//   * fixed-size __shared__ arrays/scalars → Workgroup variables,
+//     __syncthreads() → OpControlBarrier, integer atomics → OpAtomic*;
+//   * locals, per-thread arrays, full structured control flow (if / for /
+//     while / do-while / break / continue / return, short-circuit && || and ?:),
+//     __device__ helpers with scalar parameters → SPIR-V functions, and the
+//     float math library → GLSL.std.450.
+// Anything outside that subset (pointer arithmetic, structs, 64-bit integers,
+// dynamic shared memory, printf, textures, warp intrinsics, …) is rejected with
+// a reason, and the caller keeps the kernel on the CPU execution tiers.
+#ifndef VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H
+#define VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H
+
+#include "vgre/compiler/frontend/ast.h"
+#include "vgre/compiler/frontend/compiled_kernel.h"   // Extent
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace vgre {
+namespace compiler {
+namespace frontend {
+
+// Push-constant launch header (bytes): gridDim.xyz at 0, blockIdx base at 12.
+constexpr uint32_t kSpirvPcGridOffset = 0;
+constexpr uint32_t kSpirvPcBaseOffset = 12;
+constexpr uint32_t kSpirvPcUserOffset = 24;
+
+struct SpirvTarget {
+    Extent block;            // the launch's block shape → LocalSize
+    bool float64 = false;    // the device supports shaderFloat64
+};
+
+struct SpirvParam {
+    bool buffer = false;     // pointer parameter → storage buffer
+    uint32_t binding = 0;    // buffer: descriptor binding
+    uint32_t pcOffset = 0;   // scalar: its byte offset in the push-constant block;
+                             // buffer: the byte offset of its element-offset word
+    uint32_t bytes = 0;      // scalar: size; buffer: element size
+    bool written = false;    // buffer: the kernel may store to it
+};
+
+struct SpirvKernel {
+    std::vector<uint32_t> words;      // the SPIR-V module
+    std::vector<SpirvParam> params;   // one per kernel parameter
+    uint32_t numBuffers = 0;
+    uint32_t pushConstantBytes = 0;
+    uint32_t sharedBytes = 0;         // static __shared__ footprint
+    bool usesFloat64 = false;
+};
+
+// Lower kernel `k` of module `m`. On failure returns false with `err` naming the
+// construct the GPU tier does not support.
+bool emitSpirv(const Module& m, const Kernel& k, const SpirvTarget& target, SpirvKernel& out,
+               std::string& err);
+
+}  // namespace frontend
+}  // namespace compiler
+}  // namespace vgre
+
+#endif  // VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H

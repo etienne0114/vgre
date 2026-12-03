@@ -275,6 +275,10 @@ public:
                             DeviceId &outDevice,
                             unsigned int &outAttachmentFlags) const;
 
+  // The tracked allocation containing `ptr` (which may point inside it): its
+  // base address and size. False when no allocation contains `ptr`.
+  bool findAllocationRange(const void *ptr, void *&outBase, size_t &outSize) const;
+
   // UVM Residency for Dashboard
   void getPageResidency(uint8_t outMap[1024]) const;
   int getResidentPageCount() const;

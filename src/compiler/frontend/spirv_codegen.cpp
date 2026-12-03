@@ -1,0 +1,1281 @@
+// CUDA-C AST → SPIR-V 1.3 GLCompute module. See spirv_codegen.h for the mapping.
+//
+// Structure: one pass over the AST writes instructions into per-section word
+// vectors (capabilities, entry point, decorations, types/constants/globals,
+// functions), deduplicating types and constants, and the sections are joined at
+// the end in the order the SPIR-V logical layout requires. Locals live in
+// Function-storage variables (declared in the entry block), so no phi nodes are
+// needed; drivers promote them to registers. Control flow is emitted directly in
+// the structured form Vulkan requires (OpSelectionMerge / OpLoopMerge).
+//
+// Unsupported constructs throw an internal Reject that emitSpirv() turns into
+// an error string — the kernel then stays on the CPU tiers.
+
+#include "vgre/compiler/frontend/spirv_codegen.h"
+
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace vgre {
+namespace compiler {
+namespace frontend {
+namespace {
+
+// ── SPIR-V numbering (SPIR-V 1.3 unified spec, GLSL.std.450 extended set) ──────
+enum Op : uint16_t {
+    OpExtInstImport = 11, OpExtInst = 12, OpMemoryModel = 14, OpEntryPoint = 15,
+    OpExecutionMode = 16, OpCapability = 17, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21,
+    OpTypeFloat = 22, OpTypeVector = 23, OpTypeArray = 28, OpTypeRuntimeArray = 29,
+    OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstantTrue = 41,
+    OpConstantFalse = 42, OpConstant = 43, OpFunction = 54, OpFunctionParameter = 55,
+    OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62,
+    OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81,
+    OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112,
+    OpFConvert = 115, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
+    OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135,
+    OpFDiv = 136, OpUMod = 137, OpSRem = 138, OpFRem = 140, OpLogicalOr = 166,
+    OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169, OpIEqual = 170, OpINotEqual = 171,
+    OpUGreaterThan = 172, OpSGreaterThan = 173, OpUGreaterThanEqual = 174,
+    OpSGreaterThanEqual = 175, OpULessThan = 176, OpSLessThan = 177, OpULessThanEqual = 178,
+    OpSLessThanEqual = 179, OpFOrdEqual = 180, OpFUnordNotEqual = 183, OpFOrdLessThan = 184,
+    OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188, OpFOrdGreaterThanEqual = 190,
+    OpShiftRightLogical = 194, OpShiftRightArithmetic = 195, OpShiftLeftLogical = 196,
+    OpBitwiseOr = 197, OpBitwiseXor = 198, OpBitwiseAnd = 199, OpNot = 200,
+    OpControlBarrier = 224, OpMemoryBarrier = 225, OpAtomicExchange = 229,
+    OpAtomicCompareExchange = 230, OpAtomicIAdd = 234, OpAtomicISub = 235, OpAtomicSMin = 236,
+    OpAtomicUMin = 237, OpAtomicSMax = 238, OpAtomicUMax = 239, OpAtomicAnd = 240,
+    OpAtomicOr = 241, OpAtomicXor = 242, OpLoopMerge = 246, OpSelectionMerge = 247,
+    OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
+    OpReturnValue = 254, OpUnreachable = 255, OpSwitch = 251,
+};
+enum : uint32_t {
+    SC_Input = 1, SC_Workgroup = 4, SC_Function = 7, SC_PushConstant = 9, SC_StorageBuffer = 12,
+    Dec_Block = 2, Dec_ArrayStride = 6, Dec_Aliased = 20, Dec_BuiltIn = 11, Dec_Binding = 33,
+    Dec_DescriptorSet = 34, Dec_Offset = 35,
+    BuiltIn_WorkgroupId = 26, BuiltIn_LocalInvocationId = 27,
+    Cap_Shader = 1, Cap_Float64 = 10,
+    Scope_Device = 1, Scope_Workgroup = 2,
+    Sem_AcqRel = 0x8, Sem_Uniform = 0x40, Sem_Workgroup = 0x100,
+};
+enum Glsl : uint32_t {
+    G_RoundEven = 2, G_Trunc = 3, G_FAbs = 4, G_SAbs = 5, G_Floor = 8, G_Ceil = 9, G_Sin = 13,
+    G_Cos = 14, G_Tan = 15, G_Asin = 16, G_Acos = 17, G_Atan = 18, G_Sinh = 19, G_Cosh = 20,
+    G_Tanh = 21, G_Atan2 = 25, G_Pow = 26, G_Exp = 27, G_Log = 28, G_Exp2 = 29, G_Log2 = 30,
+    G_Sqrt = 31, G_InverseSqrt = 32, G_UMin = 38, G_SMin = 39, G_UMax = 41, G_SMax = 42,
+    G_FClamp = 43, G_Fma = 50, G_NMin = 79, G_NMax = 80,
+};
+
+struct Reject { std::string why; };
+[[noreturn]] void reject(const std::string& why) { throw Reject{why}; }
+
+// Value kinds. I32 and U32 share one SPIR-V integer type; the C signedness
+// selects the opcode (SDiv vs UDiv, SLessThan vs ULessThan, …).
+enum class VK : uint8_t { Void, Bool, I32, U32, F32, F64 };
+bool isInt(VK k) { return k == VK::I32 || k == VK::U32; }
+bool isFloat(VK k) { return k == VK::F32 || k == VK::F64; }
+
+struct Val { uint32_t id = 0; VK k = VK::Void; };
+
+// A named storage location.
+struct Var {
+    enum Kind { Scalar, Array, Buffer, PushScalar } kind = Scalar;
+    uint32_t var = 0;      // OpVariable id
+    uint32_t sc = SC_Function;
+    VK k = VK::I32;        // value / element kind
+    Type ctype;            // declared C type (bool normalisation)
+    int param = -1;        // Buffer / PushScalar: kernel parameter index
+    uint32_t member = 0;   // PushScalar: member of the push-constant block
+};
+
+// An addressable element: a pointer id + what it holds.
+struct LRef {
+    uint32_t ptr = 0;
+    VK k = VK::I32;
+    Type ctype;
+    uint32_t sc = SC_Function;
+    int bufParam = -1;     // storage buffer → kernel parameter (write tracking)
+};
+
+// A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
+struct LoopCtx { uint32_t merge = 0, cont = 0; bool breakUsed = false, contUsed = false; };
+
+struct FnState {
+    std::vector<uint32_t> head;     // OpFunction + OpFunctionParameter
+    std::vector<uint32_t> vars;     // entry-block OpVariables
+    std::vector<uint32_t> body;     // everything after them
+    uint32_t entryLabel = 0;
+    bool open = false;              // the current block has no terminator yet
+    bool isKernel = false;
+    VK ret = VK::Void;
+    Type retType;
+    std::vector<std::map<std::string, Var>> scopes;
+    std::vector<LoopCtx> loops;
+};
+
+struct HelperFn { uint32_t id = 0; VK ret = VK::Void; Type retType; std::vector<Type> params; };
+
+class Emitter {
+public:
+    Emitter(const Module& m, const SpirvTarget& t) : mod_(m), target_(t) {}
+
+    void run(const Kernel& k, SpirvKernel& out) {
+        if (target_.block.x == 0 || target_.block.y == 0 || target_.block.z == 0)
+            reject("empty block shape");
+        if (!k.tparams.empty()) reject("uninstantiated template kernel");
+        out = SpirvKernel{};
+        tVoid_ = newId(); emit(globals_, OpTypeVoid, {tVoid_});
+        tBool_ = newId(); emit(globals_, OpTypeBool, {tBool_});
+        tInt_ = newId(); emit(globals_, OpTypeInt, {tInt_, 32, 0});
+        tF32_ = newId(); emit(globals_, OpTypeFloat, {tF32_, 32});
+        tUvec3_ = newId(); emit(globals_, OpTypeVector, {tUvec3_, tInt_, 3});
+        glsl_ = newId();
+
+        // Parameters: buffers (descriptor bindings) and push-constant scalars.
+        out.params.resize(k.params.size());
+        std::vector<uint32_t> pcMembers = {tInt_, tInt_, tInt_, tInt_, tInt_, tInt_};
+        std::vector<uint32_t> pcOffsets = {0, 4, 8, 12, 16, 20};
+        uint32_t pcBytes = kSpirvPcUserOffset;
+        struct PendingPush { std::string name; int param; uint32_t member; VK k; Type t; };
+        std::vector<PendingPush> pushes;
+        for (size_t i = 0; i < k.params.size(); ++i) {
+            const Param& p = k.params[i];
+            SpirvParam& sp = out.params[i];
+            if (p.type.ptr == 1) {
+                const VK ek = scalarKind(p.type, /*pointee=*/true);
+                if (ek == VK::Bool) reject("bool* parameters are not supported on the GPU tier");
+                sp.buffer = true;
+                sp.binding = out.numBuffers++;
+                sp.bytes = ek == VK::F64 ? 8 : 4;
+                Var v;
+                v.kind = Var::Buffer;
+                v.sc = SC_StorageBuffer;
+                v.k = ek;
+                v.ctype = p.type; v.ctype.ptr = 0;
+                v.param = (int)i;
+                v.var = newId();
+                emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(ek)), v.var, SC_StorageBuffer});
+                emit(annots_, OpDecorate, {v.var, Dec_DescriptorSet, 0});
+                emit(annots_, OpDecorate, {v.var, Dec_Binding, sp.binding});
+                // Several pointer arguments may share one allocation (CUDA has no
+                // restrict by default): the buffers are declared Aliased, and each
+                // pointer's element offset into its allocation is a push constant.
+                emit(annots_, OpDecorate, {v.var, Dec_Aliased});
+                sp.pcOffset = pcBytes;
+                v.member = (uint32_t)pcMembers.size();
+                pcMembers.push_back(tInt_);
+                pcOffsets.push_back(pcBytes);
+                pcBytes += 4;
+                kparams_[p.name] = v;
+            } else if (p.type.ptr == 0) {
+                if (p.type.base == Type::Struct) reject("struct parameters are not supported on the GPU tier");
+                const VK sk = scalarKind(p.type, false);
+                const uint32_t sz = sk == VK::F64 ? 8 : 4;
+                pcBytes = (pcBytes + sz - 1) / sz * sz;
+                sp.pcOffset = pcBytes;
+                sp.bytes = p.type.base == Type::Bool ? 1 : sz;
+                pushes.push_back({p.name, (int)i, (uint32_t)pcMembers.size(), sk, p.type});
+                pcMembers.push_back(typeOf(sk == VK::Bool ? VK::I32 : sk));
+                pcOffsets.push_back(pcBytes);
+                pcBytes += sz;
+            } else {
+                reject("pointer-to-pointer parameters are not supported on the GPU tier");
+            }
+        }
+        out.pushConstantBytes = (pcBytes + 7) / 8 * 8;
+        const uint32_t pcStruct = newId();
+        {
+            std::vector<uint32_t> ops = {pcStruct};
+            ops.insert(ops.end(), pcMembers.begin(), pcMembers.end());
+            emitv(globals_, OpTypeStruct, ops);
+            emit(annots_, OpDecorate, {pcStruct, Dec_Block});
+            for (uint32_t m = 0; m < pcOffsets.size(); ++m)
+                emit(annots_, OpMemberDecorate, {pcStruct, m, Dec_Offset, pcOffsets[m]});
+        }
+        pcVar_ = newId();
+        emit(globals_, OpVariable, {pointer(SC_PushConstant, pcStruct), pcVar_, SC_PushConstant});
+        for (const auto& pp : pushes) {
+            Var v;
+            v.kind = Var::PushScalar;
+            v.sc = SC_PushConstant;
+            v.k = pp.k == VK::Bool ? VK::I32 : pp.k;
+            v.ctype = pp.t;
+            v.param = pp.param;
+            v.member = pp.member;
+            kparams_[pp.name] = v;
+        }
+
+        // Built-in inputs.
+        localId_ = newId();
+        emit(globals_, OpVariable, {pointer(SC_Input, tUvec3_), localId_, SC_Input});
+        emit(annots_, OpDecorate, {localId_, Dec_BuiltIn, BuiltIn_LocalInvocationId});
+        groupId_ = newId();
+        emit(globals_, OpVariable, {pointer(SC_Input, tUvec3_), groupId_, SC_Input});
+        emit(annots_, OpDecorate, {groupId_, Dec_BuiltIn, BuiltIn_WorkgroupId});
+
+        // The kernel body → the entry point.
+        const uint32_t mainId = newId();
+        fn_ = FnState{};
+        fn_.isKernel = true;
+        emit(fn_.head, OpFunction, {tVoid_, mainId, 0, functionType(tVoid_, {})});
+        startFunction();
+        for (const auto& s : k.body) stmt(*s);
+        finishFunction();
+
+        // Assemble.
+        std::vector<uint32_t>& w = out.words;
+        w = {0x07230203u, 0x00010300u, 0u, 0u /* bound */, 0u};
+        emit(w, OpCapability, {Cap_Shader});
+        if (usesF64_) emit(w, OpCapability, {Cap_Float64});
+        {
+            std::vector<uint32_t> ops = {glsl_};
+            appendString(ops, "GLSL.std.450");
+            emitv(w, OpExtInstImport, ops);
+        }
+        emit(w, OpMemoryModel, {0 /*Logical*/, 1 /*GLSL450*/});
+        {
+            std::vector<uint32_t> ops = {5 /*GLCompute*/, mainId};
+            appendString(ops, "main");
+            ops.push_back(localId_);
+            ops.push_back(groupId_);
+            emitv(w, OpEntryPoint, ops);
+        }
+        emit(w, OpExecutionMode, {mainId, 17 /*LocalSize*/, target_.block.x, target_.block.y, target_.block.z});
+        w.insert(w.end(), annots_.begin(), annots_.end());
+        w.insert(w.end(), globals_.begin(), globals_.end());
+        w.insert(w.end(), functions_.begin(), functions_.end());
+        w[3] = nextId_;
+
+        for (size_t i = 0; i < out.params.size(); ++i)
+            if (out.params[i].buffer) out.params[i].written = written_.count((int)i) != 0;
+        out.sharedBytes = sharedBytes_;
+        out.usesFloat64 = usesF64_;
+    }
+
+private:
+    const Module& mod_;
+    SpirvTarget target_;
+    uint32_t nextId_ = 1;
+    std::vector<uint32_t> annots_, globals_, functions_;
+    uint32_t tVoid_ = 0, tBool_ = 0, tInt_ = 0, tF32_ = 0, tF64_ = 0, tUvec3_ = 0, glsl_ = 0;
+    uint32_t pcVar_ = 0, localId_ = 0, groupId_ = 0;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> ptrTypes_, arrTypes_;
+    std::map<VK, uint32_t> bufStructs_;
+    std::map<std::string, uint32_t> fnTypes_;
+    std::map<std::pair<uint32_t, uint64_t>, uint32_t> consts_;
+    std::map<std::string, Var> kparams_;
+    std::map<std::string, HelperFn> helpers_;
+    std::set<std::string> generating_;
+    std::set<int> written_;
+    uint32_t sharedBytes_ = 0;
+    bool usesF64_ = false;
+    FnState fn_;
+
+    // ── Words ──────────────────────────────────────────────────────────────────
+    uint32_t newId() { return nextId_++; }
+    static void emit(std::vector<uint32_t>& s, uint16_t op, std::initializer_list<uint32_t> ops) {
+        s.push_back(((uint32_t)(ops.size() + 1) << 16) | op);
+        s.insert(s.end(), ops.begin(), ops.end());
+    }
+    static void emitv(std::vector<uint32_t>& s, uint16_t op, const std::vector<uint32_t>& ops) {
+        s.push_back(((uint32_t)(ops.size() + 1) << 16) | op);
+        s.insert(s.end(), ops.begin(), ops.end());
+    }
+    static void appendString(std::vector<uint32_t>& ops, const char* str) {
+        const size_t n = std::strlen(str) + 1;   // with the terminating NUL
+        for (size_t i = 0; i < n; i += 4) {
+            uint32_t word = 0;
+            for (size_t b = 0; b < 4 && i + b < n; ++b) word |= (uint32_t)(uint8_t)str[i + b] << (8 * b);
+            ops.push_back(word);
+        }
+    }
+    void body(uint16_t op, std::initializer_list<uint32_t> ops) { emit(fn_.body, op, ops); }
+    void bodyv(uint16_t op, const std::vector<uint32_t>& ops) { emitv(fn_.body, op, ops); }
+
+    // ── Types and constants ────────────────────────────────────────────────────
+    uint32_t f64Type() {
+        if (!target_.float64) reject("double precision needs a device with shaderFloat64");
+        if (!tF64_) { tF64_ = newId(); emit(globals_, OpTypeFloat, {tF64_, 64}); }
+        usesF64_ = true;
+        return tF64_;
+    }
+    uint32_t typeOf(VK k) {
+        switch (k) {
+            case VK::Bool: return tBool_;
+            case VK::I32: case VK::U32: return tInt_;
+            case VK::F32: return tF32_;
+            case VK::F64: return f64Type();
+            case VK::Void: return tVoid_;
+        }
+        return tInt_;
+    }
+    uint32_t pointer(uint32_t sc, uint32_t pointee) {
+        auto key = std::make_pair(sc, pointee);
+        auto it = ptrTypes_.find(key);
+        if (it != ptrTypes_.end()) return it->second;
+        const uint32_t id = newId();
+        emit(globals_, OpTypePointer, {id, sc, pointee});
+        ptrTypes_[key] = id;
+        return id;
+    }
+    uint32_t arrayType(uint32_t elem, uint32_t len) {
+        auto key = std::make_pair(elem, len);
+        auto it = arrTypes_.find(key);
+        if (it != arrTypes_.end()) return it->second;
+        const uint32_t lenId = constU(len);
+        const uint32_t id = newId();
+        emit(globals_, OpTypeArray, {id, elem, lenId});
+        arrTypes_[key] = id;
+        return id;
+    }
+    uint32_t bufferStruct(VK ek) {
+        auto it = bufStructs_.find(ek);
+        if (it != bufStructs_.end()) return it->second;
+        const uint32_t elem = typeOf(ek);
+        const uint32_t rt = newId();
+        emit(globals_, OpTypeRuntimeArray, {rt, elem});
+        emit(annots_, OpDecorate, {rt, Dec_ArrayStride, ek == VK::F64 ? 8u : 4u});
+        const uint32_t st = newId();
+        emit(globals_, OpTypeStruct, {st, rt});
+        emit(annots_, OpDecorate, {st, Dec_Block});
+        emit(annots_, OpMemberDecorate, {st, 0, Dec_Offset, 0});
+        bufStructs_[ek] = st;
+        return st;
+    }
+    uint32_t functionType(uint32_t ret, const std::vector<uint32_t>& params) {
+        std::string key = std::to_string(ret);
+        for (uint32_t p : params) key += "," + std::to_string(p);
+        auto it = fnTypes_.find(key);
+        if (it != fnTypes_.end()) return it->second;
+        const uint32_t id = newId();
+        std::vector<uint32_t> ops = {id, ret};
+        ops.insert(ops.end(), params.begin(), params.end());
+        emitv(globals_, OpTypeFunction, ops);
+        fnTypes_[key] = id;
+        return id;
+    }
+    uint32_t constBits(uint32_t type, uint64_t bits, bool wide) {
+        auto key = std::make_pair(type, bits);
+        auto it = consts_.find(key);
+        if (it != consts_.end()) return it->second;
+        const uint32_t id = newId();
+        if (wide) emit(globals_, OpConstant, {type, id, (uint32_t)bits, (uint32_t)(bits >> 32)});
+        else emit(globals_, OpConstant, {type, id, (uint32_t)bits});
+        consts_[key] = id;
+        return id;
+    }
+    uint32_t constU(uint32_t v) { return constBits(tInt_, v, false); }
+    uint32_t constF(float f) { uint32_t b; std::memcpy(&b, &f, 4); return constBits(tF32_, b, false); }
+    uint32_t constD(double d) { uint64_t b; std::memcpy(&b, &d, 8); return constBits(f64Type(), b, true); }
+    uint32_t constBool(bool v) {
+        auto key = std::make_pair(tBool_, (uint64_t)v);
+        auto it = consts_.find(key);
+        if (it != consts_.end()) return it->second;
+        const uint32_t id = newId();
+        emit(globals_, v ? OpConstantTrue : OpConstantFalse, {tBool_, id});
+        consts_[key] = id;
+        return id;
+    }
+    Val constOf(VK k, double v) {
+        switch (k) {
+            case VK::F32: return {constF((float)v), k};
+            case VK::F64: return {constD(v), k};
+            case VK::Bool: return {constBool(v != 0), k};
+            default: return {constU((uint32_t)(int64_t)v), k};
+        }
+    }
+
+    // C scalar type → value kind. `pointee`: classifying a pointer's element.
+    VK scalarKind(const Type& t, bool pointee) {
+        switch (t.base) {
+            case Type::Int: return t.isUnsigned ? VK::U32 : VK::I32;
+            case Type::Float: return VK::F32;
+            case Type::Double: f64Type(); return VK::F64;
+            case Type::Bool: return VK::Bool;
+            default: break;
+        }
+        reject(std::string(pointee ? "pointer element type" : "scalar type") +
+               " is not supported on the GPU tier (char/short/long/half/struct)");
+    }
+    // The storage kind of a C object type (bool objects hold 0/1 in an int).
+    VK storageKind(const Type& t) {
+        const VK k = scalarKind(t, false);
+        return k == VK::Bool ? VK::I32 : k;
+    }
+
+    // ── Functions and blocks ───────────────────────────────────────────────────
+    void startFunction() {
+        fn_.entryLabel = newId();
+        fn_.open = true;
+        fn_.scopes.emplace_back();
+    }
+    void finishFunction() {
+        if (fn_.open) {
+            if (fn_.ret == VK::Void) body(OpReturn, {});
+            else body(OpReturnValue, {constOf(fn_.ret, 0).id});
+            fn_.open = false;
+        }
+        functions_.insert(functions_.end(), fn_.head.begin(), fn_.head.end());
+        emit(functions_, OpLabel, {fn_.entryLabel});
+        functions_.insert(functions_.end(), fn_.vars.begin(), fn_.vars.end());
+        functions_.insert(functions_.end(), fn_.body.begin(), fn_.body.end());
+        emit(functions_, OpFunctionEnd, {});
+    }
+    void label(uint32_t id) { body(OpLabel, {id}); fn_.open = true; }
+    void branch(uint32_t target) { body(OpBranch, {target}); fn_.open = false; }
+    // An unreachable block (e.g. the merge of an if whose arms both return).
+    void deadLabel(uint32_t id) { body(OpLabel, {id}); body(OpUnreachable, {}); fn_.open = false; }
+    uint32_t localVar(uint32_t type) {
+        const uint32_t id = newId();
+        emit(fn_.vars, OpVariable, {pointer(SC_Function, type), id, SC_Function});
+        return id;
+    }
+
+    // ── Values ─────────────────────────────────────────────────────────────────
+    Val load(const LRef& r) {
+        const uint32_t id = newId();
+        body(OpLoad, {typeOf(r.k), id, r.ptr});
+        return {id, r.k};
+    }
+    void store(const LRef& r, Val v) {
+        v = toCType(v, r.ctype, r.k);
+        body(OpStore, {r.ptr, v.id});
+        if (r.bufParam >= 0) written_.insert(r.bufParam);
+    }
+    Val un(uint16_t op, VK k, uint32_t a) {
+        const uint32_t id = newId();
+        body(op, {typeOf(k), id, a});
+        return {id, k};
+    }
+    Val bin(uint16_t op, VK k, uint32_t a, uint32_t b) {
+        const uint32_t id = newId();
+        body(op, {typeOf(k), id, a, b});
+        return {id, k};
+    }
+    Val ext(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
+        const uint32_t id = newId();
+        std::vector<uint32_t> ops = {typeOf(k), id, glsl_, inst};
+        ops.insert(ops.end(), args.begin(), args.end());
+        bodyv(OpExtInst, ops);
+        return {id, k};
+    }
+
+    Val conv(Val v, VK to) {
+        if (v.k == to) return v;
+        if (v.k == VK::Void || to == VK::Void) reject("a void value is used");
+        if (to == VK::Bool) {
+            if (isFloat(v.k)) return bin(OpFUnordNotEqual, VK::Bool, v.id, constOf(v.k, 0).id);
+            return bin(OpINotEqual, VK::Bool, v.id, constU(0));
+        }
+        if (v.k == VK::Bool) {
+            const uint32_t id = newId();
+            body(OpSelect, {typeOf(to), id, v.id, constOf(to, 1).id, constOf(to, 0).id});
+            return {id, to};
+        }
+        if (isInt(v.k) && isInt(to)) return {v.id, to};          // same 32-bit type
+        if (isInt(v.k)) return un(v.k == VK::I32 ? OpConvertSToF : OpConvertUToF, to, v.id);
+        if (isInt(to)) return un(to == VK::I32 ? OpConvertFToS : OpConvertFToU, to, v.id);
+        return un(OpFConvert, to, v.id);                          // F32 <-> F64
+    }
+    Val truth(Val v) { return conv(v, VK::Bool); }
+    // Convert to an object's C type: bool objects normalise to 0/1.
+    Val toCType(Val v, const Type& ct, VK storage) {
+        if (ct.ptr == 0 && ct.base == Type::Bool) return conv(truth(v), VK::I32);
+        return conv(v, storage);
+    }
+    static VK promote(VK k) { return k == VK::Bool ? VK::I32 : k; }
+    static VK common(VK a, VK b) {
+        a = promote(a); b = promote(b);
+        if (a == VK::F64 || b == VK::F64) return VK::F64;
+        if (a == VK::F32 || b == VK::F32) return VK::F32;
+        if (a == VK::U32 || b == VK::U32) return VK::U32;
+        return VK::I32;
+    }
+
+    // The kind an expression evaluates to, found by emitting it and discarding
+    // the code (used where a type is needed before the value — `?:`).
+    VK kindOf(const Expr& e) {
+        const size_t bodySize = fn_.body.size(), varsSize = fn_.vars.size();
+        const bool open = fn_.open;
+        const auto writtenSave = written_;
+        const VK k = rv(e).k;
+        fn_.body.resize(bodySize);
+        fn_.vars.resize(varsSize);
+        fn_.open = open;
+        written_ = writtenSave;
+        return k;
+    }
+
+    // ── Names ──────────────────────────────────────────────────────────────────
+    const Var* lookup(const std::string& n) const {
+        for (auto it = fn_.scopes.rbegin(); it != fn_.scopes.rend(); ++it) {
+            auto f = it->find(n);
+            if (f != it->end()) return &f->second;
+        }
+        if (fn_.isKernel) {
+            auto f = kparams_.find(n);
+            if (f != kparams_.end()) return &f->second;
+        }
+        return nullptr;
+    }
+
+    Val builtin(const std::string& obj, int comp) {
+        auto extract = [&](uint32_t var) {
+            const uint32_t vec = newId();
+            body(OpLoad, {tUvec3_, vec, var});
+            const uint32_t id = newId();
+            body(OpCompositeExtract, {tInt_, id, vec, (uint32_t)comp});
+            return Val{id, VK::U32};
+        };
+        auto pushHeader = [&](uint32_t member) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(member)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::U32};
+        };
+        if (obj == "threadIdx") return extract(localId_);
+        if (obj == "blockIdx") {
+            Val g = extract(groupId_);
+            Val base = pushHeader(3 + (uint32_t)comp);
+            return bin(OpIAdd, VK::U32, g.id, base.id);
+        }
+        if (obj == "blockDim") {
+            const uint32_t d = comp == 0 ? target_.block.x : comp == 1 ? target_.block.y : target_.block.z;
+            return {constU(d), VK::U32};
+        }
+        return pushHeader((uint32_t)comp);   // gridDim
+    }
+
+    // ── L-values ───────────────────────────────────────────────────────────────
+    LRef element(const Var& v, Val idx) {
+        if (!isInt(promote(idx.k))) reject("array index must be an integer");
+        idx = conv(idx, promote(idx.k));
+        LRef r;
+        r.k = v.k;
+        r.ctype = v.ctype;
+        r.sc = v.sc;
+        const uint32_t elemType = typeOf(v.k);
+        if (v.kind == Var::Buffer) {
+            const uint32_t offPtr = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), offPtr, pcVar_, constU(v.member)});
+            const uint32_t off = newId();
+            body(OpLoad, {tInt_, off, offPtr});
+            idx = bin(OpIAdd, idx.k, idx.id, off);
+            r.ptr = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, elemType), r.ptr, v.var, constU(0), idx.id});
+            r.bufParam = v.param;
+        } else {
+            r.ptr = newId();
+            body(OpAccessChain, {pointer(v.sc, elemType), r.ptr, v.var, idx.id});
+        }
+        return r;
+    }
+    LRef lv(const Expr& e) {
+        if (e.kind == Expr::Ident) {
+            const Var* v = lookup(e.str);
+            if (!v) reject("unknown identifier '" + e.str + "'");
+            if (v->kind == Var::Scalar) { LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; return r; }
+            if (v->kind == Var::PushScalar) reject("kernel parameters are read-only on the GPU tier");
+            reject("'" + e.str + "' is not assignable as a scalar");
+        }
+        if (e.kind == Expr::Index) {
+            const Expr& base = *e.args[0];
+            if (base.kind != Expr::Ident) reject("only name[index] array accesses are supported");
+            const Var* v = lookup(base.str);
+            if (!v) reject("unknown identifier '" + base.str + "'");
+            if (v->kind != Var::Buffer && v->kind != Var::Array) reject("'" + base.str + "' is not an array");
+            const Var copy = *v;
+            return element(copy, rv(*e.args[1]));
+        }
+        if (e.kind == Expr::Unary && e.str == "*") {
+            const Expr& p = *e.args[0];
+            if (p.kind == Expr::Ident) {
+                const Var* v = lookup(p.str);
+                if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) {
+                    const Var copy = *v;
+                    return element(copy, {constU(0), VK::I32});
+                }
+            }
+            if (p.kind == Expr::Binary && p.str == "+") return pointerSum(p);
+            reject("unsupported dereference");
+        }
+        reject("unsupported assignment target");
+    }
+    // `p + i` / `i + p` where p is a buffer or array → &p[i].
+    LRef pointerSum(const Expr& sum) {
+        for (int side = 0; side < 2; ++side) {
+            const Expr& p = *sum.args[side];
+            if (p.kind != Expr::Ident) continue;
+            const Var* v = lookup(p.str);
+            if (!v || (v->kind != Var::Buffer && v->kind != Var::Array)) continue;
+            const Var copy = *v;
+            return element(copy, rv(*sum.args[1 - side]));
+        }
+        reject("pointer arithmetic is not supported on the GPU tier");
+    }
+    // The address argument of an atomic / pointer intrinsic.
+    LRef address(const Expr& a) {
+        if (a.kind == Expr::Unary && a.str == "&") return lv(*a.args[0]);
+        if (a.kind == Expr::Ident) {
+            const Var* v = lookup(a.str);
+            if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) {
+                const Var copy = *v;
+                return element(copy, {constU(0), VK::I32});
+            }
+        }
+        if (a.kind == Expr::Binary && a.str == "+") return pointerSum(a);
+        reject("unsupported pointer argument");
+    }
+
+    // ── Expressions ────────────────────────────────────────────────────────────
+    Val rv(const Expr& e) {
+        switch (e.kind) {
+            case Expr::IntLit:
+                if (e.wide) reject("64-bit integer literals are not supported on the GPU tier");
+                return {constU((uint32_t)e.ival), VK::I32};
+            case Expr::FloatLit:
+                if (e.wide) return {constD(e.fval), VK::F64};
+                return {constF((float)e.fval), VK::F32};
+            case Expr::Ident: {
+                const Var* v = lookup(e.str);
+                if (!v) {
+                    if (e.str == "warpSize") return {constU(32), VK::I32};
+                    reject("unknown identifier '" + e.str + "'");
+                }
+                if (v->kind == Var::Scalar) {
+                    LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc;
+                    return load(r);
+                }
+                if (v->kind == Var::PushScalar) {
+                    const uint32_t p = newId();
+                    body(OpAccessChain, {pointer(SC_PushConstant, typeOf(v->k)), p, pcVar_, constU(v->member)});
+                    const uint32_t id = newId();
+                    body(OpLoad, {typeOf(v->k), id, p});
+                    return {id, v->k};
+                }
+                reject("'" + e.str + "' used as a pointer value (pointer arithmetic is not supported on the GPU tier)");
+            }
+            case Expr::Member: {
+                const Expr& obj = *e.args[0];
+                const int comp = e.str == "x" ? 0 : e.str == "y" ? 1 : e.str == "z" ? 2 : -1;
+                if (obj.kind == Expr::Ident && comp >= 0 &&
+                    (obj.str == "threadIdx" || obj.str == "blockIdx" || obj.str == "blockDim" || obj.str == "gridDim") &&
+                    !lookup(obj.str))
+                    return builtin(obj.str, comp);
+                reject("struct member access is not supported on the GPU tier");
+            }
+            case Expr::Index: return load(lv(e));
+            case Expr::Unary: return unary(e);
+            case Expr::Binary: return binary(e);
+            case Expr::Assign: return assign(e);
+            case Expr::Call: return call(e);
+            case Expr::Cast: {
+                const Type& t = e.castType;
+                if (t.ptr != 0) reject("pointer casts are not supported on the GPU tier");
+                if (t.base == Type::Void) { rv(*e.args[0]); return {0, VK::Void}; }
+                Val v = rv(*e.args[0]);
+                if (t.base == Type::Bool) return conv(truth(v), VK::I32);
+                return conv(v, scalarKind(t, false));
+            }
+            case Expr::Ternary: return ternary(e);
+            case Expr::StrLit: reject("string literals (printf) are not supported on the GPU tier");
+        }
+        reject("unsupported expression");
+    }
+
+    Val unary(const Expr& e) {
+        const std::string& op = e.str;
+        if (op == "pre++" || op == "pre--" || op == "post++" || op == "post--") {
+            const LRef r = lv(*e.args[0]);
+            const Val old = load(r);
+            const bool inc = op[op.size() - 1] == '+';
+            const Val one = constOf(r.k, 1);
+            Val nv = isFloat(r.k) ? bin(inc ? OpFAdd : OpFSub, r.k, old.id, one.id)
+                                  : bin(inc ? OpIAdd : OpISub, r.k, old.id, one.id);
+            store(r, nv);
+            nv = toCType(nv, r.ctype, r.k);
+            return op[1] == 'r' ? nv : old;   // "pre…" vs "post…"
+        }
+        if (op == "*") return load(lv(e));
+        if (op == "&") reject("taking an address is only supported as an atomic argument");
+        Val v = rv(*e.args[0]);
+        if (op == "!") return un(OpLogicalNot, VK::Bool, truth(v).id);
+        v = conv(v, promote(v.k));
+        if (op == "+") return v;
+        if (op == "-") return un(isFloat(v.k) ? OpFNegate : OpSNegate, v.k, v.id);
+        if (op == "~") {
+            if (!isInt(v.k)) reject("~ on a non-integer");
+            return un(OpNot, v.k, v.id);
+        }
+        reject("unsupported unary operator " + op);
+    }
+
+    // a <op> b for every non-short-circuit binary operator.
+    Val arith(const std::string& op, Val a, Val b) {
+        if (op == "<<" || op == ">>") {
+            const VK k = promote(a.k);
+            if (!isInt(k) || !isInt(promote(b.k))) reject("shift of a non-integer");
+            a = conv(a, k);
+            b = conv(b, promote(b.k));
+            if (op == "<<") return bin(OpShiftLeftLogical, k, a.id, b.id);
+            return bin(k == VK::I32 ? OpShiftRightArithmetic : OpShiftRightLogical, k, a.id, b.id);
+        }
+        const VK k = common(a.k, b.k);
+        a = conv(a, k);
+        b = conv(b, k);
+        const bool f = isFloat(k), u = k == VK::U32;
+        if (op == "+") return bin(f ? OpFAdd : OpIAdd, k, a.id, b.id);
+        if (op == "-") return bin(f ? OpFSub : OpISub, k, a.id, b.id);
+        if (op == "*") return bin(f ? OpFMul : OpIMul, k, a.id, b.id);
+        if (op == "/") return bin(f ? OpFDiv : u ? OpUDiv : OpSDiv, k, a.id, b.id);
+        if (op == "%") {
+            if (f) reject("% on floating-point operands");
+            return bin(u ? OpUMod : OpSRem, k, a.id, b.id);
+        }
+        if (op == "&" || op == "|" || op == "^") {
+            if (f) reject("bitwise operator on floating-point operands");
+            return bin(op == "&" ? OpBitwiseAnd : op == "|" ? OpBitwiseOr : OpBitwiseXor, k, a.id, b.id);
+        }
+        uint16_t c = 0;
+        if (op == "==") c = f ? OpFOrdEqual : OpIEqual;
+        else if (op == "!=") c = f ? OpFUnordNotEqual : OpINotEqual;
+        else if (op == "<") c = f ? OpFOrdLessThan : u ? OpULessThan : OpSLessThan;
+        else if (op == ">") c = f ? OpFOrdGreaterThan : u ? OpUGreaterThan : OpSGreaterThan;
+        else if (op == "<=") c = f ? OpFOrdLessThanEqual : u ? OpULessThanEqual : OpSLessThanEqual;
+        else if (op == ">=") c = f ? OpFOrdGreaterThanEqual : u ? OpUGreaterThanEqual : OpSGreaterThanEqual;
+        else reject("unsupported binary operator " + op);
+        return bin(c, VK::Bool, a.id, b.id);
+    }
+
+    Val binary(const Expr& e) {
+        if (e.str == "&&" || e.str == "||") {
+            const bool isAnd = e.str == "&&";
+            const Val a = truth(rv(*e.args[0]));
+            const uint32_t tmp = localVar(tBool_);
+            body(OpStore, {tmp, a.id});
+            const uint32_t rhs = newId(), merge = newId();
+            body(OpSelectionMerge, {merge, 0});
+            body(OpBranchConditional, {a.id, isAnd ? rhs : merge, isAnd ? merge : rhs});
+            fn_.open = false;
+            label(rhs);
+            const Val b = truth(rv(*e.args[1]));
+            body(OpStore, {tmp, b.id});
+            branch(merge);
+            label(merge);
+            const uint32_t id = newId();
+            body(OpLoad, {tBool_, id, tmp});
+            return {id, VK::Bool};
+        }
+        const Val a = rv(*e.args[0]);
+        const Val b = rv(*e.args[1]);
+        return arith(e.str, a, b);
+    }
+
+    Val assign(const Expr& e) {
+        const LRef r = lv(*e.args[0]);
+        Val v;
+        if (e.str == "=") {
+            v = rv(*e.args[1]);
+        } else {
+            const std::string op = e.str.substr(0, e.str.size() - 1);   // "+=" → "+"
+            const Val old = load(r);
+            v = arith(op, old, rv(*e.args[1]));
+        }
+        store(r, v);
+        return toCType(v, r.ctype, r.k);
+    }
+
+    Val ternary(const Expr& e) {
+        const Val c = truth(rv(*e.args[0]));
+        VK k;
+        const VK kt = kindOf(*e.args[1]), kf = kindOf(*e.args[2]);
+        if (kt == VK::Void || kf == VK::Void) reject("void operand of ?:");
+        k = (kt == VK::Bool && kf == VK::Bool) ? VK::Bool : common(kt, kf);
+        const uint32_t tmp = localVar(typeOf(k));
+        const uint32_t lt = newId(), lf = newId(), merge = newId();
+        body(OpSelectionMerge, {merge, 0});
+        body(OpBranchConditional, {c.id, lt, lf});
+        fn_.open = false;
+        label(lt);
+        body(OpStore, {tmp, conv(rv(*e.args[1]), k).id});
+        branch(merge);
+        label(lf);
+        body(OpStore, {tmp, conv(rv(*e.args[2]), k).id});
+        branch(merge);
+        label(merge);
+        const uint32_t id = newId();
+        body(OpLoad, {typeOf(k), id, tmp});
+        return {id, k};
+    }
+
+    // ── Calls ──────────────────────────────────────────────────────────────────
+    Val call(const Expr& e) {
+        const std::string& n = e.str;
+        const size_t argc = e.args.size();
+        if (n == "__syncthreads") {
+            body(OpControlBarrier, {constU(Scope_Workgroup), constU(Scope_Workgroup),
+                                    constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
+            return {0, VK::Void};
+        }
+        if (n == "__threadfence" || n == "__threadfence_block") {
+            body(OpMemoryBarrier, {constU(n == "__threadfence" ? Scope_Device : Scope_Workgroup),
+                                   constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
+            return {0, VK::Void};
+        }
+        if (n.rfind("atomic", 0) == 0) return atomic(e);
+
+        // A __device__ helper defined in the module.
+        for (const auto& kp : mod_.kernels)
+            if (kp->name == n && kp->isDeviceCallable() && !kp->isGlobal) return helperCall(*kp, e);
+
+        // Math library.
+        struct M { const char* name; uint32_t inst; int arity; bool f64ok; };
+        static const M kMath[] = {
+            {"sqrt", G_Sqrt, 1, true}, {"rsqrt", G_InverseSqrt, 1, true}, {"fabs", G_FAbs, 1, true},
+            {"floor", G_Floor, 1, true}, {"ceil", G_Ceil, 1, true}, {"trunc", G_Trunc, 1, true},
+            {"rint", G_RoundEven, 1, true}, {"nearbyint", G_RoundEven, 1, true},
+            {"fmin", G_NMin, 2, true}, {"fmax", G_NMax, 2, true}, {"fma", G_Fma, 3, true},
+            {"exp", G_Exp, 1, false}, {"exp2", G_Exp2, 1, false}, {"log", G_Log, 1, false},
+            {"log2", G_Log2, 1, false}, {"sin", G_Sin, 1, false}, {"cos", G_Cos, 1, false},
+            {"tan", G_Tan, 1, false}, {"tanh", G_Tanh, 1, false}, {"sinh", G_Sinh, 1, false},
+            {"cosh", G_Cosh, 1, false}, {"asin", G_Asin, 1, false}, {"acos", G_Acos, 1, false},
+            {"atan", G_Atan, 1, false}, {"atan2", G_Atan2, 2, false}, {"pow", G_Pow, 2, false},
+        };
+        std::string base = n;
+        bool fsuffix = false;
+        if (base.size() > 2 && base.compare(0, 2, "__") == 0 &&
+            (base == "__expf" || base == "__logf" || base == "__sinf" || base == "__cosf" ||
+             base == "__powf" || base == "__exp2f" || base == "__log2f" || base == "__tanf"))
+            base = base.substr(2);   // fast intrinsics → the same GLSL.std.450 op
+        for (const M& m : kMath) {
+            const std::string mn = m.name;
+            if (base == mn || base == mn + "f") {
+                fsuffix = base != mn;
+                if ((int)argc != m.arity) reject(n + " expects " + std::to_string(m.arity) + " arguments");
+                std::vector<Val> a;
+                for (const auto& x : e.args) a.push_back(rv(*x));
+                VK k = VK::F32;
+                if (!fsuffix) {
+                    k = VK::F32;
+                    for (const Val& v : a) if (v.k == VK::F64 || isInt(promote(v.k))) k = VK::F64;
+                    bool anyF32 = false;
+                    for (const Val& v : a) anyF32 |= v.k == VK::F32;
+                    if (anyF32 && k == VK::F64) {
+                        bool anyF64 = false;
+                        for (const Val& v : a) anyF64 |= v.k == VK::F64;
+                        if (!anyF64) k = VK::F32;   // float overloads (CUDA C++ math)
+                    }
+                }
+                if (k == VK::F64 && !m.f64ok)
+                    reject(n + " in double precision is not available in GLSL.std.450");
+                for (Val& v : a) v = conv(v, k);
+                if (m.arity == 1) return ext(m.inst, k, {a[0].id});
+                if (m.arity == 2) return ext(m.inst, k, {a[0].id, a[1].id});
+                return ext(m.inst, k, {a[0].id, a[1].id, a[2].id});
+            }
+        }
+        if (n == "__fdividef" && argc == 2) {
+            const Val a = conv(rv(*e.args[0]), VK::F32), b = conv(rv(*e.args[1]), VK::F32);
+            return bin(OpFDiv, VK::F32, a.id, b.id);
+        }
+        if (n == "__saturatef" && argc == 1) {
+            const Val a = conv(rv(*e.args[0]), VK::F32);
+            return ext(G_FClamp, VK::F32, {a.id, constF(0.0f), constF(1.0f)});
+        }
+        if ((n == "min" || n == "max") && argc == 2) {
+            Val a = rv(*e.args[0]), b = rv(*e.args[1]);
+            const VK k = common(a.k, b.k);
+            a = conv(a, k); b = conv(b, k);
+            const bool mn = n == "min";
+            const uint32_t inst = isFloat(k) ? (mn ? G_NMin : G_NMax)
+                                 : k == VK::U32 ? (mn ? G_UMin : G_UMax) : (mn ? G_SMin : G_SMax);
+            return ext(inst, k, {a.id, b.id});
+        }
+        if ((n == "abs") && argc == 1) {
+            Val a = rv(*e.args[0]);
+            a = conv(a, promote(a.k));
+            if (a.k == VK::U32) return a;
+            return ext(isFloat(a.k) ? G_FAbs : G_SAbs, a.k, {a.id});
+        }
+        if (argc == 1 && (n == "__float2int_rz" || n == "__float2uint_rz" || n == "__float2int_rn" ||
+                          n == "__float2int_rd" || n == "__float2int_ru")) {
+            Val a = conv(rv(*e.args[0]), VK::F32);
+            if (n == "__float2int_rn") a = ext(G_RoundEven, VK::F32, {a.id});
+            else if (n == "__float2int_rd") a = ext(G_Floor, VK::F32, {a.id});
+            else if (n == "__float2int_ru") a = ext(G_Ceil, VK::F32, {a.id});
+            return conv(a, n == "__float2uint_rz" ? VK::U32 : VK::I32);
+        }
+        if (argc == 1 && (n == "__int2float_rn" || n == "__uint2float_rn")) {
+            Val a = rv(*e.args[0]);
+            a = conv(a, n == "__int2float_rn" ? VK::I32 : VK::U32);
+            return conv(a, VK::F32);
+        }
+        reject("call to '" + n + "' is not supported on the GPU tier");
+    }
+
+    Val atomic(const Expr& e) {
+        const std::string& n = e.str;
+        static const std::map<std::string, int> kOps = {
+            {"atomicAdd", 0}, {"atomicSub", 1}, {"atomicMin", 2}, {"atomicMax", 3}, {"atomicAnd", 4},
+            {"atomicOr", 5}, {"atomicXor", 6}, {"atomicExch", 7}, {"atomicCAS", 8}};
+        auto it = kOps.find(n);
+        if (it == kOps.end()) reject("'" + n + "' is not supported on the GPU tier");
+        const int which = it->second;
+        if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
+        const LRef r = address(*e.args[0]);
+        if (!isInt(r.k)) reject(n + " on floating-point memory needs an atomic-float extension");
+        if (r.bufParam >= 0) written_.insert(r.bufParam);
+        const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device);
+        const uint32_t sem = constU(0);
+        const Val v = conv(rv(*e.args[1]), r.k);
+        const uint32_t id = newId();
+        const uint32_t t = typeOf(r.k);
+        if (which == 8) {
+            const Val nv = conv(rv(*e.args[2]), r.k);
+            body(OpAtomicCompareExchange, {t, id, r.ptr, scope, sem, sem, nv.id, v.id});
+            return {id, r.k};
+        }
+        static const uint16_t kS[] = {OpAtomicIAdd, OpAtomicISub, OpAtomicSMin, OpAtomicSMax,
+                                      OpAtomicAnd, OpAtomicOr, OpAtomicXor, OpAtomicExchange};
+        uint16_t op = kS[which];
+        if (r.k == VK::U32 && which == 2) op = OpAtomicUMin;
+        if (r.k == VK::U32 && which == 3) op = OpAtomicUMax;
+        body(op, {t, id, r.ptr, scope, sem, v.id});
+        return {id, r.k};
+    }
+
+    Val helperCall(const Kernel& h, const Expr& e) {
+        if (!h.tparams.empty()) reject("template helper '" + h.name + "' was not instantiated");
+        if (h.params.size() != e.args.size()) reject("'" + h.name + "': wrong number of arguments");
+        auto found = helpers_.find(h.name);
+        if (found == helpers_.end()) {
+            if (generating_.count(h.name)) reject("recursive __device__ functions are not supported on the GPU tier");
+            generateHelper(h);
+            found = helpers_.find(h.name);
+        }
+        const HelperFn& hf = found->second;
+        std::vector<uint32_t> ops = {typeOf(hf.ret), 0, hf.id};
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const Type& pt = hf.params[i];
+            ops.push_back(toCType(rv(*e.args[i]), pt, storageKind(pt)).id);
+        }
+        const uint32_t id = newId();
+        ops[1] = id;
+        bodyv(OpFunctionCall, ops);
+        return {hf.ret == VK::Void ? 0 : id, hf.ret};
+    }
+
+    void generateHelper(const Kernel& h) {
+        generating_.insert(h.name);
+        HelperFn hf;
+        hf.id = newId();
+        hf.retType = h.returnType;
+        if (h.returnType.ptr != 0) reject("helpers returning pointers are not supported on the GPU tier");
+        hf.ret = h.returnType.base == Type::Void ? VK::Void : storageKind(h.returnType);
+        std::vector<uint32_t> ptypes;
+        for (const Param& p : h.params) {
+            if (p.type.ptr != 0) reject("helper '" + h.name + "' takes a pointer (not supported on the GPU tier)");
+            ptypes.push_back(typeOf(storageKind(p.type)));
+            hf.params.push_back(p.type);
+        }
+        FnState saved = std::move(fn_);
+        fn_ = FnState{};
+        fn_.ret = hf.ret;
+        fn_.retType = h.returnType;
+        emit(fn_.head, OpFunction, {typeOf(hf.ret), hf.id, 0, functionType(typeOf(hf.ret), ptypes)});
+        std::vector<uint32_t> pids;
+        for (uint32_t pt : ptypes) {
+            const uint32_t pid = newId();
+            emit(fn_.head, OpFunctionParameter, {pt, pid});
+            pids.push_back(pid);
+        }
+        startFunction();
+        for (size_t i = 0; i < h.params.size(); ++i) {   // parameters are mutable locals in C
+            Var v;
+            v.kind = Var::Scalar;
+            v.k = storageKind(h.params[i].type);
+            v.ctype = h.params[i].type;
+            v.var = localVar(typeOf(v.k));
+            body(OpStore, {v.var, pids[i]});
+            fn_.scopes.back()[h.params[i].name] = v;
+        }
+        helpers_[h.name] = hf;   // visible before the body (calls are resolved by name)
+        for (const auto& s : h.body) stmt(*s);
+        finishFunction();
+        fn_ = std::move(saved);
+        generating_.erase(h.name);
+    }
+
+    // ── Statements ─────────────────────────────────────────────────────────────
+    void stmts(const std::vector<StmtPtr>& list) {
+        fn_.scopes.emplace_back();
+        for (const auto& s : list) stmt(*s);
+        fn_.scopes.pop_back();
+    }
+
+    void stmt(const Stmt& s) {
+        if (!fn_.open) return;   // unreachable code after break/continue/return
+        switch (s.kind) {
+            case Stmt::Empty: return;
+            case Stmt::Block: {
+                // `T a = …, b = …;` parses as a block of declarations that belong
+                // to the enclosing scope; any other block opens a scope.
+                bool declGroup = !s.body.empty();
+                for (const auto& c : s.body) declGroup &= c->kind == Stmt::VarDecl;
+                if (declGroup) { for (const auto& c : s.body) stmt(*c); }
+                else stmts(s.body);
+                return;
+            }
+            case Stmt::ExprStmt: if (s.expr) rv(*s.expr); return;
+            case Stmt::VarDecl: declare(s); return;
+            case Stmt::If: ifStmt(s); return;
+            case Stmt::For: case Stmt::While: forStmt(s); return;
+            case Stmt::DoWhile: doWhile(s); return;
+            case Stmt::Break: {
+                if (fn_.loops.empty()) reject("break outside a loop or switch");
+                fn_.loops.back().breakUsed = true;
+                branch(fn_.loops.back().merge);
+                return;
+            }
+            case Stmt::Continue: {
+                LoopCtx* loop = nullptr;
+                for (auto it = fn_.loops.rbegin(); it != fn_.loops.rend() && !loop; ++it)
+                    if (it->cont) loop = &*it;
+                if (!loop) reject("continue outside a loop");
+                loop->contUsed = true;
+                branch(loop->cont);
+                return;
+            }
+            case Stmt::Return: {
+                if (fn_.ret == VK::Void) {
+                    if (s.expr) rv(*s.expr);
+                    body(OpReturn, {});
+                } else {
+                    if (!s.expr) reject("return without a value in a non-void helper");
+                    body(OpReturnValue, {toCType(rv(*s.expr), fn_.retType, fn_.ret).id});
+                }
+                fn_.open = false;
+                return;
+            }
+            case Stmt::Switch: switchStmt(s); return;
+            case Stmt::Case: case Stmt::Default: reject("case label outside a switch");
+        }
+        reject("unsupported statement");
+    }
+
+    void declare(const Stmt& s) {
+        if (s.isExternShared) reject("dynamic extern __shared__ memory is not supported on the GPU tier");
+        if (s.type.ptr != 0) reject("pointer variables are not supported on the GPU tier");
+        if (s.arrayDims.size() > 1) reject("multi-dimensional arrays are not supported on the GPU tier");
+        Var v;
+        v.k = storageKind(s.type);
+        v.ctype = s.type;
+        const uint32_t elem = typeOf(v.k);
+        const bool isArray = s.arraySize > 0;
+        const uint32_t objType = isArray ? arrayType(elem, (uint32_t)s.arraySize) : elem;
+        v.kind = isArray ? Var::Array : Var::Scalar;
+        if (s.isShared) {
+            if (s.expr) reject("__shared__ variables cannot have initialisers");
+            v.sc = SC_Workgroup;
+            v.var = newId();
+            emit(globals_, OpVariable, {pointer(SC_Workgroup, objType), v.var, SC_Workgroup});
+            sharedBytes_ += (uint32_t)(isArray ? s.arraySize : 1) * (v.k == VK::F64 ? 8u : 4u);
+        } else {
+            v.sc = SC_Function;
+            v.var = localVar(objType);
+            if (s.expr) {
+                if (isArray) reject("array initialisers are not supported on the GPU tier");
+                LRef r; r.ptr = v.var; r.k = v.k; r.ctype = v.ctype;
+                store(r, rv(*s.expr));
+            }
+        }
+        fn_.scopes.back()[s.name] = v;
+    }
+
+    void ifStmt(const Stmt& s) {
+        const Val c = truth(rv(*s.expr));
+        const bool hasElse = !s.elseBody.empty();
+        const uint32_t lt = newId(), lf = hasElse ? newId() : 0, merge = newId();
+        body(OpSelectionMerge, {merge, 0});
+        body(OpBranchConditional, {c.id, lt, hasElse ? lf : merge});
+        fn_.open = false;
+        bool reach = !hasElse;
+        label(lt);
+        stmts(s.body);
+        if (fn_.open) { branch(merge); reach = true; }
+        if (hasElse) {
+            label(lf);
+            stmts(s.elseBody);
+            if (fn_.open) { branch(merge); reach = true; }
+        }
+        if (reach) label(merge); else deadLabel(merge);
+    }
+
+    void forStmt(const Stmt& s) {
+        fn_.scopes.emplace_back();   // the init declaration's scope
+        if (s.kind == Stmt::For && s.forInit) stmt(*s.forInit);
+        const Expr* cond = s.kind == Stmt::For ? s.forCond.get() : s.expr.get();
+        const uint32_t header = newId(), condL = newId(), bodyL = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(condL);
+        label(condL);
+        if (cond) {
+            const Val c = truth(rv(*cond));
+            body(OpBranchConditional, {c.id, bodyL, merge});
+            fn_.open = false;
+        } else {
+            branch(bodyL);
+        }
+        fn_.loops.push_back({merge, cont});
+        label(bodyL);
+        stmts(s.body);
+        const bool fellThrough = fn_.open;
+        if (fn_.open) branch(cont);
+        const LoopCtx lc = fn_.loops.back();
+        fn_.loops.pop_back();
+        label(cont);
+        if ((fellThrough || lc.contUsed) && s.kind == Stmt::For && s.forIncr) rv(*s.forIncr);
+        branch(header);
+        if (cond || lc.breakUsed) label(merge); else deadLabel(merge);
+        fn_.scopes.pop_back();
+    }
+
+    static bool constInt(const Expr& e, int64_t& v) {
+        switch (e.kind) {
+            case Expr::IntLit: v = e.ival; return true;
+            case Expr::Cast: return !e.args.empty() && constInt(*e.args[0], v);
+            case Expr::Unary: {
+                int64_t a;
+                if (e.args.empty() || !constInt(*e.args[0], a)) return false;
+                if (e.str == "-") v = -a; else if (e.str == "+") v = a;
+                else if (e.str == "~") v = ~a; else if (e.str == "!") v = !a;
+                else return false;
+                return true;
+            }
+            case Expr::Binary: {
+                int64_t a, b;
+                if (e.args.size() != 2 || !constInt(*e.args[0], a) || !constInt(*e.args[1], b)) return false;
+                const std::string& o = e.str;
+                if (o == "+") v = a + b; else if (o == "-") v = a - b; else if (o == "*") v = a * b;
+                else if (o == "/") { if (!b) return false; v = a / b; }
+                else if (o == "%") { if (!b) return false; v = a % b; }
+                else if (o == "<<") v = a << b; else if (o == ">>") v = a >> b;
+                else if (o == "&") v = a & b; else if (o == "|") v = a | b; else if (o == "^") v = a ^ b;
+                else return false;
+                return true;
+            }
+            default: return false;
+        }
+    }
+
+    // switch → OpSwitch. Consecutive labels share one case block; C fall-through
+    // becomes a branch to the next case block (the next OpSwitch target).
+    void switchStmt(const Stmt& s) {
+        Val sel = rv(*s.expr);
+        sel = conv(sel, promote(sel.k));
+        if (!isInt(sel.k)) reject("switch on a non-integer");
+        std::vector<uint32_t> blockOf(s.body.size(), 0);   // statement → case block starting there
+        std::vector<std::pair<uint32_t, uint32_t>> cases; // literal → block
+        std::vector<uint32_t> order;                       // case blocks in source order
+        uint32_t pending = 0, dflt = 0;
+        std::set<uint32_t> seen;
+        auto pendingBlock = [&] {
+            if (!pending) { pending = newId(); order.push_back(pending); }
+            return pending;
+        };
+        for (size_t i = 0; i < s.body.size(); ++i) {
+            const Stmt& st = *s.body[i];
+            if (st.kind == Stmt::Case) {
+                int64_t v = 0;
+                if (!constInt(*st.expr, v)) reject("case label must be a constant integer");
+                if (!seen.insert((uint32_t)v).second) reject("duplicate case label");
+                cases.push_back({(uint32_t)v, pendingBlock()});
+            } else if (st.kind == Stmt::Default) {
+                if (dflt) reject("multiple default labels");
+                dflt = pendingBlock();
+            } else if (pending) {
+                blockOf[i] = pending;
+                pending = 0;
+            }
+        }
+        const uint32_t trailing = pending;   // labels with no statement after them
+        const uint32_t merge = newId();
+        body(OpSelectionMerge, {merge, 0});
+        std::vector<uint32_t> ops = {sel.id, dflt ? dflt : merge};
+        for (uint32_t blk : order)            // targets in source order (fall-through rule)
+            for (const auto& c : cases)
+                if (c.second == blk) { ops.push_back(c.first); ops.push_back(c.second); }
+        bodyv(OpSwitch, ops);
+        fn_.open = false;
+        fn_.loops.push_back({merge, 0});
+        fn_.scopes.emplace_back();
+        for (size_t i = 0; i < s.body.size(); ++i) {
+            if (blockOf[i]) {
+                if (fn_.open) branch(blockOf[i]);   // fall through
+                label(blockOf[i]);
+            }
+            const Stmt& st = *s.body[i];
+            if (st.kind != Stmt::Case && st.kind != Stmt::Default) stmt(st);
+        }
+        if (trailing) {
+            if (fn_.open) branch(trailing);
+            label(trailing);
+        }
+        const bool fellOut = fn_.open;
+        if (fn_.open) branch(merge);
+        fn_.scopes.pop_back();
+        const LoopCtx lc = fn_.loops.back();
+        fn_.loops.pop_back();
+        if (!dflt || fellOut || lc.breakUsed) label(merge); else deadLabel(merge);
+    }
+
+    void doWhile(const Stmt& s) {
+        const uint32_t header = newId(), bodyL = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(bodyL);
+        fn_.loops.push_back({merge, cont});
+        label(bodyL);
+        stmts(s.body);
+        const bool fellThrough = fn_.open;
+        if (fn_.open) branch(cont);
+        const LoopCtx lc = fn_.loops.back();
+        fn_.loops.pop_back();
+        label(cont);
+        const bool contReach = fellThrough || lc.contUsed;
+        if (contReach) {
+            const Val c = truth(rv(*s.expr));
+            body(OpBranchConditional, {c.id, header, merge});
+            fn_.open = false;
+        } else {
+            branch(header);
+        }
+        if (contReach || lc.breakUsed) label(merge); else deadLabel(merge);
+    }
+};
+
+}  // namespace
+
+bool emitSpirv(const Module& m, const Kernel& k, const SpirvTarget& target, SpirvKernel& out,
+               std::string& err) {
+    try {
+        Emitter em(m, target);
+        em.run(k, out);
+        return true;
+    } catch (const Reject& r) {
+        err = r.why;
+        out = SpirvKernel{};
+        return false;
+    }
+}
+
+}  // namespace frontend
+}  // namespace compiler
+}  // namespace vgre

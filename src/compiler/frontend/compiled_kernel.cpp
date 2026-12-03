@@ -86,6 +86,7 @@ struct TS {
     uint32_t ntid[3] = {1, 1, 1}, nctaid[3] = {1, 1, 1};
     void* const* args = nullptr;
     bool returned = false;
+    uint8_t jump = 0;          // pending `break` (1) / `continue` (2) unwinding to its loop or switch
     Cell* shared = nullptr;    // block-wide `__shared__` storage (cooperative kernels)
     Cell* dynShared = nullptr; // block-wide dynamic `extern __shared__` storage (launch-sized)
     int64_t dynCount = 0;      // its element count
@@ -610,6 +611,37 @@ struct Compiler {
     bool failed = false;
     std::string err;
     int line = 0, col = 0;
+    int loopDepth = 0, switchDepth = 0;   // statically enclosing loops / switches (break & continue checks)
+
+    // A case label: an integer constant expression.
+    static bool constInt(const Expr& e, int64_t& v) {
+        switch (e.kind) {
+            case Expr::IntLit: v = e.ival; return true;
+            case Expr::Cast: return !e.args.empty() && constInt(*e.args[0], v);
+            case Expr::Unary: {
+                int64_t a;
+                if (e.args.empty() || !constInt(*e.args[0], a)) return false;
+                if (e.str == "-") { v = -a; return true; }
+                if (e.str == "+") { v = a; return true; }
+                if (e.str == "~") { v = ~a; return true; }
+                if (e.str == "!") { v = !a; return true; }
+                return false;
+            }
+            case Expr::Binary: {
+                int64_t a, b;
+                if (e.args.size() != 2 || !constInt(*e.args[0], a) || !constInt(*e.args[1], b)) return false;
+                const std::string& o = e.str;
+                if (o == "+") v = a + b; else if (o == "-") v = a - b; else if (o == "*") v = a * b;
+                else if (o == "/") { if (!b) return false; v = a / b; }
+                else if (o == "%") { if (!b) return false; v = a % b; }
+                else if (o == "<<") v = a << b; else if (o == ">>") v = a >> b;
+                else if (o == "&") v = a & b; else if (o == "|") v = a | b; else if (o == "^") v = a ^ b;
+                else return false;
+                return true;
+            }
+            default: return false;
+        }
+    }
 
     // `__device__` helper functions callable from this kernel (name -> definition),
     // inlined at each call site (see inlineDeviceCall). `retCtx` is the per-inline
@@ -1618,7 +1650,12 @@ struct Compiler {
         StmtFn body;
         if (!failed) {
             retCtx.push_back({rf->retSlot, rf->rt});
-            body = compileBody(fn.body);
+            {   // a callee's break/continue cannot reach the caller's loops
+                const int sl = loopDepth, ss = switchDepth;
+                loopDepth = switchDepth = 0;
+                body = compileBody(fn.body);
+                loopDepth = sl; switchDepth = ss;
+            }
             retCtx.pop_back();
         }
         slot = std::move(savedSlot);
@@ -1691,7 +1728,12 @@ struct Compiler {
         if (!failed) {
             retCtx.push_back({retSlot, rt});
             inlining[fn.name] = 1;
-            bodyFn = compileBody(fn.body);
+            {   // a callee's break/continue cannot reach the caller's loops
+                const int sl = loopDepth, ss = switchDepth;
+                loopDepth = switchDepth = 0;
+                bodyFn = compileBody(fn.body);
+                loopDepth = sl; switchDepth = ss;
+            }
             inlining.erase(fn.name);
             retCtx.pop_back();
         }
@@ -2211,29 +2253,105 @@ struct Compiler {
                     else if (else_) else_(ts);
                 };
             }
+            // Loops consume a pending break (leave the loop) or continue (go on to
+            // the increment / condition); `return` unwinds through them.
             case Stmt::While: {
                 ExprFn cond = compileExpr(*s.expr);
+                ++loopDepth;
                 StmtFn body = compileBody(s.body);
+                --loopDepth;
                 if (failed) return {};
                 return [cond, body](TS& ts) {
-                    while (!ts.returned && cond(ts).truthy()) body(ts);
+                    while (!ts.returned && cond(ts).truthy()) {
+                        body(ts);
+                        const uint8_t j = ts.jump;
+                        ts.jump = 0;
+                        if (j == 1) break;
+                    }
                 };
             }
             case Stmt::For: {
                 StmtFn init = s.forInit ? compileStmt(*s.forInit) : StmtFn();
                 ExprFn cond = s.forCond ? compileExpr(*s.forCond) : ExprFn();
                 ExprFn incr = s.forIncr ? compileExpr(*s.forIncr) : ExprFn();
+                ++loopDepth;
                 StmtFn body = compileBody(s.body);
+                --loopDepth;
                 if (failed) return {};
                 return [init, cond, incr, body](TS& ts) {
                     if (init) init(ts);
                     while (!ts.returned && (!cond || cond(ts).truthy())) {
                         body(ts);
+                        const uint8_t j = ts.jump;
+                        ts.jump = 0;
+                        if (j == 1 || ts.returned) break;
                         if (incr) incr(ts);
                     }
                 };
             }
-            default: break;   // DoWhile/Break/Continue/Switch/… → unsupported on this tier
+            case Stmt::DoWhile: {
+                ++loopDepth;
+                StmtFn body = compileBody(s.body);
+                --loopDepth;
+                ExprFn cond = compileExpr(*s.expr);
+                if (failed) return {};
+                return [cond, body](TS& ts) {
+                    do {
+                        body(ts);
+                        const uint8_t j = ts.jump;
+                        ts.jump = 0;
+                        if (j == 1 || ts.returned) break;
+                    } while (cond(ts).truthy());
+                };
+            }
+            case Stmt::Break:
+                if (loopDepth == 0 && switchDepth == 0) { fail("'break' outside a loop or switch"); return {}; }
+                return [](TS& ts) { ts.jump = 1; };
+            case Stmt::Continue:
+                if (loopDepth == 0) { fail("'continue' outside a loop"); return {}; }
+                return [](TS& ts) { ts.jump = 2; };
+            case Stmt::Switch: {
+                // C semantics: jump to the matching case (compared as 32-bit ints,
+                // like the PTX code generator), else to default, else past the end;
+                // fall through until `break`. A `continue` passes on to the loop.
+                ExprFn cond = compileExpr(*s.expr);
+                if (failed) return {};
+                std::vector<StmtFn> fns;
+                std::vector<std::pair<int32_t, size_t>> cases;   // value → first statement index
+                long dflt = -1;
+                std::set<int64_t> seen;
+                ++switchDepth;
+                for (const auto& st : s.body) {
+                    if (st->kind == Stmt::Case) {
+                        int64_t v = 0;
+                        line = st->line; col = st->col;
+                        if (!constInt(*st->expr, v)) { fail("case label must be a constant integer"); break; }
+                        if (!seen.insert(v).second) { fail("duplicate case label '" + std::to_string(v) + "'"); break; }
+                        cases.push_back({(int32_t)v, fns.size()});
+                    } else if (st->kind == Stmt::Default) {
+                        if (dflt >= 0) { fail("multiple 'default' labels in one switch"); break; }
+                        dflt = (long)fns.size();
+                    } else {
+                        StmtFn f = compileStmt(*st);
+                        if (failed) break;
+                        fns.push_back(std::move(f));
+                    }
+                }
+                --switchDepth;
+                if (failed) return {};
+                return [cond, fns, cases, dflt](TS& ts) {
+                    const int32_t v = (int32_t)cond(ts).asI();
+                    size_t start = dflt >= 0 ? (size_t)dflt : fns.size();
+                    for (const auto& c : cases) if (c.first == v) { start = c.second; break; }
+                    for (size_t i = start; i < fns.size(); ++i) {
+                        fns[i](ts);
+                        if (ts.returned) return;
+                        if (ts.jump == 1) { ts.jump = 0; return; }
+                        if (ts.jump == 2) return;
+                    }
+                };
+            }
+            default: break;
         }
         fail("unsupported statement");
         return {};
@@ -2242,7 +2360,7 @@ struct Compiler {
     StmtFn compileBody(const std::vector<StmtPtr>& stmts) {
         std::vector<StmtFn> fns;
         for (auto& s : stmts) { StmtFn f = compileStmt(*s); if (failed) return {}; fns.push_back(std::move(f)); }
-        return [fns](TS& ts) { for (auto& f : fns) { f(ts); if (ts.returned) return; } };
+        return [fns](TS& ts) { for (auto& f : fns) { f(ts); if (ts.returned || ts.jump) return; } };
     }
 };
 

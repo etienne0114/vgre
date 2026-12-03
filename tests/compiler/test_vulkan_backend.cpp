@@ -1,0 +1,388 @@
+// The Vulkan compute tier, differentially against the compiled CPU tier.
+//
+// Each kernel is lowered to SPIR-V in-tree and run on whatever Vulkan device is
+// present (a GPU, or Mesa's lavapipe on CPU-only machines); the same kernel
+// runs on the compiled tier, and the outputs are compared — integers exactly,
+// floats within Vulkan's documented precision. Also checks the launches the
+// GPU tier must DECLINE without touching memory (aliased or unknown pointers,
+// over-limit block shapes), multi-dispatch grids beyond maxComputeWorkGroupCount
+// and the engine route (VGRE_EXEC_BACKEND=vulkan). Skips (77) with no device.
+#undef NDEBUG
+#include "vgre/api/vgre_c_api.h"
+#include "vgre/compiler/frontend/compiled_kernel.h"
+#include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/core/runtime_engine.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace fe = vgre::compiler::frontend;
+
+static int g_fail = 0;
+#define CHECK(c, m) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", std::string(m).c_str(), __LINE__); ++g_fail; } } while (0)
+
+// Host arrays the resolver knows about (the engine uses VGRE allocations).
+struct Arena {
+    std::vector<std::pair<const uint8_t*, size_t>> ranges;
+    void add(const void* p, size_t n) { ranges.push_back({(const uint8_t*)p, n}); }
+    fe::VulkanKernel::RangeResolver resolver() {
+        return [this](const void* p, const void*& base, size_t& bytes) {
+            for (auto& r : ranges)
+                if ((const uint8_t*)p >= r.first && (const uint8_t*)p < r.first + r.second) {
+                    base = r.first; bytes = r.second; return true;
+                }
+            return false;
+        };
+    }
+};
+
+enum class Cmp { Exact, Tight, Loose };
+
+static bool close(float g, float c, Cmp m) {
+    if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
+    if (m == Cmp::Exact) return g == c;
+    const float tol = m == Cmp::Tight ? 2e-6f : 2e-4f;
+    return std::fabs(g - c) <= tol * (1.0f + std::fabs(c));
+}
+
+// Run `name` from `src` on both tiers. Buffers: `bufs` (float or int as raw
+// 4-byte words), scalars appended via `scalars` (pointers to values).
+struct Case {
+    std::string src, name;
+    fe::Extent grid, block;
+    std::vector<std::vector<uint32_t>> bufs;   // initial contents
+    std::vector<bool> isFloat;                 // per buffer
+    std::vector<int> order;                    // parameter order: >=0 buffer index, <0 → scalar -(k+1)
+    std::vector<std::vector<uint8_t>> scalars;
+    Cmp cmp = Cmp::Exact;
+};
+
+static void runCase(Case& c) {
+    std::string err;
+    auto gk = fe::VulkanKernel::compileSource(c.src, c.name, err);
+    CHECK(gk != nullptr, c.name + ": GPU tier accepts the kernel: " + err);
+    auto ck = fe::CompiledKernel::compileSource(c.src, c.name, err);
+    CHECK(ck != nullptr, c.name + ": compiled tier: " + err);
+    if (!gk || !ck) return;
+    std::vector<std::vector<uint32_t>> g = c.bufs, h = c.bufs;
+    Arena arena;
+    for (auto& b : g) arena.add(b.data(), b.size() * 4);
+    std::vector<void*> gp(g.size()), hp(h.size());
+    for (size_t i = 0; i < g.size(); ++i) { gp[i] = g[i].data(); hp[i] = h[i].data(); }
+    std::vector<void*> gargs, hargs;
+    for (int o : c.order) {
+        if (o >= 0) { gargs.push_back(&gp[(size_t)o]); hargs.push_back(&hp[(size_t)o]); }
+        else { gargs.push_back(c.scalars[(size_t)(-o - 1)].data()); hargs.push_back(c.scalars[(size_t)(-o - 1)].data()); }
+    }
+    std::string why;
+    const bool ran = gk->launch(c.grid, c.block, gargs.data(), (int)gargs.size(), arena.resolver(), &why);
+    CHECK(ran, c.name + ": GPU launch: " + why);
+    CHECK(ck->launch(c.grid, c.block, hargs.data(), (int)hargs.size()), c.name + ": CPU launch");
+    size_t bad = 0, total = 0;
+    for (size_t b = 0; b < g.size(); ++b)
+        for (size_t i = 0; i < g[b].size(); ++i) {
+            ++total;
+            bool ok;
+            if (c.isFloat[b]) {
+                float x, y;
+                std::memcpy(&x, &g[b][i], 4);
+                std::memcpy(&y, &h[b][i], 4);
+                ok = close(x, y, c.cmp);
+                if (!ok && bad < 3) std::printf("  %s buf%zu[%zu]: gpu=%.9g cpu=%.9g\n", c.name.c_str(), b, i, x, y);
+            } else {
+                ok = g[b][i] == h[b][i];
+                if (!ok && bad < 3) std::printf("  %s buf%zu[%zu]: gpu=%d cpu=%d\n", c.name.c_str(), b, i, (int)g[b][i], (int)h[b][i]);
+            }
+            bad += !ok;
+        }
+    std::printf("%-12s %zu values, %zu mismatches\n", c.name.c_str(), total, bad);
+    CHECK(bad == 0, c.name + ": GPU == CPU");
+}
+
+template <typename T> static std::vector<uint8_t> scalar(T v) {
+    std::vector<uint8_t> b(sizeof(T));
+    std::memcpy(b.data(), &v, sizeof(T));
+    return b;
+}
+static std::vector<uint32_t> floats(size_t n, std::mt19937& rng, float lo, float hi) {
+    std::uniform_real_distribution<float> U(lo, hi);
+    std::vector<uint32_t> v(n);
+    for (auto& w : v) { float f = U(rng); std::memcpy(&w, &f, 4); }
+    return v;
+}
+static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
+    std::uniform_int_distribution<int> U(lo, hi);
+    std::vector<uint32_t> v(n);
+    for (auto& w : v) w = (uint32_t)U(rng);
+    return v;
+}
+
+int main() {
+    std::string dev;
+    if (!fe::VulkanKernel::deviceAvailable(&dev)) {
+        std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
+        return 77;
+    }
+    std::printf("Vulkan device: %s\n", dev.c_str());
+    std::mt19937 rng(5);
+
+    {   // saxpy over a grid larger than one dispatch can hold on most devices
+        Case c;
+        c.name = "saxpy";
+        c.src = "extern \"C\" __global__ void saxpy(float a, const float* x, float* y, int n) {"
+                " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = a * x[i] + y[i]; }";
+        const int n = (1 << 22) + 77;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        c.bufs = {floats(n, rng, -1, 1), floats(n, rng, -1, 1)};
+        c.isFloat = {true, true};
+        c.scalars = {scalar(1.75f), scalar(n)};
+        c.order = {-1, 0, 1, -2};
+        c.cmp = Cmp::Tight;
+        runCase(c);
+    }
+    {   // integer control flow: loops, break/continue, do-while, ternary, short-circuit, unsigned
+        Case c;
+        c.name = "control";
+        c.src = R"(
+__device__ int clampi(int v, int lo, int hi) { if (v < lo) return lo; if (v > hi) return hi; return v; }
+extern "C" __global__ void control(int* out, const int* in, int n, unsigned m) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  int acc = 0;
+  for (int k = 0; k < 10; ++k) { if (k == 3) continue; if (in[i] > 100 && k > 7) break; acc += in[i] * k; }
+  int j = 0; while (j < 4) { acc ^= j << 2; j++; }
+  do { acc -= 7; } while (acc > 1000);
+  unsigned u = (unsigned)acc % m;
+  acc = (i & 1) ? (int)(u >> 1) : acc >> 2;
+  acc += (in[i] < -50 || in[i] > 50) + !acc * 3 + clampi(in[i], -20, 20);
+  acc -= (in[i] / 7) + (in[i] % 5);
+  out[i] = acc;
+})";
+        const int n = 5000;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)((n + 127) / 128), 1, 1};
+        c.bufs = {std::vector<uint32_t>(n, 0), ints(n, rng, -300, 300)};
+        c.isFloat = {false, false};
+        c.scalars = {scalar(n), scalar(13u)};
+        c.order = {0, 1, -1, -2};
+        runCase(c);
+    }
+    {   // switch: shared case blocks, fall-through, default in the middle, return,
+        // and continue/break through a switch nested in a loop
+        Case c;
+        c.name = "sw";
+        c.src = R"(
+extern "C" __global__ void sw(int* o, const int* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  int r = 0;
+  switch (a[i] & 7) { case 0: r = 10; break; case 1: case 2: r = 20; case 3: r += 5; break;
+                      default: r = -1; case 6: r *= 2; break; case 7: o[i] = -7; return; }
+  for (int k = 0; k < 4; ++k) { switch ((k + a[i]) % 3) { case 1: continue; case 2: r += 100; break; default: r += 1; } r += 1000; }
+  o[i] = r;
+})";
+        const int n = 3000;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        c.bufs = {std::vector<uint32_t>(n, 0), ints(n, rng, 0, 1000)};
+        c.isFloat = {false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, -1};
+        runCase(c);
+    }
+    {   // float math library + a float helper (Vulkan precision → loose compare)
+        Case c;
+        c.name = "math";
+        c.src = R"(
+__device__ float sq(float v) { return v * v; }
+extern "C" __global__ void math(float* o, const float* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    float x = a[i];
+    o[i] = sqrtf(fabsf(x)) + expf(-x * x) + sinf(x) * cosf(x) + fmaxf(x, 0.0f) + fminf(x, 0.5f)
+         + powf(fabsf(x) + 1.0f, 1.5f) + tanhf(x) + sq(x) + floorf(x * 3.0f) + logf(fabsf(x) + 2.0f)
+         + rsqrtf(fabsf(x) + 1.0f) + fmaf(x, 2.0f, 1.0f) + (float)(i % 3);
+  }
+})";
+        const int n = 4096;
+        c.block = {256, 1, 1};
+        c.grid = {16, 1, 1};
+        c.bufs = {std::vector<uint32_t>(n, 0), floats(n, rng, -2, 2)};
+        c.isFloat = {true, true};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, -1};
+        c.cmp = Cmp::Loose;
+        runCase(c);
+    }
+    {   // shared-memory tree reduction with barriers + integer atomics
+        Case c;
+        c.name = "reduce";
+        c.src = R"(
+extern "C" __global__ void reduce(const int* in, int* out, int* stats, int n) {
+  __shared__ int s[256];
+  int t = threadIdx.x; int i = blockIdx.x * 256 + t;
+  s[t] = i < n ? in[i] : 0;
+  __syncthreads();
+  for (int st = 128; st > 0; st >>= 1) { if (t < st) s[t] += s[t + st]; __syncthreads(); }
+  if (t == 0) {
+    out[blockIdx.x] = s[0];
+    atomicAdd(&stats[0], s[0]);
+    atomicMax(stats + 1, s[0]);
+    atomicMin(&stats[2], s[0]);
+    atomicAdd(&stats[3], 1);
+  }
+})";
+        const int n = 256 * 40 - 13;
+        c.block = {256, 1, 1};
+        c.grid = {40, 1, 1};
+        std::vector<uint32_t> stats = {0, (uint32_t)INT32_MIN, (uint32_t)INT32_MAX, 0};
+        c.bufs = {ints(n, rng, -1000, 1000), std::vector<uint32_t>(40, 0), stats};
+        c.isFloat = {false, false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, -1};
+        runCase(c);
+    }
+    {   // 2-D grid: transpose through a shared tile (blockIdx.y, threadIdx.y)
+        Case c;
+        c.name = "transpose";
+        c.src = R"(
+extern "C" __global__ void transpose(float* out, const float* in, int w, int h) {
+  __shared__ float tile[272];
+  int x = blockIdx.x * 16 + threadIdx.x, y = blockIdx.y * 16 + threadIdx.y;
+  if (x < w && y < h) tile[threadIdx.y * 17 + threadIdx.x] = in[y * w + x];
+  __syncthreads();
+  x = blockIdx.y * 16 + threadIdx.x; y = blockIdx.x * 16 + threadIdx.y;
+  if (x < h && y < w) out[y * h + x] = tile[threadIdx.x * 17 + threadIdx.y];
+})";
+        const int w = 70, hgt = 45;
+        c.block = {16, 16, 1};
+        c.grid = {(w + 15) / 16, (hgt + 15) / 16, 1};
+        c.bufs = {std::vector<uint32_t>((size_t)w * hgt, 0), floats((size_t)w * hgt, rng, -5, 5)};
+        c.isFloat = {true, true};
+        c.scalars = {scalar(w), scalar(hgt)};
+        c.order = {0, 1, -1, -2};
+        runCase(c);
+    }
+
+    {   // double precision, where the device has shaderFloat64
+        const char* src = "extern \"C\" __global__ void daxpy(double a, const double* x, double* y, int n) {"
+                          " int i = blockIdx.x * blockDim.x + threadIdx.x;"
+                          " if (i < n) y[i] = fma(a, x[i], y[i]) + sqrt(fabs(x[i])) * 0.25 - floor(y[i]); }";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "daxpy", err);
+        if (!gk) {
+            std::printf("daxpy        not on this device: %s\n", err.c_str());
+            CHECK(err.find("shaderFloat64") != std::string::npos, "double is only rejected for missing fp64: " + err);
+        } else {
+            auto ck = fe::CompiledKernel::compileSource(src, "daxpy", err);
+            const int n = 5000;
+            std::vector<double> x(n), yg(n), yc(n);
+            std::uniform_real_distribution<double> U(-3, 3);
+            for (int i = 0; i < n; ++i) { x[i] = U(rng); yg[i] = yc[i] = U(rng); }
+            Arena arena;
+            arena.add(x.data(), n * 8);
+            arena.add(yg.data(), n * 8);
+            double a = 1.25;
+            int nn = n;
+            double *px = x.data(), *pg = yg.data(), *pc = yc.data();
+            void* ga[] = {&a, &px, &pg, &nn};
+            void* ca[] = {&a, &px, &pc, &nn};
+            std::string why;
+            CHECK(gk->launch({(n + 127) / 128, 1, 1}, {128, 1, 1}, ga, 4, arena.resolver(), &why), "daxpy GPU: " + why);
+            CHECK(ck && ck->launch({(n + 127) / 128, 1, 1}, {128, 1, 1}, ca, 4), "daxpy CPU");
+            size_t bad = 0;
+            for (int i = 0; i < n; ++i) bad += std::fabs(yg[i] - yc[i]) > 1e-12 * (1.0 + std::fabs(yc[i]));
+            std::printf("daxpy        %d values, %zu mismatches\n", n, bad);
+            CHECK(bad == 0, "daxpy GPU == CPU");
+        }
+    }
+    {   // Pointers into one allocation share a GPU buffer; declined launches leave memory untouched.
+        const char* src = "extern \"C\" __global__ void inc(float* a, float* b, int n) {"
+                          " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { a[i] += 1.0f; b[i] += 2.0f; } }";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "inc", err);
+        CHECK(gk != nullptr, "inc compiles: " + err);
+        if (gk) {
+            std::vector<float> buf(256, 1.0f);
+            Arena arena;
+            arena.add(buf.data(), buf.size() * 4);
+            float* p = buf.data();
+            int n = 64;
+            std::string why;
+            std::vector<float> other(64, 3.0f);
+            float* r = other.data();   // not in the arena
+            void* unknown[] = {&p, &r, &n};
+            CHECK(!gk->launch({1, 1, 1}, {64, 1, 1}, unknown, 3, arena.resolver(), &why), "unknown pointers are declined");
+            float* mis = (float*)((char*)buf.data() + 2);
+            void* misaligned[] = {&p, &mis, &n};
+            CHECK(!gk->launch({1, 1, 1}, {64, 1, 1}, misaligned, 3, arena.resolver(), &why), "misaligned pointers are declined");
+            float* s = buf.data() + 128;
+            void* fine[] = {&p, &s, &n};
+            CHECK(!gk->launch({1, 1, 1}, {1u << 20, 1, 1}, fine, 3, arena.resolver(), &why), "over-limit block is declined");
+            bool untouched = true;
+            for (float v : buf) untouched &= v == 1.0f;
+            CHECK(untouched && other[0] == 3.0f, "declined launches do not modify memory");
+            CHECK(gk->launch({1, 1, 1}, {64, 1, 1}, fine, 3, arena.resolver(), &why), "two pointers into one allocation: " + why);
+            CHECK(buf[0] == 2.0f && buf[63] == 2.0f && buf[64] == 1.0f && buf[128] == 3.0f && buf[191] == 3.0f &&
+                  buf[192] == 1.0f, "sub-ranges of one allocation are updated exactly");
+            float* q = buf.data() + 32;   // overlapping: a[i] and b[i-32] are the same element
+            n = 32;
+            void* overlap[] = {&p, &q, &n};
+            CHECK(gk->launch({1, 1, 1}, {32, 1, 1}, overlap, 3, arena.resolver(), &why), "overlapping pointers run: " + why);
+            CHECK(buf[0] == 3.0f && buf[31] == 3.0f && buf[32] == 4.0f && buf[63] == 4.0f && buf[64] == 1.0f,
+                  "disjoint per-thread elements through overlapping pointers");
+        }
+    }
+    {   // Kernels outside the GPU subset are rejected with a reason.
+        std::string err;
+        CHECK(!fe::VulkanKernel::compileSource(
+                  "extern \"C\" __global__ void k(float* a) { float* q = a + 1; q[0] = 1.0f; }", "k", err),
+              "pointer locals are rejected");
+        CHECK(!err.empty(), "rejection carries a reason");
+        CHECK(!fe::VulkanKernel::compileSource(
+                  "extern \"C\" __global__ void k(int* a) { printf(\"%d\\n\", a[0]); }", "k", err),
+              "printf is rejected");
+    }
+
+    {   // Engine route: VGRE_EXEC_BACKEND=vulkan registers the GPU tier and runs launches on it.
+#if defined(_WIN32)
+        _putenv_s("VGRE_EXEC_BACKEND", "vulkan");
+#else
+        setenv("VGRE_EXEC_BACKEND", "vulkan", 1);
+#endif
+        CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init");
+        const char* src = "extern \"C\" __global__ void vk_scale(float* y, const float* x, float s, int n) {"
+                          " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = x[i] * s; }";
+        uint64_t kid = 0;
+        CHECK(vgre_register_kernel("vk_scale", src, &kid) == VGRE_SUCCESS, "register");
+        CHECK(vgre::core::RuntimeEngine::instance().backendKernelTierByName("vk_scale") == 4,
+              "the kernel is on the Vulkan tier");
+        const int n = 1000;
+        void *dx = nullptr, *dy = nullptr;
+        CHECK(vgre_malloc(&dx, n * 4) == VGRE_SUCCESS && vgre_malloc(&dy, n * 4) == VGRE_SUCCESS, "malloc");
+        if (dx && dy) {
+            for (int i = 0; i < n; ++i) { ((float*)dx)[i] = (float)i; ((float*)dy)[i] = -1.0f; }
+            float s = 0.5f;
+            int nn = n;
+            void* args[] = {&dy, &dx, &s, &nn};
+            uint32_t grid[3] = {(n + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
+            CHECK(vgre_launch_kernel(kid, grid, block, args, 4, 0, 0) == VGRE_SUCCESS, "launch");
+            vgre_synchronize();
+            bool ok = true;
+            for (int i = 0; i < n; ++i) ok &= ((float*)dy)[i] == 0.5f * (float)i;
+            CHECK(ok, "engine launch on the GPU computes y = 0.5 x");
+            vgre_free(dx);
+            vgre_free(dy);
+        }
+        vgre_shutdown();
+    }
+
+    if (g_fail == 0) std::printf("PASS: Vulkan compute tier matches the CPU tiers\n");
+    return g_fail == 0 ? 0 : 1;
+}
