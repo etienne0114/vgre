@@ -117,3 +117,6 @@ bindings/python/build/
 bindings/python/*.egg-info/
 bindings/python/vgre/lib/
 bindings/python/vgre/*.egg-info/
+
+# Go operator build output (built by `make` in src/deployment/vgre_operator)
+src/deployment/vgre_operator/bin/

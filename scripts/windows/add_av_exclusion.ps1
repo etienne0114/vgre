@@ -1,3 +1,5 @@
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\windows\add_av_exclusion.ps1 [-SourceDir <repo>]
+param([string]$SourceDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path)
 $installDir = Join-Path $env:LOCALAPPDATA 'VGRE'
 # The build itself (source tree + build/ output) is the directory Avast's
 # real-time scanner actually contends with during a parallel ninja build —
@@ -6,7 +8,7 @@ $installDir = Join-Path $env:LOCALAPPDATA 'VGRE'
 # "Cannot open include file" C1083 errors that vary by file/run and disappear
 # on retry: not a code bug, a scanner-vs-compiler file lock race. Excluding
 # only %LOCALAPPDATA%\VGRE (the installed app) doesn't cover this at all.
-$sourceDir = 'C:\Users\Dell\Documents\vgre'
+$sourceDir = $SourceDir
 $exclusionTargets = @($installDir, $sourceDir)
 
 # Method 1: Avast registry exclusions (file path exclusions)
