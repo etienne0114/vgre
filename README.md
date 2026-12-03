@@ -33,7 +33,7 @@ C/C++ runtime.
 | `pip install vgre` | ✅ | next release | ✅ universal2 | ✅ |
 | Native kernel code | x86-64 JIT + SSA | SSA (AArch64) | SSA / x86-64 JIT | x86-64 JIT |
 
-Latest all-lane hosted run: [41997239157](https://github.com/etienne0114/vgre/actions/runs/41997239157).
+Latest all-lane hosted run: [47065314428](https://github.com/etienne0114/vgre/actions/runs/47065314428) (six lanes green).
 CPUs are slower than GPUs for compute-bound work; the remaining performance roadmap (warp
 execution as SIMD vectors, reduced-precision matmul by default) is in
 [`docs/missingFeatures.md`](docs/missingFeatures.md). VGRE does not use physical GPUs today

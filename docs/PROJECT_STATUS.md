@@ -18,11 +18,15 @@ scratch and keeping the shipped package small.
 
 | Lane | What runs | Latest result |
 |---|---|---|
-| Linux x86-64 (full, LLVM 18 + OpenMP) | full CTest suite, Python integration | ✅ 4-lane run [41997239157](https://github.com/etienne0114/vgre/actions/runs/41997239157) (commit `a8e317aa`, 2026-11-05) |
-| Linux x86-64 LLVM-free | full CTest suite without LLVM or OpenMP | ✅ same run |
-| macOS Arm64 | full CTest suite, Python, SSA native execution | ✅ same run; runner moved from the retired `macos-14` image to `macos-15` (2026-12) |
-| Windows x86-64 | full CTest suite, pretrained GGUF CLI smoke, Python | ✅ same run |
-| Linux x86-64 + Arm64 lean wheel profile (new) | full CTest suite on `VGRE_MINIMAL`, link-set assertion | added 2026-12; runs on the next push |
+| Linux x86-64 (full, LLVM 18 + OpenMP) | full CTest suite, Python integration, pretrained GGUF smoke | ✅ |
+| Linux x86-64 LLVM-free | full CTest suite without LLVM or OpenMP | ✅ |
+| Linux x86-64 lean wheel profile | full CTest suite on `VGRE_MINIMAL`, link-set assertion | ✅ |
+| Linux Arm64 lean wheel profile | same, on a native Arm64 runner | ✅ |
+| macOS Arm64 (`macos-15`) | full CTest suite, Python, SSA native execution | ✅ |
+| Windows x86-64 | full CTest suite, pretrained GGUF CLI smoke, Python | ✅ |
+
+All six lanes passed in [CI run 47065314428](https://github.com/etienne0114/vgre/actions/runs/47065314428)
+(commit `7d2c936b`, 2026-12-03), with test assertions active in every configuration.
 
 Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
@@ -43,7 +47,7 @@ IPC shared-state key.
 
 | | Linux x86-64 | Linux Arm64 | macOS Arm64 | macOS x86-64 | Windows x86-64 |
 |---|---|---|---|---|---|
-| Builds and passes CI | ✅ | ✅ (lean lane) | ✅ | universal2 wheel built on Arm64 | ✅ |
+| Builds and passes CI | ✅ | ✅ (lean lane) | ✅ | universal2 wheel, not CI-tested on Intel | ✅ |
 | PyPI wheel | ✅ manylinux_2_35 | ✅ (next release) | ✅ universal2 | ✅ universal2 | ✅ |
 | Native kernel code | x86-64 JIT + SSA | SSA (AArch64) | SSA (AArch64) | x86-64 JIT | x86-64 JIT (Win64 ABI) |
 | GEMM micro-kernel | AVX2/AVX-512, AMX/VNNI paths | NEON | NEON | AVX2/AVX-512 | AVX2/AVX-512 |
