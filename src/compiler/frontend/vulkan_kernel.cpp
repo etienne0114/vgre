@@ -107,12 +107,33 @@ struct Device {
             "libvulkan.so.1", "libvulkan.so",
 #endif
         };
+        // VGRE_VULKAN_ICD names a driver (ICD) library to drive directly through
+        // the loader–ICD interface, without a Vulkan loader — how CI runs Mesa's
+        // lavapipe on Windows, where no loader is installed.
+        const char* icd = std::getenv("VGRE_VULKAN_ICD");
+        if (icd && icd[0]) {
+            lib = vgre::os::dlopen_lib(icd);
+            if (!lib) return fail(std::string("VGRE_VULKAN_ICD='") + icd + "' could not be loaded");
+        }
         for (const char* c : candidates)
-            if (c && c[0] && (lib = vgre::os::dlopen_lib(c)) != nullptr) break;
+            if (!lib && c && c[0]) lib = vgre::os::dlopen_lib(c);
         if (!lib) return fail("no Vulkan loader found");
         vkGetInstanceProcAddr =
             reinterpret_cast<PFN_vkGetInstanceProcAddr>(vgre::os::dlsym_lib(lib, "vkGetInstanceProcAddr"));
-        if (!vkGetInstanceProcAddr) return fail("the Vulkan loader has no vkGetInstanceProcAddr");
+        if (!vkGetInstanceProcAddr) {
+            // An ICD exports vk_icd* entry points instead; negotiate the interface
+            // version first (version 5 = the loader–ICD contract this code follows).
+            using PFN_negotiate = VkResult (VGRE_VKAPI*)(uint32_t*);
+            auto negotiate = reinterpret_cast<PFN_negotiate>(
+                vgre::os::dlsym_lib(lib, "vk_icdNegotiateLoaderICDInterfaceVersion"));
+            if (negotiate) {
+                uint32_t version = 5;
+                if (negotiate(&version) != VK_SUCCESS) return fail("the Vulkan ICD rejected interface negotiation");
+            }
+            vkGetInstanceProcAddr =
+                reinterpret_cast<PFN_vkGetInstanceProcAddr>(vgre::os::dlsym_lib(lib, "vk_icdGetInstanceProcAddr"));
+        }
+        if (!vkGetInstanceProcAddr) return fail("the Vulkan library exports no vkGetInstanceProcAddr");
 #define VGRE_VK_GLOBAL(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(nullptr, #name));
         VGRE_VK_GLOBAL(vkEnumerateInstanceExtensionProperties)
         VGRE_VK_GLOBAL(vkCreateInstance)

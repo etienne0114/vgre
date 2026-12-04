@@ -32,6 +32,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Third-party fixtures several tests compare against (Hugging Face
+      # tokenizers, Khronos Vulkan headers), checksum-verified, in the default
+      # VGRE_TEST_FIXTURES_DIR (~/.vgre_cache) so the tests run on every lane.
+      - name: Cache test fixtures
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.vgre_cache/hf_gpt2
+            ~/.vgre_cache/hf_qwen2
+            ~/.vgre_cache/vulkan-headers
+          key: vgre-test-fixtures-v1
+      - name: Fetch test fixtures
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci/fetch_test_fixtures.py "$HOME/.vgre_cache"
+
       - name: Install toolchain + deps
         # Pin LLVM 18: VGRE targets the LLVM-18 C++ API (ORC ThreadSafeContext::
         # getContext, getHostCPUFeatures(StringMap&)), which changed in 19+. The
@@ -42,7 +59,7 @@ jobs:
             cmake ninja-build clang-18 llvm-18-dev libclang-18-dev \
             libomp-18-dev libsqlite3-dev liblapack-dev \
             libkeyutils-dev libssl-dev zlib1g-dev ccache python3-pip \
-            python3-numpy mesa-vulkan-drivers libvulkan1 libvulkan-dev
+            python3-numpy mesa-vulkan-drivers libvulkan1 libvulkan-dev gdb-multiarch
           # Pin ccache's dir to the path the cache action saves/restores, so
           # cross-run caching actually kicks in (newer ccache defaults to
           # ~/.cache/ccache, which the ~/.ccache cache would otherwise miss).
@@ -158,6 +175,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Third-party fixtures several tests compare against (Hugging Face
+      # tokenizers, Khronos Vulkan headers), checksum-verified, in the default
+      # VGRE_TEST_FIXTURES_DIR (~/.vgre_cache) so the tests run on every lane.
+      - name: Cache test fixtures
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.vgre_cache/hf_gpt2
+            ~/.vgre_cache/hf_qwen2
+            ~/.vgre_cache/vulkan-headers
+          key: vgre-test-fixtures-v1
+      - name: Fetch test fixtures
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci/fetch_test_fixtures.py "$HOME/.vgre_cache"
+
       - name: Install minimal toolchain (no LLVM/Clang dev, no OpenMP)
         # Deliberately NO llvm-18-dev / libclang-18-dev / libomp-18-dev: the whole
         # point is to prove the LLVM-free build needs none of them. clang-18 here
@@ -169,7 +203,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build clang-18 \
             libsqlite3-dev liblapack-dev libkeyutils-dev libssl-dev zlib1g-dev \
-            ccache python3-numpy mesa-vulkan-drivers libvulkan1 libvulkan-dev
+            ccache python3-numpy mesa-vulkan-drivers libvulkan1 libvulkan-dev gdb-multiarch
           echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
           clang++-18 --version
           cmake --version
@@ -227,6 +261,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Third-party fixtures several tests compare against (Hugging Face
+      # tokenizers, Khronos Vulkan headers), checksum-verified, in the default
+      # VGRE_TEST_FIXTURES_DIR (~/.vgre_cache) so the tests run on every lane.
+      - name: Cache test fixtures
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.vgre_cache/hf_gpt2
+            ~/.vgre_cache/hf_qwen2
+            ~/.vgre_cache/vulkan-headers
+          key: vgre-test-fixtures-v1
+      - name: Fetch test fixtures
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci/fetch_test_fixtures.py "$HOME/.vgre_cache"
+
       - name: Install compiler only
         run: |
           sudo apt-get update
@@ -235,6 +286,9 @@ jobs:
           # Run-time only: Mesa's lavapipe (a Vulkan device on the CPU) lets the
           # Vulkan compute tier's tests execute; nothing is linked against it.
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
+          # A debugger for DebugGdbClient (multiarch: the stub presents an
+          # x86-64 register file, which an Arm64 host's gdb would not decode).
+          sudo apt-get install -y --no-install-recommends gdb-multiarch
           echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
 
       - name: ccache
@@ -286,13 +340,34 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Third-party fixtures several tests compare against (Hugging Face
+      # tokenizers, Khronos Vulkan headers), checksum-verified, in the default
+      # VGRE_TEST_FIXTURES_DIR (~/.vgre_cache) so the tests run on every lane.
+      - name: Cache test fixtures
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.vgre_cache/hf_gpt2
+            ~/.vgre_cache/hf_qwen2
+            ~/.vgre_cache/vulkan-headers
+          key: vgre-test-fixtures-v1
+      - name: Fetch test fixtures
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci/fetch_test_fixtures.py "$HOME/.vgre_cache"
+
       - name: Install deps
         # Pin llvm@18: Homebrew's default `llvm` is 22, whose ORC API dropped
         # ThreadSafeContext::getContext() and changed getHostCPUFeatures() — both
         # of which VGRE uses against the LLVM-18 API. llvm@18 keeps the build green
         # until the code is made multi-LLVM-version compatible.
         run: |
-          brew install llvm@18 libomp ninja sqlite lapack
+          brew install llvm@18 libomp ninja sqlite lapack molten-vk
+          # VulkanBackend runs on the runner's Apple GPU through MoltenVK, driven
+          # directly as the Vulkan driver (no loader needed). DebugGdbClient uses
+          # Xcode's lldb (gdb is not available on Apple Silicon).
+          echo "VGRE_VULKAN_ICD=$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" >> "$GITHUB_ENV"
           python3 -m pip install --break-system-packages --disable-pip-version-check numpy pytest hypothesis psutil -e bindings/python
           echo "LLVM_DIR=$(brew --prefix llvm@18)/lib/cmake/llvm" >> "$GITHUB_ENV"
           echo "$(brew --prefix llvm@18)/bin" >> "$GITHUB_PATH"
@@ -441,6 +516,23 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # Third-party fixtures several tests compare against (Hugging Face
+      # tokenizers, Khronos Vulkan headers), checksum-verified, in the default
+      # VGRE_TEST_FIXTURES_DIR (~/.vgre_cache) so the tests run on every lane.
+      - name: Cache test fixtures
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.vgre_cache/hf_gpt2
+            ~/.vgre_cache/hf_qwen2
+            ~/.vgre_cache/vulkan-headers
+          key: vgre-test-fixtures-v1
+      - name: Fetch test fixtures
+        shell: bash
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "$PY" scripts/ci/fetch_test_fixtures.py "$HOME/.vgre_cache"
+
       # choco's `llvm` ships clang but NOT the LLVM CMake package (no
       # LLVMConfig.cmake), so `find_package(LLVM)` fails at configure. Use the
       # official LLVM-18 Windows release tarball instead — it bundles
@@ -479,6 +571,23 @@ jobs:
           }
           "C:\llvm\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & C:\llvm\bin\clang++.exe --version
+
+      # A Vulkan device for VulkanBackend: Mesa's lavapipe from mesa-dist-win,
+      # driven directly as the Vulkan driver (Windows runners have no loader).
+      # A debugger for DebugGdbClient: MSYS2's gdb-multiarch.
+      - name: Install lavapipe and gdb
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 26.3.1 --repo pal1000/mesa-dist-win --pattern "mesa3d-26.3.1-release-msvc.7z" --dir "$env:RUNNER_TEMP"
+          7z x "$env:RUNNER_TEMP\mesa3d-26.3.1-release-msvc.7z" -o"$env:RUNNER_TEMP\mesa" -y | Out-Null
+          $lvp = Get-ChildItem "$env:RUNNER_TEMP\mesa" -Recurse -Filter vulkan_lvp.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $lvp) { throw "vulkan_lvp.dll not found in mesa-dist-win" }
+          "VGRE_VULKAN_ICD=$($lvp.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          C:\msys64\usr\bin\bash.exe -lc "pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gdb-multiarch"
+          if ($LASTEXITCODE -ne 0) { throw "gdb-multiarch install failed" }
+          "VGRE_DEBUGGER=C:\msys64\ucrt64\bin\gdb-multiarch.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Configure
         shell: pwsh

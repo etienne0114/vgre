@@ -41,7 +41,9 @@ public:
     // True when a Vulkan compute device was found and initialised. `description`
     // receives "<device name> (<type>)" or the reason there is none. The device is
     // chosen discrete > integrated > virtual > CPU; VGRE_VULKAN_DEVICE=<index or
-    // name substring> overrides.
+    // name substring> overrides. The Vulkan loader is found on the usual paths
+    // (VGRE_VULKAN_LOADER overrides); VGRE_VULKAN_ICD=<driver library> instead
+    // drives a Vulkan driver directly through the loader–ICD interface.
     static bool deviceAvailable(std::string* description = nullptr);
 
     // Parse `source` and check kernel `name` lowers to SPIR-V. nullptr + `err`

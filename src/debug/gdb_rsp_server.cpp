@@ -197,7 +197,15 @@ std::string GdbRspServer::stopReply(StopReason r) const {
     std::snprintf(buf, sizeof(buf), "T05%sthread:%x;",
                   r == StopReason::Breakpoint ? "swbreak:;" : "",
                   interp_.stoppedThread() + 1);
-    return buf;
+    // lldb names threads from `hexname` in stop replies (gdb ignores the key
+    // and uses qThreadExtraInfo instead).
+    return std::string(buf) + "hexname:" + laneNameHex(interp_.stoppedThread()) + ";";
+}
+
+std::string GdbRspServer::laneNameHex(int thread) const {
+    char b[64];
+    std::snprintf(b, sizeof(b), "CTA %d lane %d", interp_.currentCta(), thread);
+    return toHex((const uint8_t*)b, std::strlen(b));
 }
 
 // ── Packet dispatch ───────────────────────────────────────────────────────────
@@ -236,6 +244,15 @@ std::string GdbRspServer::handlePacket(const std::string& p) {
         char b[64];
         std::snprintf(b, sizeof(b), "CTA %d lane %d", interp_.currentCta(), tid);
         return toHex((const uint8_t*)b, std::strlen(b));
+    }
+    // lldb asks each thread's stop state (and name) with qThreadStopInfo<tid>.
+    if (p.rfind("qThreadStopInfo", 0) == 0) {
+        const int tid = (int)std::strtol(p.c_str() + 15, nullptr, 16) - 1;
+        if (tid < 0 || tid >= interp_.numThreads()) return "E01";
+        if (interp_.exited()) return "W00";
+        char b[48];
+        std::snprintf(b, sizeof(b), "T%02xthread:%x;", tid == interp_.stoppedThread() ? 5 : 0, tid + 1);
+        return std::string(b) + "hexname:" + laneNameHex(tid) + ";";
     }
     if (p.rfind("qXfer:features:read:target.xml:", 0) == 0) {
         std::vector<RegDesc> table;

@@ -22,6 +22,14 @@ Chronological record of notable changes. The current state of the project is in
   from a GGUF's `<arch>.attention.sliding_window`. Applied identically by the training
   forward (`attention` and `flash_attention`, with gradients), the KV-cached decode, the
   batched prefill and `BatchDecoder` (`XlaSlidingWindow`).
+- **No more skipped tests in CI.** `DebugGdbClient`, `XlaTokenizerHf`, `VulkanAbiLayout`
+  and `VulkanBackend` used to skip on some or all lanes. Now: `scripts/ci/fetch_test_fixtures.py`
+  downloads the Hugging Face tokenizers and Khronos Vulkan headers (SHA-256 pinned) on every
+  lane; the debugger test drives gdb-multiarch (Linux, Windows via MSYS2) or Xcode's lldb
+  (macOS — the RSP stub now answers `qThreadStopInfo` and names lanes with `hexname` so
+  lldb shows them); the Vulkan tier can drive a driver (ICD) library directly without a
+  Vulkan loader (`VGRE_VULKAN_ICD`), which is how Windows runs Mesa's lavapipe and macOS
+  runs MoltenVK on the runner's GPU.
 - **Small GEMMs and model construction were slow (test suite 2.5–7× slower).** Every GEMM
   call allocated and zeroed a full KC×NC pack panel (~6 MB) regardless of the problem size,
   so the many tiny products of small-model training cost milliseconds each; pack buffers

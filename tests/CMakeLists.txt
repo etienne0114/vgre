@@ -1684,11 +1684,22 @@ set_tests_properties(DebugPtxDebugger PROPERTIES TIMEOUT 60)
 
 # Same stack driven by a real, unmodified gdb client in batch mode over TCP
 # (threads-as-lanes, break/continue/stepi, register + memory inspection).
-# Skips (77) when gdb is not installed.
+# The debugger is gdb-multiarch, gdb or lldb (see the test); CI installs one on every platform.
 add_executable(test_gdb_client debug/test_gdb_client.cpp)
 target_link_libraries(test_gdb_client PRIVATE vgre Threads::Threads)
 add_test(NAME DebugGdbClient COMMAND test_gdb_client)
 set_tests_properties(DebugGdbClient PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+
+# Third-party fixtures (Hugging Face tokenizers, Khronos Vulkan headers) are
+# fetched by scripts/ci/fetch_test_fixtures.py into this directory (CI does it
+# on every platform).
+if(WIN32)
+    set(_vgre_fixtures_default "$ENV{USERPROFILE}/.vgre_cache")
+else()
+    set(_vgre_fixtures_default "$ENV{HOME}/.vgre_cache")
+endif()
+set(VGRE_TEST_FIXTURES_DIR "${_vgre_fixtures_default}" CACHE PATH
+    "Directory with the test fixtures from scripts/ci/fetch_test_fixtures.py")
 
 # Unified HF tokenizer.json engine: synthetic full-surface checks always run;
 # token-for-token parity vs the HF `tokenizers` reference ids (tests/data/)
@@ -1697,10 +1708,10 @@ add_executable(test_tokenizer_hf xla/test_tokenizer_hf.cpp)
 target_link_libraries(test_tokenizer_hf PRIVATE vgre)
 add_test(NAME XlaTokenizerHf COMMAND test_tokenizer_hf
          ${CMAKE_SOURCE_DIR}/tests/data
-         $ENV{HOME}/.vgre_cache/hf_gpt2/tokenizer.json
-         $ENV{HOME}/.vgre_cache/hf_qwen2/tokenizer.json
-         $ENV{HOME}/.vgre_cache/hf_gpt2/vocab.json
-         $ENV{HOME}/.vgre_cache/hf_gpt2/merges.txt)
+         ${VGRE_TEST_FIXTURES_DIR}/hf_gpt2/tokenizer.json
+         ${VGRE_TEST_FIXTURES_DIR}/hf_qwen2/tokenizer.json
+         ${VGRE_TEST_FIXTURES_DIR}/hf_gpt2/vocab.json
+         ${VGRE_TEST_FIXTURES_DIR}/hf_gpt2/merges.txt)
 set_tests_properties(XlaTokenizerHf PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
 
 # Tensor + pipeline parallelism (L5): sharded matmul + collectives == single node.
@@ -2765,6 +2776,9 @@ endif()
 # on whatever Vulkan device is present (skips without one).
 add_executable(test_vulkan_abi_layout compiler/test_vulkan_abi_layout.cpp)
 target_include_directories(test_vulkan_abi_layout PRIVATE ${PROJECT_SOURCE_DIR}/include)
+if(EXISTS "${VGRE_TEST_FIXTURES_DIR}/vulkan-headers/include/vulkan/vulkan_core.h")
+    target_include_directories(test_vulkan_abi_layout PRIVATE "${VGRE_TEST_FIXTURES_DIR}/vulkan-headers/include")
+endif()
 add_test(NAME VulkanAbiLayout COMMAND test_vulkan_abi_layout)
 set_tests_properties(VulkanAbiLayout PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_vulkan_backend compiler/test_vulkan_backend.cpp)

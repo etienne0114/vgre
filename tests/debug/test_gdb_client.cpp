@@ -8,12 +8,15 @@
 // own output — if the stub misbehaves at the protocol level, gdb (not this
 // test) is the judge.
 //
-// Skips (77) when gdb is not installed.
+// The debugger is VGRE_DEBUGGER if set, else the first of gdb-multiarch, gdb
+// and lldb found on PATH (lldb speaks the same gdb-remote protocol — it is the
+// debugger available on Apple Silicon). CI installs one on every platform.
 #undef NDEBUG
 
 #include "vgre/debug/gdb_rsp_server.h"
 #include "vgre/debug/ptx_interpreter.h"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -90,11 +93,36 @@ static std::string run(const std::string& cmd) {
     return out;
 }
 
+static bool onPath(const std::string& tool) {
+#if defined(_WIN32)
+    return run("where " + tool).find(tool) != std::string::npos &&
+           run("where " + tool).find("Could not find") == std::string::npos;
+#else
+    return run("command -v " + tool).find(tool) != std::string::npos;
+#endif
+}
+
+// The debugger to drive: "gdb"-family or "lldb", plus its command.
+struct Debugger { std::string cmd; bool lldb = false; };
+static bool findDebugger(Debugger& d) {
+    if (const char* e = std::getenv("VGRE_DEBUGGER"); e && e[0]) {
+        d.cmd = e;
+        d.lldb = d.cmd.find("lldb") != std::string::npos;
+        return true;
+    }
+    for (const char* t : {"gdb-multiarch", "gdb"})
+        if (onPath(t)) { d.cmd = t; return true; }
+    if (onPath("lldb")) { d.cmd = "lldb"; d.lldb = true; return true; }
+    return false;
+}
+
 int main() {
-    if (run("command -v gdb").find("gdb") == std::string::npos) {
-        std::printf("SKIP: gdb not installed\n");
+    Debugger dbg;
+    if (!findDebugger(dbg)) {
+        std::printf("SKIP: no gdb or lldb on PATH (set VGRE_DEBUGGER)\n");
         return 77;
     }
+    std::printf("debugger: %s\n", dbg.cmd.c_str());
 
     const int N = 8;
     std::vector<float> x(N), y(N), y0(N);
@@ -123,37 +151,62 @@ int main() {
     const float y0new = f4;
     std::memcpy(&y0newbits, &y0new, 4);
 
-    char cmd[1024];
-    std::snprintf(cmd, sizeof(cmd),
-        "gdb -nx -q -batch"
-        " -ex 'set confirm off' -ex 'set pagination off'"
-        " -ex 'target remote 127.0.0.1:%d'"
-        " -ex 'info threads'"
-        " -ex 'break *0x%x'"
-        " -ex 'continue'"
-        " -ex 'info registers rip'"
-        " -ex 'info registers ptx_f4'"
-        " -ex 'x/1xw %p'"
-        " -ex 'stepi'"
-        " -ex 'x/1xw %p'"
-        " -ex 'delete'"
-        " -ex 'continue'",
-        port, stPc, (void*)yp, (void*)yp);
+    // Double quotes work in both POSIX sh and cmd.exe; addresses are explicit hex.
+    const unsigned long long yaddr = (unsigned long long)(uintptr_t)yp;
+    char cmd[2048];
+    if (!dbg.lldb) {
+        std::snprintf(cmd, sizeof(cmd),
+            "%s -nx -q -batch"
+            " -ex \"set confirm off\" -ex \"set pagination off\""
+            " -ex \"target remote 127.0.0.1:%d\""
+            " -ex \"info threads\""
+            " -ex \"break *0x%x\""
+            " -ex \"continue\""
+            " -ex \"info registers rip\""
+            " -ex \"info registers ptx_f4\""
+            " -ex \"x/1xw 0x%llx\""
+            " -ex \"stepi\""
+            " -ex \"x/1xw 0x%llx\""
+            " -ex \"delete\""
+            " -ex \"continue\"",
+            dbg.cmd.c_str(), port, stPc, yaddr, yaddr);
+    } else {
+        std::snprintf(cmd, sizeof(cmd),
+            "%s -b --no-lldbinit"
+            " -o \"gdb-remote 127.0.0.1:%d\""
+            " -o \"thread list\""
+            " -o \"breakpoint set -a 0x%x\""
+            " -o \"continue\""
+            " -o \"register read rip\""
+            " -o \"register read ptx_f4\""
+            " -o \"memory read -s4 -fx -c1 0x%llx\""
+            " -o \"thread step-inst\""
+            " -o \"memory read -s4 -fx -c1 0x%llx\""
+            " -o \"breakpoint delete -f\""
+            " -o \"continue\"",
+            dbg.cmd.c_str(), port, stPc, yaddr, yaddr);
+    }
     std::string out = run(cmd);
 
-    CHECK(out.find("CTA 0 lane 0") != std::string::npos, "lanes shown as gdb threads");
+    CHECK(out.find("CTA 0 lane 0") != std::string::npos, "lanes shown as debugger threads");
     CHECK(out.find("lane 7") != std::string::npos, "all 8 lanes listed");
-    CHECK(out.find("Breakpoint 1") != std::string::npos, "breakpoint planted");
+    CHECK(out.find(dbg.lldb ? "Breakpoint 1:" : "Breakpoint 1") != std::string::npos, "breakpoint planted");
     {
         char pat[64];
         std::snprintf(pat, sizeof(pat), "0x%x", stPc);
-        CHECK(out.find(std::string("rip") ) != std::string::npos &&
-              out.find(pat) != std::string::npos, "stopped rip == store pc");
+        char pat16[64];
+        std::snprintf(pat16, sizeof(pat16), "0x%016x", stPc);   // lldb prints 64-bit registers zero-padded
+        CHECK(out.find("rip") != std::string::npos &&
+              (out.find(pat) != std::string::npos || out.find(pat16) != std::string::npos),
+              "stopped rip == store pc");
     }
     {
         char pat[32];
         std::snprintf(pat, sizeof(pat), "0x%x", f4bits);
-        CHECK(out.find(pat) != std::string::npos, "ptx_f4 register readable in gdb");
+        char pat8[32];
+        std::snprintf(pat8, sizeof(pat8), "0x%08x", f4bits);
+        CHECK(out.find(pat) != std::string::npos || out.find(pat8) != std::string::npos,
+              "ptx_f4 register readable in the debugger");
     }
     {
         char pre[32], post[32];
@@ -166,20 +219,21 @@ int main() {
     }
     CHECK(out.find("exited normally") != std::string::npos ||
           out.find("W00") != std::string::npos ||
+          out.find("exited with status = 0") != std::string::npos ||
           out.find("Remote connection closed") != std::string::npos ||
           out.find("The program has no registers now") != std::string::npos,
-          "grid ran to completion under gdb");
+          "grid ran to completion under the debugger");
 
-    // The kernel finished under a real gdb session: results must be exact.
+    // The kernel finished under a real debugger session: results must be exact.
     bool exact = true;
     for (int i = 0; i < N; ++i)
         if (y[i] != a * x[i] + y0[i]) exact = false;
-    CHECK(exact, "saxpy exact after real-gdb session");
+    CHECK(exact, "saxpy exact after the debugger session");
 
     srv.closeListener();
     th.join();
 
-    if (g_fail == 0) { std::printf("test_gdb_client: ALL CHECKS PASSED (real gdb)\n"); return 0; }
-    std::printf("test_gdb_client: %d FAILURE(S)\n--- gdb output ---\n%s\n", g_fail, out.c_str());
+    if (g_fail == 0) { std::printf("test_gdb_client: ALL CHECKS PASSED (%s)\n", dbg.cmd.c_str()); return 0; }
+    std::printf("test_gdb_client: %d FAILURE(S)\n--- debugger output ---\n%s\n", g_fail, out.c_str());
     return 1;
 }

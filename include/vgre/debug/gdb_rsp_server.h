@@ -47,6 +47,7 @@ private:
 
     std::string readRegistersHex(int thread) const;
     std::string stopReply(StopReason r) const;
+    std::string laneNameHex(int thread) const;   // "CTA c lane t", hex-encoded
 
     PtxInterpreter& interp_;
     int listenFd_ = -1;
