@@ -57,10 +57,12 @@ std::vector<float> expandKvHeads(const std::vector<float>& in, int nkv, int hd, 
                         sizeof(float) * (size_t)hd * C);
     return out;
 }
-// Per-head RoPE-convention permute of output rows: HF row i → 2i, i+hd/2 → 2i+1.
-std::vector<float> ropePermuteRows(const std::vector<float>& in, int H, int hd, int64_t C) {
-    std::vector<float> out((size_t)H * hd * C);
-    const int half = hd / 2;
+// Per-head RoPE-convention permute of output rows over the first `rd` rotated
+// rows of each head: HF row i → 2i, i+rd/2 → 2i+1; rows rd..hd-1 (partial rotary
+// pass-through) keep their place.
+std::vector<float> ropePermuteRows(const std::vector<float>& in, int H, int hd, int64_t C, int rd) {
+    std::vector<float> out(in);
+    const int half = rd / 2;
     for (int h = 0; h < H; ++h) {
         const float* src = &in[(size_t)h * hd * C];
         float* d = &out[(size_t)h * hd * C];
@@ -89,6 +91,7 @@ template <class Reader>
 bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermute) {
     const Config& c = model.config();
     const int D = c.d_model, H = c.n_head, hd = c.head_dim(), V = c.vocab, Ln = c.n_layer;
+    const int rotDim = c.rotary_dim();
 
     std::unordered_map<std::string, Var> dst;
     for (auto& [name, p] : model.named_parameters()) dst[name] = p;
@@ -124,7 +127,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             VGRE_LOG_ERROR("llama_loader", "shape/GQA for " + hfName); ok = false; return;
         }
         if (targetHeads != nkv) w = expandKvHeads(w, nkv, hd, D, targetHeads / nkv);
-        if (doPermute) w = ropePermuteRows(w, targetHeads, hd, D);
+        if (doPermute) w = ropePermuteRows(w, targetHeads, hd, D, rotDim);
         put(vgreName, transpose(w, (int64_t)targetHeads * hd, D));
     };
     // Load a 1-D Q/K/V bias [n_ckpt*hd] into `targetHeads` heads: same GQA-expand
@@ -138,7 +141,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             VGRE_LOG_ERROR("llama_loader", "bias shape/GQA for " + hfName); ok = false; return;
         }
         if (targetHeads != nkv) w = expandKvHeads(w, nkv, hd, 1, targetHeads / nkv);
-        if (doPermute) w = ropePermuteRows(w, targetHeads, hd, 1);
+        if (doPermute) w = ropePermuteRows(w, targetHeads, hd, 1, rotDim);
         put(vgreName, w);
     };
 
@@ -149,7 +152,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         if (nm.norm_plus_one) for (float& g : w) g += 1.0f;
         if (headPermute) {                                  // per-head-dim gain follows the q/k permute
             if (R != hd) { VGRE_LOG_ERROR("llama_loader", "head norm size for " + hfName); ok = false; return; }
-            w = ropePermuteRows(w, 1, hd, 1);
+            w = ropePermuteRows(w, 1, hd, 1, rotDim);
         }
         put(vgreName, w);
     };
@@ -292,6 +295,69 @@ bool addPhi3Slices(FusedView<Reader>& view, Reader& rd, const Config& c, const s
     return true;
 }
 
+// Apply the RoPE layout and context extension a GGUF declares (llama.cpp keys)
+// to `model`: the rotated dimension count, linear/YaRN scaling metadata, a
+// `rope_freqs` per-frequency factor tensor (Llama 3.1+), and LongRoPE factor
+// tensors (Phi-3 128k, Phi-4-mini). `partialOk` says whether this architecture's
+// q/k layout supports partial rotary embeddings.
+bool applyGgufRope(GPT& model, GGUF& g, const std::string& arch, bool partialOk) {
+    const Config& c = model.config();
+    const std::string a = arch.empty() ? "llama" : arch;
+    auto num = [&](const std::string& key) { return g.metadataNumber(a + "." + key); };
+    int rd = 0;
+    if (auto v = num("rope.dimension_count"); v && (int)*v != c.head_dim()) {
+        if (!partialOk || *v <= 0 || (int)*v % 2 != 0 || (int)*v > c.head_dim()) {
+            VGRE_LOG_ERROR("llama_loader", "unsupported rope dimension count " + std::to_string((int)*v) + " for arch " + a);
+            return false;
+        }
+        rd = (int)*v;
+    }
+    RopeScaling rs;
+    auto tensor = [&](const std::string& name, std::vector<float>& out) {
+        Literal lit;
+        if (!g.info(name)) return false;
+        if (!g.load(name, lit)) return false;
+        out = std::move(lit.data);
+        return true;
+    };
+    const std::string type = g.metadataString(a + ".rope.scaling.type");
+    if (g.info("rope_factors_long.weight")) {                 // LongRoPE (Phi-3 128k / Phi-4-mini)
+        rs.type = "longrope";
+        if (!tensor("rope_factors_long.weight", rs.long_factors) || !tensor("rope_factors_short.weight", rs.short_factors)) {
+            VGRE_LOG_ERROR("llama_loader", "LongRoPE GGUF needs rope_factors_long and rope_factors_short");
+            return false;
+        }
+        rs.original_ctx = (int)num("rope.scaling.original_context_length").value_or(0.0);
+        const double ctx = num("context_length").value_or(0.0);
+        rs.factor = rs.original_ctx > 0 && ctx > 0 ? (float)(ctx / rs.original_ctx) : 1.0f;
+        rs.attn_factor = (float)num("rope.scaling.attn_factor").value_or(0.0);
+    } else if (g.info("rope_freqs.weight")) {                 // Llama 3.1+: precomputed divisors
+        rs.type = "factors";
+        if (!tensor("rope_freqs.weight", rs.freq_factors)) return false;
+    } else if (type == "linear") {
+        rs.type = "linear";
+        rs.factor = (float)num("rope.scaling.factor").value_or(1.0);
+    } else if (type == "yarn") {
+        rs.type = "yarn";
+        rs.factor = (float)num("rope.scaling.factor").value_or(1.0);
+        rs.original_ctx = (int)num("rope.scaling.original_context_length").value_or(0.0);
+        rs.attn_factor = (float)num("rope.scaling.yarn_attn_factor").value_or(0.0);
+        rs.beta_fast = (float)num("rope.scaling.yarn_beta_fast").value_or(32.0);
+        rs.beta_slow = (float)num("rope.scaling.yarn_beta_slow").value_or(1.0);
+        if (auto tr = num("rope.scaling.yarn_truncate")) rs.truncate = *tr != 0.0;
+    } else if (!type.empty() && type != "none") {
+        VGRE_LOG_ERROR("llama_loader", "RoPE scaling type '" + type + "' is not supported");
+        return false;
+    }
+    try {
+        model.set_rope_scaling(rd, rs);
+    } catch (const std::exception& e) {
+        VGRE_LOG_ERROR("llama_loader", std::string("RoPE scaling: ") + e.what());
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool load_phi3_safetensors(GPT& model, const std::string& path) {
@@ -313,18 +379,8 @@ bool load_gguf_phi3(GPT& model, const std::string& path) {
     auto g = GGUF::open(path);
     if (!g) { VGRE_LOG_ERROR("phi3_loader", "cannot open " + path); return false; }
     const Config& c = model.config();
-    // Variants this loader does not implement are refused rather than loaded wrong:
-    // LongRoPE (128k-context Phi-3, rope factor tensors) and partial rotary
-    // embeddings (rope dimension count below the head size, e.g. Phi-4-mini).
-    if (g->info("rope_factors_long.weight") || g->info("rope_factors_short.weight")) {
-        VGRE_LOG_ERROR("phi3_loader", "LongRoPE (rope_factors_*) Phi-3 variants are not supported");
-        return false;
-    }
-    if (auto rd = g->metadataNumber("phi3.rope.dimension_count"); rd && (int)*rd != c.head_dim()) {
-        VGRE_LOG_ERROR("phi3_loader", "partial rotary embeddings (rope dimension " + std::to_string((int)*rd) +
-                                          " < head size) are not supported");
-        return false;
-    }
+    // LongRoPE (128k-context Phi-3 / Phi-4-mini) and partial rotary embeddings.
+    if (!applyGgufRope(model, *g, "phi3", /*partialOk=*/true)) return false;
     // llama.cpp's Phi-3 conversion keeps Hugging Face's rotate-half (NEOX) q/k row
     // order — unlike its Llama conversion it does not permute — so the same RoPE
     // permute as for safetensors applies. Separate attn_q/k/v (Phi-4) load as-is.
@@ -491,14 +547,21 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         g.reset();
         return load_gguf_gemma(model, path);
     }
-    // GGUF already stores q/k interleaved (llama.cpp's conversion permute), so no
-    // RoPE permute on load — it matches VGRE's interleaved RoPE directly.
+    // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
+    // Llama/Mistral conversions); Qwen2 keeps Hugging Face's rotate-half order
+    // (NEOX RoPE), so those get the same permute as safetensors.
+    const bool neox = arch == "qwen2";
+    if (!arch.empty() && arch != "llama" && !neox) {
+        VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
+        return false;
+    }
+    if (!applyGgufRope(model, *g, arch, /*partialOk=*/neox)) return false;
     LlamaNames nm{
         "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
         "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
         "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
         "attn_q.bias", "attn_k.bias", "attn_v.bias"};
-    return loadLlamaCore(model, *g, nm, /*ropePermute=*/false);
+    return loadLlamaCore(model, *g, nm, /*ropePermute=*/neox);
 }
 
 bool load_gguf_bitnet(GPT& model, const std::string& path) {

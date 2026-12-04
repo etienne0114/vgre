@@ -79,6 +79,17 @@ Var initOnes(int64_t d, std::vector<Var>& sink) {
     sink.push_back(p);
     return p;
 }
+void validateRope(const Config& c) {
+    const int rd = c.rotary_dim();
+    if (c.rope_dim < 0 || rd % 2 != 0 || rd > c.head_dim())
+        throw std::invalid_argument("rope_dim must be even and at most head_dim");
+    if (!c.rope_freq_factors.empty() && (int)c.rope_freq_factors.size() != rd / 2)
+        throw std::invalid_argument("rope_freq_factors must have rope_dim/2 entries");
+    for (float f : c.rope_freq_factors)
+        if (!std::isfinite(f) || f <= 0.0f) throw std::invalid_argument("RoPE frequency factors must be finite and positive");
+    if (!std::isfinite(c.rope_attn_factor) || c.rope_attn_factor < 0.0f)
+        throw std::invalid_argument("rope_attn_factor must be finite and non-negative");
+}
 }  // namespace
 
 GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
@@ -94,6 +105,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT: invalid Gemma-family option");
     if (cfg_.head_dim() % 2 != 0)
         throw std::invalid_argument("GPT: head_dim must be even (RoPE)");
+    validateRope(cfg_);
     if (cfg_.n_kv_head < 0 || cfg_.kv_heads() > cfg_.n_head ||
         cfg_.n_head % cfg_.kv_heads() != 0)
         throw std::invalid_argument("GPT: n_kv_head must divide n_head and not exceed it");
@@ -162,6 +174,100 @@ void GPT::set_sliding_window(int window) {
     cfg_.sliding_window = window;
 }
 
+
+std::vector<float> Config::rope_inv_freq(int l) const {
+    const int rd = rotary_dim();
+    const bool local = window_of(l) > 0 && rope_local_base > 0.0f;
+    const float base = local ? rope_local_base : rope_base;
+    const float posScale = (!local && rope_linear_factor > 0.0f) ? 1.0f / rope_linear_factor : 1.0f;
+    std::vector<float> inv((size_t)rd / 2);
+    for (int i = 0; i < rd / 2; ++i) {
+        float f = std::pow(base, -2.0f * (float)i / (float)rd) * posScale;
+        if (!local && !rope_freq_factors.empty()) f /= rope_freq_factors[(size_t)i];
+        inv[(size_t)i] = f;
+    }
+    return inv;
+}
+
+void apply_rope_scaling(Config& c, const RopeScaling& rs) {
+    const int rd = c.rotary_dim(), half = rd / 2;
+    c.rope_linear_factor = 0.0f;
+    c.rope_freq_factors.clear();
+    c.rope_attn_factor = 0.0f;
+    const std::string& t = rs.type;
+    if (t.empty() || t == "default" || t == "none") return;
+    if (!std::isfinite(rs.factor) || rs.factor <= 0.0f) throw std::invalid_argument("RoPE scaling factor must be positive");
+    if (t == "linear") {
+        c.rope_linear_factor = rs.factor;
+        return;
+    }
+    const double pi = 3.14159265358979323846;
+    if (t == "llama3") {
+        if (rs.original_ctx <= 0 || rs.high_freq_factor == rs.low_freq_factor)
+            throw std::invalid_argument("llama3 RoPE scaling needs original_ctx and distinct low/high frequency factors");
+        const double lowWl = rs.original_ctx / (double)rs.low_freq_factor;
+        const double highWl = rs.original_ctx / (double)rs.high_freq_factor;
+        c.rope_freq_factors.resize((size_t)half);
+        for (int i = 0; i < half; ++i) {
+            const double freq = std::pow((double)c.rope_base, -2.0 * i / rd);
+            const double wl = 2.0 * pi / freq;
+            double div;
+            if (wl < highWl) div = 1.0;
+            else if (wl > lowWl) div = rs.factor;
+            else {
+                const double smooth = (rs.original_ctx / wl - rs.low_freq_factor) / (rs.high_freq_factor - rs.low_freq_factor);
+                div = 1.0 / ((1.0 - smooth) / rs.factor + smooth);
+            }
+            c.rope_freq_factors[(size_t)i] = (float)div;
+        }
+        return;
+    }
+    if (t == "yarn") {
+        if (rs.original_ctx <= 0) throw std::invalid_argument("YaRN RoPE scaling needs original_ctx");
+        auto corrDim = [&](double rot) {
+            return rd * std::log(rs.original_ctx / (rot * 2.0 * pi)) / (2.0 * std::log((double)c.rope_base));
+        };
+        double lo = corrDim(rs.beta_fast), hi = corrDim(rs.beta_slow);
+        if (rs.truncate) { lo = std::floor(lo); hi = std::ceil(hi); }
+        lo = std::max(lo, 0.0); hi = std::min(hi, (double)(rd - 1));
+        if (lo == hi) hi += 0.001;
+        c.rope_freq_factors.resize((size_t)half);
+        for (int i = 0; i < half; ++i) {
+            const double ramp = std::min(1.0, std::max(0.0, (i - lo) / (hi - lo)));
+            const double extrap = 1.0 - ramp;                       // share kept unscaled
+            c.rope_freq_factors[(size_t)i] = (float)(1.0 / ((1.0 - extrap) / rs.factor + extrap));
+        }
+        c.rope_attn_factor = rs.attn_factor > 0.0f ? rs.attn_factor
+                           : (rs.factor <= 1.0f ? 1.0f : (float)(0.1 * std::log((double)rs.factor) + 1.0));
+        return;
+    }
+    if (t == "factors") {
+        if ((int)rs.freq_factors.size() != half) throw std::invalid_argument("RoPE frequency factors must have rope_dim/2 entries");
+        c.rope_freq_factors = rs.freq_factors;
+        c.rope_attn_factor = rs.attn_factor;
+        return;
+    }
+    if (t == "longrope" || t == "su") {
+        if (rs.original_ctx <= 0) throw std::invalid_argument("LongRoPE needs original_ctx");
+        const auto& f = c.max_seq > rs.original_ctx ? rs.long_factors : rs.short_factors;
+        if ((int)f.size() != half) throw std::invalid_argument("LongRoPE factors must have rope_dim/2 entries");
+        c.rope_freq_factors = f;
+        c.rope_attn_factor = rs.attn_factor > 0.0f ? rs.attn_factor
+                           : (rs.factor <= 1.0f ? 1.0f
+                              : (float)std::sqrt(1.0 + std::log((double)rs.factor) / std::log((double)rs.original_ctx)));
+        return;
+    }
+    throw std::invalid_argument("RoPE scaling type '" + t + "' is not supported");
+}
+
+void GPT::set_rope_scaling(int rope_dim, const RopeScaling& rs) {
+    Config c = cfg_;
+    c.rope_dim = rope_dim;
+    apply_rope_scaling(c, rs);
+    validateRope(c);
+    cfg_ = c;
+}
+
 Var GPT::forward(const std::vector<int>& ids) {
     if (fp32_dropped_)
         throw std::runtime_error("GPT::forward: model is serve-only (fp32 weights dropped)");
@@ -186,7 +292,8 @@ Var GPT::forward(const std::vector<int>& ids) {
     };
     for (size_t l = 0; l < layers_.size(); ++l) {
         auto& L = layers_[l];
-        const float base = cfg_.rope_base_of((int)l);
+        const std::vector<float> invFreq = cfg_.rope_inv_freq((int)l);
+        const float mscale = cfg_.rope_mscale();
         const int window = cfg_.window_of((int)l);
         // Pre-norm attention with RoPE on Q,K.
         Var h = rms_norm(x, L.ln1_g, eps);
@@ -194,10 +301,9 @@ Var GPT::forward(const std::vector<int>& ids) {
         Var pq = matmul(h, L.Wq), pk = matmul(h, L.Wk), pv = matmul(h, L.Wv);
         if (L.bq) { pq = add(pq, L.bq); pk = add(pk, L.bk); pv = add(pv, L.bv); }
         if (L.q_norm_g) { pq = headNorm(pq, H, L.q_norm_g); pk = headNorm(pk, KVH, L.k_norm_g); }
-        const float ps = cfg_.rope_pos_scale_of((int)l);
-        Var q = rope(pq, H, base, ps);
+        Var q = rope_freqs(pq, H, invFreq, mscale);
         // GQA: K/V have KVH heads, expanded to H heads for attention (no-op for MHA).
-        Var k = rope(repeat_kv(pk, KVH, H), H, base, ps);
+        Var k = rope_freqs(repeat_kv(pk, KVH, H), H, invFreq, mscale);
         Var v = repeat_kv(pv, KVH, H);
         const float sc = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
         Var a = cfg_.flash_attention ? flash_attention(q, k, v, H, /*causal=*/true, window, sc, cap)
@@ -251,23 +357,22 @@ inline void rmsNormVec(const float* x, const float* g, float* out, int D, float 
     const float inv = 1.0f / std::sqrt(ss / (float)D + eps);
     for (int i = 0; i < D; ++i) out[i] = x[i] * inv * g[i];
 }
-// RoPE on a single vector v[H*Dh] at absolute position `pos`. The rotation
-// angle θ_i = pos·base^(-2i/Dh) depends only on (pos, i) — NOT the head — so the
-// Dh/2 cos/sin values are computed ONCE (into caller scratch cs/sn) and applied
-// to every head, instead of recomputing pow/cos/sin H× per call. `invFreq[i] =
-// base^(-2i/Dh)` is precomputed by the caller (constant per model), removing the
-// per-element pow from the token loop entirely. Bit-identical to the naive form.
-inline void ropeVec(float* v, int H, int Dh, int pos, const float* invFreq,
+// RoPE on a single vector v[H*Dh] at absolute position `pos`: pair (2i, 2i+1) of
+// each head turns by pos·invFreq[i] for i < nrot (later pairs — partial rotary —
+// pass through), cos/sin scaled by `mscale`. The angle depends only on (pos, i),
+// not the head, so the nrot cos/sin values are computed once (into caller
+// scratch cs/sn) and applied to every head. `invFreq` comes precomputed per layer
+// (Config::rope_inv_freq), so the token loop never calls pow.
+inline void ropeVec(float* v, int H, int Dh, int pos, const float* invFreq, int nrot, float mscale,
                     float* cs, float* sn) {
-    const int half = Dh / 2;
-    for (int i = 0; i < half; ++i) {
+    for (int i = 0; i < nrot; ++i) {
         const float theta = (float)pos * invFreq[i];
-        cs[i] = std::cos(theta);
-        sn[i] = std::sin(theta);
+        cs[i] = std::cos(theta) * mscale;
+        sn[i] = std::sin(theta) * mscale;
     }
     for (int h = 0; h < H; ++h) {
         float* p = v + h * Dh;
-        for (int i = 0; i < half; ++i) {
+        for (int i = 0; i < nrot; ++i) {
             const float a = p[2 * i], b = p[2 * i + 1];
             p[2 * i]     = a * cs[i] - b * sn[i];
             p[2 * i + 1] = a * sn[i] + b * cs[i];
@@ -544,18 +649,12 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     // RoPE inverse frequencies (constant across the whole run) + cos/sin scratch,
     // so the token loop never recomputes pow, and cos/sin are computed once per
     // Q/K (not per head). See ropeVec.
-    // Sliding-window layers may use their own base (Gemma 3), hence one table per
-    // distinct base, picked per layer.
-    std::vector<float> invFreq(Dh / 2), invFreqLoc(Dh / 2), rcos(Dh / 2), rsin(Dh / 2);
-    const float globalPosScale = cfg_.rope_linear_factor > 0.0f ? 1.0f / cfg_.rope_linear_factor : 1.0f;
-    for (int i = 0; i < Dh / 2; ++i) {
-        invFreq[i] = std::pow(cfg_.rope_base, -2.0f * (float)i / (float)Dh) * globalPosScale;
-        if (cfg_.rope_local_base > 0.0f)
-            invFreqLoc[i] = std::pow(cfg_.rope_local_base, -2.0f * (float)i / (float)Dh);
-    }
-    auto invFreqOf = [&](int l) -> const float* {
-        return (cfg_.window_of(l) > 0 && cfg_.rope_local_base > 0.0f) ? invFreqLoc.data() : invFreq.data();
-    };
+    // Per-layer inverse RoPE frequencies (local/global bases, scaling, factors).
+    std::vector<std::vector<float>> ropeTab(L);
+    for (int l = 0; l < L; ++l) ropeTab[l] = cfg_.rope_inv_freq(l);
+    const int nrot = cfg_.rotary_dim() / 2;
+    const float mscale = cfg_.rope_mscale();
+    std::vector<float> rcos(Dh / 2), rsin(Dh / 2);
 
     std::vector<float> x(D), h(D), q(QD), k(KVD), v(KVD), attnOut(QD), proj(D);
     std::vector<float> h2(D), gate(F), up(F), ff(D), logits(V);
@@ -671,10 +770,10 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 headNormVec(q.data(), H,   Dh, Ly.q_norm_g->data.data(), cfg_.norm_eps);
                 headNormVec(k.data(), KVH, Dh, Ly.k_norm_g->data.data(), cfg_.norm_eps);
             }
-            const float* ifq = invFreqOf(l);
+            const float* ifq = ropeTab[l].data();
             const int win = cfg_.window_of(l);
-            ropeVec(q.data(), H,   Dh, pos, ifq, rcos.data(), rsin.data());
-            ropeVec(k.data(), KVH, Dh, pos, ifq, rcos.data(), rsin.data());
+            ropeVec(q.data(), H,   Dh, pos, ifq, nrot, mscale, rcos.data(), rsin.data());
+            ropeVec(k.data(), KVH, Dh, pos, ifq, nrot, mscale, rcos.data(), rsin.data());
             if (kv4) {                                   // 4-bit packed per KV head
                 for (int hh = 0; hh < KVH; ++hh) {
                     const int off = hh * Dh;
@@ -810,7 +909,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     for (int i = 0; i < KVD; ++i) { kk[i] += Ly.bk->data[i]; vv[i] += Ly.bv->data[i]; }
                 }
             }
-            const float* ifq = invFreqOf(l);
+            const float* ifq = ropeTab[l].data();
             const int win = cfg_.window_of(l);
             for (int p = 0; p < P; ++p) {
                 const int ap = startPos + p;                 // absolute position
@@ -818,8 +917,8 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     headNormVec(&Qb[(size_t)p * QD],  H,   Dh, Ly.q_norm_g->data.data(), cfg_.norm_eps);
                     headNormVec(&Kb[(size_t)p * KVD], KVH, Dh, Ly.k_norm_g->data.data(), cfg_.norm_eps);
                 }
-                ropeVec(&Qb[(size_t)p * QD],  H,   Dh, ap, ifq, rcos.data(), rsin.data());
-                ropeVec(&Kb[(size_t)p * KVD], KVH, Dh, ap, ifq, rcos.data(), rsin.data());
+                ropeVec(&Qb[(size_t)p * QD],  H,   Dh, ap, ifq, nrot, mscale, rcos.data(), rsin.data());
+                ropeVec(&Kb[(size_t)p * KVD], KVH, Dh, ap, ifq, nrot, mscale, rcos.data(), rsin.data());
                 std::memcpy(&Kc[l][(size_t)ap * KVD], &Kb[(size_t)p * KVD], sizeof(float) * KVD);
                 std::memcpy(&Vc[l][(size_t)ap * KVD], &Vb[(size_t)p * KVD], sizeof(float) * KVD);
             }
@@ -1244,7 +1343,9 @@ struct BatchDecoder::Impl {
     int D, H, Dh, F, V, L, KVH, KVD, group, QD;
     float scale, cap, embScale;
     bool kv4, kv8, bf16, int8, tern;
-    std::vector<float> invFreq, invFreqLoc;
+    std::vector<std::vector<float>> ropeTab;   // per-layer inverse RoPE frequencies
+    int nrot = 0;
+    float mscale = 1.0f;
     std::vector<std::unique_ptr<Seq>> seqs;
     int nextId = 0;
     std::vector<uint16_t> xbfB;
@@ -1260,16 +1361,10 @@ struct BatchDecoder::Impl {
         kv4 = m.int4_kv_cache_ && (D % 2 == 0) && (Dh % 2 == 0);
         kv8 = m.int8_kv_cache_ && !kv4;
         bf16 = m.bf16_inference_; int8 = m.int8_inference_; tern = m.ternary_inference_;
-        invFreq.resize(Dh / 2); invFreqLoc.resize(Dh / 2);
-        const float globalPosScale = cfg.rope_linear_factor > 0.0f ? 1.0f / cfg.rope_linear_factor : 1.0f;
-        for (int i = 0; i < Dh / 2; ++i) {
-            invFreq[i] = std::pow(cfg.rope_base, -2.0f * (float)i / (float)Dh) * globalPosScale;
-            if (cfg.rope_local_base > 0.0f)
-                invFreqLoc[i] = std::pow(cfg.rope_local_base, -2.0f * (float)i / (float)Dh);
-        }
-    }
-    const float* invFreqOf(int l) const {
-        return (cfg.window_of(l) > 0 && cfg.rope_local_base > 0.0f) ? invFreqLoc.data() : invFreq.data();
+        ropeTab.resize((size_t)L);
+        for (int l = 0; l < L; ++l) ropeTab[(size_t)l] = cfg.rope_inv_freq(l);
+        nrot = cfg.rotary_dim() / 2;
+        mscale = cfg.rope_mscale();
     }
 
     void ensureKV(Seq& s, int need) {
@@ -1444,8 +1539,8 @@ struct BatchDecoder::Impl {
                     headNormVec(q, H,   Dh, Ly.q_norm_g->data.data(), cfg.norm_eps);
                     headNormVec(k, KVH, Dh, Ly.k_norm_g->data.data(), cfg.norm_eps);
                 }
-                ropeVec(q, H, Dh, rows[r].pos, invFreqOf(l), rc.data(), rs.data());
-                ropeVec(k, KVH, Dh, rows[r].pos, invFreqOf(l), rc.data(), rs.data());
+                ropeVec(q, H, Dh, rows[r].pos, ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
+                ropeVec(k, KVH, Dh, rows[r].pos, ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
                 writeKV(*rows[r].s, l, rows[r].pos, k, v);
             }
             auto attendRow = [&](int64_t r) {

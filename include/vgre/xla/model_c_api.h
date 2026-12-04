@@ -38,7 +38,12 @@ VGRE_PUBLIC_API int       vgre_lm_set_sliding_window(vgre_lm* m, int window);
 // rope_base norm_eps dropout tie_embeddings attn_bias sliding_window sub_norm
 // and the Gemma options head_dim gelu_ffn embed_scale sandwich_norm qk_norm
 // attn_scale attn_softcap final_softcap sliding_pattern rope_local_base
-// rope_linear_factor. Unknown keys or bad values → NULL (see vgre_ag_last_error).
+// rope_linear_factor, plus the RoPE layout/context extension: rope_dim,
+// rope_type (linear|llama3|yarn|longrope|factors), rope_factor,
+// rope_low_freq_factor, rope_high_freq_factor, rope_beta_fast, rope_beta_slow,
+// rope_truncate, rope_attn_factor, rope_original_ctx and the colon-separated
+// lists rope_long_factors, rope_short_factors, rope_freq_factors (see
+// RopeScaling in model.h). Unknown keys or bad values → NULL (see vgre_ag_last_error).
 VGRE_PUBLIC_API vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed);
 // Create a Gemma 1/2/3 model from a GGUF file (arch gemma/gemma2/gemma3): the
 // Config comes from the file's metadata and the weights are loaded. max_seq<=0 →

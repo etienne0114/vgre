@@ -95,6 +95,7 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
     if (!spec) return nullptr;
     try {
         model::Config c;
+        model::RopeScaling rs;
         std::string s(spec);
         for (char& ch : s) if (ch == ',' || ch == '\n' || ch == '\t') ch = ' ';
         size_t i = 0;
@@ -113,6 +114,18 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
             auto asInt = [&]() { const long v = std::stol(val, &used); if (used != val.size()) throw std::invalid_argument(""); return (int)v; };
             auto asFloat = [&]() { const float v = std::stof(val, &used); if (used != val.size()) throw std::invalid_argument(""); return v; };
             auto asBool = [&]() { const int v = asInt(); if (v != 0 && v != 1) throw std::invalid_argument(""); return v == 1; };
+            auto asList = [&]() {                       // colon-separated floats
+                std::vector<float> out;
+                size_t p = 0;
+                while (p <= val.size()) {
+                    const size_t q = std::min(val.find(':', p), val.size());
+                    const std::string tok = val.substr(p, q - p);
+                    out.push_back(std::stof(tok, &used));
+                    if (used != tok.size()) throw std::invalid_argument("");
+                    p = q + 1;
+                }
+                return out;
+            };
             try {
                 if      (key == "vocab")              c.vocab = asInt();
                 else if (key == "n_layer")            c.n_layer = asInt();
@@ -139,6 +152,19 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "sliding_pattern")    c.sliding_pattern = asInt();
                 else if (key == "rope_local_base")    c.rope_local_base = asFloat();
                 else if (key == "rope_linear_factor") c.rope_linear_factor = asFloat();
+                else if (key == "rope_dim")           c.rope_dim = asInt();
+                else if (key == "rope_type")          rs.type = val;
+                else if (key == "rope_factor")        rs.factor = asFloat();
+                else if (key == "rope_low_freq_factor")  rs.low_freq_factor = asFloat();
+                else if (key == "rope_high_freq_factor") rs.high_freq_factor = asFloat();
+                else if (key == "rope_beta_fast")     rs.beta_fast = asFloat();
+                else if (key == "rope_beta_slow")     rs.beta_slow = asFloat();
+                else if (key == "rope_truncate")      rs.truncate = asBool();
+                else if (key == "rope_attn_factor")   rs.attn_factor = asFloat();
+                else if (key == "rope_original_ctx")  rs.original_ctx = asInt();
+                else if (key == "rope_long_factors")  rs.long_factors = asList();
+                else if (key == "rope_short_factors") rs.short_factors = asList();
+                else if (key == "rope_freq_factors")  rs.freq_factors = asList();
                 else throw std::out_of_range("unknown model option '" + key + "'");
             } catch (const std::out_of_range&) {
                 throw;
@@ -147,6 +173,7 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
             }
         }
         if (c.sliding_window < 0) throw std::invalid_argument("sliding_window cannot be negative");
+        if (!rs.type.empty()) model::apply_rope_scaling(c, rs);
         auto h = new vgre_lm();
         h->gpt = std::make_unique<model::GPT>(c, seed);
         h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);

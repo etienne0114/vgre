@@ -24,7 +24,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 2.3 | **Other RoPE extensions** | linear scaling (Gemma 3); Llama-3.1 `llama3`, YaRN, LongRoPE (128k Phi-3) and partial-rotary (Phi-4-mini) checkpoints are refused with a clear error | per-frequency RoPE factor tables in the shared `ropeVec`/autograd `rope`, verified against transformers |
+| 2.4 | **More model families** | Llama (incl. 3.1+ RoPE scaling), Mistral, Qwen2, Phi-3/3.5/4 (LongRoPE, partial rotary), Gemma 1/2/3, BitNet b1.58, Mamba — each verified against transformers | mixture-of-experts checkpoints (Mixtral, Qwen-MoE: the MoE layer exists, the loaders do not map them), DeepSeek MLA attention, Qwen3 (QK-norm without Gemma's (1+g)) |
 
 ## 3. Real GPU execution
 

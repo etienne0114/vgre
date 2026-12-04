@@ -587,7 +587,11 @@ GEMMA_ARCHS = ("gemma", "gemma2", "gemma3")
 # vgre_lm_create_spec. Values are the C Config fields of the same name.
 _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_norm", "attn_scale",
                  "attn_softcap", "final_softcap", "sliding_window", "sliding_pattern",
-                 "rope_local_base", "rope_linear_factor")
+                 "rope_local_base", "rope_linear_factor",
+                 # RoPE layout and context extension (see RopeScaling in model.h)
+                 "rope_dim", "rope_type", "rope_factor", "rope_low_freq_factor", "rope_high_freq_factor",
+                 "rope_beta_fast", "rope_beta_slow", "rope_truncate", "rope_attn_factor", "rope_original_ctx",
+                 "rope_long_factors", "rope_short_factors", "rope_freq_factors")
 
 
 def hf_config_options(cfg: dict) -> dict:
@@ -611,23 +615,52 @@ def hf_config_options(cfg: dict) -> dict:
                 attn_bias=family == "qwen2",
                 norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
     rope = cfg.get("rope_parameters") or {}
+    if not rope and cfg.get("rope_scaling"):          # transformers 4.x form
+        rope = dict(cfg["rope_scaling"], rope_theta=cfg.get("rope_theta", 10000.0))
     def theta(params, default):
         return float(params.get("rope_theta", cfg.get("rope_theta", default)))
     def linear(params):
-        kind = params.get("rope_type", "default")
+        kind = params.get("rope_type", params.get("type", "default"))
         if kind == "linear":
             return float(params["factor"])
         if kind not in ("default", None):
-            raise ValueError(f"RoPE scaling '{kind}' is not supported")
+            raise ValueError(f"RoPE scaling '{kind}' is not supported for this model family")
         return 0.0
     if not family.startswith("gemma"):
-        if family == "phi3" and (cfg.get("rope_scaling") or rope.get("rope_type", "default") != "default"):
-            raise ValueError("LongRoPE Phi-3 variants are not supported")
-        if cfg.get("head_dim") and int(cfg["head_dim"]) * n_head != opts["d_model"]:
-            opts["head_dim"] = int(cfg["head_dim"])
+        head_dim = int(cfg.get("head_dim") or opts["d_model"] // n_head)
+        if head_dim * n_head != opts["d_model"]:
+            opts["head_dim"] = head_dim
         opts["rope_theta"] = theta(rope, 10000.0)
-        if linear(rope):
-            opts["rope_linear_factor"] = linear(rope)
+        partial = float(rope.get("partial_rotary_factor", cfg.get("partial_rotary_factor", 1.0)))
+        if partial != 1.0:
+            opts["rope_dim"] = int(head_dim * partial)
+        kind = rope.get("rope_type", rope.get("type", "default")) or "default"
+        orig = rope.get("original_max_position_embeddings", cfg.get("original_max_position_embeddings"))
+        if kind in ("su", "longrope"):
+            kind = "longrope"
+            factor = rope.get("factor") or (cfg.get("max_position_embeddings", 0) / orig)
+            opts.update(rope_long_factors=[float(x) for x in rope["long_factor"]],
+                        rope_short_factors=[float(x) for x in rope["short_factor"]], rope_factor=float(factor))
+        elif kind == "yarn":
+            factor = rope.get("factor") or (cfg.get("max_position_embeddings", 0) / orig)
+            if rope.get("mscale") and rope.get("mscale_all_dim") and rope.get("attention_factor") is None:
+                raise ValueError("YaRN with mscale/mscale_all_dim is not supported")
+            opts.update(rope_factor=float(factor), rope_beta_fast=float(rope.get("beta_fast") or 32),
+                        rope_beta_slow=float(rope.get("beta_slow") or 1),
+                        rope_truncate=bool(rope.get("truncate", True)))
+            if rope.get("attention_factor") is not None:
+                opts["rope_attn_factor"] = float(rope["attention_factor"])
+        elif kind == "llama3":
+            opts.update(rope_factor=float(rope["factor"]), rope_low_freq_factor=float(rope["low_freq_factor"]),
+                        rope_high_freq_factor=float(rope["high_freq_factor"]))
+        elif kind == "linear":
+            opts["rope_factor"] = float(rope["factor"])
+        elif kind != "default":
+            raise ValueError(f"RoPE scaling '{kind}' is not supported")
+        if kind != "default":
+            opts["rope_type"] = kind
+            if orig:
+                opts["rope_original_ctx"] = int(orig)
         if cfg.get("sliding_window") and cfg.get("use_sliding_window", True):
             opts["sliding_window"] = int(cfg["sliding_window"])
         return opts
@@ -699,7 +732,13 @@ class LanguageModel:
             fields = dict(vocab=vocab, n_layer=n_layer, d_model=d_model, n_head=n_head, n_kv_head=n_kv_head,
                           d_ff=d_ff, max_seq=max_seq, dropout=dropout, tie_embeddings=tie_embeddings,
                           attn_bias=attn_bias, rope_base=rope_theta, norm_eps=norm_eps, **arch)
-            spec = " ".join(f"{k}={int(v) if isinstance(v, bool) else v!r}" for k, v in fields.items())
+            def fmt(v):
+                if isinstance(v, bool):
+                    return str(int(v))
+                if isinstance(v, (list, tuple)):
+                    return ":".join(repr(float(x)) for x in v)
+                return str(v) if isinstance(v, str) else repr(v)
+            spec = " ".join(f"{k}={fmt(v)}" for k, v in fields.items())
             self._h = _lib.vgre_lm_create_spec(spec.encode("utf-8"), int(seed) & 0xFFFFFFFF)
             if not self._h:
                 raise ValueError("invalid model options: " + _last_error())

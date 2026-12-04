@@ -80,6 +80,9 @@ Var layer_norm(const Var& x, const Var& weight, const Var& bias, float eps = 1e-
 // the row indices 0..T-1. A fixed orthogonal rotation (differentiable in x).
 // `pos_scale` multiplies every position (linear RoPE scaling uses 1/factor).
 Var rope(const Var& x, int num_heads, float base = 10000.0f, float pos_scale = 1.0f);
+// RoPE with explicit inverse frequencies (one per rotated pair; further pairs pass
+// through — partial rotary) and a cos/sin scale (YaRN / LongRoPE attention factor).
+Var rope_freqs(const Var& x, int num_heads, const std::vector<float>& inv_freq, float mscale = 1.0f);
 // Multi-head scaled-dot-product attention. Q/K/V are each [T, num_heads*head_dim]
 // (already projected). causal=true applies a lower-triangular mask; with causal,
 // window > 0 additionally limits row i to keys i-window+1..i (sliding-window

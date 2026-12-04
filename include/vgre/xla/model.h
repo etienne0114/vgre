@@ -25,6 +25,21 @@ namespace model {
 
 using autograd::Var;
 
+// RoPE context-extension parameters as Hugging Face's `rope_scaling` /
+// `rope_parameters` (and llama.cpp's GGUF metadata) describe them.
+struct RopeScaling {
+    std::string type;               // "" / "default", "linear", "llama3", "yarn", "longrope", "factors"
+    float factor = 1.0f;            // linear/llama3/yarn factor; longrope: max_pos / original_ctx
+    float low_freq_factor = 1.0f, high_freq_factor = 4.0f;   // llama3
+    float beta_fast = 32.0f, beta_slow = 1.0f;                // yarn
+    bool  truncate = true;                                    // yarn correction-range rounding
+    float attn_factor = 0.0f;       // yarn/longrope cos/sin scale; 0 → the method's default
+    int   original_ctx = 0;         // pretraining context length (llama3, yarn, longrope)
+    std::vector<float> long_factors, short_factors;           // longrope (rope_dim/2 each)
+    std::vector<float> freq_factors;  // "factors": per-frequency divisors given directly
+                                      // (llama.cpp's rope_freqs tensor)
+};
+
 struct Config {
     int   vocab    = 256;
     int   n_layer  = 4;
@@ -60,26 +75,37 @@ struct Config {
     float rope_local_base = 0.0f; // RoPE base of the sliding-window layers (0 → rope_base)
     float rope_linear_factor = 0.0f; // >1: linear RoPE scaling (positions / factor) of the
                                   // global layers — all layers unless rope_local_base is set
+    // ── RoPE layout and context extension (Llama 3.1, YaRN, LongRoPE, Phi-4-mini) ──
+    int   rope_dim = 0;           // rotated dimensions per head (0 → head_dim); the rest
+                                  // pass through unrotated (partial rotary embeddings)
+    std::vector<float> rope_freq_factors; // per-frequency divisors of the global layers'
+                                  // RoPE frequencies (rope_dim/2 entries; empty = none)
+    float rope_attn_factor = 0.0f; // >0: multiplies RoPE's cos/sin (YaRN, LongRoPE)
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     int head_dim() const { return head_dim_override > 0 ? head_dim_override : d_model / n_head; }
     int q_dim() const { return n_head * head_dim(); }                    // query / attention-output width
-    // The sliding window of layer l (0 = global attention) and its RoPE base.
+    // The sliding window of layer l (0 = global attention).
     int window_of(int l) const {
         if (sliding_window <= 0) return 0;
         return (sliding_pattern > 0 && (l + 1) % sliding_pattern == 0) ? 0 : sliding_window;
     }
-    float rope_base_of(int l) const {
-        return (window_of(l) > 0 && rope_local_base > 0.0f) ? rope_local_base : rope_base;
-    }
-    float rope_pos_scale_of(int l) const {
-        if (rope_linear_factor <= 0.0f || (window_of(l) > 0 && rope_local_base > 0.0f)) return 1.0f;
-        return 1.0f / rope_linear_factor;
-    }
+    int rotary_dim() const { return rope_dim > 0 ? rope_dim : head_dim(); }
+    float rope_mscale() const { return rope_attn_factor > 0.0f ? rope_attn_factor : 1.0f; }
+    // Inverse RoPE frequencies of layer l (rotary_dim()/2 entries): the layer's
+    // base, linear scaling and per-frequency factors applied.
+    std::vector<float> rope_inv_freq(int l) const;
     float attn_scale_value() const { return attn_scale > 0.0f ? attn_scale : 1.0f / std::sqrt((float)head_dim()); }
     int kv_heads() const { return n_kv_head > 0 ? n_kv_head : n_head; }  // KV heads (== n_head for MHA)
     int kv_dim() const { return kv_heads() * head_dim(); }              // K/V projection width
 };
+
+// Fill `cfg`'s RoPE scaling fields (rope_linear_factor, rope_freq_factors,
+// rope_attn_factor) from `rs`, computed exactly as transformers does. Uses
+// cfg.rope_base, cfg.rotary_dim() and, for LongRoPE (long factors when
+// cfg.max_seq exceeds the original context, like llama.cpp), cfg.max_seq.
+// Throws std::invalid_argument for unknown types or inconsistent sizes.
+void apply_rope_scaling(Config& cfg, const RopeScaling& rs);
 
 class GPT {
 public:
@@ -185,6 +211,9 @@ public:
     // Sliding-window attention width (0 = full causal). Affects forward(),
     // generate_cached and BatchDecoder alike.
     void set_sliding_window(int window);
+    // RoPE layout/scaling after construction (shapes are unaffected): rotated
+    // dimensions per head (0 → head_dim) and the context-extension parameters.
+    void set_rope_scaling(int rope_dim, const RopeScaling& rs);
 
     // Free the fp32 master copies of the big weights after quantizing, so the
     // resident footprint actually drops to the bf16 (½×) / int8 (¼×) size.
@@ -313,14 +342,18 @@ bool load_checkpoint(GPT& model, const std::string& path);
 bool load_llama_safetensors(GPT& model, const std::string& path);
 
 // Same, from a llama.cpp GGUF checkpoint (quantized tensors are dequantized to
-// f32 by the reader). GGUF already bakes in the RoPE permute, so q/k load without
-// it; the transpose and GQA replication still apply.
+// f32 by the reader). Arch `llama` GGUFs already carry llama.cpp's interleaving
+// q/k permute; arch `qwen2` keeps rotate-half order and gets the permute here. The
+// file's RoPE description (rotated dims, linear/YaRN metadata, Llama-3.1
+// `rope_freqs` factors, LongRoPE tensors) is applied to the model. Dispatches to
+// the Phi-3 and Gemma loaders by architecture; unknown architectures are refused.
 bool load_gguf_llama(GPT& model, const std::string& path);
 
 // Phi-3 (and Phi-4, arch `phi3`): a Llama block whose Q/K/V and gate/up
 // projections are stored fused (`qkv_proj` / `gate_up_proj`, GGUF `attn_qkv` /
-// `ffn_up`); the loader splits them. LongRoPE (128k-context) variants and partial
-// rotary embeddings are refused. load_gguf_llama dispatches here for arch phi3.
+// `ffn_up`); the loader splits them. LongRoPE (128k-context) and partial rotary
+// embeddings (Phi-4-mini) come from the GGUF; for safetensors set them with
+// GPT::set_rope_scaling first. load_gguf_llama dispatches here for arch phi3.
 bool load_phi3_safetensors(GPT& model, const std::string& path);
 bool load_gguf_phi3(GPT& model, const std::string& path);
 

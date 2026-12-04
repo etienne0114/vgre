@@ -4,6 +4,29 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — RoPE context extension; Llama 3.1 and Qwen2 GGUF fixes
+
+- **Llama 3.1+ GGUFs ran with the wrong RoPE.** llama.cpp stores Llama-3.1's
+  frequency scaling as a `rope_freqs` tensor, which the loader ignored, and
+  `<arch>.rope.scaling.*` metadata (linear, YaRN) was ignored too — such models loaded
+  without an error and produced subtly wrong logits. The loader now applies all of it.
+- **Qwen2 GGUFs had their q/k rotation pairs scrambled.** llama.cpp permutes q/k to the
+  interleaved order only for arch `llama`; Qwen2 keeps Hugging Face's rotate-half order
+  (NEOX RoPE), so it needs the same permute as safetensors. GGUF architectures the loader
+  does not know are now refused instead of being treated as Llama.
+- **RoPE extensions, everywhere RoPE runs** (training forward with gradients, cached
+  decode, batched prefill, `BatchDecoder`): per-layer inverse-frequency tables
+  (`Config::rope_inv_freq`) carrying linear scaling, Llama-3 `llama3` smoothing, YaRN
+  (ramp + attention factor), LongRoPE (long/short factors + attention factor, chosen by
+  `max_seq` against the original context as llama.cpp does) and partial rotary embeddings
+  (`rope_dim`, Phi-4-mini) — `apply_rope_scaling`, `GPT::set_rope_scaling`, autograd
+  `rope_freqs`. The Phi-3 loader no longer refuses LongRoPE or partial-rotary checkpoints.
+- C API `vgre_lm_create_spec` takes the RoPE keys; Python `LanguageModel.from_pretrained`
+  maps `rope_parameters` / `rope_scaling` / `partial_rotary_factor` from config.json.
+- Verified against transformers on committed tiny fixtures (`tests/data/rope_tiny`:
+  llama3 on Llama, YaRN on Qwen2 with biases and GQA, LongRoPE + half-rotary on Phi-3),
+  both formats within 6e-7 (`XlaRopeScaling`, `PythonRopeScaling`).
+
 ## 2026-12 (continued) — Gemma models
 
 - **Gemma 1, 2 and 3 (text)** from Hugging Face safetensors and llama.cpp GGUF. The engine

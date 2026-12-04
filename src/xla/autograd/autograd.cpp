@@ -413,8 +413,10 @@ Var layer_norm(const Var& x, const Var& weight, const Var& bias, float eps) {
     return out;
 }
 
-// ── RoPE on x[T,H*Dh] or [B,T,H*Dh]: rotate dim-pairs by angle pos·base^(-2i/Dh)
-Var rope(const Var& x, int num_heads, float base, float pos_scale) {
+// ── RoPE on x[T,H*Dh] or [B,T,H*Dh]: rotate dim-pairs (2i, 2i+1) of each head by
+// angle pos·inv_freq[i], cos/sin scaled by `mscale`. Pairs past inv_freq.size()
+// (partial rotary embeddings) pass through unchanged.
+Var rope_freqs(const Var& x, int num_heads, const std::vector<float>& inv_freq, float mscale) {
     if (x->shape.size() != 2 && x->shape.size() != 3)
         throw std::runtime_error("rope: x must be [T,H*Dh] or [B,T,H*Dh]");
     const bool batched = x->shape.size() == 3;
@@ -423,38 +425,56 @@ Var rope(const Var& x, int num_heads, float base, float pos_scale) {
     const int64_t D = x->shape[batched ? 2 : 1];
     const int64_t Dh = D / num_heads;
     if (Dh * num_heads != D || (Dh & 1)) throw std::runtime_error("rope: bad head_dim");
+    const int64_t nrot = (int64_t)inv_freq.size();
+    if (nrot > Dh / 2) throw std::runtime_error("rope: more frequencies than dimension pairs");
+    // cos/sin per (position, pair), shared by every head and by the backward pass.
+    auto CS = std::make_shared<std::vector<float>>((size_t)T * nrot * 2);
+    for (int64_t t = 0; t < T; ++t)
+        for (int64_t i = 0; i < nrot; ++i) {
+            const float theta = (float)t * inv_freq[(size_t)i];
+            (*CS)[(size_t)(t * nrot + i) * 2]     = std::cos(theta) * mscale;
+            (*CS)[(size_t)(t * nrot + i) * 2 + 1] = std::sin(theta) * mscale;
+        }
     Var out = newNode(x->shape, {x}, x->requires_grad);
-    const int64_t half = Dh / 2;
+    out->data = x->data;                                   // pass-through dims
     for (int64_t b = 0; b < B; ++b)
         for (int64_t t = 0; t < T; ++t)
             for (int h = 0; h < num_heads; ++h) {
                 const int64_t off = (b * T + t) * D + (int64_t)h * Dh;
-                for (int64_t i = 0; i < half; ++i) {
-                    const float theta = (float)t * pos_scale * std::pow(base, -2.0f * (float)i / (float)Dh);
-                    const float cs = std::cos(theta), sn = std::sin(theta);
+                for (int64_t i = 0; i < nrot; ++i) {
+                    const float cs = (*CS)[(size_t)(t * nrot + i) * 2], sn = (*CS)[(size_t)(t * nrot + i) * 2 + 1];
                     const float a = x->data[off + 2 * i], bb = x->data[off + 2 * i + 1];
                     out->data[off + 2 * i]     = a * cs - bb * sn;
                     out->data[off + 2 * i + 1] = a * sn + bb * cs;
                 }
             }
     Node* op = out.get(); Var X = x;
-    out->backward_fn = [op, X, B, T, D, Dh, num_heads, half, base, pos_scale]() {
+    out->backward_fn = [op, X, B, T, D, Dh, num_heads, nrot, CS]() {
         if (!X->requires_grad) return;
         for (int64_t b = 0; b < B; ++b)
         for (int64_t t = 0; t < T; ++t)
             for (int h = 0; h < num_heads; ++h) {
                 const int64_t off = (b * T + t) * D + (int64_t)h * Dh;
-                for (int64_t i = 0; i < half; ++i) {
-                    const float theta = (float)t * pos_scale * std::pow(base, -2.0f * (float)i / (float)Dh);
-                    const float cs = std::cos(theta), sn = std::sin(theta);
+                for (int64_t i = 0; i < nrot; ++i) {
+                    const float cs = (*CS)[(size_t)(t * nrot + i) * 2], sn = (*CS)[(size_t)(t * nrot + i) * 2 + 1];
                     const float da = op->grad[off + 2 * i], db = op->grad[off + 2 * i + 1];
-                    // Inverse rotation (transpose of the orthogonal rotation).
+                    // Transpose of the (scaled) rotation.
                     X->grad[off + 2 * i]     += da * cs + db * sn;
                     X->grad[off + 2 * i + 1] += -da * sn + db * cs;
                 }
+                for (int64_t j = 2 * nrot; j < Dh; ++j) X->grad[off + j] += op->grad[off + j];
             }
     };
     return out;
+}
+
+Var rope(const Var& x, int num_heads, float base, float pos_scale) {
+    const int64_t D = x->shape.empty() ? 0 : x->shape.back();
+    const int64_t Dh = num_heads > 0 ? D / num_heads : 0;
+    std::vector<float> inv((size_t)std::max<int64_t>(Dh / 2, 0));
+    for (int64_t i = 0; i < Dh / 2; ++i)
+        inv[(size_t)i] = pos_scale * std::pow(base, -2.0f * (float)i / (float)Dh);
+    return rope_freqs(x, num_heads, inv, 1.0f);
 }
 
 // ── Multi-head scaled-dot-product attention (optionally causal) ──────────────
