@@ -532,6 +532,16 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
         "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
         "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    const bool hasQNorm = st->info("model.layers.0.self_attn.q_norm.weight") != nullptr;
+    const bool hasKNorm = st->info("model.layers.0.self_attn.k_norm.weight") != nullptr;
+    if (hasQNorm != hasKNorm) {
+        VGRE_LOG_ERROR("llama_loader", "checkpoint must contain both q_norm and k_norm tensors");
+        return false;
+    }
+    if (hasQNorm) {
+        nm.q_norm = "self_attn.q_norm.weight";
+        nm.k_norm = "self_attn.k_norm.weight";
+    }
     return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
 }
 
@@ -548,9 +558,9 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         return load_gguf_gemma(model, path);
     }
     // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
-    // Llama/Mistral conversions); Qwen2 keeps Hugging Face's rotate-half order
-    // (NEOX RoPE), so those get the same permute as safetensors.
-    const bool neox = arch == "qwen2";
+    // Llama/Mistral conversions); Qwen2 and Qwen3 keep Hugging Face's rotate-half
+    // order (NEOX RoPE), so those get the same permute as safetensors.
+    const bool neox = arch == "qwen2" || arch == "qwen3";
     if (!arch.empty() && arch != "llama" && !neox) {
         VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
         return false;
@@ -561,6 +571,10 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
         "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
         "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    if (arch == "qwen3") {
+        nm.q_norm = "attn_q_norm.weight";
+        nm.k_norm = "attn_k_norm.weight";
+    }
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/neox);
 }
 

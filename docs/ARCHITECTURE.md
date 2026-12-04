@@ -150,7 +150,7 @@ kernel.
 - **Autograd and training:** reverse-mode autograd over a full transformer, AdamW/SGD,
   gradient clipping, cosine schedules, checkpointing, data/tensor/expert parallelism over the
   cluster collectives.
-- **Models:** Llama-style decoder (GQA, RoPE with linear/llama3/YaRN/LongRoPE scaling and partial rotary, SwiGLU, RMSNorm, sliding window) covering Llama, Mistral, Qwen2 and Phi-3/4;
+- **Models:** Llama-style decoder (GQA, RoPE with linear/llama3/YaRN/LongRoPE scaling and partial rotary, SwiGLU, RMSNorm, sliding window) covering Llama, Mistral, Qwen2, dense Qwen3 (per-head QK-norm) and Phi-3/4;
   the same block with the Gemma options (decoupled head size, GeGLU, embedding scale, sandwich
   norms, logit soft caps, local/global layer patterns and RoPE bases, QK-norm) for Gemma 1/2/3;
   BitNet b1.58 (SubLN), Mamba-1

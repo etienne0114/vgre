@@ -16,6 +16,10 @@ writes it, with reference logits for a fixed token sequence:
   each head rotated, like Phi-4-mini). GGUF arch `phi3`: fused qkv/gate_up,
   `rope_factors_long/short` tensors, the converter's attention factor.
 
+* qwen3 — Qwen3 (per-head QK-norm with plain gains, a 24-wide head on a 64-wide
+  model, tied embeddings), no scaling. GGUF arch `qwen3`: rotate-half q/k,
+  `attn_q_norm` / `attn_k_norm`.
+
 The original context lengths are tiny so that the 16-token prompt is beyond
 them and every scaling path is active.
 """
@@ -26,7 +30,7 @@ import os
 import torch
 import gguf
 from transformers import (LlamaConfig, LlamaForCausalLM, Phi3Config, Phi3ForCausalLM, Qwen2Config,
-                          Qwen2ForCausalLM)
+                          Qwen2ForCausalLM, Qwen3Config, Qwen3ForCausalLM)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IDS = [1, 45, 99, 17, 200, 3, 128, 64, 7, 250, 11, 90, 33, 160, 5, 42]
@@ -58,6 +62,7 @@ PER_LAYER = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layer
              "self_attn.v_proj.weight": "attn_v.weight", "self_attn.o_proj.weight": "attn_output.weight",
              "self_attn.q_proj.bias": "attn_q.bias", "self_attn.k_proj.bias": "attn_k.bias",
              "self_attn.v_proj.bias": "attn_v.bias",
+             "self_attn.q_norm.weight": "attn_q_norm.weight", "self_attn.k_norm.weight": "attn_k_norm.weight",
              "self_attn.qkv_proj.weight": "attn_qkv.weight", "mlp.gate_up_proj.weight": "ffn_up.weight",
              "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
              "mlp.down_proj.weight": "ffn_down.weight"}
@@ -68,6 +73,8 @@ TOP = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "o
 def tensors(w, model, cfg, permute):
     for k, v in model.state_dict().items():
         v = v.float()
+        if k == "lm_head.weight" and cfg.tie_word_embeddings:
+            continue                                    # tied to the embedding
         if k in TOP:
             w.add_tensor(TOP[k], v.numpy())
             continue
@@ -113,6 +120,11 @@ def build(kind):
                                            "high_freq_factor": 4.0, "original_max_position_embeddings": 64,
                                            "rope_theta": 500000.0}, **COMMON)
         return cfg, LlamaForCausalLM
+    if kind == "qwen3":
+        common = dict(COMMON, tie_word_embeddings=True)
+        cfg = Qwen3Config(num_key_value_heads=2, head_dim=24, max_position_embeddings=128,
+                          rope_parameters={"rope_type": "default", "rope_theta": 1000000.0}, **common)
+        return cfg, Qwen3ForCausalLM
     if kind == "qwen2_yarn":
         cfg = Qwen2Config(num_key_value_heads=2, max_position_embeddings=32,
                           rope_parameters={"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 8,
@@ -126,8 +138,8 @@ def build(kind):
     return cfg, Phi3ForCausalLM
 
 
-for kind in ("llama3", "qwen2_yarn", "phi3_longrope"):
-    torch.manual_seed({"llama3": 11, "qwen2_yarn": 12, "phi3_longrope": 13}[kind])
+for kind in ("llama3", "qwen2_yarn", "phi3_longrope", "qwen3"):
+    torch.manual_seed({"llama3": 11, "qwen2_yarn": 12, "phi3_longrope": 13, "qwen3": 14}[kind])
     cfg, cls = build(kind)
     model = cls(cfg).eval()
     with torch.no_grad():
@@ -141,14 +153,19 @@ for kind in ("llama3", "qwen2_yarn", "phi3_longrope"):
     logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
 
-    hd = cfg.hidden_size // cfg.num_attention_heads
-    arch = {"llama3": "llama", "qwen2_yarn": "qwen2", "phi3_longrope": "phi3"}[kind]
+    hd = getattr(cfg, "head_dim", None) or cfg.hidden_size // cfg.num_attention_heads
+    arch = {"llama3": "llama", "qwen2_yarn": "qwen2", "phi3_longrope": "phi3", "qwen3": "qwen3"}[kind]
     w = gguf.GGUFWriter(os.path.join(out, "model.gguf"), arch)
     rp = cfg.rope_parameters
     if kind == "llama3":
         header(w, cfg, hd)
         tensors(w, model, cfg, permute=True)
         w.add_tensor("rope_freqs.weight", llama3_rope_freqs(rp, hd).numpy())
+    elif kind == "qwen3":
+        header(w, cfg, hd)
+        w.add_key_length(hd)
+        w.add_value_length(hd)
+        tensors(w, model, cfg, permute=False)
     elif kind == "qwen2_yarn":
         header(w, cfg, hd)
         w.add_rope_scaling_type(gguf.RopeScalingType.YARN)

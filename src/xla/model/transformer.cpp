@@ -141,7 +141,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.post_attn_g = initOnes(D, params_);
             L.post_ffn_g  = initOnes(D, params_);
         }
-        if (cfg_.qk_norm) {                 // Gemma 3 per-head q/k norm gains
+        if (cfg_.qk_norm) {                 // Gemma 3 / Qwen3 per-head q/k norm gains
             L.q_norm_g = initOnes(HD, params_);
             L.k_norm_g = initOnes(HD, params_);
         }
@@ -766,7 +766,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int i = 0; i < QD;  ++i) q[i] += Ly.bq->data[i];
                 for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
             }
-            if (Ly.q_norm_g) {                           // Gemma 3 QK-norm, before RoPE
+            if (Ly.q_norm_g) {                           // QK-norm, before RoPE
                 headNormVec(q.data(), H,   Dh, Ly.q_norm_g->data.data(), cfg_.norm_eps);
                 headNormVec(k.data(), KVH, Dh, Ly.k_norm_g->data.data(), cfg_.norm_eps);
             }
@@ -913,7 +913,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int win = cfg_.window_of(l);
             for (int p = 0; p < P; ++p) {
                 const int ap = startPos + p;                 // absolute position
-                if (Ly.q_norm_g) {                           // Gemma 3 QK-norm, before RoPE
+                if (Ly.q_norm_g) {                           // QK-norm, before RoPE
                     headNormVec(&Qb[(size_t)p * QD],  H,   Dh, Ly.q_norm_g->data.data(), cfg_.norm_eps);
                     headNormVec(&Kb[(size_t)p * KVD], KVH, Dh, Ly.k_norm_g->data.data(), cfg_.norm_eps);
                 }

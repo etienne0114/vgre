@@ -22,10 +22,28 @@
 
 #include <cstdint>
 #include <random>
+#include <stdexcept>
 #include <vector>
 
 namespace vgre {
 namespace ext {
+
+namespace {
+moe::RoutingOptions routing_options(int gateFunction, int renormalize,
+                                    const float* selectionBias, float routeScale) {
+    if (gateFunction != 0 && gateFunction != 1)
+        throw std::invalid_argument("gateFunction must be 0 (softmax) or 1 (sigmoid)");
+    if (renormalize != 0 && renormalize != 1)
+        throw std::invalid_argument("renormalize must be 0 or 1");
+    moe::RoutingOptions options;
+    options.gate_function = gateFunction == 0 ? moe::GateFunction::Softmax
+                                               : moe::GateFunction::Sigmoid;
+    options.renormalize = renormalize != 0;
+    options.selection_bias = selectionBias;
+    options.route_scale = routeScale;
+    return options;
+}
+} // namespace
 
 int occupancy_max_active_blocks(int threadsPerBlock, int regsPerThread, int smemPerBlock) {
     perf::SMLimits sm;
@@ -54,6 +72,28 @@ void moe_forward(float* Y, const float* X, const float* logits, const float* We,
                  int T, int E, int k, int D, int H) {
     moe::Routing r = moe::moe_route(logits, T, E, k);
     moe::moe_forward_grouped(Y, X, We, r, D, H);
+}
+
+void moe_forward_routed(float* Y, const float* X, const float* logits, const float* We,
+                        int T, int E, int k, int D, int H, int gateFunction,
+                        int renormalize, const float* selectionBias, float routeScale) {
+    const moe::RoutingOptions options = routing_options(gateFunction, renormalize,
+                                                        selectionBias, routeScale);
+    moe::Routing r = moe::moe_route(logits, T, E, k, options);
+    moe::moe_forward_grouped(Y, X, We, r, D, H);
+}
+
+void moe_swiglu_forward(float* Y, const float* X, const float* logits,
+                        const float* Wgate, const float* Wup, const float* Wdown,
+                        int T, int E, int k, int D, int F, int gateFunction,
+                        int renormalize, const float* selectionBias, float routeScale,
+                        const float* sharedGate, const float* sharedUp,
+                        const float* sharedDown) {
+    const moe::RoutingOptions options = routing_options(gateFunction, renormalize,
+                                                        selectionBias, routeScale);
+    const moe::Routing r = moe::moe_route(logits, T, E, k, options);
+    moe::moe_swiglu_forward_grouped(Y, X, Wgate, Wup, Wdown, r, D, F,
+                                    sharedGate, sharedUp, sharedDown);
 }
 
 int speculative_decode(int* out, const float* targetProb, const float* draftProb,

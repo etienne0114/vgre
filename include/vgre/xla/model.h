@@ -60,13 +60,13 @@ struct Config {
                                   // output (before o_proj) and on the SwiGLU intermediate
                                   // (before down_proj). Off = plain Llama block.
 
-    // ── Gemma-family options (all off = plain Llama block) ──
+    // ── Architecture and attention variants (all off = plain Llama block) ──
     int   head_dim_override = 0;  // >0: attention head size, independent of d_model/n_head
     bool  gelu_ffn = false;       // GeGLU (tanh-approximated GELU) instead of SwiGLU
     bool  embed_scale = false;    // token embeddings multiplied by sqrt(d_model)
     bool  sandwich_norm = false;  // RMSNorm on the attention output and on the FFN output
                                   // before each residual add (Gemma 2/3)
-    bool  qk_norm = false;        // per-head RMSNorm on q and k before RoPE (Gemma 3)
+    bool  qk_norm = false;        // per-head RMSNorm on q and k before RoPE (Gemma 3, Qwen3)
     float attn_scale = 0.0f;      // attention logit scale; 0 → 1/sqrt(head_dim)
     float attn_softcap = 0.0f;    // >0: attention logits c·tanh(s/c) (Gemma 2)
     float final_softcap = 0.0f;   // >0: output logits c·tanh(z/c) (Gemma 2)
@@ -334,8 +334,9 @@ bool save_checkpoint(GPT& model, const std::string& path);
 // Loads parameters by name into a model whose Config matches the checkpoint.
 bool load_checkpoint(GPT& model, const std::string& path);
 
-// Load a Hugging Face Llama-family safetensors checkpoint into a GPT whose Config
-// matches it (n_layer/d_model/n_head/d_ff/vocab/tie_embeddings). Handles the
+// Load a Hugging Face dense Llama-family safetensors checkpoint (including Qwen3)
+// into a GPT whose Config matches it (dimensions, head_dim and architecture options).
+// Handles the
 // [out,in]→[in,out] transpose, the HF↔VGRE RoPE convention (per-head q/k row
 // permute), and grouped-query attention (KV-head replication). Returns false on a
 // missing tensor or shape/GQA mismatch (no partial/incorrect load).
@@ -343,10 +344,10 @@ bool load_llama_safetensors(GPT& model, const std::string& path);
 
 // Same, from a llama.cpp GGUF checkpoint (quantized tensors are dequantized to
 // f32 by the reader). Arch `llama` GGUFs already carry llama.cpp's interleaving
-// q/k permute; arch `qwen2` keeps rotate-half order and gets the permute here. The
+// q/k permute; `qwen2` and `qwen3` keep rotate-half order and get the permute here. The
 // file's RoPE description (rotated dims, linear/YaRN metadata, Llama-3.1
 // `rope_freqs` factors, LongRoPE tensors) is applied to the model. Dispatches to
-// the Phi-3 and Gemma loaders by architecture; unknown architectures are refused.
+// Phi-3, Gemma and Qwen3 loaders/tensors by architecture; unknown architectures are refused.
 bool load_gguf_llama(GPT& model, const std::string& path);
 
 // Phi-3 (and Phi-4, arch `phi3`): a Llama block whose Q/K/V and gate/up

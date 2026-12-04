@@ -75,6 +75,9 @@ public:
      */
     std::optional<int32_t> getHeadCountKV() const;
 
+    // Per-attention-head width where the architecture declares it (e.g. Qwen3).
+    std::optional<int32_t> getHeadDimension() const;
+
     /**
      * Extract the feed-forward network intermediate dimension.
      * Maps to LanguageModel's d_ff parameter.

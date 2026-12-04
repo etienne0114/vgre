@@ -58,15 +58,20 @@ static void write_safetensors(const std::string& path, const std::vector<Tensor>
     for (const auto& t : ts) f.write(reinterpret_cast<const char*>(t.data.data()), t.data.size() * sizeof(float));
 }
 
-// A minimal GGUF v3 writer: magic, version, tensor+kv counts (0 kv), per-tensor
+// A minimal GGUF v3 writer: magic, version, optional architecture metadata,
+// tensor+kv counts, per-tensor
 // info (name, dims as ne fastest-first, F32 type, blob offset), 32-align, blob.
-static void write_gguf(const std::string& path, const std::vector<Tensor>& ts) {
+static void write_gguf(const std::string& path, const std::vector<Tensor>& ts,
+                       const std::string& architecture = {}) {
     auto put = [](std::string& b, const void* p, size_t n) { b.append((const char*)p, n); };
     auto u32 = [&](std::string& b, uint32_t v) { put(b, &v, 4); };
     auto u64 = [&](std::string& b, uint64_t v) { put(b, &v, 8); };
     auto str = [&](std::string& b, const std::string& s) { u64(b, s.size()); b += s; };
     std::string hdr;
-    hdr += "GGUF"; u32(hdr, 3); u64(hdr, ts.size()); u64(hdr, 0);   // 0 metadata KVs
+    hdr += "GGUF"; u32(hdr, 3); u64(hdr, ts.size()); u64(hdr, architecture.empty() ? 0 : 1);
+    if (!architecture.empty()) {
+        str(hdr, "general.architecture"); u32(hdr, 8); str(hdr, architecture);
+    }
     uint64_t off = 0;
     std::vector<uint64_t> offs;
     for (const auto& t : ts) {
@@ -122,6 +127,17 @@ static void rmsnorm(std::vector<float>& x, int M, int Dm, const std::vector<floa
         for (int d = 0; d < Dm; ++d) x[(size_t)m*Dm+d] = x[(size_t)m*Dm+d]*inv*g[d];
     }
 }
+static void head_rmsnorm(std::vector<float>& x, int M, int heads, int dh,
+                         const std::vector<float>& gain) {
+    for (int m = 0; m < M; ++m)
+        for (int h = 0; h < heads; ++h) {
+            float* row = &x[(size_t)m * heads * dh + (size_t)h * dh];
+            double ss = 0;
+            for (int d = 0; d < dh; ++d) ss += (double)row[d] * row[d];
+            const float inv = 1.0f / std::sqrt((float)(ss / dh) + EPS);
+            for (int d = 0; d < dh; ++d) row[d] *= inv * gain[d];
+        }
+}
 // HF half-split RoPE on q[M, Hh*hd] in place (per head, absolute position = row).
 static void hf_rope(std::vector<float>& q, int M, int Hh) {
     const int half = hd / 2;
@@ -140,7 +156,8 @@ static void hf_rope(std::vector<float>& q, int M, int Hh) {
 static float siluf(float x) { return x / (1.0f + std::exp(-x)); }
 
 // Run the whole round-trip for one head config + file format (safetensors/gguf).
-static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = false) {
+static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = false,
+                     bool qkNorm = false) {
     std::mt19937 rng((tied ? 321 : 123) + (gguf ? 1000 : 0));
     std::normal_distribution<float> nd(0.0f, 0.08f);
     auto rand_t = [&](std::vector<int64_t> shape) {
@@ -153,7 +170,7 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
     auto emb = rand_t({V, D});
     auto nrm = rand_t({D});
     auto lmh = tied ? emb : rand_t({V, D});              // tied → output projection == embedding
-    struct LW { std::vector<float> ln1, q, k, v, o, ln2, gate, up, down, bq, bk, bv; };
+    struct LW { std::vector<float> ln1, q, k, v, o, ln2, gate, up, down, bq, bk, bv, qn, kn; };
     std::vector<LW> lw(Ln);
     for (int l = 0; l < Ln; ++l) {
         lw[l].ln1  = rand_t({D});
@@ -166,14 +183,16 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
         lw[l].up   = rand_t({Ff, D});
         lw[l].down = rand_t({D, Ff});
         if (bias) { lw[l].bq = rand_t({Hn*hd}); lw[l].bk = rand_t({NKV*hd}); lw[l].bv = rand_t({NKV*hd}); }
+        if (qkNorm) { lw[l].qn = rand_t({hd}); lw[l].kn = rand_t({hd}); }
     }
 
     // ── serialize in the chosen format ──────────────────────────────────────
-    // GGUF stores q/k already RoPE-permuted (interleaved) with llama.cpp names;
-    // safetensors stores raw HF layout/names. Everything else is identical.
+    // Llama-format GGUF stores q/k pre-permuted; Qwen3 GGUF retains rotate-half
+    // order and gets permuted by the loader. Safetensors always stores HF layout.
     std::vector<Tensor> ts;
-    auto Q = [&](const std::vector<float>& w) { return gguf ? permute_qk(w, Hn, hd, D) : w; };
-    auto K = [&](const std::vector<float>& w) { return gguf ? permute_qk(w, NKV, hd, D) : w; };
+    const bool qwen3Gguf = gguf && qkNorm;
+    auto Q = [&](const std::vector<float>& w) { return gguf && !qwen3Gguf ? permute_qk(w, Hn, hd, D) : w; };
+    auto K = [&](const std::vector<float>& w) { return gguf && !qwen3Gguf ? permute_qk(w, NKV, hd, D) : w; };
     ts.push_back({gguf ? "token_embd.weight" : "model.embed_tokens.weight", {V, D}, emb});
     ts.push_back({gguf ? "output_norm.weight" : "model.norm.weight", {D}, nrm});
     if (!tied) ts.push_back({gguf ? "output.weight" : "lm_head.weight", {V, D}, lmh});
@@ -185,6 +204,10 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
         ts.push_back({nm("self_attn.k_proj.weight","attn_k.weight"), {NKV*hd, D}, K(lw[l].k)});
         ts.push_back({nm("self_attn.v_proj.weight","attn_v.weight"), {NKV*hd, D}, lw[l].v});
         ts.push_back({nm("self_attn.o_proj.weight","attn_output.weight"), {D, Hn*hd}, lw[l].o});
+        if (qkNorm) {
+            ts.push_back({nm("self_attn.q_norm.weight","attn_q_norm.weight"), {hd}, lw[l].qn});
+            ts.push_back({nm("self_attn.k_norm.weight","attn_k_norm.weight"), {hd}, lw[l].kn});
+        }
         ts.push_back({nm("post_attention_layernorm.weight","ffn_norm.weight"), {D}, lw[l].ln2});
         ts.push_back({nm("mlp.gate_proj.weight","ffn_gate.weight"), {Ff, D}, lw[l].gate});
         ts.push_back({nm("mlp.up_proj.weight","ffn_up.weight"), {Ff, D}, lw[l].up});
@@ -196,7 +219,7 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
         }
     }
     const std::string path = (std::filesystem::temp_directory_path() / (std::string("vgre_llama_test") + (tied ? "_tied" : "") + (gguf ? ".gguf" : ".safetensors"))).string();
-    if (gguf) write_gguf(path, ts); else write_safetensors(path, ts);
+    if (gguf) write_gguf(path, ts, qwen3Gguf ? "qwen3" : ""); else write_safetensors(path, ts);
 
     // ── reference HF forward for a token sequence ───────────────────────────
     std::vector<int> ids(T); for (int t = 0; t < T; ++t) ids[t] = (t * 7 + 3) % V;
@@ -212,6 +235,10 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
             for (int n = 0; n < Hn*hd;  ++n) q[(size_t)t*Hn*hd  + n] += lw[l].bq[n];
             for (int n = 0; n < NKV*hd; ++n) { k[(size_t)t*NKV*hd + n] += lw[l].bk[n];
                                                v[(size_t)t*NKV*hd + n] += lw[l].bv[n]; }
+        }
+        if (qkNorm) {
+            head_rmsnorm(q, T, Hn, hd, lw[l].qn);
+            head_rmsnorm(k, T, NKV, hd, lw[l].kn);
         }
         hf_rope(q, T, Hn);
         hf_rope(k, T, NKV);
@@ -251,6 +278,7 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
     cfg.max_seq=64; cfg.rope_base=ROPE; cfg.norm_eps=EPS; cfg.tie_embeddings=tied;
     if (nativeGqa) cfg.n_kv_head = NKV;   // load GQA natively (n_kv KV heads, no replication)
     cfg.attn_bias = bias;                 // Qwen2-style Q/K/V bias
+    cfg.qk_norm = qkNorm;                 // Qwen3-style plain-gain per-head Q/K RMSNorm
     GPT gpt(cfg, /*seed=*/1);
     bool loaded = gguf ? model::load_gguf_llama(gpt, path) : model::load_llama_safetensors(gpt, path);
     CHECK(loaded, "loader succeeds");
@@ -258,8 +286,9 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
     autograd::Var out = gpt.forward(ids);                // [T, V]
     double maxErr = 0;
     for (int i = 0; i < T * V; ++i) maxErr = std::max(maxErr, (double)std::fabs(out->data[i] - refLogits[i]));
-    std::printf("llama-loader [%s%s%s] max logit error = %.3e\n",
-                gguf ? "gguf" : "safetensors", tied ? ",tied" : "", nativeGqa ? ",nativeGQA" : "", maxErr);
+    std::printf("dense-loader [%s%s%s%s] max logit error = %.3e\n",
+                gguf ? "gguf" : "safetensors", tied ? ",tied" : "",
+                nativeGqa ? ",nativeGQA" : "", qkNorm ? ",qk_norm" : "", maxErr);
     CHECK(maxErr < 2e-3, "VGRE forward after load matches the HF reference");
 
     if (bias) {   // a bias-bearing checkpoint must NOT silently load into a bias-less model
@@ -267,6 +296,14 @@ static void run_case(bool tied, bool gguf, bool nativeGqa = false, bool bias = f
         GPT plain(nb, /*seed=*/1);
         bool loadedNb = gguf ? model::load_gguf_llama(plain, path) : model::load_llama_safetensors(plain, path);
         CHECK(!loadedNb, "bias checkpoint into a bias-less model fails cleanly");
+    }
+    if (qkNorm) {
+        Config noQk = cfg; noQk.qk_norm = false;
+        GPT plain(noQk, /*seed=*/1);
+        const bool loadedWithoutNorm = gguf ? model::load_gguf_llama(plain, path)
+                                            : model::load_llama_safetensors(plain, path);
+        CHECK(!loadedWithoutNorm,
+              "QK-norm checkpoint into a model without QK-norm fails cleanly");
     }
 }
 
@@ -280,6 +317,9 @@ int main() {
     // Qwen2-style: GQA + Q/K/V bias, both formats.
     run_case(/*tied=*/false, /*gguf=*/false, /*nativeGqa=*/true, /*bias=*/true);
     run_case(/*tied=*/false, /*gguf=*/true,  /*nativeGqa=*/true, /*bias=*/true);
-    if (g_fail == 0) std::printf("PASS: Llama loader — safetensors + GGUF, transpose/RoPE/GQA, tied & untied\n");
+    // Qwen3-style plain-gain per-head Q/K norms in both checkpoint formats.
+    run_case(/*tied=*/false, /*gguf=*/false, /*nativeGqa=*/true, /*bias=*/false, /*qkNorm=*/true);
+    run_case(/*tied=*/false, /*gguf=*/true,  /*nativeGqa=*/true, /*bias=*/false, /*qkNorm=*/true);
+    if (g_fail == 0) std::printf("PASS: dense loader — safetensors + GGUF, transpose/RoPE/GQA/QK-norm\n");
     return g_fail ? 1 : 0;
 }

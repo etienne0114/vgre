@@ -88,8 +88,11 @@ CPU tiers for anything outside its subset. The accepted language is in
 
 ### Machine learning on CPU
 In-tree GEMM (fp32/bf16/ternary/MXFP4), autograd, AdamW/SGD, Llama-style transformers (Llama,
-Mistral, Qwen2, Phi-3/4, Gemma 1/2/3 — the last two checked logit-for-logit against transformers
-on tiny fixtures), BitNet b1.58, Mamba-1/3, MoE, speculative decoding, int8/int4 KV cache, continuous-batching scheduler,
+Mistral, Qwen2, dense Qwen3 with per-head QK-norm, Phi-3/4, Gemma 1/2/3 — Gemma checked
+logit-for-logit against transformers on tiny fixtures), BitNet b1.58, Mamba-1/3, standalone
+CPU MoE grouped SwiGLU experts with softmax/sigmoid routing, selection bias and an optional
+always-active shared expert,
+speculative decoding, int8/int4 KV cache, continuous-batching scheduler,
 safetensors/GGUF/GPTQ loaders and a Hugging Face–compatible BPE tokenizer. Verified end to end
 against real checkpoints: GPT-2 124M (matches Hugging Face), SmolLM2-135M (GGUF Q8_0/Q4_K),
 Mamba-130M (cosine similarity 1.0 vs a NumPy reference), BitNet b1.58 2B (I2_S).

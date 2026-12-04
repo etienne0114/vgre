@@ -83,6 +83,7 @@ class ModelAutoConfigurator:
         'd_model': ('embedding_length',),
         'n_head': ('head_count',),
         'n_kv_head': ('head_count_kv',),
+        'head_dim': ('key_length',),
         'd_ff': ('feed_forward_length',),
         'vocab': ('vocab_size',),
         'rope_theta': ('rope_freq_base',),
@@ -107,6 +108,7 @@ class ModelAutoConfigurator:
         'd_model': (64, 16384),          # Reasonable embedding dimensions
         'n_head': (1, 256),              # Reasonable head count
         'n_kv_head': (1, 256),           # Reasonable KV head count
+        'head_dim': (2, 16384),           # Per-head RoPE width; must be even
         'rope_theta': (1.0, 1000000.0),  # Reasonable frequency base
         'norm_eps': (1e-15, 1e-1),      # Positive values representable by the C float API
         'd_ff': (64, 65536),             # Reasonable FF dimension
@@ -207,11 +209,13 @@ class ModelAutoConfigurator:
                 f"GGUF architecture '{architecture}' is configured natively: use from_gguf() "
                 "(LanguageModel.open_gemma_gguf) instead of a Llama-style parameter set."
             )
-        if architecture and architecture not in ('llama', 'qwen2', 'phi3'):
+        if architecture and architecture not in ('llama', 'qwen2', 'qwen3', 'phi3'):
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is not supported by the current tensor loader. "
-                "Supported architectures are llama (incl. Mistral), qwen2, phi3 and gemma/gemma2/gemma3."
+                "Supported architectures are llama (incl. Mistral), qwen2, qwen3, phi3 and gemma/gemma2/gemma3."
             )
+        if architecture == 'qwen3':
+            params.setdefault('qk_norm', True)
         params = cls._validate_and_default(params)
         return cls._add_parameter_aliases(params)
 
@@ -329,7 +333,7 @@ class ModelAutoConfigurator:
             )
 
         # Ensure head dimensions are valid
-        head_dim = params['d_model'] // params['n_head']
+        head_dim = params.get('head_dim') or params['d_model'] // params['n_head']
         if head_dim <= 0 or head_dim % 2 != 0:
             raise GGUFValidationError(
                 f"Invalid head dimension {head_dim} (d_model={params['d_model']}, n_head={params['n_head']}). "
@@ -343,6 +347,11 @@ class ModelAutoConfigurator:
         """Create LanguageModel from validated parameters."""
 
         # Create model with all parameters
+        arch_options = {}
+        if params.get('head_dim') is not None:
+            arch_options['head_dim'] = int(params['head_dim'])
+        if params.get('qk_norm') is not None:
+            arch_options['qk_norm'] = bool(params['qk_norm'])
         model = LanguageModel(
             vocab=params['vocab'],
             n_layer=params['n_layer'],
@@ -356,7 +365,8 @@ class ModelAutoConfigurator:
             seed=params['seed'],
             attn_bias=params['attn_bias'],
             rope_theta=params['rope_theta'],
-            norm_eps=params['norm_eps']
+            norm_eps=params['norm_eps'],
+            **arch_options
         )
         # Mistral-style sliding-window attention, when the checkpoint declares one.
         window = params.get('sliding_window')

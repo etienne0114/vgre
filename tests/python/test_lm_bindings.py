@@ -37,6 +37,27 @@ if not vgre.NATIVE_AVAILABLE:
     print("SKIP: libvgre not found (set VGRE_LIB_PATH / LD_LIBRARY_PATH)")
     sys.exit(77)
 
+# Qwen3 uses head-dimension Q/K RMSNorm with unshifted gains and may declare
+# a head width independent of hidden_size / attention_heads.
+from vgre.lm import hf_config_options
+qwen3_opts = hf_config_options({
+    "model_type": "qwen3", "vocab_size": 97, "num_hidden_layers": 2,
+    "hidden_size": 64, "num_attention_heads": 4, "num_key_value_heads": 2,
+    "intermediate_size": 128, "max_position_embeddings": 4096,
+    "head_dim": 32, "rope_theta": 1000000, "attention_bias": False,
+    "rms_norm_eps": 1e-6, "tie_word_embeddings": True,
+})
+assert qwen3_opts["qk_norm"] is True
+assert qwen3_opts["attn_bias"] is False
+assert qwen3_opts["head_dim"] == 32
+assert qwen3_opts["rope_theta"] == 1000000.0
+qwen3_model = vgre.LanguageModel(**qwen3_opts)
+try:
+    qwen3_generated = qwen3_model.generate([1, 2], n_new=2)
+    assert len(qwen3_generated) == 4
+finally:
+    qwen3_model.close()
+
 
 def main() -> int:
     text = ("Shall I compare thee to a summer's day? "

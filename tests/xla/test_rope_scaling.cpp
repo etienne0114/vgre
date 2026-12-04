@@ -6,6 +6,8 @@
 //   llama3        — Llama-3.1 `llama3` scaling (GGUF: rope_freqs factor tensor)
 //   qwen2_yarn    — YaRN on Qwen2 (GGUF arch qwen2 keeps rotate-half q/k)
 //   phi3_longrope — LongRoPE with partial rotary embeddings (Phi-4-mini style)
+//   qwen3         — Qwen3: plain-gain per-head QK-norm, decoupled 24-wide head,
+//                   tied embeddings, no scaling (GGUF arch qwen3, rotate-half q/k)
 // Every inference path must agree with the forward pass, and the backward pass of
 // the scaled / partial rotation is checked against finite differences.
 #undef NDEBUG
@@ -90,7 +92,8 @@ static void checkCase(const std::string& root, const Case& cs) {
         const bool ok = load_gguf_llama(g, dir + "/model.gguf");
         CHECK(g.config().rotary_dim() == (cs.rope_dim > 0 ? cs.rope_dim : g.config().head_dim()),
               cs.kind + " gguf rotary dimension from metadata");
-        CHECK(!g.config().rope_freq_factors.empty(), cs.kind + " gguf frequency factors from the file");
+        CHECK(g.config().rope_freq_factors.empty() == cs.rs.type.empty(),
+              cs.kind + " gguf frequency factors from the file");
         check(cs.kind + " gguf", ok, g);
     }
 }
@@ -154,6 +157,12 @@ int main(int argc, char** argv) {
         c.rs.short_factors = {1.0f, 1.1f, 1.2f, 1.3f};
         cases.push_back(c);
     }
+    {
+        Case c{"qwen3", base, 0, {}};
+        c.cfg.max_seq = 128; c.cfg.rope_base = 1000000.0f; c.cfg.norm_eps = 1e-5f;
+        c.cfg.head_dim_override = 24; c.cfg.qk_norm = true; c.cfg.tie_embeddings = true;
+        cases.push_back(c);
+    }
     for (const auto& c : cases) checkCase(root, c);
 
     {   // llama3 factors computed in-tree equal llama.cpp's rope_freqs tensor's role.
@@ -176,6 +185,6 @@ int main(int argc, char** argv) {
         CHECK(threw, "odd rope_dim is refused");
     }
     gradCheck();
-    if (g_fail == 0) std::printf("PASS: llama3 / YaRN / LongRoPE+partial rotary match Hugging Face\n");
+    if (g_fail == 0) std::printf("PASS: llama3 / YaRN / LongRoPE+partial rotary / Qwen3 match Hugging Face\n");
     return g_fail == 0 ? 0 : 1;
 }

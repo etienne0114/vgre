@@ -1,8 +1,9 @@
 """RoPE context extension from Python on the tiny fixtures (tests/data/rope_tiny/<kind>:
-Llama-3.1 llama3 scaling, YaRN on Qwen2, LongRoPE with partial rotary on Phi-3):
+Llama-3.1 llama3 scaling, YaRN on Qwen2, LongRoPE with partial rotary on Phi-3,
+and Qwen3 with QK-norm and a decoupled head size):
 `LanguageModel.from_gguf` (RoPE description read from the GGUF) and
-`LanguageModel.from_pretrained` (from the Hugging Face config.json) must both predict, at every prompt position, the same
-next token as transformers (reference logits recorded by make_fixture.py)."""
+`LanguageModel.from_pretrained` (from the Hugging Face config.json) must both
+predict, at every prompt position, the same next token as transformers (reference logits recorded by make_fixture.py)."""
 import array
 import json
 import os
@@ -18,7 +19,7 @@ if not vgre.NATIVE_AVAILABLE:
 
 root = os.path.join(os.path.dirname(__file__), "..", "data", "rope_tiny")
 failures = 0
-for gen in ("llama3", "qwen2_yarn", "phi3_longrope"):
+for gen in ("llama3", "qwen2_yarn", "phi3_longrope", "qwen3"):
     here = os.path.join(root, gen)
     ref = json.load(open(os.path.join(here, "ref.json")))
     ids, vocab = ref["ids"], ref["vocab"]
@@ -46,4 +47,4 @@ except ValueError as e:
 if failures:
     print(f"FAIL: {failures} mismatches")
     sys.exit(1)
-print("PASS: llama3 / YaRN / LongRoPE via from_gguf and from_pretrained match Hugging Face")
+print("PASS: llama3 / YaRN / LongRoPE / Qwen3 via from_gguf and from_pretrained match Hugging Face")

@@ -86,6 +86,26 @@ int main() {
         moe_forward(Y.data(), X.data(), logits.data(), We.data(), T, E, k, D, H);
         bool fin = true; for (float v : Y) fin = fin && std::isfinite(v);
         check("moe_forward produces finite routed output", fin);
+        const float bias[] = {0.2f, -0.1f, 0.0f, 0.3f};
+        moe_forward_routed(Y.data(), X.data(), logits.data(), We.data(), T, E, k, D, H,
+                           /*sigmoid=*/1, /*renormalize=*/0, bias, /*routeScale=*/1.5f);
+        fin = true; for (float v : Y) fin = fin && std::isfinite(v);
+        check("configurable sigmoid/bias MoE works through the public API", fin);
+
+        const float sx[] = {0.5f, -0.2f, -0.3f, 0.7f};
+        const float sl[] = {0.8f, -0.2f, -0.4f, 0.6f};
+        const float sg[] = {0.1f, 0.2f, -0.2f, 0.3f, 0.4f, -0.1f, 0.2f, 0.5f};
+        const float su[] = {-0.2f, 0.3f, 0.1f, 0.2f, 0.3f, -0.4f, 0.5f, 0.1f};
+        const float sd[] = {0.2f, -0.1f, 0.3f, 0.4f, -0.2f, 0.5f, 0.1f, 0.3f};
+        const float ssg[] = {0.2f, 0.1f, -0.1f, 0.3f};
+        const float ssu[] = {0.3f, -0.2f, 0.2f, 0.1f};
+        const float ssd[] = {0.4f, 0.2f, -0.1f, 0.5f};
+        float sy[4];
+        moe_swiglu_forward(sy, sx, sl, sg, su, sd, 2, 2, 1, 2, 2,
+                           /*softmax=*/0, /*renormalize=*/1, nullptr, 1.0f,
+                           ssg, ssu, ssd);
+        fin = true; for (float v : sy) fin = fin && std::isfinite(v);
+        check("grouped SwiGLU and shared expert work through the public API", fin);
     }
 
     // Speculative decode consumes K draft rows and K+1 target rows, and emits

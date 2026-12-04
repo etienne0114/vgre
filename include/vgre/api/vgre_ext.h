@@ -37,6 +37,22 @@ void ssm_selective_scan(float* y, const float* Abar, const float* Bx, const floa
 //    X[T,D], We[E,D,H] → Y[T,H]. ───────────────────────────────────────────────
 void moe_forward(float* Y, const float* X, const float* logits, const float* We,
                  int T, int E, int k, int D, int H);
+// Configurable MoE routing. gateFunction: 0=softmax, 1=sigmoid. A non-null
+// selectionBias[E] affects top-k selection only, not the gate values. Set
+// renormalize=0 to keep the selected gates at their original probabilities;
+// routeScale multiplies every selected gate after optional renormalization.
+void moe_forward_routed(float* Y, const float* X, const float* logits, const float* We,
+                        int T, int E, int k, int D, int H, int gateFunction,
+                        int renormalize, const float* selectionBias, float routeScale);
+// Complete sparse SwiGLU experts: Wgate/Wup[E,D,F], Wdown[E,F,D]. The optional
+// shared expert uses sharedGate/sharedUp[D,F], sharedDown[F,D]; pass all three
+// as null to disable it. Routing arguments match moe_forward_routed.
+void moe_swiglu_forward(float* Y, const float* X, const float* logits,
+                        const float* Wgate, const float* Wup, const float* Wdown,
+                        int T, int E, int k, int D, int F, int gateFunction,
+                        int renormalize, const float* selectionBias, float routeScale,
+                        const float* sharedGate, const float* sharedUp,
+                        const float* sharedDown);
 
 // ── Speculative decoding (P3-8): target rows are [(K+1),V], draft rows [K,V].
 //    `out` must hold K+1 token IDs. Returns emitted token count [1,K+1],

@@ -128,6 +128,9 @@ def _bind() -> None:
     _lib.vgre_gguf_metadata_get_head_count.restype = c.c_int
     _lib.vgre_gguf_metadata_get_head_count_kv.argtypes = [c.c_void_p, P(c.c_int32)]
     _lib.vgre_gguf_metadata_get_head_count_kv.restype = c.c_int
+    if hasattr(_lib, "vgre_gguf_metadata_get_head_dimension"):
+        _lib.vgre_gguf_metadata_get_head_dimension.argtypes = [c.c_void_p, P(c.c_int32)]
+        _lib.vgre_gguf_metadata_get_head_dimension.restype = c.c_int
     _lib.vgre_gguf_metadata_get_feed_forward_length.argtypes = [c.c_void_p, P(c.c_int32)]
     _lib.vgre_gguf_metadata_get_feed_forward_length.restype = c.c_int
     _lib.vgre_gguf_metadata_get_vocabulary_size.argtypes = [c.c_void_p, P(c.c_int32)]
@@ -338,6 +341,14 @@ class GGUFMetadataReader:
         result = _lib.vgre_gguf_metadata_get_head_count_kv(self._h, ctypes.byref(value))
         return value.value if result == 1 else None
 
+    def get_head_dimension(self) -> Optional[int]:
+        """Extract the architecture's explicit per-head attention width, if present."""
+        if not hasattr(_lib, "vgre_gguf_metadata_get_head_dimension"):
+            return None
+        value = ctypes.c_int32()
+        result = _lib.vgre_gguf_metadata_get_head_dimension(self._h, ctypes.byref(value))
+        return value.value if result == 1 else None
+
     def get_feed_forward_length(self) -> Optional[int]:
         """Extract d_ff parameter from GGUF metadata.
 
@@ -430,6 +441,7 @@ class GGUFMetadataReader:
             'd_model': self.get_embedding_length,
             'n_head': self.get_head_count,
             'n_kv_head': self.get_head_count_kv,
+            'head_dim': self.get_head_dimension,
             'd_ff': self.get_feed_forward_length,
             'vocab': self.get_vocabulary_size,
             'context_length': self.get_context_length,
@@ -583,7 +595,7 @@ class Tokenizer:
 
 GEMMA_ARCHS = ("gemma", "gemma2", "gemma3")
 
-# Architecture options beyond the Llama block (the Gemma family), forwarded to
+# Architecture options beyond the base Llama block, forwarded to
 # vgre_lm_create_spec. Values are the C Config fields of the same name.
 _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_norm", "attn_scale",
                  "attn_softcap", "final_softcap", "sliding_window", "sliding_pattern",
@@ -595,14 +607,15 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
 
 
 def hf_config_options(cfg: dict) -> dict:
-    """Map a Hugging Face ``config.json`` (Llama, Mistral, Qwen2, Phi-3, Gemma 1/2/3)
+    """Map a Hugging Face ``config.json`` (Llama, Mistral, Qwen2/3, Phi-3, Gemma 1/2/3)
     to :class:`LanguageModel` keyword arguments. Raises ValueError for variants
     the engine does not implement (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3: the language model
         cfg = dict(cfg["text_config"], model_type=cfg["text_config"].get("model_type", "gemma3_text"))
     mt = cfg.get("model_type", "llama")
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
-              "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "phi3": "phi3"}.get(mt)
+              "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
+              "phi3": "phi3"}.get(mt)
     if family is None:
         raise ValueError(f"model_type '{mt}' is not supported")
     n_head = int(cfg["num_attention_heads"])
@@ -612,8 +625,10 @@ def hf_config_options(cfg: dict) -> dict:
                 d_ff=int(cfg["intermediate_size"]),
                 max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
                 tie_embeddings=bool(cfg.get("tie_word_embeddings", family.startswith("gemma"))),
-                attn_bias=family == "qwen2",
+                attn_bias=bool(cfg.get("attention_bias", family == "qwen2")),
                 norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
+    if family == "qwen3":
+        opts["qk_norm"] = True
     rope = cfg.get("rope_parameters") or {}
     if not rope and cfg.get("rope_scaling"):          # transformers 4.x form
         rope = dict(cfg["rope_scaling"], rope_theta=cfg.get("rope_theta", 10000.0))
@@ -707,7 +722,7 @@ def hf_config_options(cfg: dict) -> dict:
 
 class LanguageModel:
     """An in-tree decoder LM: the Llama block (RMSNorm, RoPE, causal attention,
-    SwiGLU) plus the Gemma 1/2/3 options (``head_dim``, ``gelu_ffn``,
+    SwiGLU), Qwen3 per-head QK-norm, and Gemma 1/2/3 options (``head_dim``, ``gelu_ffn``,
     ``embed_scale``, ``sandwich_norm``, ``qk_norm``, ``attn_scale``,
     ``attn_softcap``, ``final_softcap``, ``sliding_window``, ``sliding_pattern``,
     ``rope_local_base``, ``rope_linear_factor``) as keyword arguments."""
@@ -1013,7 +1028,7 @@ class LanguageModel:
     @classmethod
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
-        ``model.safetensors``) of a supported family: Llama, Mistral, Qwen2,
+        ``model.safetensors``) of a supported family: Llama, Mistral, Qwen2/3,
         Phi-3 or Gemma 1/2/3."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:

@@ -15,6 +15,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"block_count", {
         "llama.block_count",
         "qwen2.block_count",
+        "qwen3.block_count",
         "phi3.block_count",
         "gpt_neox.n_layers",
         "gpt2.n_layer",
@@ -26,6 +27,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"embedding_length", {
         "llama.embedding_length",
         "qwen2.embedding_length",
+        "qwen3.embedding_length",
         "phi3.embedding_length",
         "gpt_neox.hidden_size",
         "gpt2.n_embd",
@@ -37,6 +39,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"head_count", {
         "llama.attention.head_count",
         "qwen2.attention.head_count",
+        "qwen3.attention.head_count",
         "phi3.attention.head_count",
         "gpt_neox.num_attention_heads",
         "gpt2.n_head",
@@ -48,6 +51,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"head_count_kv", {
         "llama.attention.head_count_kv",
         "qwen2.attention.head_count_kv",
+        "qwen3.attention.head_count_kv",
         "phi3.attention.head_count_kv",
         "gpt_neox.num_key_value_heads",
         "transformer.n_kv_head"
@@ -57,6 +61,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"feed_forward_length", {
         "llama.feed_forward_length",
         "qwen2.feed_forward_length",
+        "qwen3.feed_forward_length",
         "phi3.feed_forward_length",
         "gpt_neox.intermediate_size",
         "transformer.d_ff"
@@ -66,6 +71,7 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
     {"rope_freq_base", {
         "llama.rope.freq_base",
         "qwen2.rope.freq_base",
+        "qwen3.rope.freq_base",
         "phi3.rope.freq_base",
         "gpt_neox.rope_freq_base",
         "transformer.rope_theta"
@@ -76,22 +82,29 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
         "llama.attention.layer_norm_epsilon",
         "llama.attention.layer_norm_rms_epsilon",
         "qwen2.attention.layer_norm_rms_epsilon",
+        "qwen3.attention.layer_norm_rms_epsilon",
         "phi3.attention.layer_norm_rms_epsilon",
         "gpt_neox.layer_norm_epsilon",
         "bert.layer_norm_eps",
         "transformer.norm_eps"
+    }},
+    {"head_dim", {
+        "qwen3.attention.key_length",
+        "qwen2.attention.key_length",
+        "llama.attention.key_length",
+        "phi3.attention.key_length"
     }}
 };
 
 namespace {
 
 const std::vector<std::string> CONTEXT_LENGTH_KEYS = {
-    "llama.context_length", "qwen2.context_length", "phi3.context_length",
+    "llama.context_length", "qwen2.context_length", "qwen3.context_length", "phi3.context_length",
     "gpt_neox.context_length", "gpt2.context_length", "transformer.context_length"
 };
 
 const std::vector<std::string> SLIDING_WINDOW_KEYS = {
-    "llama.attention.sliding_window", "qwen2.attention.sliding_window",
+    "llama.attention.sliding_window", "qwen2.attention.sliding_window", "qwen3.attention.sliding_window",
     "phi3.attention.sliding_window", "mistral.attention.sliding_window"
 };
 
@@ -134,6 +147,10 @@ std::optional<int32_t> GGUFMetadataReader::getHeadCount() const {
 
 std::optional<int32_t> GGUFMetadataReader::getHeadCountKV() const {
     return getNumericMetadata<int32_t>(METADATA_KEYS.at("head_count_kv"));
+}
+
+std::optional<int32_t> GGUFMetadataReader::getHeadDimension() const {
+    return getNumericMetadata<int32_t>(METADATA_KEYS.at("head_dim"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getFeedForwardLength() const {

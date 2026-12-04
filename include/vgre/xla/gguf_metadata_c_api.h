@@ -90,6 +90,9 @@ VGRE_PUBLIC_API int vgre_gguf_metadata_get_head_count(vgre_gguf_metadata* reader
  */
 VGRE_PUBLIC_API int vgre_gguf_metadata_get_head_count_kv(vgre_gguf_metadata* reader, int32_t* out);
 
+/** Extract the per-head key/query dimension when declared by the architecture. */
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_head_dimension(vgre_gguf_metadata* reader, int32_t* out);
+
 /**
  * Extract the feed-forward network intermediate dimension from GGUF metadata.
  *

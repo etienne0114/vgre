@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bindings" / "pytho
 
 from vgre import LanguageModel
 from vgre._native import NATIVE_AVAILABLE
-from vgre.auto_config import ErrorRecovery, GGUFMetadataError
+from vgre.auto_config import ErrorRecovery, GGUFMetadataError, ModelAutoConfigurator
 from vgre.cli import _generate, _validate_hf_file, build_parser
 
 
@@ -41,6 +41,8 @@ def _write_gguf(path, architecture="llama"):
         _metadata_entry(f"{architecture}.attention.layer_norm_rms_epsilon", 6, 1e-6),
         _metadata_entry("tokenizer.chat_template", 8, "<|im_start|>user"),
     ]
+    if architecture == "qwen3":
+        metadata.append(_metadata_entry("qwen3.attention.key_length", 4, 64))
     tokens = struct.pack("<Q", len("tokenizer.ggml.tokens")) + b"tokenizer.ggml.tokens"
     tokens += struct.pack("<I IQ", 9, 8, 256)
     tokens += b"".join(_string(f"t{index}") for index in range(256))
@@ -65,6 +67,9 @@ def _write_gguf(path, architecture="llama"):
     if architecture == "qwen2":
         tensors.extend((f"blk.0.attn_{projection}.bias", (dimensions,), True)
                        for projection in ("q", "k", "v"))
+    if architecture == "qwen3":
+        tensors.extend((("blk.0.attn_q_norm.weight", (64,), True),
+                        ("blk.0.attn_k_norm.weight", (64,), True)))
     data = bytearray()
     offsets = []
     for _, dims, ones in tensors:
@@ -95,9 +100,13 @@ def test_real_typed_gguf_auto_configuration_and_generation():
     if not NATIVE_AVAILABLE:
         raise RuntimeError("libvgre is required for this integration test")
     with tempfile.TemporaryDirectory() as temp_dir:
-        for architecture in ("llama", "qwen2"):
+        for architecture in ("llama", "qwen2", "qwen3"):
             model_path = Path(temp_dir) / f"tiny-{architecture}.gguf"
             _write_gguf(model_path, architecture)
+            if architecture == "qwen3":
+                params = ModelAutoConfigurator.auto_configure(str(model_path))
+                assert params["qk_norm"] is True
+                assert params["head_dim"] == 64
             model = LanguageModel.from_gguf(str(model_path))
             try:
                 assert model.vocab == 256
