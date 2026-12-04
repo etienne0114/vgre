@@ -180,11 +180,137 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
     return ok;
 }
 
+// A reader view that also exposes row slices of fused tensors under their own
+// names: Phi-3 stores Q/K/V as one `qkv_proj` [(H+2·KVH)·hd, D] and gate/up as one
+// `gate_up_proj` [2F, D]; registering "q" = rows [0, H·hd) etc. lets the shared
+// Llama loader read them like separate projections.
+template <class Reader>
+class FusedView {
+public:
+    struct Info { std::vector<int64_t> shape; };
+    explicit FusedView(Reader& rd) : rd_(rd) {}
+    void addSlice(const std::string& name, const std::string& source, int64_t row0, int64_t rows) {
+        slices_[name] = Slice{source, row0, rows, {}};
+    }
+    const Info* info(const std::string& name) {
+        auto it = slices_.find(name);
+        if (it != slices_.end()) {
+            const auto* src = rd_.info(it->second.source);
+            if (!src || src->shape.size() != 2 || it->second.row0 + it->second.rows > src->shape[0]) return nullptr;
+            it->second.info.shape = {it->second.rows, src->shape[1]};
+            return &it->second.info;
+        }
+        const auto* ti = rd_.info(name);
+        if (!ti) return nullptr;
+        Info& cached = plain_[name];
+        cached.shape = ti->shape;
+        return &cached;
+    }
+    bool load(const std::string& name, Literal& out) {
+        auto it = slices_.find(name);
+        if (it == slices_.end()) return rd_.load(name, out);
+        Literal whole;
+        const auto* src = rd_.info(it->second.source);
+        if (!src || !rd_.load(it->second.source, whole) || src->shape.size() != 2) return false;
+        const int64_t C = src->shape[1];
+        const Slice& sl = it->second;
+        if (sl.row0 + sl.rows > src->shape[0]) return false;
+        out = Literal{};
+        out.shape = Shape{{sl.rows, C}};
+        out.data.assign(whole.data.begin() + (long)(sl.row0 * C), whole.data.begin() + (long)((sl.row0 + sl.rows) * C));
+        return true;
+    }
+private:
+    struct Slice { std::string source; int64_t row0, rows; Info info; };
+    Reader& rd_;
+    std::unordered_map<std::string, Slice> slices_;
+    std::unordered_map<std::string, Info> plain_;
+};
+
+// Register the Phi-3 fused-tensor slices for every layer: `<prefix><l>.<qkv>`
+// splits into q/k/v and `<prefix><l>.<gateUp>` into gate/up (gate first, as in
+// Hugging Face's Phi3MLP and llama.cpp's swiglu split). Returns false when the
+// fused shapes do not match the model's configuration.
+template <class Reader>
+bool addPhi3Slices(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& prefix,
+                   const std::string& qkv, const std::string& gateUp) {
+    const int64_t hd = c.head_dim(), H = c.n_head, KVH = c.kv_heads(), F = c.ff();
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string base = prefix + std::to_string(l) + ".";
+        const auto* tq = rd.info(base + qkv);
+        const auto* tg = rd.info(base + gateUp);
+        if (!tq || !tg || tq->shape.size() != 2 || tg->shape.size() != 2 ||
+            tq->shape[0] != (H + 2 * KVH) * hd || tg->shape[0] != 2 * F) {
+            VGRE_LOG_ERROR("phi3_loader", "fused qkv/gate_up shapes do not match the model configuration at layer " +
+                                              std::to_string(l));
+            return false;
+        }
+        view.addSlice(base + "split.q", base + qkv, 0, H * hd);
+        view.addSlice(base + "split.k", base + qkv, H * hd, KVH * hd);
+        view.addSlice(base + "split.v", base + qkv, (H + KVH) * hd, KVH * hd);
+        view.addSlice(base + "split.gate", base + gateUp, 0, F);
+        view.addSlice(base + "split.up", base + gateUp, F, F);
+    }
+    return true;
+}
+
 }  // namespace
+
+bool load_phi3_safetensors(GPT& model, const std::string& path) {
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("phi3_loader", "cannot open " + path); return false; }
+    FusedView<SafeTensors> view(*st);
+    if (!addPhi3Slices(view, *st, model.config(), "model.layers.", "self_attn.qkv_proj.weight",
+                       "mlp.gate_up_proj.weight"))
+        return false;
+    LlamaNames nm{
+        "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight", "model.layers.",
+        "input_layernorm.weight", "split.q", "split.k", "split.v", "self_attn.o_proj.weight",
+        "post_attention_layernorm.weight", "split.gate", "split.up", "mlp.down_proj.weight",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
+bool load_gguf_phi3(GPT& model, const std::string& path) {
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("phi3_loader", "cannot open " + path); return false; }
+    const Config& c = model.config();
+    // Variants this loader does not implement are refused rather than loaded wrong:
+    // LongRoPE (128k-context Phi-3, rope factor tensors) and partial rotary
+    // embeddings (rope dimension count below the head size, e.g. Phi-4-mini).
+    if (g->info("rope_factors_long.weight") || g->info("rope_factors_short.weight")) {
+        VGRE_LOG_ERROR("phi3_loader", "LongRoPE (rope_factors_*) Phi-3 variants are not supported");
+        return false;
+    }
+    if (auto rd = g->metadataNumber("phi3.rope.dimension_count"); rd && (int)*rd != c.head_dim()) {
+        VGRE_LOG_ERROR("phi3_loader", "partial rotary embeddings (rope dimension " + std::to_string((int)*rd) +
+                                          " < head size) are not supported");
+        return false;
+    }
+    // llama.cpp's Phi-3 conversion keeps Hugging Face's rotate-half (NEOX) q/k row
+    // order — unlike its Llama conversion it does not permute — so the same RoPE
+    // permute as for safetensors applies. Separate attn_q/k/v (Phi-4) load as-is.
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    FusedView<GGUF> view(*g);
+    if (g->info("blk.0.attn_qkv.weight")) {
+        if (!addPhi3Slices(view, *g, c, "blk.", "attn_qkv.weight", "ffn_up.weight")) return false;
+        nm.q = "split.q"; nm.k = "split.k"; nm.v = "split.v";
+        nm.gate = "split.gate"; nm.up = "split.up";
+    }
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
 
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
+    if (st->info("model.layers.0.self_attn.qkv_proj.weight")) {   // Phi-3: fused projections
+        st.reset();
+        return load_phi3_safetensors(model, path);
+    }
     LlamaNames nm{
         "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight", "model.layers.",
         "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
@@ -197,6 +323,10 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
 bool load_gguf_llama(GPT& model, const std::string& path) {
     auto g = GGUF::open(path);
     if (!g) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
+    if (g->metadataString("general.architecture") == "phi3") {
+        g.reset();
+        return load_gguf_phi3(model, path);
+    }
     // GGUF already stores q/k interleaved (llama.cpp's conversion permute), so no
     // RoPE permute on load — it matches VGRE's interleaved RoPE directly.
     LlamaNames nm{

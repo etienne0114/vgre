@@ -1012,6 +1012,10 @@ target_link_libraries(test_sliding_window PRIVATE vgre Threads::Threads)
 add_test(NAME XlaSlidingWindow COMMAND test_sliding_window)
 set_tests_properties(XlaSlidingWindow PROPERTIES TIMEOUT 120)
 
+add_executable(test_phi3_loader xla/test_phi3_loader.cpp)
+target_link_libraries(test_phi3_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaPhi3Loader COMMAND test_phi3_loader ${CMAKE_SOURCE_DIR}/tests/data/phi3_tiny)
+
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
 target_link_libraries(test_lm_c_api PRIVATE vgre Threads::Threads)
@@ -2523,6 +2527,15 @@ if(_vgre_serve_python)
         ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
         LABELS "python;e2e"
         TIMEOUT 300
+        SKIP_RETURN_CODE 77
+    )
+    # Phi-3 GGUF through LanguageModel.from_gguf vs the Hugging Face reference.
+    add_test(NAME PythonPhi3Gguf
+        COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_phi3_gguf.py)
+    set_tests_properties(PythonPhi3Gguf PROPERTIES
+        ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
+        LABELS "python;e2e"
+        TIMEOUT 120
         SKIP_RETURN_CODE 77
     )
 endif()

@@ -183,10 +183,10 @@ class ModelAutoConfigurator:
             cls._canonicalize_parameters(json_params),
         )
         architecture = params.get('architecture')
-        if architecture and architecture not in ('llama', 'qwen2'):
+        if architecture and architecture not in ('llama', 'qwen2', 'phi3'):
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is not supported by the current tensor loader. "
-                "Supported architectures are llama and qwen2."
+                "Supported architectures are llama (incl. Mistral), qwen2 and phi3."
             )
         params = cls._validate_and_default(params)
         return cls._add_parameter_aliases(params)

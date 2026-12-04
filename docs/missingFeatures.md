@@ -24,7 +24,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 2.2 | **More GGUF architectures** (Phi-3, Gemma) | Llama, Mistral (Llama tensors + sliding-window attention, read from `<arch>.attention.sliding_window`), Qwen2, BitNet b1.58, Mamba | Phi-3's fused QKV / gate-up tensors; Gemma's GeGLU, embedding scale, `(1+g)` RMSNorm and head_dim ≠ d_model/n_head — each verified against a real checkpoint |
+| 2.2 | **Gemma models** (Gemma 1/2/3) | Llama, Mistral (sliding window), Qwen2, Phi-3/Phi-4 (fused QKV / gate-up), BitNet b1.58, Mamba | a head size decoupled from d_model/n_head, GeGLU, embedding scaling, `(1+g)` RMSNorm, sandwich norms, logit soft-capping, QK-norm and per-layer sliding-window/RoPE-base patterns, verified against transformers like Phi-3 |
 
 ## 3. Real GPU execution
 

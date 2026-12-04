@@ -284,6 +284,13 @@ bool load_llama_safetensors(GPT& model, const std::string& path);
 // it; the transpose and GQA replication still apply.
 bool load_gguf_llama(GPT& model, const std::string& path);
 
+// Phi-3 (and Phi-4, arch `phi3`): a Llama block whose Q/K/V and gate/up
+// projections are stored fused (`qkv_proj` / `gate_up_proj`, GGUF `attn_qkv` /
+// `ffn_up`); the loader splits them. LongRoPE (128k-context) variants and partial
+// rotary embeddings are refused. load_gguf_llama dispatches here for arch phi3.
+bool load_phi3_safetensors(GPT& model, const std::string& path);
+bool load_gguf_phi3(GPT& model, const std::string& path);
+
 // BitNet-b1.58 from a llama.cpp GGUF checkpoint (arch `bitnet-b1.58`; the ternary
 // linears are ggml type 36 = I2_S, dequantized to f32 by the reader). Identical to
 // load_gguf_llama plus the two SubLN gains per block (`attn_sub_norm`/`ffn_sub_norm`);
