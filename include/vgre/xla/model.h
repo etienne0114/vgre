@@ -142,11 +142,12 @@ struct Config {
     // layer) is added and the sum × 1/√2 gives each layer a ple_dim-wide input.
     // After its FFN residual, layer l adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input_l)).
     int   ple_dim = 0;
-    // ── Hybrid layer schedules (Nemotron-H, Mamba-2) ──
+    // ── Hybrid layer schedules (Nemotron-H, Mamba-2, Qwen3-Next) ──
     // One character per layer (empty = the plain schedule). layer_mixers: 'a'
-    // attention, 'm' Mamba-2 SSM, '-' none. layer_ffns: 'f' dense FFN, 'e' MoE
-    // (needs experts; replaces moe_layer_start/step), '-' none. A layer without a
-    // mixer has no ln1 gain, one without an FFN no ln2 gain.
+    // attention, 'm' Mamba-2 SSM, 'g' Gated DeltaNet, '-' none ('m' and 'g' are not
+    // mixed in one model). layer_ffns: 'f' dense FFN, 'e' MoE (needs experts;
+    // replaces moe_layer_start/step), '-' none. A layer without a mixer has no ln1
+    // gain, one without an FFN no ln2 gain.
     std::string layer_mixers;
     std::string layer_ffns;
     bool  ffn_relu2 = false;      // ungated FFNs (dense, experts, shared expert):
@@ -155,6 +156,13 @@ struct Config {
     // causal conv (ssm_conv taps) + SiLU on xBC, the SSD scan with ssm_heads heads of
     // ssm_head_dim channels and ssm_groups groups of ssm_state state channels, then
     // y·SiLU(z) RMS-normalized in ssm_norm_groups groups, then out_proj.
+    //
+    // Gated DeltaNet mixer of the 'g' layers (Qwen3-Next, Qwen3.5) reuses these
+    // sizes: ssm_heads value heads of ssm_head_dim channels, ssm_groups key heads of
+    // ssm_state channels. in_proj → [q k v | z | b | a]; a depthwise causal conv
+    // (no bias) + SiLU on qkv; the gated delta rule (autograd gated_delta_scan);
+    // then a per-head RMSNorm with one shared [ssm_head_dim] gain, × SiLU(z), then
+    // out_proj.
     int   ssm_heads = 0;
     int   ssm_head_dim = 0;
     int   ssm_state = 0;
@@ -162,6 +170,8 @@ struct Config {
     int   ssm_conv = 4;
     int   ssm_norm_groups = 1;
     bool  ssm_conv_bias = true;
+    bool  attn_out_gate = false;  // attention output × sigmoid(x·W_gate) per channel,
+                                  // before o_proj (Qwen3-Next, Qwen3.5)
     // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
     // K/V come from a shared kv_lora_rank-wide latent (cached instead of K/V) plus
     // one qk_rope_dim-wide rotary key shared by all heads; heads are
@@ -181,11 +191,14 @@ struct Config {
         return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0) ? 'e' : 'f';
     }
     bool attn_layer(int l) const { return mixer_of(l) == 'a'; }
-    bool ssm_layer(int l) const { return mixer_of(l) == 'm'; }
-    bool has_ssm() const { return layer_mixers.find('m') != std::string::npos; }
+    // A recurrent (state-carrying) mixer: Mamba-2 or Gated DeltaNet.
+    bool ssm_layer(int l) const { const char m = mixer_of(l); return m == 'm' || m == 'g'; }
+    bool has_ssm() const { return layer_mixers.find_first_of("mg") != std::string::npos; }
+    bool gdn() const { return layer_mixers.find('g') != std::string::npos; }   // the recurrent kind is DeltaNet
     int ssm_inner() const { return ssm_heads * ssm_head_dim; }
-    int ssm_conv_dim() const { return ssm_inner() + 2 * ssm_groups * ssm_state; }
-    int ssm_in_dim() const { return ssm_inner() + ssm_conv_dim() + ssm_heads; }   // [z | xBC | dt]
+    int ssm_conv_dim() const { return ssm_inner() + 2 * ssm_groups * ssm_state; }   // xBC / qkv
+    // Mamba-2: [z | xBC | dt]; Gated DeltaNet: [qkv | z | b | a].
+    int ssm_in_dim() const { return ssm_inner() + ssm_conv_dim() + (gdn() ? 2 : 1) * ssm_heads; }
     bool moe_layer(int l) const { return ffn_of(l) == 'e'; }
     int first_moe_layer() const {                         // n_layer when there is none
         for (int l = 0; l < n_layer; ++l) if (moe_layer(l)) return l;
@@ -440,10 +453,13 @@ private:
         // and the output instead).
         Mat q_a, kv_a, k_pe;
         Var q_a_norm_g, kv_a_norm_g, W_uk, W_uv;
-        // Mamba-2 mixer (cfg.ssm_layer(l)): in_proj [D, ssm_in_dim], out_proj
-        // [ssm_inner, D], conv taps [conv_dim, ssm_conv] (+ bias [conv_dim]), dt bias,
-        // A_log and D skip [ssm_heads], gated-norm gain [ssm_inner].
+        // Recurrent mixer (cfg.ssm_layer(l)): in_proj [D, ssm_in_dim], out_proj
+        // [ssm_inner, D], conv taps [conv_dim, ssm_conv] (+ bias [conv_dim]), dt bias
+        // and A_log [ssm_heads]; Mamba-2 also the D skip [ssm_heads] and a gated-norm
+        // gain [ssm_inner], Gated DeltaNet a shared per-head gain [ssm_head_dim].
         Mat ssm_in, ssm_out;
+        // Attention output gate [D, q_dim] (cfg.attn_out_gate).
+        Mat attn_gate;
         Var ssm_conv_w, ssm_conv_b, ssm_dt_bias, ssm_A_log, ssm_D, ssm_norm_g;
         // Per-layer embedding block (cfg.ple_dim > 0): gate [D, ple_dim], out
         // [ple_dim, D] and the RMSNorm gain [D] on its output.
@@ -481,15 +497,19 @@ private:
     // PLE block applied in place to the rows `X` [P,D] (inputs `pli` from above).
     void pleInputs(const int* toks, const float* X, int P, float* out, const RowsMM& mm) const;
     void pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, const RowsMM& mm) const;
-    // Recurrent state of one Mamba-2 layer for one sequence: the last ssm_conv-1
-    // xBC inputs (oldest first) and the scan state [ssm_heads, ssm_head_dim, ssm_state].
+    // Recurrent state of one Mamba-2 / Gated DeltaNet layer for one sequence: the
+    // last ssm_conv-1 conv inputs (oldest first) and the scan state
+    // [ssm_heads, ssm_head_dim, ssm_state].
     struct SsmState { std::vector<float> conv, ssm; };
     SsmState newSsmState() const;
-    // Mamba-2 mixer of layer `Ly` on P normalized rows `Hn` [P,D] → `out` [P,D].
+    // Recurrent mixer (Mamba-2 or Gated DeltaNet) of layer `Ly` on P normalized
+    // rows `Hn` [P,D] → `out` [P,D].
     // Row p advances state `st[p]`; rows of one sequence share a state and come in
     // position order. With `trace`, a copy of st[p] after each row is appended.
     void ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, float* out, const RowsMM& mm,
                  std::vector<SsmState>* trace = nullptr) const;
+    // Attention output gate: Ao [P, q_dim] ×= sigmoid(Hn·W_gate), in place.
+    void attnGateRows(const Layer& Ly, const float* Hn, int P, float* Ao, const RowsMM& mm) const;
     // Dense FFN of layer `Ly` (F wide) on P rows `Hn` → `out` [P,D]: the gated MLP
     // (SwiGLU/GeGLU, BitNet SubLN) or the ungated relu² MLP.
     void ffnRows(const Layer& Ly, const float* Hn, int P, int F, float* out, const RowsMM& mm) const;
@@ -656,8 +676,18 @@ bool load_gguf_hybrid(GPT& model, const std::string& path);
 bool is_hybrid_safetensors(const std::string& path);
 // Build the Config of a Mamba-2 / Nemotron-H GGUF as llama.cpp reads it: a block
 // with KV heads is attention, one with neither KV heads nor an FFN width is
-// Mamba-2, the rest are MLP (or MoE when the block has an expert router).
+// Mamba-2, the rest are MLP (or MoE when the block has an expert router). For
+// Qwen3-Next / Qwen3.5 GGUF (arch qwen3next, qwen35, qwen35moe) the Gated DeltaNet
+// layers come from attention.recurrent_layers (or full_attention_interval), with
+// gated attention, QK-norm, partial RoPE and dense or MoE FFNs; load_gguf_hybrid
+// and load_gguf_llama load those files too.
 bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Qwen3-Next (Qwen3NextForCausalLM) and Qwen3.5 / Qwen3.5-MoE text checkpoints:
+// Gated DeltaNet ('g') and output-gated attention ('a') layers with dense or MoE
+// FFNs (Config::attn_out_gate, the ssm_* sizes). load_llama_safetensors dispatches
+// here when the Config has Gated DeltaNet layers or the attention output gate.
+bool load_qwen3next_safetensors(GPT& model, const std::string& path);
+bool load_gguf_qwen3next(GPT& model, const std::string& path);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

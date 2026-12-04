@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -114,6 +115,12 @@ struct LlamaNames {
     // latent expansion is kv_b [H·(nope+v), latent], or llama.cpp's split k_b
     // [H, latent, nope] and v_b [H, v, latent].
     std::string q_a = {}, q_a_norm = {}, q_b = {}, kv_a_mqa = {}, kv_a_norm = {}, kv_b = {}, k_b = {}, v_b = {};
+    // Attention output gate [H·hd, D] (Config::attn_out_gate), and the Gated
+    // DeltaNet layers' tensors, already in VGRE's layout ([out, in] linears): in_proj
+    // [qkv | z | b | a], conv taps [conv_dim, K], dt bias, A_log, the shared per-head
+    // norm gain and out_proj [D, inner] (Qwen3-Next / Qwen3.5 views provide them).
+    std::string attn_gate = {};
+    std::string gdn_in = {}, gdn_conv = {}, gdn_dt = {}, gdn_A_log = {}, gdn_norm = {}, gdn_out = {};
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -224,6 +231,13 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         KVH = c.kv_heads_of(l);
         rotDim = c.global_rope_dim > 0 && c.global_layer(l) ? hd : c.rotary_dim();
         const bool ownKV = !c.kv_shared(l);
+        const bool gdnL = c.mixer_of(l) == 'g';           // Gated DeltaNet layer: no attention tensors
+        if (c.mixer_of(l) != 'a' && !gdnL) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) + ": this loader maps attention and Gated "
+                                           "DeltaNet layers only");
+            ok = false;
+            break;
+        }
         loadNorm(src(l, nm.attn_norm), vp(l, "ln1_g"));
         // Gemma 4 per-layer output scalar.
         const bool ckptScalar = !nm.layer_scalar.empty() && rd.info(src(l, nm.layer_scalar)) != nullptr;
@@ -240,7 +254,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         }
         // Gemma 4 KV-sharing layers carry no K/V projections.
         const bool ckptK = rd.info(src(l, nm.k)) != nullptr;
-        if (!c.mla() && ownKV != ckptK) {
+        if (!c.mla() && !gdnL && ownKV != ckptK) {
             VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) +
                            (ownKV ? ": checkpoint has no key projection here — check kv_shared_layers"
                                   : ": checkpoint has a key projection in a KV-sharing layer — check kv_shared_layers"));
@@ -248,7 +262,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             break;
         }
         const bool ckptV = rd.info(src(l, nm.v)) != nullptr;
-        if (!c.mla() && ownKV && c.k_eq_v(l) == ckptV) {
+        if (!c.mla() && !gdnL && ownKV && c.k_eq_v(l) == ckptV) {
             VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) +
                            (ckptV ? ": checkpoint has a value projection; the model reuses keys as values (global_k_eq_v)"
                                   : ": checkpoint has no value projection — set global_k_eq_v"));
@@ -278,7 +292,8 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             loadNorm(src(l, nm.post_ffn),  vp(l, "post_ffn_g"));
         }
         const bool ckptQkNorm = !nm.q_norm.empty() && rd.info(src(l, nm.q_norm)) != nullptr;
-        if (c.qk_norm != ckptQkNorm) {
+        if (gdnL) {
+        } else if (c.qk_norm != ckptQkNorm) {
             VGRE_LOG_ERROR("llama_loader", c.qk_norm ? "qk_norm set but checkpoint has no q/k norm"
                                                      : "checkpoint has q/k norms — construct the model with qk_norm=true");
             ok = false;
@@ -363,6 +378,32 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 }
             }
             if (ok) { put(vp(l, "W_uk"), uk); put(vp(l, "W_uv"), uv); }
+        } else if (gdnL) {
+            const int64_t W = c.ssm_in_dim(), Cd = c.ssm_conv_dim(), In = c.ssm_inner(), Hs = c.ssm_heads;
+            if (nm.gdn_in.empty()) {
+                VGRE_LOG_ERROR("llama_loader", "this checkpoint format has no Gated DeltaNet layers");
+                ok = false;
+                break;
+            }
+            if (c.ssm_conv_bias) {
+                VGRE_LOG_ERROR("llama_loader", "Gated DeltaNet convolutions have no bias — set ssm_conv_bias=false");
+                ok = false;
+                break;
+            }
+            auto exact = [&](const std::string& n, int64_t rows, int64_t cols) {
+                auto w = loadMat(src(l, n), R, C);
+                if (ok && R * C != rows * cols) {
+                    VGRE_LOG_ERROR("llama_loader", "shape of " + src(l, n) + " does not match the Gated DeltaNet sizes");
+                    ok = false;
+                }
+                return w;
+            };
+            { auto w = exact(nm.gdn_in, W, D); if (ok) put(vp(l, "ssm_in"), transpose(w, W, D)); }
+            { auto w = exact(nm.gdn_conv, Cd, c.ssm_conv); if (ok) put(vp(l, "ssm_conv_w"), w); }
+            { auto w = exact(nm.gdn_dt, Hs, 1); if (ok) put(vp(l, "ssm_dt_bias"), w); }
+            { auto w = exact(nm.gdn_A_log, Hs, 1); if (ok) put(vp(l, "ssm_A_log"), w); }
+            { auto w = exact(nm.gdn_norm, c.ssm_head_dim, 1); if (ok) put(vp(l, "ssm_norm_g"), w); }
+            { auto w = exact(nm.gdn_out, D, In); if (ok) put(vp(l, "ssm_out"), transpose(w, D, In)); }
         } else {
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
         if (ownKV) {
@@ -372,7 +413,17 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             if (!c.k_eq_v(l)) loadHeads(src(l, nm.v), vp(l, "Wv"), KVH, false);
         }
         }
-        { auto w = loadMat(src(l, nm.o),    R, C);
+        if (!gdnL && c.attn_out_gate) {                   // output gate (head order, no RoPE permute)
+            if (nm.attn_gate.empty() || !rd.info(src(l, nm.attn_gate))) {
+                VGRE_LOG_ERROR("llama_loader", "attn_out_gate set but the checkpoint has no attention output gate");
+                ok = false;
+                break;
+            }
+            auto w = loadMat(src(l, nm.attn_gate), R, C);
+            if (ok && (R != (int64_t)H * hd || C != D)) { VGRE_LOG_ERROR("llama_loader", "attention gate shape"); ok = false; }
+            if (ok) put(vp(l, "attn_gate"), transpose(w, R, C));
+        }
+        if (!gdnL) { auto w = loadMat(src(l, nm.o),    R, C);
           if (ok) {
               auto wt = transpose(w, R, C);                     // [H*hd, D]
               // k_eq_v: the values are the (permuted) key projection, so the
@@ -388,7 +439,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         if (ckptHasBias && !c.attn_bias) {
             VGRE_LOG_ERROR("llama_loader", "checkpoint has attention bias — construct the model with attn_bias=true");
             ok = false;
-        } else if (c.attn_bias) {
+        } else if (c.attn_bias && !gdnL) {
             if (!ckptHasBias) { VGRE_LOG_ERROR("llama_loader", "attn_bias set but checkpoint has no q bias"); ok = false; }
             else { loadBias(src(l, nm.qb), vp(l, "bq"), H,   ropePermute);
                    loadBias(src(l, nm.kb), vp(l, "bk"), KVH, ropePermute);
@@ -567,7 +618,12 @@ public:
     void addSlice(const std::string& name, const std::string& source, int64_t row0, int64_t rows) {
         slices_[name] = Slice{source, row0, rows, {}};
     }
+    // A tensor computed from the underlying reader on load (`fn` fills the data).
+    void addDerived(const std::string& name, std::vector<int64_t> shape, std::function<bool(std::vector<float>&)> fn) {
+        derived_[name] = Derived{Info{std::move(shape)}, std::move(fn)};
+    }
     const Info* info(const std::string& name) {
+        if (auto d = derived_.find(name); d != derived_.end()) return &d->second.info;
         auto it = slices_.find(name);
         if (it != slices_.end()) {
             const auto* src = rd_.info(it->second.source);
@@ -582,6 +638,13 @@ public:
         return &cached;
     }
     bool load(const std::string& name, Literal& out) {
+        if (auto d = derived_.find(name); d != derived_.end()) {
+            out = Literal{};
+            out.shape = Shape{d->second.info.shape};
+            int64_t n = 1;
+            for (int64_t v : d->second.info.shape) n *= v;
+            return d->second.fn(out.data) && (int64_t)out.data.size() == n;
+        }
         auto it = slices_.find(name);
         if (it == slices_.end()) return rd_.load(name, out);
         Literal whole;
@@ -597,8 +660,10 @@ public:
     }
 private:
     struct Slice { std::string source; int64_t row0, rows; Info info; };
+    struct Derived { Info info; std::function<bool(std::vector<float>&)> fn; };
     Reader& rd_;
     std::unordered_map<std::string, Slice> slices_;
+    std::unordered_map<std::string, Derived> derived_;
     std::unordered_map<std::string, Info> plain_;
 };
 
@@ -627,6 +692,215 @@ bool addPhi3Slices(FusedView<Reader>& view, Reader& rd, const Config& c, const s
         view.addSlice(base + "split.up", base + gateUp, F, F);
     }
     return true;
+}
+
+// Qwen3-Next / Qwen3.5 checkpoint layouts.
+enum class QwenNextFmt { HfNext, HfQwen35, GgufNext, GgufQwen35 };
+
+// Register VGRE-layout views of every layer of a Qwen3-Next / Qwen3.5 checkpoint:
+//  * attention layers: "split.q" and "split.gate" — the query projection stores
+//    each head as [query | output gate] rows;
+//  * Gated DeltaNet layers: "gdn.in" = [q k v | z | b | a] rows ([out, in]),
+//    "gdn.conv" [conv_dim, K], "gdn.dt", "gdn.A_log", "gdn.norm", "gdn.out" [D, inner].
+// Hugging Face Qwen3-Next fuses q/k/v/z (and b/a) per key head; Qwen3.5 stores them
+// separately; llama.cpp's Qwen3-Next GGUF has a flat attn_qkv + attn_gate (z) and the
+// grouped ssm_ba, its Qwen3.5 GGUF orders value heads j-major (head j·Hk + kh holds
+// Hugging Face head kh·r + j, r = value heads per key head) — undone here — and
+// may merge attn_qkv|attn_gate and ssm_beta|ssm_alpha. GGUF stores A as -exp(A_log).
+template <class Reader>
+bool addQwenNextViews(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& pre, QwenNextFmt fmt) {
+    const int64_t D = c.d_model, H = c.n_head, hd = c.head_dim();
+    const int64_t Hv = c.ssm_heads, dv = c.ssm_head_dim, Hk = c.ssm_groups, dk = c.ssm_state;
+    const int64_t r = Hk > 0 ? Hv / Hk : 1, Kd = Hk * dk, Vd = Hv * dv, Cd = 2 * Kd + Vd, K = c.ssm_conv;
+    const bool gguf = fmt == QwenNextFmt::GgufNext || fmt == QwenNextFmt::GgufQwen35;
+    const bool tiled = fmt == QwenNextFmt::GgufQwen35;
+    auto err = [](const std::string& m) { VGRE_LOG_ERROR("qwen3next_loader", m); return false; };
+    auto has = [&rd](const std::string& n) { return rd.info(n) != nullptr; };
+    // Read tensor `n`, checking its element count.
+    auto read = [&rd](const std::string& n, int64_t numel, std::vector<float>& out) {
+        Literal lit;
+        if (!rd.info(n) || !rd.load(n, lit) || (int64_t)lit.data.size() != numel) {
+            VGRE_LOG_ERROR("qwen3next_loader", "missing or misshaped tensor " + n);
+            return false;
+        }
+        out = std::move(lit.data);
+        return true;
+    };
+    // Hv consecutive blocks of `blk` floats in llama.cpp Qwen3.5 order → HF order.
+    auto untile = [Hv, Hk, r](const float* in, float* out, int64_t blk) {
+        for (int64_t kh = 0; kh < Hk; ++kh)
+            for (int64_t j = 0; j < r; ++j)
+                std::memcpy(out + (kh * r + j) * blk, in + (j * Hk + kh) * blk, sizeof(float) * (size_t)blk);
+    };
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string b = pre + std::to_string(l) + ".";
+        const char mixer = c.mixer_of(l);
+        if (mixer == 'a') {
+            const std::string qn = b + (gguf ? "attn_q.weight" : "self_attn.q_proj.weight");
+            const auto* tq = rd.info(qn);
+            if (!tq) return err("layer " + std::to_string(l) + ": no attention block here — check layer_mixers");
+            if (!c.attn_out_gate) return err("Qwen3-Next / Qwen3.5 attention has an output gate — set attn_out_gate");
+            if (tq->shape.size() != 2 || tq->shape[0] != 2 * H * hd || tq->shape[1] != D)
+                return err("query projection shape at layer " + std::to_string(l) + " (heads x 2·head_dim)");
+            for (int part = 0; part < 2; ++part)
+                view.addDerived(b + (part ? "split.gate" : "split.q"), {H * hd, D}, [&rd, qn, H, hd, D, part](std::vector<float>& o) {
+                    Literal lit;
+                    if (!rd.load(qn, lit) || (int64_t)lit.data.size() != 2 * H * hd * D) return false;
+                    o.resize((size_t)(H * hd * D));
+                    for (int64_t h = 0; h < H; ++h)
+                        std::memcpy(&o[(size_t)(h * hd * D)], &lit.data[(size_t)((h * 2 + part) * hd * D)],
+                                    sizeof(float) * (size_t)(hd * D));
+                    return true;
+                });
+            continue;
+        }
+        if (mixer != 'g') return err("layer " + std::to_string(l) + ": Qwen3-Next layers are attention or Gated DeltaNet");
+        const std::string lin = gguf ? b : b + "linear_attn.";
+        const bool present = gguf ? (has(b + "attn_qkv.weight") || has(b + "attn_qkv_gate.weight") || has(b + "ssm_in.weight"))
+                                  : (has(lin + "in_proj_qkvz.weight") || has(lin + "in_proj_qkv.weight"));
+        if (!present) return err("layer " + std::to_string(l) + ": no Gated DeltaNet block here — check layer_mixers");
+        const int64_t W = Cd + Vd + 2 * Hv;
+        view.addDerived(b + "gdn.in", {W, D}, [=, &rd](std::vector<float>& o) {
+            o.assign((size_t)(W * D), 0.0f);
+            float* q = o.data();
+            float* k = q + Kd * D;
+            float* v = k + Kd * D;
+            float* z = v + Vd * D;
+            float* bb = z + Vd * D;
+            float* aa = bb + Hv * D;
+            std::vector<float> t, u;
+            // The per-key-head fused [q k v z] layout (HF Qwen3-Next in_proj_qkvz / old GGUF ssm_in).
+            auto fromQkvz = [&](const std::vector<float>& w) {
+                const int64_t blk = 2 * dk + 2 * r * dv;
+                for (int64_t kh = 0; kh < Hk; ++kh) {
+                    const float* s = &w[(size_t)(kh * blk * D)];
+                    std::memcpy(q + kh * dk * D, s, sizeof(float) * (size_t)(dk * D));
+                    std::memcpy(k + kh * dk * D, s + dk * D, sizeof(float) * (size_t)(dk * D));
+                    std::memcpy(v + kh * r * dv * D, s + 2 * dk * D, sizeof(float) * (size_t)(r * dv * D));
+                    std::memcpy(z + kh * r * dv * D, s + (2 * dk + r * dv) * D, sizeof(float) * (size_t)(r * dv * D));
+                }
+            };
+            auto fromBaGrouped = [&](const std::vector<float>& w) {     // per key head [b(r) a(r)]
+                for (int64_t kh = 0; kh < Hk; ++kh)
+                    for (int64_t j = 0; j < r; ++j) {
+                        std::memcpy(bb + (kh * r + j) * D, &w[(size_t)((kh * 2 * r + j) * D)], sizeof(float) * (size_t)D);
+                        std::memcpy(aa + (kh * r + j) * D, &w[(size_t)((kh * 2 * r + r + j) * D)], sizeof(float) * (size_t)D);
+                    }
+            };
+            auto copyRows = [&](float* dst, const float* srcp, int64_t rows, bool reorder, int64_t perHead) {
+                if (reorder) untile(srcp, dst, perHead * D);
+                else std::memcpy(dst, srcp, sizeof(float) * (size_t)(rows * D));
+            };
+            if (fmt == QwenNextFmt::HfNext || (fmt == QwenNextFmt::GgufNext && has(b + "ssm_in.weight"))) {
+                if (!read(fmt == QwenNextFmt::HfNext ? lin + "in_proj_qkvz.weight" : b + "ssm_in.weight", (Cd + Vd) * D, t))
+                    return false;
+                fromQkvz(t);
+            } else if (fmt == QwenNextFmt::HfQwen35) {
+                if (!read(lin + "in_proj_qkv.weight", Cd * D, t)) return false;
+                std::memcpy(q, t.data(), sizeof(float) * (size_t)(Cd * D));
+                if (!read(lin + "in_proj_z.weight", Vd * D, t)) return false;
+                std::memcpy(z, t.data(), sizeof(float) * (size_t)(Vd * D));
+            } else {                                                    // GGUF attn_qkv (+ attn_gate) or merged
+                if (has(b + "attn_qkv_gate.weight")) {
+                    if (!read(b + "attn_qkv_gate.weight", (Cd + Vd) * D, t)) return false;
+                    u.assign(t.begin() + (long)(Cd * D), t.end());
+                    t.resize((size_t)(Cd * D));
+                } else if (!read(b + "attn_qkv.weight", Cd * D, t) || !read(b + "attn_gate.weight", Vd * D, u)) {
+                    return false;
+                }
+                std::memcpy(q, t.data(), sizeof(float) * (size_t)(2 * Kd * D));
+                copyRows(v, t.data() + 2 * Kd * D, Vd, tiled, dv);
+                copyRows(z, u.data(), Vd, tiled, dv);
+            }
+            if (fmt == QwenNextFmt::HfNext || fmt == QwenNextFmt::GgufNext) {
+                if (!read(gguf ? b + "ssm_ba.weight" : lin + "in_proj_ba.weight", 2 * Hv * D, t)) return false;
+                fromBaGrouped(t);
+            } else if (fmt == QwenNextFmt::HfQwen35) {
+                if (!read(lin + "in_proj_b.weight", Hv * D, t)) return false;
+                std::memcpy(bb, t.data(), sizeof(float) * (size_t)(Hv * D));
+                if (!read(lin + "in_proj_a.weight", Hv * D, t)) return false;
+                std::memcpy(aa, t.data(), sizeof(float) * (size_t)(Hv * D));
+            } else {
+                if (has(b + "ssm_beta_alpha.weight")) {
+                    if (!read(b + "ssm_beta_alpha.weight", 2 * Hv * D, t)) return false;
+                    copyRows(bb, t.data(), Hv, true, 1);
+                    copyRows(aa, t.data() + Hv * D, Hv, true, 1);
+                } else {
+                    if (!read(b + "ssm_beta.weight", Hv * D, t)) return false;
+                    copyRows(bb, t.data(), Hv, true, 1);
+                    if (!read(b + "ssm_alpha.weight", Hv * D, t)) return false;
+                    copyRows(aa, t.data(), Hv, true, 1);
+                }
+            }
+            return true;
+        });
+        view.addDerived(b + "gdn.conv", {Cd, K}, [=, &rd](std::vector<float>& o) {
+            if (!read(gguf ? b + "ssm_conv1d.weight" : lin + "conv1d.weight", Cd * K, o)) return false;
+            if (tiled) {
+                std::vector<float> vpart(o.begin() + (long)(2 * Kd * K), o.end());
+                untile(vpart.data(), o.data() + 2 * Kd * K, dv * K);
+            }
+            return true;
+        });
+        auto perHead = [=, &rd](const std::string& n, bool negExp) {
+            return [=, &rd](std::vector<float>& o) {
+                std::vector<float> t;
+                if (!read(n, Hv, t)) return false;
+                o.resize((size_t)Hv);
+                if (tiled) untile(t.data(), o.data(), 1);
+                else o = t;
+                if (negExp)
+                    for (float& x : o) {
+                        if (!(x < 0.0f)) { VGRE_LOG_ERROR("qwen3next_loader", "ssm_a must be negative"); return false; }
+                        x = std::log(-x);
+                    }
+                return true;
+            };
+        };
+        view.addDerived(b + "gdn.dt", {Hv}, perHead(gguf ? b + "ssm_dt.bias" : lin + "dt_bias", false));
+        view.addDerived(b + "gdn.A_log", {Hv}, perHead(gguf ? b + "ssm_a" : lin + "A_log", gguf));
+        view.addDerived(b + "gdn.norm", {dv}, [=, &rd](std::vector<float>& o) {
+            return read(gguf ? b + "ssm_norm.weight" : lin + "norm.weight", dv, o);
+        });
+        view.addDerived(b + "gdn.out", {D, Vd}, [=, &rd](std::vector<float>& o) {
+            if (!read(gguf ? b + "ssm_out.weight" : lin + "out_proj.weight", D * Vd, o)) return false;
+            if (tiled) {
+                std::vector<float> row((size_t)Vd);
+                for (int64_t i = 0; i < D; ++i) {
+                    std::memcpy(row.data(), &o[(size_t)(i * Vd)], sizeof(float) * (size_t)Vd);
+                    untile(row.data(), &o[(size_t)(i * Vd)], dv);
+                }
+            }
+            return true;
+        });
+    }
+    return true;
+}
+
+// Point the Llama names at the Qwen3-Next views and the Qwen MoE / dense FFN tensors.
+void setQwenNextNames(LlamaNames& nm, bool gguf) {
+    nm.q = "split.q";
+    nm.attn_gate = "split.gate";
+    nm.gdn_in = "gdn.in"; nm.gdn_conv = "gdn.conv"; nm.gdn_dt = "gdn.dt"; nm.gdn_A_log = "gdn.A_log";
+    nm.gdn_norm = "gdn.norm"; nm.gdn_out = "gdn.out";
+    if (gguf) {
+        nm.ffn_norm = "post_attention_norm.weight";
+        nm.q_norm = "attn_q_norm.weight"; nm.k_norm = "attn_k_norm.weight";
+        nm.router = "ffn_gate_inp.weight";
+        nm.exp_gate = "ffn_gate_exps.weight"; nm.exp_up = "ffn_up_exps.weight"; nm.exp_down = "ffn_down_exps.weight";
+        nm.exps_stacked = true;
+        nm.sh_gate = "ffn_gate_shexp.weight"; nm.sh_up = "ffn_up_shexp.weight"; nm.sh_down = "ffn_down_shexp.weight";
+        nm.shexp_gate = "ffn_gate_inp_shexp.weight";
+    } else {
+        nm.q_norm = "self_attn.q_norm.weight"; nm.k_norm = "self_attn.k_norm.weight";
+        nm.router = "mlp.gate.weight";
+        nm.exp_gate = "mlp.experts.{e}.gate_proj.weight"; nm.exp_up = "mlp.experts.{e}.up_proj.weight";
+        nm.exp_down = "mlp.experts.{e}.down_proj.weight";
+        nm.sh_gate = "mlp.shared_expert.gate_proj.weight"; nm.sh_up = "mlp.shared_expert.up_proj.weight";
+        nm.sh_down = "mlp.shared_expert.down_proj.weight";
+        nm.shexp_gate = "mlp.shared_expert_gate.weight";
+        nm.norm_plus_one = true;                     // Qwen3-Next RMSNorm: x̂·(1 + g)
+    }
 }
 
 // Apply the RoPE layout and context extension a GGUF declares (llama.cpp keys)
@@ -1173,7 +1447,62 @@ bool llama4_config_from_gguf(const std::string& path, int max_seq, Config& c, st
     return true;
 }
 
+// Qwen3-Next / Qwen3.5 (text): attention with an output gate and Gated DeltaNet
+// layers, from Hugging Face safetensors (Qwen3_5ForConditionalGeneration keeps
+// the language model under `model.language_model.`).
+bool load_qwen3next_safetensors(GPT& model, const std::string& path) {
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("qwen3next_loader", "cannot open " + path); return false; }
+    const Config& c = model.config();
+    const std::string mp = st->info("model.language_model.embed_tokens.weight") ? "model.language_model." : "model.";
+    QwenNextFmt fmt = QwenNextFmt::HfNext;
+    for (int l = 0; l < c.n_layer; ++l)
+        if (st->info(mp + "layers." + std::to_string(l) + ".linear_attn.in_proj_qkv.weight")) { fmt = QwenNextFmt::HfQwen35; break; }
+    FusedView<SafeTensors> view(*st);
+    if (!addQwenNextViews(view, *st, c, mp + "layers.", fmt)) return false;
+    LlamaNames nm{
+        mp + "embed_tokens.weight", mp + "norm.weight", "lm_head.weight", mp + "layers.",
+        "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
+        "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
+        "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    setQwenNextNames(nm, /*gguf=*/false);
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
+bool load_gguf_qwen3next(GPT& model, const std::string& path) {
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("qwen3next_loader", "cannot open " + path); return false; }
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "qwen3next" && arch != "qwen35" && arch != "qwen35moe") {
+        VGRE_LOG_ERROR("qwen3next_loader", "GGUF architecture '" + arch + "' is not Qwen3-Next / Qwen3.5");
+        return false;
+    }
+    const Config& c = model.config();
+    if (c.moe()) {
+        auto used = g->metadataNumber(arch + ".expert_used_count");
+        if (!used || (int)*used != c.n_expert_used) {
+            VGRE_LOG_ERROR("qwen3next_loader", "GGUF expert_used_count does not match n_expert_used");
+            return false;
+        }
+    }
+    // llama.cpp runs these with NEOX RoPE (Qwen3.5's interleaved M-RoPE reduces to
+    // it for text, where the three position streams are equal): q/k get the permute.
+    if (!applyGgufRope(model, *g, arch, /*partialOk=*/true)) return false;
+    FusedView<GGUF> view(*g);
+    if (!addQwenNextViews(view, *g, c, "blk.", arch == "qwen3next" ? QwenNextFmt::GgufNext : QwenNextFmt::GgufQwen35))
+        return false;
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "post_attention_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    setQwenNextNames(nm, /*gguf=*/true);
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
+    if (model.config().gdn() || model.config().attn_out_gate) return load_qwen3next_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
     if (st->info("backbone.layers.0.norm.weight") || st->info("model.layers.0.mixer.in_proj.weight") ||
@@ -1281,6 +1610,10 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     if (arch == "mamba2" || arch == "nemotron_h" || arch == "nemotron_h_moe") {
         g.reset();
         return load_gguf_hybrid(model, path);
+    }
+    if (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe") {
+        g.reset();
+        return load_gguf_qwen3next(model, path);
     }
     // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
     // Llama/Mistral conversions); Qwen2 and Qwen3 keep Hugging Face's rotate-half

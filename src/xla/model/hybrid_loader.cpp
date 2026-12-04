@@ -201,6 +201,81 @@ HybridNames ggufNames() {
     return nm;
 }
 
+// Configuration of a llama.cpp Qwen3-Next / Qwen3.5 GGUF: Gated DeltaNet layers
+// (attention.recurrent_layers, or every layer but each full_attention_interval-th),
+// gated attention with partial NEOX RoPE and QK-norm, dense or MoE FFNs with a
+// gated shared expert.
+bool qwenNextConfig(const GGUF& g, const std::string& arch, int max_seq, Config& cfg, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    const std::string a = arch + ".";
+    auto num = [&](const std::string& k) { return g.metadataNumber(a + k); };
+    auto posInt = [](std::optional<double> v, int& out) {
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    Config n;
+    int inner = 0, hd = 0;
+    if (!posInt(num("block_count"), n.n_layer) || !posInt(num("embedding_length"), n.d_model) ||
+        !posInt(num("attention.head_count"), n.n_head) || !posInt(num("attention.head_count_kv"), n.n_kv_head) ||
+        !posInt(num("attention.key_length"), hd) || !posInt(num("ssm.conv_kernel"), n.ssm_conv) ||
+        !posInt(num("ssm.inner_size"), inner) || !posInt(num("ssm.state_size"), n.ssm_state) ||
+        !posInt(num("ssm.time_step_rank"), n.ssm_heads) || !posInt(num("ssm.group_count"), n.ssm_groups))
+        return fail("GGUF is missing block_count/embedding_length/attention sizes or the ssm.* sizes");
+    if (inner % n.ssm_heads != 0 || n.ssm_heads % n.ssm_groups != 0) return fail("bad ssm.inner_size / group_count");
+    if (auto vl = num("attention.value_length"); vl && (int)*vl != hd) return fail("value_length != key_length");
+    // llama.cpp's trunk is the first block_count - nextn_predict_layers blocks (the
+    // rest are multi-token-prediction blocks, not loaded here).
+    n.n_layer -= (int)num("nextn_predict_layers").value_or(0.0);
+    if (n.n_layer <= 0) return fail("bad nextn_predict_layers");
+    n.ssm_head_dim = inner / n.ssm_heads;
+    n.ssm_conv_bias = false;
+    n.head_dim_override = hd;
+    n.attn_out_gate = true;
+    n.qk_norm = true;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-6);
+    n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    if (auto rd = num("rope.dimension_count"); rd && (int)*rd != hd) n.rope_dim = (int)*rd;
+    const int L = n.n_layer;
+    n.layer_mixers.assign((size_t)L, 'a');
+    if (auto rec = g.metadataNumberArray(a + "attention.recurrent_layers")) {
+        if ((int)rec->size() < L) return fail("attention.recurrent_layers must list every layer");
+        for (int l = 0; l < L; ++l) if ((*rec)[(size_t)l] != 0.0) n.layer_mixers[(size_t)l] = 'g';
+    } else {
+        const int interval = (int)num("full_attention_interval").value_or(4.0);
+        if (interval < 1) return fail("bad full_attention_interval");
+        for (int l = 0; l < L; ++l) if ((l + 1) % interval != 0) n.layer_mixers[(size_t)l] = 'g';
+    }
+    n.layer_ffns.assign((size_t)L, 'f');
+    if (g.info("blk.0.ffn_gate_inp.weight")) {
+        if (!posInt(num("expert_count"), n.n_expert) || !posInt(num("expert_used_count"), n.n_expert_used) ||
+            !posInt(num("expert_feed_forward_length"), n.expert_ff))
+            return fail("MoE GGUF needs expert_count, expert_used_count and expert_feed_forward_length");
+        for (int l = 0; l < L; ++l) {
+            if (!g.info("blk." + std::to_string(l) + ".ffn_gate_inp.weight"))
+                return fail("layer " + std::to_string(l) + " has no expert router (llama.cpp makes every layer MoE)");
+            n.layer_ffns[(size_t)l] = 'e';
+        }
+        // The shared expert's width (the key, else the tensor) and its sigmoid gate.
+        n.shared_ff = (int)num("expert_shared_feed_forward_length").value_or(0.0);
+        if (const auto* t = g.info("blk.0.ffn_up_shexp.weight"); n.shared_ff == 0 && t) {
+            if (t->shape.size() != 2) return fail("bad ffn_up_shexp shape");
+            n.shared_ff = (int)t->shape[0];
+        }
+        n.shared_expert_gate = n.shared_ff > 0 && g.info("blk.0.ffn_gate_inp_shexp.weight") != nullptr;
+        n.moe_norm_topk = true;
+    } else if (!posInt(num("feed_forward_length"), n.d_ff)) {
+        return fail("dense GGUF needs feed_forward_length");
+    }
+    const auto* emb = g.info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g.info("output.weight") == nullptr;
+    const int ctx = (int)std::min(num("context_length").value_or(8192.0), 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : std::max(ctx, 1);
+    cfg = n;
+    return true;
+}
+
 }  // namespace
 
 bool is_hybrid_safetensors(const std::string& path) {
@@ -223,6 +298,10 @@ bool load_gguf_hybrid(GPT& model, const std::string& path) {
     auto g = GGUF::open(path);
     if (!g) { VGRE_LOG_ERROR("hybrid_loader", "cannot open " + path); return false; }
     const std::string arch = g->metadataString("general.architecture");
+    if (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe") {   // attention + Gated DeltaNet
+        g.reset();
+        return load_gguf_llama(model, path);
+    }
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe") {
         VGRE_LOG_ERROR("hybrid_loader", "GGUF architecture '" + arch + "' is not a Mamba-2 / Nemotron-H model");
         return false;
@@ -244,8 +323,9 @@ bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
     auto g = GGUF::open(path);
     if (!g) return fail("cannot open " + path);
     const std::string arch = g->metadataString("general.architecture");
+    if (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe") return qwenNextConfig(*g, arch, max_seq, cfg, err);
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe")
-        return fail("GGUF architecture '" + arch + "' is not a Mamba-2 / Nemotron-H model");
+        return fail("GGUF architecture '" + arch + "' is not a Mamba-2 / Nemotron-H / Qwen3-Next model");
     const std::string a = arch + ".";
     auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
     auto posInt = [](std::optional<double> v, int& out) {

@@ -145,8 +145,8 @@ class ModelAutoConfigurator:
             raise
         except Exception as e:
             raise GGUFFileError(f"Failed to read GGUF metadata from {gguf_path}: {e}")
-        if architecture in ('mamba2', 'nemotron_h', 'nemotron_h_moe'):
-            # Hybrid SSM/attention schedules are configured natively from the metadata.
+        if architecture in ('mamba2', 'nemotron_h', 'nemotron_h_moe', 'qwen3next', 'qwen35', 'qwen35moe'):
+            # Hybrid SSM / linear-attention schedules are configured natively from the metadata.
             if json_sidecar_path is not None:
                 raise GGUFMetadataError(f"JSON sidecars are not supported for {architecture} GGUF files")
             try:

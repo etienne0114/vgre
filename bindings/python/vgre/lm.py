@@ -665,7 +665,7 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  "ple_dim",
                  # hybrid layer schedules and the Mamba-2 mixer (Nemotron-H, Mamba-2)
                  "layer_mixers", "layer_ffns", "ffn_relu2", "ssm_heads", "ssm_head_dim", "ssm_state",
-                 "ssm_groups", "ssm_conv", "ssm_norm_groups", "ssm_conv_bias",
+                 "ssm_groups", "ssm_conv", "ssm_norm_groups", "ssm_conv_bias", "attn_out_gate",
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
 
@@ -765,7 +765,8 @@ def _deepseek_options(cfg: dict, opts: dict) -> None:
 
 def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
-    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4) to :class:`LanguageModel` keyword
+    Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4,
+    Mamba-2, Nemotron-H) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3/4: the language model
@@ -778,14 +779,15 @@ def hf_config_options(cfg: dict) -> dict:
               "gemma4_text": "gemma4",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
               "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe",
-              "deepseek_v2": "deepseek", "deepseek_v3": "deepseek", "llama4_text": "llama4"}.get(mt)
+              "deepseek_v2": "deepseek", "deepseek_v3": "deepseek", "llama4_text": "llama4",
+              "qwen3_next": "qwen3next", "qwen3_5_text": "qwen3next", "qwen3_5_moe_text": "qwen3next"}.get(mt)
     if family is None:
         raise ValueError(f"model_type '{mt}' is not supported")
     n_head = int(cfg["num_attention_heads"])
     opts = dict(vocab=int(cfg["vocab_size"]), n_layer=int(cfg["num_hidden_layers"]),
                 d_model=int(cfg["hidden_size"]), n_head=n_head,
                 n_kv_head=int(cfg.get("num_key_value_heads") or n_head),
-                d_ff=int(cfg["intermediate_size"]),
+                d_ff=int(cfg.get("intermediate_size") or 0),
                 max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
                 tie_embeddings=bool(cfg.get("tie_word_embeddings", family.startswith("gemma"))),
                 attn_bias=bool(cfg.get("attention_bias", cfg.get("qkv_bias", family in ("qwen2", "qwen2moe")))),
@@ -796,6 +798,8 @@ def hf_config_options(cfg: dict) -> dict:
         _deepseek_options(cfg, opts)
     if family == "llama4":
         _llama4_options(cfg, opts)
+    if family == "qwen3next":
+        _qwen3next_options(cfg, opts, mt)
     # Hub configs name the expert count num_local_experts (Mixtral) or num_experts
     # (Qwen); newer transformers write num_local_experts for both.
     n_expert = cfg.get("num_local_experts") or cfg.get("num_experts")
@@ -925,6 +929,40 @@ def hf_config_options(cfg: dict) -> dict:
     if linear(full):
         opts["rope_linear_factor"] = linear(full)
     return opts
+
+
+def _qwen3next_options(cfg: dict, opts: dict, mt: str) -> None:
+    """Qwen3-Next and Qwen3.5 (text): Gated DeltaNet layers between gated
+    attention layers (QK-norm, partial rotary), dense or MoE FFNs with a gated
+    shared expert."""
+    def need(cond, what):
+        if not cond:
+            raise ValueError(f"{mt}: {what} is not supported")
+    n_layer = opts["n_layer"]
+    types = cfg.get("layer_types")
+    if not types:
+        interval = int(cfg.get("full_attention_interval", 4))
+        types = ["full_attention" if (l + 1) % interval == 0 else "linear_attention" for l in range(n_layer)]
+    need(len(types) == n_layer and set(types) <= {"full_attention", "linear_attention"}, f"layer types {sorted(set(types))}")
+    need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    opts.update(qk_norm=True, attn_out_gate=True,
+                layer_mixers="".join("a" if t == "full_attention" else "g" for t in types),
+                ssm_heads=int(cfg["linear_num_value_heads"]), ssm_head_dim=int(cfg["linear_value_head_dim"]),
+                ssm_state=int(cfg["linear_key_head_dim"]), ssm_groups=int(cfg["linear_num_key_heads"]),
+                ssm_conv=int(cfg.get("linear_conv_kernel_dim", 4)), ssm_conv_bias=False)
+    n_expert = int(cfg.get("num_experts") or 0)
+    if n_expert:
+        step = int(cfg.get("decoder_sparse_step", 1))
+        dense = set(cfg.get("mlp_only_layers") or [])
+        opts["layer_ffns"] = "".join("e" if l not in dense and (l + 1) % step == 0 else "f" for l in range(n_layer))
+        opts.update(n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_tok"]),
+                    expert_ff=int(cfg["moe_intermediate_size"]), moe_norm_topk=bool(cfg.get("norm_topk_prob", True)))
+        need("f" not in opts["layer_ffns"] or opts["d_ff"] > 0, "dense layers without intermediate_size")
+        shared = int(cfg.get("shared_expert_intermediate_size") or 0)
+        if shared:
+            opts.update(shared_ff=shared, shared_expert_gate=True)
+    else:
+        opts["layer_ffns"] = "f" * n_layer
 
 
 _NEMOTRON_PATTERN = {"M": "mamba", "*": "attention", "-": "mlp", "E": "moe"}
@@ -1356,8 +1394,9 @@ class LanguageModel:
 
     @classmethod
     def open_hybrid_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
-        """Load a Mamba-2 or Nemotron-H GGUF (arch mamba2, nemotron_h, nemotron_h_moe):
-        the layer schedule, SSM geometry, attention and experts come from the metadata."""
+        """Load a Mamba-2, Nemotron-H, Qwen3-Next or Qwen3.5 GGUF (arch mamba2,
+        nemotron_h, nemotron_h_moe, qwen3next, qwen35, qwen35moe): the layer schedule,
+        SSM / Gated DeltaNet geometry, attention and experts come from the metadata."""
         _require()
         if not hasattr(_lib, "vgre_lm_open_hybrid_gguf"):
             raise RuntimeError("the loaded native library predates Mamba-2 support; reinstall vgre")

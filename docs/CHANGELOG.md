@@ -4,6 +4,34 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Qwen3-Next and Qwen3.5: Gated DeltaNet and gated attention
+
+- New mixer kind 'g' in `Config::layer_mixers`: the Gated DeltaNet linear-attention
+  layer. in_proj → [q k v | z | b | a], a depthwise causal conv + SiLU on q/k/v, the gated
+  delta rule per value head (q and k L2-normalized, α = exp(−e^{A_log}·softplus(a + dt_bias)),
+  β = σ(b): S ← αS, S ← S + k ⊗ β(v − Sᵀk), y = Sᵀq/√d_k; value heads share key heads in
+  groups), a per-head RMSNorm with one shared gain × SiLU(z), out_proj. It reuses the
+  `ssm_*` sizes (value heads, value head size, key head size, key heads) and the
+  recurrent-state plumbing of the Mamba-2 layers, so cached decode, batched prefill,
+  `BatchDecoder`, speculative rollback and the bf16/int8/ternary weight modes all apply.
+- New autograd op `gated_delta_scan` (backward recomputes states from checkpoints every
+  64 steps, including through the L2 normalizations); `rms_norm_grouped` accepts a gain
+  shared by every group. Both checked against finite differences.
+- `Config::attn_out_gate`: attention output × sigmoid(x·W_gate) per channel before
+  o_proj, in training forward and every decode path.
+- Loaders: Qwen3NextForCausalLM, Qwen3_5ForCausalLM / Qwen3_5MoeForCausalLM (also the
+  `model.language_model.` prefix of the multimodal checkpoints) safetensors, and llama.cpp
+  GGUF arch `qwen3next`, `qwen35`, `qwen35moe`, configured from the metadata
+  (`attention.recurrent_layers` or `full_attention_interval`; MTP blocks skipped). The
+  loader splits the per-head [query | gate] rows, regroups Qwen3-Next's per-key-head
+  qkvz/ba projections, undoes llama.cpp's Qwen3.5 value-head reordering, reads the merged
+  `attn_qkv_gate` / `ssm_beta_alpha` tensors, and converts the (1 + g) norms and
+  A = −exp(A_log). Python maps model types `qwen3_next`, `qwen3_5_text` and
+  `qwen3_5_moe_text` (`decoder_sparse_step` / `mlp_only_layers` become the FFN schedule).
+- New fixtures `tests/data/qwen3next_tiny/{qwen3_next,qwen3_5,qwen3_5_moe}`: logits within
+  8e-6 of transformers from both formats; every decode path agrees with the forward pass
+  (`XlaQwen3NextLoader`, `PythonHybridModels`).
+
 ## 2026-12 (continued) — Mamba-2 and Nemotron-H hybrid models
 
 - `GPT` layers now follow a per-layer schedule: `Config::layer_mixers` ('a' attention,

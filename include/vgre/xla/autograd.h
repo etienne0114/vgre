@@ -147,7 +147,8 @@ Var slice_cols(const Var& x, int64_t start, int64_t len);
 // Depthwise causal 1-D convolution over time: x [T,C], w [C,K], optional bias b [C]
 // (null for none); out[t,c] = b[c] + Σ_k w[c,k]·x[t-K+1+k, c] with zeros before t=0.
 Var causal_conv1d(const Var& x, const Var& w, const Var& b);
-// RMSNorm of each of `groups` equal column groups of x [M,N], times weight [N].
+// RMSNorm of each of `groups` equal column groups of x [M,N], times weight [N]
+// (or [N/groups]: one gain vector shared by every group).
 Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps = 1e-5f);
 // Mamba-2 state-space scan (SSD) over T steps. x [T, H·P] (H heads of P channels),
 // dt [T,H] (raw), B and C [T, G·N] (G groups of N state channels; head h reads group
@@ -156,6 +157,15 @@ Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps = 1e
 // recomputes the states from checkpoints every 64 steps (memory O(T/64·H·P·N)).
 Var ssd_scan(const Var& x, const Var& dt, const Var& dt_bias, const Var& A_log, const Var& B,
              const Var& C, const Var& D, int heads, int groups);
+
+// Gated delta rule (Gated DeltaNet, Qwen3-Next) over T steps. q and k [T, G·N]
+// (G key heads of N channels, L2-normalized inside; value head h reads key head
+// h/(H/G)), v [T, H·P], a and b [T,H] (raw decay and write-strength inputs),
+// dt_bias and A_log [H]. Per head, with α = exp(-e^{A_log}·softplus(a + dt_bias))
+// and β = σ(b): S ← α·S, S ← S + k̂ ⊗ β·(v − Sᵀk̂), y = Sᵀq̂/√N (S is N×P). Returns
+// y [T, H·P]; the backward recomputes states from checkpoints every 64 steps.
+Var gated_delta_scan(const Var& q, const Var& k, const Var& v, const Var& a, const Var& b, const Var& dt_bias,
+                     const Var& A_log, int heads, int groups);
 
 // ── Vision ops (so the engine trains CNNs, not only transformers) ────────────
 // 2-D convolution via im2col + GEMM. input[N,Ci,H,W], weight[Co,Ci,Kh,Kw],

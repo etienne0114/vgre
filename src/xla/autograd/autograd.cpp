@@ -906,9 +906,11 @@ Var causal_conv1d(const Var& x, const Var& w, const Var& b) {
 
 Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps) {
     if (x->shape.size() != 2 || groups < 1 || x->shape[1] % groups != 0 || weight->shape.size() != 1 ||
-        weight->shape[0] != x->shape[1])
-        throw std::runtime_error("rms_norm_grouped: x [M,N] with N divisible by groups, weight [N]");
+        (weight->shape[0] != x->shape[1] && weight->shape[0] != x->shape[1] / groups))
+        throw std::runtime_error("rms_norm_grouped: x [M,N] with N divisible by groups, weight [N] or [N/groups]");
     const int64_t M = x->shape[0], N = x->shape[1], gs = N / groups;
+    const bool shared = weight->shape[0] != N || groups == 1;   // one gain vector for every group
+    auto woff = [shared, gs](int g) { return shared ? (int64_t)0 : (int64_t)g * gs; };
     Var out = newNode({M, N}, {x, weight}, anyReq({&x, &weight}));
     std::vector<float> inv((size_t)(M * groups));
     for (int64_t i = 0; i < M; ++i)
@@ -918,22 +920,23 @@ Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps) {
             for (int64_t j = 0; j < gs; ++j) ss += xr[j] * xr[j];
             const float r = 1.0f / std::sqrt(ss / (float)gs + eps);
             inv[(size_t)(i * groups + g)] = r;
-            for (int64_t j = 0; j < gs; ++j) out->data[i * N + g * gs + j] = xr[j] * r * weight->data[g * gs + j];
+            for (int64_t j = 0; j < gs; ++j) out->data[i * N + g * gs + j] = xr[j] * r * weight->data[woff(g) + j];
         }
     Node* op = out.get(); Var X = x, W = weight;
-    out->backward_fn = [op, X, W, M, N, gs, groups, inv]() {
+    out->backward_fn = [op, X, W, M, N, gs, groups, inv, woff]() {
         for (int64_t i = 0; i < M; ++i)
             for (int g = 0; g < groups; ++g) {
                 const float r = inv[(size_t)(i * groups + g)];
                 const int64_t o = i * N + g * gs;
                 if (W->requires_grad)
-                    for (int64_t j = 0; j < gs; ++j) W->grad[g * gs + j] += op->grad[o + j] * X->data[o + j] * r;
+                    for (int64_t j = 0; j < gs; ++j) W->grad[woff(g) + j] += op->grad[o + j] * X->data[o + j] * r;
                 if (!X->requires_grad) continue;
+                const float* w = &W->data[woff(g)];
                 float dot = 0.0f;
-                for (int64_t j = 0; j < gs; ++j) dot += op->grad[o + j] * W->data[g * gs + j] * X->data[o + j];
+                for (int64_t j = 0; j < gs; ++j) dot += op->grad[o + j] * w[j] * X->data[o + j];
                 const float r3 = r * r * r / (float)gs;
                 for (int64_t j = 0; j < gs; ++j)
-                    X->grad[o + j] += r * op->grad[o + j] * W->data[g * gs + j] - r3 * X->data[o + j] * dot;
+                    X->grad[o + j] += r * op->grad[o + j] * w[j] - r3 * X->data[o + j] * dot;
             }
     };
     return out;
@@ -1052,6 +1055,157 @@ Var ssd_scan(const Var& x, const Var& dt, const Var& dt_bias, const Var& A_log, 
                     if (Cv->requires_grad) Cv->grad[t * GN + g * N + n] += pC[(size_t)((h * T + t) * N + n)];
                 }
         }
+    };
+    return out;
+}
+
+Var gated_delta_scan(const Var& q, const Var& k, const Var& v, const Var& a, const Var& b, const Var& dt_bias,
+                     const Var& A_log, int heads, int groups) {
+    if (q->shape.size() != 2 || k->shape != q->shape || v->shape.size() != 2 || a->shape.size() != 2 ||
+        b->shape != a->shape || heads < 1 || groups < 1 || heads % groups != 0 || q->shape[1] % groups != 0 ||
+        v->shape[1] % heads != 0 || a->shape[1] != heads || v->shape[0] != q->shape[0] || a->shape[0] != q->shape[0] ||
+        dt_bias->size() != heads || A_log->size() != heads)
+        throw std::runtime_error("gated_delta_scan: q/k [T,G*N], v [T,H*P], a/b [T,H], dt_bias/A_log [H], G divides H");
+    const int64_t T = q->shape[0], H = heads, G = groups, N = q->shape[1] / groups, Pd = v->shape[1] / heads;
+    const int64_t GN = G * N, HP = H * Pd, hpg = H / G, SZ = Pd * N;
+    const float scale = 1.0f / std::sqrt((float)N);
+    static constexpr float kL2Eps = 1e-6f;
+    Var out = newNode({T, HP}, {q, k, v, a, b, dt_bias, A_log}, anyReq({&q, &k, &v, &a, &b, &dt_bias, &A_log}));
+    // L2-normalized queries and keys (one per group), with their inverse norms.
+    auto Qn = std::make_shared<std::vector<float>>((size_t)(T * GN)), Kn = std::make_shared<std::vector<float>>((size_t)(T * GN));
+    auto rq = std::make_shared<std::vector<float>>((size_t)(T * G)), rk = std::make_shared<std::vector<float>>((size_t)(T * G));
+    for (int64_t t = 0; t < T; ++t)
+        for (int64_t g = 0; g < G; ++g) {
+            const int64_t o = t * GN + g * N;
+            float sq = 0.0f, sk = 0.0f;
+            for (int64_t n = 0; n < N; ++n) { sq += q->data[o + n] * q->data[o + n]; sk += k->data[o + n] * k->data[o + n]; }
+            const float iq = 1.0f / std::sqrt(sq + kL2Eps), ik = 1.0f / std::sqrt(sk + kL2Eps);
+            (*rq)[(size_t)(t * G + g)] = iq; (*rk)[(size_t)(t * G + g)] = ik;
+            for (int64_t n = 0; n < N; ++n) { (*Qn)[(size_t)(o + n)] = q->data[o + n] * iq; (*Kn)[(size_t)(o + n)] = k->data[o + n] * ik; }
+        }
+    // Per head h (group g = h/(H/G)): α = exp(-e^{A_log}·softplus(a + dt_bias)), β = σ(b),
+    // S ← α·S; S += k̂ ⊗ β(v − Sᵀk̂); o = Sᵀ(q̂/√N). The state before every kChunk-th
+    // step is kept so the backward recomputes the rest chunk by chunk.
+    static constexpr int64_t kChunk = 64;
+    const int64_t nCh = (T + kChunk - 1) / kChunk;
+    auto ckpt = std::make_shared<std::vector<float>>((size_t)(nCh * H * SZ), 0.0f);
+    auto softplusf = [](float x) { return std::max(x, 0.0f) + std::log1p(std::exp(-std::fabs(x))); };
+    auto sigm = [](float x) { return 1.0f / (1.0f + std::exp(-x)); };
+    float* od = out->data.data();
+    auto fwd = [&, od](int64_t h) {
+        const int64_t g = h / hpg;
+        const float A = -std::exp(A_log->data[h]), db = dt_bias->data[h];
+        std::vector<float> S((size_t)SZ, 0.0f);
+        for (int64_t t = 0; t < T; ++t) {
+            if (t % kChunk == 0) std::memcpy(&(*ckpt)[(size_t)(((t / kChunk) * H + h) * SZ)], S.data(), sizeof(float) * SZ);
+            const float alpha = std::exp(A * softplusf(a->data[t * H + h] + db)), beta = sigm(b->data[t * H + h]);
+            const float* kk = &(*Kn)[(size_t)(t * GN + g * N)];
+            const float* qq = &(*Qn)[(size_t)(t * GN + g * N)];
+            for (int64_t i = 0; i < Pd; ++i) {
+                float* s = &S[(size_t)(i * N)];
+                float kv = 0.0f;
+                for (int64_t n = 0; n < N; ++n) { s[n] *= alpha; kv += s[n] * kk[n]; }
+                const float d = beta * (v->data[t * HP + h * Pd + i] - kv);
+                float o = 0.0f;
+                for (int64_t n = 0; n < N; ++n) { s[n] += d * kk[n]; o += s[n] * qq[n]; }
+                od[t * HP + h * Pd + i] = o * scale;
+            }
+        }
+    };
+    if (H > 1 && T * SZ >= 8192) ThreadPool::global().parallelFor(H, 1, fwd);
+    else for (int64_t h = 0; h < H; ++h) fwd(h);
+
+    Node* op = out.get();
+    Var Qv = q, Kv = k, Vv = v, Av = a, Bv = b, DTB = dt_bias, AL = A_log;
+    out->backward_fn = [op, Qv, Kv, Vv, Av, Bv, DTB, AL, Qn, Kn, rq, rk, ckpt, T, H, G, N, Pd, GN, HP, hpg, SZ, nCh,
+                        scale, softplusf, sigm]() {
+        // Per-head partial gradients of the normalized q̂ and k̂ (heads of a group share them).
+        std::vector<float> pQ((size_t)(H * T * N), 0.0f), pK((size_t)(H * T * N), 0.0f);
+        auto bwd = [&](int64_t h) {
+            const int64_t g = h / hpg;
+            const float A = -std::exp(AL->data[h]), db = DTB->data[h];
+            std::vector<float> Sb((size_t)((kChunk + 1) * SZ)), Gc((size_t)SZ, 0.0f), dS((size_t)N);
+            float dAl = 0.0f, dDtb = 0.0f;
+            for (int64_t c = nCh - 1; c >= 0; --c) {
+                const int64_t t0 = c * kChunk, t1 = std::min(T, t0 + kChunk);
+                std::memcpy(Sb.data(), &(*ckpt)[(size_t)((c * H + h) * SZ)], sizeof(float) * SZ);
+                for (int64_t t = t0; t < t1; ++t) {                 // recompute the chunk's states
+                    const float alpha = std::exp(A * softplusf(Av->data[t * H + h] + db)), beta = sigm(Bv->data[t * H + h]);
+                    const float* kk = &(*Kn)[(size_t)(t * GN + g * N)];
+                    const float* sp = &Sb[(size_t)((t - t0) * SZ)];
+                    float* sc = &Sb[(size_t)((t - t0 + 1) * SZ)];
+                    for (int64_t i = 0; i < Pd; ++i) {
+                        float kv = 0.0f;
+                        for (int64_t n = 0; n < N; ++n) { sc[i * N + n] = alpha * sp[i * N + n]; kv += sc[i * N + n] * kk[n]; }
+                        const float d = beta * (Vv->data[t * HP + h * Pd + i] - kv);
+                        for (int64_t n = 0; n < N; ++n) sc[i * N + n] += d * kk[n];
+                    }
+                }
+                for (int64_t t = t1 - 1; t >= t0; --t) {
+                    const float u = Av->data[t * H + h] + db, sp_u = softplusf(u);
+                    const float gdec = A * sp_u, alpha = std::exp(gdec), beta = sigm(Bv->data[t * H + h]);
+                    const float* kk = &(*Kn)[(size_t)(t * GN + g * N)];
+                    const float* qq = &(*Qn)[(size_t)(t * GN + g * N)];
+                    const float* sp = &Sb[(size_t)((t - t0) * SZ)];
+                    const float* scur = &Sb[(size_t)((t - t0 + 1) * SZ)];
+                    float* dq = &pQ[(size_t)((h * T + t) * N)];
+                    float* dk = &pK[(size_t)((h * T + t) * N)];
+                    float dalpha = 0.0f, dbeta = 0.0f;
+                    for (int64_t i = 0; i < Pd; ++i) {
+                        const int64_t vi = t * HP + h * Pd + i;
+                        const float go = op->grad[vi] * scale;           // gradient of Sᵀq̂ (scale folded in)
+                        const float* s0 = &sp[i * N];
+                        const float* s1 = &scur[i * N];
+                        float* gc = &Gc[(size_t)(i * N)];
+                        float kv = 0.0f, ddel = 0.0f;
+                        for (int64_t n = 0; n < N; ++n) {
+                            dq[n] += s1[n] * go;
+                            dS[(size_t)n] = gc[n] + go * qq[n];           // ∂L/∂S_t
+                            kv += alpha * s0[n] * kk[n];
+                            ddel += dS[(size_t)n] * kk[n];
+                        }
+                        const float uu = Vv->data[vi] - kv, d = beta * uu;
+                        if (Vv->requires_grad) Vv->grad[vi] += beta * ddel;
+                        dbeta += ddel * uu;
+                        const float w = -beta * ddel;                     // ∂L/∂(Ŝᵀk̂)
+                        for (int64_t n = 0; n < N; ++n) {
+                            const float sh = alpha * s0[n];
+                            dk[n] += d * dS[(size_t)n] + w * sh;
+                            const float dSh = dS[(size_t)n] + w * kk[n];  // ∂L/∂Ŝ
+                            dalpha += dSh * s0[n];
+                            gc[n] = alpha * dSh;                          // ∂L/∂S_{t-1}
+                        }
+                    }
+                    const float dg = dalpha * alpha;
+                    dAl += dg * gdec;
+                    const float du = dg * A * sigm(u);
+                    if (Av->requires_grad) Av->grad[t * H + h] += du;
+                    dDtb += du;
+                    if (Bv->requires_grad) Bv->grad[t * H + h] += dbeta * beta * (1.0f - beta);
+                }
+            }
+            if (DTB->requires_grad) DTB->grad[h] += dDtb;
+            if (AL->requires_grad) AL->grad[h] += dAl;
+        };
+        if (H > 1 && T * SZ >= 8192) ThreadPool::global().parallelFor(H, 1, bwd);
+        else for (int64_t h = 0; h < H; ++h) bwd(h);
+        // Sum the heads of each group, then back through the L2 normalization.
+        std::vector<float> dq((size_t)N), dk((size_t)N);
+        for (int64_t t = 0; t < T; ++t)
+            for (int64_t g = 0; g < G; ++g) {
+                std::fill(dq.begin(), dq.end(), 0.0f); std::fill(dk.begin(), dk.end(), 0.0f);
+                for (int64_t h = g * hpg; h < (g + 1) * hpg; ++h)
+                    for (int64_t n = 0; n < N; ++n) { dq[(size_t)n] += pQ[(size_t)((h * T + t) * N + n)]; dk[(size_t)n] += pK[(size_t)((h * T + t) * N + n)]; }
+                const int64_t o = t * GN + g * N;
+                auto l2back = [&](const Var& X, const std::vector<float>& xn, float r, const std::vector<float>& dn) {
+                    if (!X->requires_grad) return;
+                    float dot = 0.0f;
+                    for (int64_t n = 0; n < N; ++n) dot += xn[(size_t)(o + n)] * dn[(size_t)n];
+                    for (int64_t n = 0; n < N; ++n) X->grad[o + n] += r * (dn[(size_t)n] - xn[(size_t)(o + n)] * dot);
+                };
+                l2back(Qv, *Qn, (*rq)[(size_t)(t * G + g)], dq);
+                l2back(Kv, *Kn, (*rk)[(size_t)(t * G + g)], dk);
+            }
     };
     return out;
 }

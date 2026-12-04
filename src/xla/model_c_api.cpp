@@ -192,6 +192,7 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "ssm_conv")           c.ssm_conv = asInt();
                 else if (key == "ssm_norm_groups")    c.ssm_norm_groups = asInt();
                 else if (key == "ssm_conv_bias")      c.ssm_conv_bias = asBool();
+                else if (key == "attn_out_gate")      c.attn_out_gate = asBool();
                 else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
                 else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();

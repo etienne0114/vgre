@@ -1,9 +1,11 @@
-"""Hybrid state-space / attention checkpoints from Python on the tiny fixtures
+"""Hybrid state-space / linear-attention checkpoints from Python on the tiny fixtures
 (tests/data/hybrid_tiny/<kind>: Nemotron-H with Mamba-2, attention, relu² MLP and
-MoE blocks; pure Mamba-2 with tied embeddings): `LanguageModel.from_gguf` (layer
-schedule read from the GGUF metadata) and `LanguageModel.from_pretrained` (from the
-Hugging Face config.json) must both predict, at every prompt position, the same next
-token as transformers (reference logits recorded by make_fixture.py)."""
+MoE blocks; pure Mamba-2 with tied embeddings; tests/data/qwen3next_tiny/<kind>:
+Qwen3-Next, Qwen3.5 and Qwen3.5-MoE with Gated DeltaNet and gated attention layers):
+`LanguageModel.from_gguf` (layer schedule read from the GGUF metadata) and
+`LanguageModel.from_pretrained` (from the Hugging Face config.json) must both predict,
+at every prompt position, the same next token as transformers (reference logits
+recorded by make_fixture.py)."""
 import array
 import json
 import os
@@ -18,7 +20,8 @@ if not vgre.NATIVE_AVAILABLE:
     print("SKIP: native library not available")
     sys.exit(77)
 
-root = os.path.join(os.path.dirname(__file__), "..", "data", "hybrid_tiny")
+data = os.path.join(os.path.dirname(__file__), "..", "data")
+root = os.path.join(data, "hybrid_tiny")
 IDS = [1, 45, 99, 17, 200, 3, 128, 64, 7, 250, 11, 90, 33, 160, 5, 42]
 VOCAB = 256
 failures = 0
@@ -30,8 +33,16 @@ expected_opts = {
     "mamba2": dict(n_layer=3, layer_mixers="mmm", layer_ffns="---", ssm_heads=8, ssm_head_dim=8, ssm_state=8,
                    ssm_groups=1, ssm_conv=4, ssm_conv_bias=True, tie_embeddings=True),
 }
+_qwen = dict(qk_norm=True, attn_out_gate=True, n_kv_head=2, head_dim=16, rope_dim=4, ssm_head_dim=8, ssm_state=8,
+             ssm_groups=2, ssm_conv=4, ssm_conv_bias=False, tie_embeddings=False)
+_qmoe = dict(n_expert=4, n_expert_used=2, expert_ff=16, shared_ff=24, shared_expert_gate=True, moe_norm_topk=True)
+expected_opts.update({
+    "qwen3_next": dict(_qwen, **_qmoe, n_layer=4, layer_mixers="ggag", layer_ffns="eeee", ssm_heads=4, d_ff=48),
+    "qwen3_5": dict(_qwen, n_layer=4, layer_mixers="gagg", layer_ffns="ffff", ssm_heads=6, d_ff=48),
+    "qwen3_5_moe": dict(_qwen, **_qmoe, n_layer=3, layer_mixers="gga", layer_ffns="eee", ssm_heads=4),
+})
 for kind, want_opts in expected_opts.items():
-    here = os.path.join(root, kind)
+    here = os.path.join(root if kind in ("nemotron_h", "mamba2") else os.path.join(data, "qwen3next_tiny"), kind)
     opts = hf_config_options(json.load(open(os.path.join(here, "config.json"))))
     for k, v in want_opts.items():
         if (abs(opts.get(k, 0) - v) > 1e-7) if isinstance(v, float) else opts.get(k) != v:
@@ -48,7 +59,7 @@ for kind, want_opts in expected_opts.items():
         got = [lm.generate(IDS[:t], n_new=1, temperature=0.0)[-1] for t in range(1, len(IDS))]
         bad = sum(g != w for g, w in zip(got, want))
         lm.close()
-        print(f"{kind:10s} {how:12s} {len(want) - bad}/{len(want)} next tokens match Hugging Face")
+        print(f"{kind:12s} {how:12s} {len(want) - bad}/{len(want)} next tokens match Hugging Face")
         failures += bad
 
 # Variants the engine does not implement are rejected, not built wrong.
@@ -61,6 +72,18 @@ for bad, needle in ((dict(moe_latent_size=16), "moe_latent_size"), (dict(mlp_hid
         print(f"FAIL: Nemotron-H config with {bad} accepted")
     except ValueError as e:
         assert needle in str(e), e
+qn = json.load(open(os.path.join(data, "qwen3next_tiny", "qwen3_next", "config.json")))
+for bad, needle in ((dict(hidden_act="gelu"), "activation"), (dict(layer_types=["sliding_attention"] * 4), "layer types")):
+    try:
+        hf_config_options(dict(qn, **bad))
+        failures += 1
+        print(f"FAIL: Qwen3-Next config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+sparse = hf_config_options(dict(qn, decoder_sparse_step=2, mlp_only_layers=[3]))
+if sparse["layer_ffns"] != "feff":
+    failures += 1
+    print(f"FAIL: decoder_sparse_step / mlp_only_layers mapped to {sparse['layer_ffns']!r}")
 pattern = hf_config_options(dict({k: v for k, v in nh.items() if k not in ("layers_block_type", "layer_types")},
                                  hybrid_override_pattern="M*-ME*"))
 if pattern["layer_mixers"] != "ma-m-a" or pattern["layer_ffns"] != "--f-e-":

@@ -1027,6 +1027,9 @@ add_test(NAME XlaMoeLoader COMMAND test_moe_loader ${CMAKE_SOURCE_DIR}/tests/dat
 add_executable(test_hybrid_loader xla/test_hybrid_loader.cpp)
 target_link_libraries(test_hybrid_loader PRIVATE vgre Threads::Threads)
 add_test(NAME XlaHybridLoader COMMAND test_hybrid_loader ${CMAKE_SOURCE_DIR}/tests/data/hybrid_tiny)
+add_executable(test_qwen3next_loader xla/test_qwen3next_loader.cpp)
+target_link_libraries(test_qwen3next_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaQwen3NextLoader COMMAND test_qwen3next_loader ${CMAKE_SOURCE_DIR}/tests/data/qwen3next_tiny)
 
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)

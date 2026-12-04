@@ -54,8 +54,9 @@ VGRE_PUBLIC_API vgre_lm* vgre_lm_open_gemma_gguf(const char* path, int max_seq, 
 VGRE_PUBLIC_API vgre_lm* vgre_lm_open_deepseek_gguf(const char* path, int max_seq, unsigned seed);
 // llama.cpp GGUF (arch llama4), configured from its metadata.
 VGRE_PUBLIC_API vgre_lm* vgre_lm_open_llama4_gguf(const char* path, int max_seq, unsigned seed);
-// Mamba-2 / Nemotron-H GGUF (arch mamba2, nemotron_h, nemotron_h_moe): the layer
-// schedule, SSM geometry, attention and experts are read from the metadata.
+// Mamba-2 / Nemotron-H / Qwen3-Next / Qwen3.5 GGUF (arch mamba2, nemotron_h,
+// nemotron_h_moe, qwen3next, qwen35, qwen35moe): the layer schedule, SSM / Gated
+// DeltaNet geometry, attention and experts are read from the metadata.
 VGRE_PUBLIC_API vgre_lm* vgre_lm_open_hybrid_gguf(const char* path, int max_seq, unsigned seed);
 VGRE_PUBLIC_API void      vgre_lm_free(vgre_lm* m);
 // Configuration read-back: vocabulary size, and RoPE base / RMSNorm epsilon.
