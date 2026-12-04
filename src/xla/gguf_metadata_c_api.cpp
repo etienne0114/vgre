@@ -171,6 +171,78 @@ int vgre_gguf_metadata_get_head_dimension(vgre_gguf_metadata* reader, int32_t* o
     }
 }
 
+int vgre_gguf_metadata_get_expert_count(vgre_gguf_metadata* reader, int32_t* out) {
+    if (!validate_reader(reader) || !out) {
+        return VGRE_GGUF_ERROR_INVALID_READER;
+    }
+    try {
+        auto impl = reinterpret_cast<vgre_gguf_metadata_impl*>(reader);
+        auto result = impl->reader->getExpertCount();
+        if (result.has_value()) {
+            *out = result.value();
+            return VGRE_GGUF_SUCCESS;
+        }
+        update_cached_error(reader);
+        return VGRE_GGUF_ERROR_NOT_FOUND;
+    } catch (...) {
+        return VGRE_GGUF_ERROR_PARSE_ERROR;
+    }
+}
+
+int vgre_gguf_metadata_get_expert_used_count(vgre_gguf_metadata* reader, int32_t* out) {
+    if (!validate_reader(reader) || !out) {
+        return VGRE_GGUF_ERROR_INVALID_READER;
+    }
+    try {
+        auto impl = reinterpret_cast<vgre_gguf_metadata_impl*>(reader);
+        auto result = impl->reader->getExpertUsedCount();
+        if (result.has_value()) {
+            *out = result.value();
+            return VGRE_GGUF_SUCCESS;
+        }
+        update_cached_error(reader);
+        return VGRE_GGUF_ERROR_NOT_FOUND;
+    } catch (...) {
+        return VGRE_GGUF_ERROR_PARSE_ERROR;
+    }
+}
+
+int vgre_gguf_metadata_get_expert_feed_forward_length(vgre_gguf_metadata* reader, int32_t* out) {
+    if (!validate_reader(reader) || !out) {
+        return VGRE_GGUF_ERROR_INVALID_READER;
+    }
+    try {
+        auto impl = reinterpret_cast<vgre_gguf_metadata_impl*>(reader);
+        auto result = impl->reader->getExpertFeedForwardLength();
+        if (result.has_value()) {
+            *out = result.value();
+            return VGRE_GGUF_SUCCESS;
+        }
+        update_cached_error(reader);
+        return VGRE_GGUF_ERROR_NOT_FOUND;
+    } catch (...) {
+        return VGRE_GGUF_ERROR_PARSE_ERROR;
+    }
+}
+
+int vgre_gguf_metadata_get_expert_shared_feed_forward_length(vgre_gguf_metadata* reader, int32_t* out) {
+    if (!validate_reader(reader) || !out) {
+        return VGRE_GGUF_ERROR_INVALID_READER;
+    }
+    try {
+        auto impl = reinterpret_cast<vgre_gguf_metadata_impl*>(reader);
+        auto result = impl->reader->getExpertSharedFeedForwardLength();
+        if (result.has_value()) {
+            *out = result.value();
+            return VGRE_GGUF_SUCCESS;
+        }
+        update_cached_error(reader);
+        return VGRE_GGUF_ERROR_NOT_FOUND;
+    } catch (...) {
+        return VGRE_GGUF_ERROR_PARSE_ERROR;
+    }
+}
+
 int vgre_gguf_metadata_get_feed_forward_length(vgre_gguf_metadata* reader, int32_t* out) {
     if (!validate_reader(reader) || !out) {
         return VGRE_GGUF_ERROR_INVALID_READER;

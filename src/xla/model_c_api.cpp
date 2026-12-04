@@ -153,6 +153,12 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "rope_local_base")    c.rope_local_base = asFloat();
                 else if (key == "rope_linear_factor") c.rope_linear_factor = asFloat();
                 else if (key == "rope_dim")           c.rope_dim = asInt();
+                else if (key == "n_expert")           c.n_expert = asInt();
+                else if (key == "n_expert_used")      c.n_expert_used = asInt();
+                else if (key == "expert_ff")          c.expert_ff = asInt();
+                else if (key == "shared_ff")          c.shared_ff = asInt();
+                else if (key == "shared_expert_gate") c.shared_expert_gate = asBool();
+                else if (key == "moe_norm_topk")      c.moe_norm_topk = asBool();
                 else if (key == "rope_type")          rs.type = val;
                 else if (key == "rope_factor")        rs.factor = asFloat();
                 else if (key == "rope_low_freq_factor")  rs.low_freq_factor = asFloat();

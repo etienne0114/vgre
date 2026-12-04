@@ -4,6 +4,33 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Mixtral, Qwen2-MoE and Qwen3-MoE models
+
+- `GPT` layers can be sparse mixtures of experts: `Config::n_expert`,
+  `n_expert_used` (top-k), `expert_ff`, an optional shared expert (`shared_ff`)
+  with a sigmoid gate (`shared_expert_gate`), and `moe_norm_topk` (renormalized
+  top-k softmax gates, or plain softmax gates). The router stays fp32 in every
+  weight format so the expert choice does not depend on it.
+- Training forward routes each token to its experts (gather / scatter through
+  `index_select` / `index_add`) with differentiable gates, so the router learns;
+  cached decode, batched prefill, speculative verification and `BatchDecoder`
+  share one grouped expert implementation (`GPT::moeRows`). bf16, int8 and
+  ternary inference and `drop_fp32_weights` cover the experts.
+- Loaders: Mixtral (`block_sparse_moe.*`) and Qwen2/3-MoE (`mlp.experts.*`,
+  `mlp.shared_expert*`) safetensors; llama.cpp GGUF with stacked `ffn_*_exps`,
+  `ffn_*_shexp` and `ffn_gate_inp_shexp` (arch `llama`, `qwen2moe`, `qwen3moe`).
+  A checkpoint whose experts, shared expert or `expert_used_count` disagree with
+  the model configuration is refused.
+- Python: `hf_config_options` / `LanguageModel.from_pretrained` map Mixtral,
+  Qwen2-MoE and Qwen3-MoE `config.json`; `from_gguf` reads the expert metadata
+  (new `vgre_gguf_metadata_get_expert_*` getters). `nn.MoELayer` gained an
+  optional (sigmoid-gated) shared expert, replicated under expert parallelism.
+- Verified against transformers on committed tiny fixtures
+  (`tests/data/moe_tiny/{mixtral,qwen2moe,qwen3moe}`): logits within 6e-7 from both
+  safetensors and GGUF; every decode path equals forward-pass greedy; gradients
+  through router gates, experts and the shared-expert gate match finite
+  differences (`XlaMoeLoader`, `PythonMoeModels`).
+
 ## 2026-12 (continued) — configurable MoE routing primitive
 
 - Extended the in-tree CPU MoE router with numerically stable sigmoid gates,

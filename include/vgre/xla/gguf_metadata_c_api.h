@@ -93,6 +93,12 @@ VGRE_PUBLIC_API int vgre_gguf_metadata_get_head_count_kv(vgre_gguf_metadata* rea
 /** Extract the per-head key/query dimension when declared by the architecture. */
 VGRE_PUBLIC_API int vgre_gguf_metadata_get_head_dimension(vgre_gguf_metadata* reader, int32_t* out);
 
+/** Mixture of experts: routed expert count, experts per token, routed and shared expert widths. */
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_expert_count(vgre_gguf_metadata* reader, int32_t* out);
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_expert_used_count(vgre_gguf_metadata* reader, int32_t* out);
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_expert_feed_forward_length(vgre_gguf_metadata* reader, int32_t* out);
+VGRE_PUBLIC_API int vgre_gguf_metadata_get_expert_shared_feed_forward_length(vgre_gguf_metadata* reader, int32_t* out);
+
 /**
  * Extract the feed-forward network intermediate dimension from GGUF metadata.
  *

@@ -131,6 +131,12 @@ def _bind() -> None:
     if hasattr(_lib, "vgre_gguf_metadata_get_head_dimension"):
         _lib.vgre_gguf_metadata_get_head_dimension.argtypes = [c.c_void_p, P(c.c_int32)]
         _lib.vgre_gguf_metadata_get_head_dimension.restype = c.c_int
+    for _moe_getter in ("expert_count", "expert_used_count", "expert_feed_forward_length",
+                        "expert_shared_feed_forward_length"):
+        _fn = getattr(_lib, "vgre_gguf_metadata_get_" + _moe_getter, None)
+        if _fn is not None:
+            _fn.argtypes = [c.c_void_p, P(c.c_int32)]
+            _fn.restype = c.c_int
     _lib.vgre_gguf_metadata_get_feed_forward_length.argtypes = [c.c_void_p, P(c.c_int32)]
     _lib.vgre_gguf_metadata_get_feed_forward_length.restype = c.c_int
     _lib.vgre_gguf_metadata_get_vocabulary_size.argtypes = [c.c_void_p, P(c.c_int32)]
@@ -349,6 +355,29 @@ class GGUFMetadataReader:
         result = _lib.vgre_gguf_metadata_get_head_dimension(self._h, ctypes.byref(value))
         return value.value if result == 1 else None
 
+    def _optional_int(self, name: str) -> Optional[int]:
+        fn = getattr(_lib, "vgre_gguf_metadata_get_" + name, None)
+        if fn is None:
+            return None
+        value = ctypes.c_int32()
+        return value.value if fn(self._h, ctypes.byref(value)) == 1 else None
+
+    def get_expert_count(self) -> Optional[int]:
+        """Routed experts per MoE layer (Mixtral, Qwen2-MoE, Qwen3-MoE), if declared."""
+        return self._optional_int("expert_count")
+
+    def get_expert_used_count(self) -> Optional[int]:
+        """Experts each token is routed to (top-k), if declared."""
+        return self._optional_int("expert_used_count")
+
+    def get_expert_feed_forward_length(self) -> Optional[int]:
+        """Routed expert intermediate width (Qwen MoE), if declared."""
+        return self._optional_int("expert_feed_forward_length")
+
+    def get_expert_shared_feed_forward_length(self) -> Optional[int]:
+        """Shared expert intermediate width (Qwen2-MoE), if declared."""
+        return self._optional_int("expert_shared_feed_forward_length")
+
     def get_feed_forward_length(self) -> Optional[int]:
         """Extract d_ff parameter from GGUF metadata.
 
@@ -448,6 +477,10 @@ class GGUFMetadataReader:
             'rope_theta': self.get_rope_freq_base,
             'norm_eps': self.get_norm_eps,
             'sliding_window': self.get_sliding_window,
+            'n_expert': self.get_expert_count,
+            'n_expert_used': self.get_expert_used_count,
+            'expert_ff': self.get_expert_feed_forward_length,
+            'shared_ff': self.get_expert_shared_feed_forward_length,
         }
 
 
@@ -603,19 +636,22 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # RoPE layout and context extension (see RopeScaling in model.h)
                  "rope_dim", "rope_type", "rope_factor", "rope_low_freq_factor", "rope_high_freq_factor",
                  "rope_beta_fast", "rope_beta_slow", "rope_truncate", "rope_attn_factor", "rope_original_ctx",
-                 "rope_long_factors", "rope_short_factors", "rope_freq_factors")
+                 "rope_long_factors", "rope_short_factors", "rope_freq_factors",
+                 # mixture of experts (Mixtral, Qwen2-MoE, Qwen3-MoE)
+                 "n_expert", "n_expert_used", "expert_ff", "shared_ff", "shared_expert_gate", "moe_norm_topk")
 
 
 def hf_config_options(cfg: dict) -> dict:
-    """Map a Hugging Face ``config.json`` (Llama, Mistral, Qwen2/3, Phi-3, Gemma 1/2/3)
-    to :class:`LanguageModel` keyword arguments. Raises ValueError for variants
-    the engine does not implement (rather than building a wrong model)."""
+    """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
+    Qwen2-MoE/Qwen3-MoE, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
+    arguments. Raises ValueError for variants the engine does not implement
+    (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3: the language model
         cfg = dict(cfg["text_config"], model_type=cfg["text_config"].get("model_type", "gemma3_text"))
     mt = cfg.get("model_type", "llama")
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
-              "phi3": "phi3"}.get(mt)
+              "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe"}.get(mt)
     if family is None:
         raise ValueError(f"model_type '{mt}' is not supported")
     n_head = int(cfg["num_attention_heads"])
@@ -625,10 +661,24 @@ def hf_config_options(cfg: dict) -> dict:
                 d_ff=int(cfg["intermediate_size"]),
                 max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
                 tie_embeddings=bool(cfg.get("tie_word_embeddings", family.startswith("gemma"))),
-                attn_bias=bool(cfg.get("attention_bias", family == "qwen2")),
+                attn_bias=bool(cfg.get("attention_bias", cfg.get("qkv_bias", family in ("qwen2", "qwen2moe")))),
                 norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
-    if family == "qwen3":
+    if family in ("qwen3", "qwen3moe"):
         opts["qk_norm"] = True
+    # Hub configs name the expert count num_local_experts (Mixtral) or num_experts
+    # (Qwen); newer transformers write num_local_experts for both.
+    n_expert = cfg.get("num_local_experts") or cfg.get("num_experts")
+    if family == "mixtral":
+        opts.update(n_expert=int(n_expert), n_expert_used=int(cfg["num_experts_per_tok"]))
+    elif family in ("qwen2moe", "qwen3moe"):
+        if int(cfg.get("decoder_sparse_step", 1)) != 1 or cfg.get("mlp_only_layers"):
+            raise ValueError("MoE checkpoints with dense layers (decoder_sparse_step / mlp_only_layers) are not supported")
+        opts.update(n_expert=int(n_expert), n_expert_used=int(cfg["num_experts_per_tok"]),
+                    expert_ff=int(cfg["moe_intermediate_size"]),
+                    moe_norm_topk=bool(cfg.get("norm_topk_prob", family == "qwen3moe")))
+        shared = int(cfg.get("shared_expert_intermediate_size") or 0)
+        if shared:
+            opts.update(shared_ff=shared, shared_expert_gate=True)
     rope = cfg.get("rope_parameters") or {}
     if not rope and cfg.get("rope_scaling"):          # transformers 4.x form
         rope = dict(cfg["rope_scaling"], rope_theta=cfg.get("rope_theta", 10000.0))
@@ -1028,8 +1078,8 @@ class LanguageModel:
     @classmethod
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
-        ``model.safetensors``) of a supported family: Llama, Mistral, Qwen2/3,
-        Phi-3 or Gemma 1/2/3."""
+        ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
+        Qwen2/3, Qwen2-MoE/Qwen3-MoE, Phi-3 or Gemma 1/2/3."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
             opts = hf_config_options(json.load(f))

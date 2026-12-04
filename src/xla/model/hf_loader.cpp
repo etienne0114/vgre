@@ -84,6 +84,14 @@ struct LlamaNames {
     // whether stored RMSNorm gains are g in x̂·(1+g) (Hugging Face Gemma).
     std::string post_attn = {}, post_ffn = {}, q_norm = {}, k_norm = {};
     bool norm_plus_one = false;
+    // Mixture of experts (empty router = the format has none). Routed expert
+    // tensors are either one per expert ("{e}" in the suffix is the expert index,
+    // Hugging Face) or stacked [E, out, in] in a single tensor (llama.cpp
+    // `*_exps`). The shared expert (Qwen2-MoE) uses gate/up/down above;
+    // shexp_gate is its sigmoid gate ([1, D] or [D]).
+    std::string router = {}, exp_gate = {}, exp_up = {}, exp_down = {};
+    bool exps_stacked = false;
+    std::string shexp_gate = {};
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -213,6 +221,66 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             if (!hasSub) { VGRE_LOG_ERROR("llama_loader", "sub_norm set but checkpoint has no " + src(l, nm.attn_sub)); ok = false; }
             else { put(vp(l, "attn_sub_g"), loadMat(src(l, nm.attn_sub), R, C));
                    put(vp(l, "ffn_sub_g"),  loadMat(src(l, nm.ffn_sub),  R, C)); }
+        }
+        // Mixture of experts: present in the checkpoint iff the model was built with it.
+        const bool ckptMoe = !nm.router.empty() && rd.info(src(l, nm.router)) != nullptr;
+        if (c.moe() != ckptMoe) {
+            VGRE_LOG_ERROR("llama_loader", c.moe() ? "n_expert set but checkpoint has no expert router"
+                                                   : "checkpoint has mixture-of-experts layers — construct the model with n_expert");
+            ok = false;
+            break;
+        }
+        if (c.moe()) {
+            const int E = c.n_expert, FE = c.moe_ff();
+            { auto w = loadMat(src(l, nm.router), R, C);
+              if (ok && (R != E || C != D)) { VGRE_LOG_ERROR("llama_loader", "router shape (n_expert) at layer " + std::to_string(l)); ok = false; }
+              if (ok) put(vp(l, "router"), transpose(w, R, C)); }
+            // One expert matrix [rows, cols] (HF/GGUF [out, in]) → VGRE [in, out].
+            auto expert = [&](const std::string& suffix, int e, int64_t rows, int64_t cols, const std::string& dstName) {
+                if (!ok) return;
+                if (!nm.exps_stacked) {
+                    std::string n = suffix;
+                    n.replace(n.find("{e}"), 3, std::to_string(e));
+                    auto w = loadMat(src(l, n), R, C);
+                    if (ok && (R != rows || C != cols)) { VGRE_LOG_ERROR("llama_loader", "expert shape for " + src(l, n)); ok = false; }
+                    if (ok) put(dstName, transpose(w, rows, cols));
+                    return;
+                }
+                const std::string n = src(l, suffix);
+                const auto* ti = rd.info(n);
+                if (!ti || ti->shape.size() != 3 || ti->shape[0] != E || ti->shape[1] != rows || ti->shape[2] != cols) {
+                    VGRE_LOG_ERROR("llama_loader", "stacked expert tensor shape for " + n); ok = false; return;
+                }
+                Literal lit;
+                if (!rd.load(n, lit)) { VGRE_LOG_ERROR("llama_loader", "cannot read " + n); ok = false; return; }
+                const size_t per = (size_t)rows * cols;
+                std::vector<float> one(lit.data.begin() + (long)(per * e), lit.data.begin() + (long)(per * (e + 1)));
+                put(dstName, transpose(one, rows, cols));
+            };
+            for (int e = 0; e < E && ok; ++e) {
+                const std::string ep = "experts." + std::to_string(e) + ".";
+                expert(nm.exp_gate, e, FE, D, vp(l, ep + "Wgate"));
+                expert(nm.exp_up,   e, FE, D, vp(l, ep + "Wup"));
+                expert(nm.exp_down, e, D, FE, vp(l, ep + "Wdown"));
+            }
+            const bool ckptShared = rd.info(src(l, nm.gate)) != nullptr;
+            if ((c.shared_ff > 0) != ckptShared) {
+                VGRE_LOG_ERROR("llama_loader", c.shared_ff > 0 ? "shared_ff set but checkpoint has no shared expert"
+                                                               : "checkpoint has a shared expert — set shared_ff");
+                ok = false;
+            }
+            const bool ckptShGate = !nm.shexp_gate.empty() && rd.info(src(l, nm.shexp_gate)) != nullptr;
+            if (ok && c.shared_expert_gate != ckptShGate) {
+                VGRE_LOG_ERROR("llama_loader", c.shared_expert_gate ? "shared_expert_gate set but checkpoint has no shared-expert gate"
+                                                                    : "checkpoint has a shared-expert gate — set shared_expert_gate");
+                ok = false;
+            }
+            if (ok && ckptShGate) {
+                auto w = loadMat(src(l, nm.shexp_gate), R, C);
+                if (ok && R * C != D) { VGRE_LOG_ERROR("llama_loader", "shared-expert gate shape"); ok = false; }
+                if (ok) put(vp(l, "shexp_gate"), w);                  // [1,D] / [D] → [D,1]: same order
+            }
+            if (!ok || c.shared_ff == 0) continue;
         }
         { auto w = loadMat(src(l, nm.gate), R, C); if (ok) put(vp(l, "Wgate"), transpose(w, R, C)); }
         { auto w = loadMat(src(l, nm.up),   R, C); if (ok) put(vp(l, "Wup"),   transpose(w, R, C)); }
@@ -532,6 +600,21 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
         "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
         "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    if (st->info("model.layers.0.block_sparse_moe.gate.weight")) {   // Mixtral
+        nm.router = "block_sparse_moe.gate.weight";
+        nm.exp_gate = "block_sparse_moe.experts.{e}.w1.weight";
+        nm.exp_down = "block_sparse_moe.experts.{e}.w2.weight";
+        nm.exp_up = "block_sparse_moe.experts.{e}.w3.weight";
+    } else if (st->info("model.layers.0.mlp.gate.weight")) {          // Qwen2-MoE / Qwen3-MoE
+        nm.router = "mlp.gate.weight";
+        nm.exp_gate = "mlp.experts.{e}.gate_proj.weight";
+        nm.exp_up = "mlp.experts.{e}.up_proj.weight";
+        nm.exp_down = "mlp.experts.{e}.down_proj.weight";
+        nm.gate = "mlp.shared_expert.gate_proj.weight";
+        nm.up = "mlp.shared_expert.up_proj.weight";
+        nm.down = "mlp.shared_expert.down_proj.weight";
+        nm.shexp_gate = "mlp.shared_expert_gate.weight";
+    }
     const bool hasQNorm = st->info("model.layers.0.self_attn.q_norm.weight") != nullptr;
     const bool hasKNorm = st->info("model.layers.0.self_attn.k_norm.weight") != nullptr;
     if (hasQNorm != hasKNorm) {
@@ -560,7 +643,8 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
     // Llama/Mistral conversions); Qwen2 and Qwen3 keep Hugging Face's rotate-half
     // order (NEOX RoPE), so those get the same permute as safetensors.
-    const bool neox = arch == "qwen2" || arch == "qwen3";
+    const bool qwenMoe = arch == "qwen2moe" || arch == "qwen3moe";
+    const bool neox = arch == "qwen2" || arch == "qwen3" || qwenMoe;
     if (!arch.empty() && arch != "llama" && !neox) {
         VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
         return false;
@@ -571,9 +655,30 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
         "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
         "attn_q.bias", "attn_k.bias", "attn_v.bias"};
-    if (arch == "qwen3") {
+    if (arch == "qwen3" || arch == "qwen3moe") {
         nm.q_norm = "attn_q_norm.weight";
         nm.k_norm = "attn_k_norm.weight";
+    }
+    // Mixture of experts (Mixtral as arch llama, Qwen2-MoE, Qwen3-MoE): llama.cpp
+    // stacks each layer's experts into one [E, out, in] tensor.
+    if (g->info("blk.0.ffn_gate_inp.weight")) {
+        const Config& c = model.config();
+        const std::string a = arch.empty() ? "llama" : arch;
+        auto used = g->metadataNumber(a + ".expert_used_count");
+        if (c.moe() && used && (int)*used != c.n_expert_used) {
+            VGRE_LOG_ERROR("llama_loader", "GGUF routes " + std::to_string((int)*used) + " experts per token; the model has n_expert_used=" +
+                                               std::to_string(c.n_expert_used));
+            return false;
+        }
+        nm.router = "ffn_gate_inp.weight";
+        nm.exp_gate = "ffn_gate_exps.weight";
+        nm.exp_up = "ffn_up_exps.weight";
+        nm.exp_down = "ffn_down_exps.weight";
+        nm.exps_stacked = true;
+        nm.gate = "ffn_gate_shexp.weight";
+        nm.up = "ffn_up_shexp.weight";
+        nm.down = "ffn_down_shexp.weight";
+        nm.shexp_gate = "ffn_gate_inp_shexp.weight";
     }
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/neox);
 }

@@ -1222,14 +1222,32 @@ class MoELayer(Module):
     contribution; all_reduce sums the per-rank partials into the full output
     (like row-parallel TP, reusing the differentiable collective). The router is
     replicated and every expert is seeded by its GLOBAL index, so a sharded run
-    over N ranks produces exactly the same result as a single-process run."""
+    over N ranks produces exactly the same result as a single-process run.
+
+    Shared expert (shared_d_ff > 0, Qwen2-MoE / DeepSeek style): one more expert
+    FFN runs on every token and is added without a router gate — scaled by
+    sigmoid(x·w) when shared_gate=True (Qwen2-MoE). Under expert parallelism it
+    is replicated on every rank and added once, after the cross-rank sum."""
     def __init__(self, d_model: int, num_experts: int, d_ff: int = 0,
-                 top_k: int = 2, expert_parallel: bool = False, seed: int = 1234):
+                 top_k: int = 2, expert_parallel: bool = False, seed: int = 1234,
+                 shared_d_ff: int = 0, shared_gate: bool = False):
         d_ff = d_ff or 4 * d_model
+        if shared_gate and shared_d_ff <= 0:
+            raise ValueError("shared_gate needs a shared expert (shared_d_ff > 0)")
         self.d = d_model
         self.E = num_experts
         self.k = max(1, min(top_k, num_experts))
         self.expert_parallel = expert_parallel
+        self.shared = None
+        self.Wsg = None
+        if shared_d_ff > 0:
+            # Seeded like a routed expert with index num_experts, so every rank
+            # builds the same replicated shared expert.
+            self.shared = self._make_expert(d_model, shared_d_ff, seed, num_experts)
+            if shared_gate:
+                sg = np.random.default_rng(seed * 100003 + num_experts + 1)
+                self.Wsg = tensor((sg.standard_normal((d_model, 1)) * (1.0 / d_model) ** 0.5).astype(np.float32),
+                                  requires_grad=True)
 
         if expert_parallel:
             # Deterministic init keyed on the GLOBAL expert index so any rank
@@ -1294,6 +1312,11 @@ class MoELayer(Module):
         # world_size 1 this is the identity; across ranks it is the real TCP sum.
         if self.expert_parallel:
             out = all_reduce(out)
+        if self.shared is not None:                           # every token, no router gate
+            y_s = self.shared(x)
+            if self.Wsg is not None:                          # sigmoid(x·w) gate (Qwen2-MoE)
+                y_s = mul(y_s, matmul(sigmoid(matmul(x, self.Wsg)), ones_1d))
+            out = add(out, y_s)
         return out
 
     def aux_loss(self):

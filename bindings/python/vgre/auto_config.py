@@ -209,13 +209,26 @@ class ModelAutoConfigurator:
                 f"GGUF architecture '{architecture}' is configured natively: use from_gguf() "
                 "(LanguageModel.open_gemma_gguf) instead of a Llama-style parameter set."
             )
-        if architecture and architecture not in ('llama', 'qwen2', 'qwen3', 'phi3'):
+        if architecture and architecture not in ('llama', 'qwen2', 'qwen3', 'phi3', 'qwen2moe', 'qwen3moe'):
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is not supported by the current tensor loader. "
-                "Supported architectures are llama (incl. Mistral), qwen2, qwen3, phi3 and gemma/gemma2/gemma3."
+                "Supported architectures are llama (incl. Mistral and Mixtral), qwen2, qwen3, qwen2moe, "
+                "qwen3moe, phi3 and gemma/gemma2/gemma3."
             )
-        if architecture == 'qwen3':
+        if architecture in ('qwen3', 'qwen3moe'):
             params.setdefault('qk_norm', True)
+        if params.get('n_expert'):
+            # llama.cpp renormalizes the selected gates for Mixtral and Qwen3-MoE but
+            # not for Qwen2-MoE (norm_topk_prob = false), which also gates its
+            # shared expert with a sigmoid.
+            if not params.get('n_expert_used'):
+                raise GGUFMetadataError("MoE GGUF declares expert_count but not expert_used_count")
+            params.setdefault('moe_norm_topk', architecture != 'qwen2moe')
+            if params.get('shared_ff'):
+                params.setdefault('shared_expert_gate', architecture == 'qwen2moe')
+        else:
+            for key in ('n_expert_used', 'expert_ff', 'shared_ff'):
+                params.pop(key, None)
         params = cls._validate_and_default(params)
         return cls._add_parameter_aliases(params)
 
@@ -352,6 +365,14 @@ class ModelAutoConfigurator:
             arch_options['head_dim'] = int(params['head_dim'])
         if params.get('qk_norm') is not None:
             arch_options['qk_norm'] = bool(params['qk_norm'])
+        if params.get('n_expert'):
+            arch_options.update(n_expert=int(params['n_expert']), n_expert_used=int(params['n_expert_used']),
+                                moe_norm_topk=bool(params['moe_norm_topk']))
+            if params.get('expert_ff'):
+                arch_options['expert_ff'] = int(params['expert_ff'])
+            if params.get('shared_ff'):
+                arch_options.update(shared_ff=int(params['shared_ff']),
+                                    shared_expert_gate=bool(params['shared_expert_gate']))
         model = LanguageModel(
             vocab=params['vocab'],
             n_layer=params['n_layer'],

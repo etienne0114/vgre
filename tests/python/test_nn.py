@@ -1968,10 +1968,36 @@ def test_moe() -> bool:
             f2 = loss.item()
         l2 = loss.item()
 
+    # Shared expert (Qwen2-MoE): runs on every token, scaled by sigmoid(x·w),
+    # added to the routed sum; its gate weight must receive a gradient.
+    sh = nn.MoELayer(d, E, d_ff=16, top_k=k, shared_d_ff=12, shared_gate=True)
+    out_sh = sh(x).numpy()
+    lg = np.asarray(nn.matmul(x, sh.Wg).numpy())
+    tk = np.argpartition(-lg, k - 1, axis=1)[:, :k]
+    mk = np.full(lg.shape, -1e9, np.float32); np.put_along_axis(mk, tk, 0.0, axis=1)
+    gs = np.exp(lg + mk - (lg + mk).max(1, keepdims=True)); gs /= gs.sum(1, keepdims=True)
+    ref_sh = np.zeros((T, d), np.float32)
+    for e in range(E):
+        ref_sh += gs[:, e:e + 1] * sh.experts[e](x).numpy()
+    sgate = 1.0 / (1.0 + np.exp(-(x.numpy() @ sh.Wsg.numpy())))
+    ref_sh += sgate * sh.shared(x).numpy()
+    shared_err = float(np.max(np.abs(out_sh - ref_sh)))
+    names = [n for n, _ in sh.named_parameters()]
+    loss_sh = nn.mean(nn.mul(sh(x), sh(x)))
+    loss_sh.backward()
+    wsg_grad = float(np.abs(sh.Wsg.grad()).sum())
+    try:
+        nn.MoELayer(d, E, shared_gate=True)
+        gate_without_shared_refused = False
+    except ValueError:
+        gate_without_shared_refused = True
+
     print(f"[moe] combine_err={combine_err:.1e} active/token={active}  train loss {first:.3f} -> {last:.3f}"
-          f"  aux={aux_val:.3f} aux-train {f2:.3f} -> {l2:.3f}")
+          f"  aux={aux_val:.3f} aux-train {f2:.3f} -> {l2:.3f}  shared_err={shared_err:.1e}")
     return (combine_err < 1e-5 and active == {k} and last < first * 0.6
-            and aux_val > 0.0 and l2 < f2 * 0.7)
+            and aux_val > 0.0 and l2 < f2 * 0.7 and shared_err < 1e-5 and wsg_grad > 0.0
+            and "Wsg" in names and any(n.startswith("shared.") for n in names)
+            and gate_without_shared_refused)
 
 
 def _pytest_assert_result(test):

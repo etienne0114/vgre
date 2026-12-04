@@ -78,6 +78,13 @@ public:
     // Per-attention-head width where the architecture declares it (e.g. Qwen3).
     std::optional<int32_t> getHeadDimension() const;
 
+    // Mixture of experts (Mixtral, Qwen2-MoE, Qwen3-MoE): routed expert count,
+    // experts per token, routed expert width, shared expert width.
+    std::optional<int32_t> getExpertCount() const;
+    std::optional<int32_t> getExpertUsedCount() const;
+    std::optional<int32_t> getExpertFeedForwardLength() const;
+    std::optional<int32_t> getExpertSharedFeedForwardLength() const;
+
     /**
      * Extract the feed-forward network intermediate dimension.
      * Maps to LanguageModel's d_ff parameter.

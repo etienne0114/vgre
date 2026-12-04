@@ -6,6 +6,7 @@
 #include "vgre/xla/half.h"
 #include "vgre/common/cpu_features.h"
 #include "vgre/xla/thread_pool.h"
+#include "vgre/core/moe.h"
 #include "vgre/core/kv_quant.h"   // shared symmetric-absmax KV codec (also used by the paged serving cache)
 
 #include <algorithm>
@@ -106,6 +107,14 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
     if (cfg_.head_dim() % 2 != 0)
         throw std::invalid_argument("GPT: head_dim must be even (RoPE)");
     validateRope(cfg_);
+    if (cfg_.n_expert < 0 || cfg_.expert_ff < 0 || cfg_.shared_ff < 0 ||
+        (cfg_.moe() && (cfg_.n_expert_used < 1 || cfg_.n_expert_used > cfg_.n_expert)) ||
+        (!cfg_.moe() && (cfg_.n_expert_used != 0 || cfg_.shared_ff != 0 || cfg_.shared_expert_gate)) ||
+        (cfg_.shared_expert_gate && cfg_.shared_ff == 0))
+        throw std::invalid_argument("GPT: invalid mixture-of-experts configuration "
+                                    "(needs 1 <= n_expert_used <= n_expert; a shared-expert gate needs shared_ff)");
+    if (cfg_.moe() && cfg_.sub_norm)
+        throw std::invalid_argument("GPT: BitNet SubLN is not defined for mixture-of-experts layers");
     if (cfg_.n_kv_head < 0 || cfg_.kv_heads() > cfg_.n_head ||
         cfg_.n_head % cfg_.kv_heads() != 0)
         throw std::invalid_argument("GPT: n_kv_head must divide n_head and not exceed it");
@@ -115,13 +124,15 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT RoPE, normalization, and dropout settings are invalid");
 
     std::mt19937 rng(seed);
-    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.ff();
+    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.dense_ff();
     const int KVD = cfg_.kv_dim();          // == D for MHA; smaller for GQA
     const int QD = cfg_.q_dim();            // == D unless head_dim_override decouples it
     const int HD = cfg_.head_dim();
     const float s_attn = 1.0f / std::sqrt((float)D);
     const float s_ff   = 1.0f / std::sqrt((float)D);
-    const float s_proj = 1.0f / std::sqrt((float)F);
+    const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
+    const int FE = cfg_.moe_ff();
+    const float s_eproj = 1.0f / std::sqrt((float)FE);
 
     tok_emb_ = initParam({V, D}, 0.02f, rng, params_);
     layers_.resize(cfg_.n_layer);
@@ -145,9 +156,21 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.q_norm_g = initOnes(HD, params_);
             L.k_norm_g = initOnes(HD, params_);
         }
-        L.Wgate = initParam({D, F}, s_ff, rng, params_);
-        L.Wup   = initParam({D, F}, s_ff, rng, params_);
-        L.Wdown = initParam({F, D}, s_proj, rng, params_);
+        if (F > 0) {                        // dense FFN, or the MoE shared expert
+            L.Wgate = initParam({D, F}, s_ff, rng, params_);
+            L.Wup   = initParam({D, F}, s_ff, rng, params_);
+            L.Wdown = initParam({F, D}, s_proj, rng, params_);
+        }
+        if (cfg_.moe()) {
+            L.router = initParam({D, cfg_.n_expert}, s_ff, rng, params_);
+            if (cfg_.shared_expert_gate) L.shexp_gate = initParam({D, 1}, s_ff, rng, params_);
+            L.experts.resize((size_t)cfg_.n_expert);
+            for (auto& E : L.experts) {
+                E.gate.w = initParam({D, FE}, s_ff, rng, params_);
+                E.up.w   = initParam({D, FE}, s_ff, rng, params_);
+                E.down.w = initParam({FE, D}, s_eproj, rng, params_);
+            }
+        }
         if (cfg_.sub_norm) {                // BitNet SubLN gains (ones = identity)
             L.attn_sub_g = initOnes(QD, params_);
             L.ffn_sub_g  = initOnes(F, params_);
@@ -315,18 +338,62 @@ Var GPT::forward(const std::vector<int>& ids) {
 
         // Pre-norm gated MLP: (act(x·Wgate) ⊙ (x·Wup)) · Wdown — SwiGLU, or GeGLU for Gemma.
         Var h2 = rms_norm(x, L.ln2_g, eps);
-        Var gate = matmul(h2, L.Wgate);
-        Var act;
-        if (cfg_.gelu_ffn) {
-            // tanh-approximated GELU: 0.5·x·(1+tanh(u)) = x·sigmoid(2u), u = √(2/π)(x+0.044715x³).
-            const float k2 = 2.0f * 0.7978845608028654f;
-            act = mul(gate, sigmoid(scale(add(gate, scale(mul(mul(gate, gate), gate), 0.044715f)), k2)));
+        auto gatedMlp = [&](const Var& in, const Var& Wg, const Var& Wu, const Var& Wd, const Var& subG) {
+            Var gate = matmul(in, Wg);
+            Var act;
+            if (cfg_.gelu_ffn) {
+                // tanh-approximated GELU: 0.5·x·(1+tanh(u)) = x·sigmoid(2u), u = √(2/π)(x+0.044715x³).
+                const float k2 = 2.0f * 0.7978845608028654f;
+                act = mul(gate, sigmoid(scale(add(gate, scale(mul(mul(gate, gate), gate), 0.044715f)), k2)));
+            } else {
+                act = silu(gate);
+            }
+            Var inter = mul(act, matmul(in, Wu));
+            if (subG) inter = rms_norm(inter, subG, eps);              // BitNet SubLN
+            return matmul(inter, Wd);
+        };
+        Var ff;
+        if (!cfg_.moe()) {
+            ff = gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, L.ffn_sub_g);
         } else {
-            act = silu(gate);
+            // Mixture of experts. The top-k choice is a discrete decision taken on
+            // the router logits; the gates are differentiable: renormalized top-k
+            // softmax == softmax over the selected logits only (others masked to
+            // -1e30), plain top-k == the full softmax times a 0/1 selection mask.
+            const int E = cfg_.n_expert, K = cfg_.n_expert_used;
+            Var rl = matmul(h2, L.router);                             // [T, E]
+            vgre::moe::RoutingOptions ro;
+            ro.renormalize = cfg_.moe_norm_topk;
+            const vgre::moe::Routing r = vgre::moe::moe_route(rl->data.data(), (int)T, E, K, ro);
+            std::vector<float> sel((size_t)T * E, cfg_.moe_norm_topk ? -1e30f : 0.0f);
+            std::vector<std::vector<int>> rows((size_t)E);
+            for (int t = 0; t < (int)T; ++t)
+                for (int j = 0; j < K; ++j) {
+                    const int e = r.ids[(size_t)t * K + j];
+                    sel[(size_t)t * E + e] = cfg_.moe_norm_topk ? 0.0f : 1.0f;
+                    rows[(size_t)e].push_back(t);
+                }
+            Var mask = make({(int64_t)T, (int64_t)E}, sel);
+            Var gates = cfg_.moe_norm_topk ? softmax(add(rl, mask)) : mul(softmax(rl), mask);
+            Var flatGates = reshape(gates, {(int64_t)T * E, 1});
+            Var onesD = make({1, (int64_t)cfg_.d_model}, std::vector<float>((size_t)cfg_.d_model, 1.0f));
+            for (int e = 0; e < E; ++e) {
+                const auto& idx = rows[(size_t)e];
+                if (idx.empty()) continue;
+                const auto& X = L.experts[(size_t)e];
+                Var ye = gatedMlp(index_select(h2, idx), X.gate.w, X.up.w, X.down.w, nullptr);
+                std::vector<int> gi(idx.size());
+                for (size_t i = 0; i < idx.size(); ++i) gi[i] = idx[i] * E + e;
+                Var ge = matmul(index_select(flatGates, gi), onesD);   // gate broadcast over D
+                Var contrib = index_add(T, mul(ye, ge), idx);
+                ff = ff ? add(ff, contrib) : contrib;
+            }
+            if (L.Wgate) {                                             // shared expert
+                Var sh = gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr);
+                if (L.shexp_gate) sh = mul(sh, matmul(sigmoid(matmul(h2, L.shexp_gate)), onesD));
+                ff = add(ff, sh);
+            }
         }
-        Var inter = mul(act, matmul(h2, L.Wup));
-        if (L.ffn_sub_g) inter = rms_norm(inter, L.ffn_sub_g, eps);  // BitNet SubLN
-        Var ff = matmul(inter, L.Wdown);
         if (L.post_ffn_g) ff = rms_norm(ff, L.post_ffn_g, eps);      // Gemma 2/3 sandwich norm
         x = add(x, dropout(ff, cfg_.dropout));                  // residual (+dropout)
     }
@@ -599,6 +666,67 @@ void validateGenerationInputs(const Config& cfg, const std::vector<int>& prompt,
 }
 }  // namespace
 
+void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const RowsMM& mm) const {
+    const int D = cfg_.d_model, E = cfg_.n_expert, K = cfg_.n_expert_used, FE = cfg_.moe_ff();
+    // Router in fp32 (tiny, and the expert choice must not depend on the format).
+    std::vector<float> rl((size_t)P * E);
+    intree::gemm_f32_threaded(false, false, P, E, D, Hn, Ly.router->data.data(), rl.data());
+    vgre::moe::RoutingOptions ro;
+    ro.renormalize = cfg_.moe_norm_topk;
+    const vgre::moe::Routing r = vgre::moe::moe_route(rl.data(), P, E, K, ro);
+    std::vector<std::vector<std::pair<int, float>>> assign((size_t)E);
+    for (int p = 0; p < P; ++p)
+        for (int j = 0; j < K; ++j) {
+            const size_t slot = (size_t)p * K + j;
+            assign[(size_t)r.ids[slot]].emplace_back(p, r.gates[slot]);
+        }
+    std::fill(out, out + (size_t)P * D, 0.0f);
+    std::vector<float> X, G, U, Y;
+    auto act = [&](size_t n) {
+        if (cfg_.gelu_ffn) for (size_t i = 0; i < n; ++i) G[i] = geluTanhf(G[i]) * U[i];
+        else               for (size_t i = 0; i < n; ++i) G[i] = siluf(G[i]) * U[i];
+    };
+    // Expert order is fixed (0..E-1) so every path sums the same terms in the same order.
+    for (int e = 0; e < E; ++e) {
+        const auto& as = assign[(size_t)e];
+        if (as.empty()) continue;
+        const int ne = (int)as.size();
+        const Expert& X_ = Ly.experts[(size_t)e];
+        X.resize((size_t)ne * D);
+        for (int i = 0; i < ne; ++i)
+            std::memcpy(&X[(size_t)i * D], &Hn[(size_t)as[(size_t)i].first * D], sizeof(float) * D);
+        G.resize((size_t)ne * FE); U.resize((size_t)ne * FE); Y.resize((size_t)ne * D);
+        auto wf = [](const Mat& m) { return m.w ? m.w->data.data() : nullptr; };
+        mm(X.data(), ne, wf(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), D, FE, &X_.gate.tern);
+        mm(X.data(), ne, wf(X_.up),   X_.up.bf16.data(),   &X_.up.q8,   U.data(), D, FE, &X_.up.tern);
+        act((size_t)ne * FE);
+        mm(G.data(), ne, wf(X_.down), X_.down.bf16.data(), &X_.down.q8, Y.data(), FE, D, &X_.down.tern);
+        for (int i = 0; i < ne; ++i) {
+            float* o = &out[(size_t)as[(size_t)i].first * D];
+            const float g = as[(size_t)i].second;
+            for (int d = 0; d < D; ++d) o[d] += g * Y[(size_t)i * D + d];
+        }
+    }
+    if (Ly.Wgate) {                                          // shared expert, every token
+        const int FS = cfg_.shared_ff;
+        G.resize((size_t)P * FS); U.resize((size_t)P * FS); Y.resize((size_t)P * D);
+        mm(Hn, P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, FS, &Ly.Wgate_tern);
+        mm(Hn, P, Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   U.data(), D, FS, &Ly.Wup_tern);
+        act((size_t)P * FS);
+        mm(G.data(), P, Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Y.data(), FS, D, &Ly.Wdown_tern);
+        for (int p = 0; p < P; ++p) {
+            float s = 1.0f;
+            if (Ly.shexp_gate) {                             // sigmoid(x·w) (Qwen2-MoE)
+                float z = 0.0f;
+                for (int d = 0; d < D; ++d) z += Hn[(size_t)p * D + d] * Ly.shexp_gate->data[(size_t)d];
+                s = 1.0f / (1.0f + std::exp(-z));
+            }
+            float* o = &out[(size_t)p * D];
+            for (int d = 0; d < D; ++d) o[d] += s * Y[(size_t)p * D + d];
+        }
+    }
+}
+
 std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                                       const SampleConfig& sc, int specDraftK) {
     validateGenerationInputs(cfg_, prompt, n_new, sc, specDraftK);
@@ -607,7 +735,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         return prompt;
 
     const int D = cfg_.d_model, H = cfg_.n_head, Dh = cfg_.head_dim();
-    const int F = cfg_.ff(), V = cfg_.vocab, L = cfg_.n_layer;
+    const int F = cfg_.dense_ff(), V = cfg_.vocab, L = cfg_.n_layer;
     // Grouped-query attention: K/V have KVH heads (KVD wide); query head hd reads
     // KV head hd/group. group==1 (KVH==H, KVD==D) is plain MHA — byte-identical.
     const int KVH = cfg_.kv_heads(), KVD = cfg_.kv_dim(), group = H / KVH;
@@ -847,6 +975,9 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += proj[i];                  // residual
             rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
+            if (cfg_.moe()) {
+                moeRows(Ly, h2.data(), 1, ff.data(), mvB);
+            } else {
             mv(h2.data(), Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, gate.data(), D, F, &Ly.Wgate_tern);
             mv(h2.data(), Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   up.data(),   D, F, &Ly.Wup_tern);
             if (cfg_.gelu_ffn) for (int i = 0; i < F; ++i) gate[i] = geluTanhf(gate[i]) * up[i]; // GeGLU
@@ -854,6 +985,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             if (Ly.ffn_sub_g)                                            // BitNet SubLN (in place)
                 rmsNormVec(gate.data(), Ly.ffn_sub_g->data.data(), gate.data(), F, cfg_.norm_eps);
             mv(gate.data(), Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, ff.data(), F, D, &Ly.Wdown_tern);
+            }
             if (Ly.post_ffn_g)                                           // Gemma sandwich norm
                 rmsNormVec(ff.data(), Ly.post_ffn_g->data.data(), ff.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += ff[i];                    // residual
@@ -956,6 +1088,9 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             for (int i = 0; i < P * D; ++i) Xb[i] += Pj[i];  // residual
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
+            if (cfg_.moe()) {
+                moeRows(Ly, Hn.data(), P, Fb.data(), mvB);
+            } else {
             mvB(Hn.data(), P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(),  D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), P, Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   Up2.data(), D, F, &Ly.Wup_tern);
             if (cfg_.gelu_ffn) for (int i = 0; i < P * F; ++i) Gt[i] = geluTanhf(Gt[i]) * Up2[i];  // GeGLU
@@ -964,6 +1099,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Gt[(size_t)p * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)p * F], F, cfg_.norm_eps);
             mvB(Gt.data(), P, Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Fb.data(), F, D, &Ly.Wdown_tern);
+            }
             if (Ly.post_ffn_g)                                              // Gemma sandwich norm
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Fb[(size_t)p * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)p * D], D, cfg_.norm_eps);
@@ -1096,7 +1232,7 @@ void GPT::set_int8_inference(bool on) {
     int8_inference_ = on;
     if (on) { bf16_inference_ = false; ternary_inference_ = false; }   // mutually exclusive
     if (!on) return;
-    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.ff(), KVD = cfg_.kv_dim();
+    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.dense_ff(), KVD = cfg_.kv_dim();
     // Per-ROW symmetric int8 quantization of a [R,C] table (one scale per row).
     auto quantRows = [](const std::vector<float>& W, int R, int C, Q8& q) {
         if ((int64_t)q.w.size() == (int64_t)R * C) return;
@@ -1136,8 +1272,14 @@ void GPT::set_int8_inference(bool on) {
     for (auto& L : layers_) {
         quant(L.Wq->data, D, cfg_.q_dim(), L.Wq_q8);        quant(L.Wk->data, D, KVD, L.Wk_q8);
         quant(L.Wv->data, D, KVD, L.Wv_q8);      quant(L.Wo->data, cfg_.q_dim(), D, L.Wo_q8);
-        quant(L.Wgate->data, D, F, L.Wgate_q8); quant(L.Wup->data, D, F, L.Wup_q8);
-        quant(L.Wdown->data, F, D, L.Wdown_q8);
+        if (L.Wgate) {
+            quant(L.Wgate->data, D, F, L.Wgate_q8); quant(L.Wup->data, D, F, L.Wup_q8);
+            quant(L.Wdown->data, F, D, L.Wdown_q8);
+        }
+        for (auto& E : L.experts) {
+            quant(E.gate.w->data, D, cfg_.moe_ff(), E.gate.q8); quant(E.up.w->data, D, cfg_.moe_ff(), E.up.q8);
+            quant(E.down.w->data, cfg_.moe_ff(), D, E.down.q8);
+        }
     }
     if (lm_head_) quant(lm_head_->data, D, V, lm_head_q8_);   // untied head; tied uses tok_emb_q8_
 }
@@ -1146,7 +1288,7 @@ void GPT::set_ternary_inference(bool on) {
     ternary_inference_ = on;
     if (on) { bf16_inference_ = false; int8_inference_ = false; }   // mutually exclusive
     if (!on) return;
-    const int D = cfg_.d_model, F = cfg_.ff(), KVD = cfg_.kv_dim();
+    const int D = cfg_.d_model, F = cfg_.dense_ff(), KVD = cfg_.kv_dim();
     // Ternary-quantize a [K,N] weight (per-column scale) and pack it 4 codes/byte.
     // Idempotent — skip if already built.
     auto quant = [](const std::vector<float>& W, int K, int N, TernW& t) {
@@ -1160,8 +1302,14 @@ void GPT::set_ternary_inference(bool on) {
     for (auto& L : layers_) {
         quant(L.Wq->data, D, cfg_.q_dim(), L.Wq_tern);        quant(L.Wk->data, D, KVD, L.Wk_tern);
         quant(L.Wv->data, D, KVD, L.Wv_tern);      quant(L.Wo->data, cfg_.q_dim(), D, L.Wo_tern);
-        quant(L.Wgate->data, D, F, L.Wgate_tern);  quant(L.Wup->data, D, F, L.Wup_tern);
-        quant(L.Wdown->data, F, D, L.Wdown_tern);
+        if (L.Wgate) {
+            quant(L.Wgate->data, D, F, L.Wgate_tern);  quant(L.Wup->data, D, F, L.Wup_tern);
+            quant(L.Wdown->data, F, D, L.Wdown_tern);
+        }
+        for (auto& E : L.experts) {
+            quant(E.gate.w->data, D, cfg_.moe_ff(), E.gate.tern); quant(E.up.w->data, D, cfg_.moe_ff(), E.up.tern);
+            quant(E.down.w->data, cfg_.moe_ff(), D, E.down.tern);
+        }
     }
     // Output head — the single largest GEMM at model scale. Untied: lm_head [D,V].
     // Tied: ternarize tok_embᵀ into a SEPARATE [D,V] cache so tok_emb itself stays
@@ -1191,6 +1339,7 @@ void GPT::drop_fp32_weights() {
     for (auto& L : layers_) {
         freeData(L.Wq); freeData(L.Wk); freeData(L.Wv); freeData(L.Wo);
         freeData(L.Wgate); freeData(L.Wup); freeData(L.Wdown);
+        for (auto& E : L.experts) { freeData(E.gate.w); freeData(E.up.w); freeData(E.down.w); }
     }
     fp32_dropped_ = true;  // model is serve-only now (norm gains kept fp32)
 }
@@ -1209,8 +1358,14 @@ void GPT::set_bf16_inference(bool on) {
     for (auto& L : layers_) {
         toBf16(L.Wq->data, L.Wq_bf16);     toBf16(L.Wk->data, L.Wk_bf16);
         toBf16(L.Wv->data, L.Wv_bf16);     toBf16(L.Wo->data, L.Wo_bf16);
-        toBf16(L.Wgate->data, L.Wgate_bf16); toBf16(L.Wup->data, L.Wup_bf16);
-        toBf16(L.Wdown->data, L.Wdown_bf16);
+        if (L.Wgate) {
+            toBf16(L.Wgate->data, L.Wgate_bf16); toBf16(L.Wup->data, L.Wup_bf16);
+            toBf16(L.Wdown->data, L.Wdown_bf16);
+        }
+        for (auto& E : L.experts) {
+            toBf16(E.gate.w->data, E.gate.bf16); toBf16(E.up.w->data, E.up.bf16);
+            toBf16(E.down.w->data, E.down.bf16);
+        }
     }
 }
 
@@ -1230,9 +1385,19 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
                     out.emplace_back(pre + "bv", L.bv); }
         if (L.attn_sub_g) out.emplace_back(pre + "attn_sub_g", L.attn_sub_g);
         out.emplace_back(pre + "ln2_g", L.ln2_g);
-        out.emplace_back(pre + "Wgate", L.Wgate);
-        out.emplace_back(pre + "Wup",   L.Wup);
-        out.emplace_back(pre + "Wdown", L.Wdown);
+        if (L.Wgate) {                     // dense FFN, or the MoE shared expert
+            out.emplace_back(pre + "Wgate", L.Wgate);
+            out.emplace_back(pre + "Wup",   L.Wup);
+            out.emplace_back(pre + "Wdown", L.Wdown);
+        }
+        if (L.router) out.emplace_back(pre + "router", L.router);
+        if (L.shexp_gate) out.emplace_back(pre + "shexp_gate", L.shexp_gate);
+        for (size_t e = 0; e < L.experts.size(); ++e) {
+            const std::string ep = pre + "experts." + std::to_string(e) + ".";
+            out.emplace_back(ep + "Wgate", L.experts[e].gate.w);
+            out.emplace_back(ep + "Wup",   L.experts[e].up.w);
+            out.emplace_back(ep + "Wdown", L.experts[e].down.w);
+        }
         if (L.ffn_sub_g) out.emplace_back(pre + "ffn_sub_g", L.ffn_sub_g);
         if (L.post_attn_g) { out.emplace_back(pre + "post_attn_g", L.post_attn_g);
                              out.emplace_back(pre + "post_ffn_g", L.post_ffn_g); }
@@ -1353,7 +1518,7 @@ struct BatchDecoder::Impl {
 
     Impl(GPT& model, int maxPrefillRows)
         : m(model), cfg(model.cfg_), maxPrefill(std::max(1, maxPrefillRows)) {
-        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.ff(); V = cfg.vocab;
+        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.dense_ff(); V = cfg.vocab;
         L = cfg.n_layer; KVH = cfg.kv_heads(); KVD = cfg.kv_dim(); group = H / KVH;
         QD = cfg.q_dim();
         scale = cfg.attn_scale_value(); cap = cfg.attn_softcap;
@@ -1559,6 +1724,11 @@ struct BatchDecoder::Impl {
             for (size_t i = 0; i < X.size(); ++i) X[i] += Pj[i];
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+            if (cfg.moe()) {
+                m.moeRows(Ly, Hn.data(), B, Fb.data(),
+                          [this](const float* Xf, int P, const float* Wf, const uint16_t* Wb, const GPT::Q8* q8,
+                                 float* Y, int K, int N, const GPT::TernW* tw) { mvB(Xf, P, Wf, Wb, q8, Y, K, N, tw); });
+            } else {
             mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);
             if (cfg.gelu_ffn) for (size_t i = 0; i < Gt.size(); ++i) Gt[i] = geluTanhf(Gt[i]) * Up[i];
@@ -1567,6 +1737,7 @@ struct BatchDecoder::Impl {
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Gt[(size_t)r * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)r * F], F, cfg.norm_eps);
             mvB(Gt.data(), B, Ly.Wdown ? Ly.Wdown->data.data() : nullptr, Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Fb.data(), F, D, &Ly.Wdown_tern);
+            }
             if (Ly.post_ffn_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);

@@ -81,8 +81,23 @@ struct Config {
     std::vector<float> rope_freq_factors; // per-frequency divisors of the global layers'
                                   // RoPE frequencies (rope_dim/2 entries; empty = none)
     float rope_attn_factor = 0.0f; // >0: multiplies RoPE's cos/sin (YaRN, LongRoPE)
+    // ── Mixture of experts (Mixtral, Qwen2-MoE, Qwen3-MoE) ──
+    int   n_expert = 0;           // >0: every layer's FFN is a sparse MoE of n_expert
+                                  // routed gated-MLP experts; 0 = dense FFN
+    int   n_expert_used = 0;      // experts per token (top-k)
+    int   expert_ff = 0;          // routed expert intermediate size (0 → ff())
+    int   shared_ff = 0;          // >0: a shared expert of this intermediate size runs
+                                  // for every token (Qwen2-MoE); it is the layer's
+                                  // Wgate/Wup/Wdown. 0 = no shared expert
+    bool  shared_expert_gate = false; // shared expert output × sigmoid(x·w) (Qwen2-MoE)
+    bool  moe_norm_topk = true;   // renormalize the k selected softmax gates to sum to 1
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
+    bool moe() const { return n_expert > 0; }
+    int moe_ff() const { return expert_ff > 0 ? expert_ff : ff(); }
+    // Width of the layer's own gated MLP (Wgate/Wup/Wdown): the dense FFN, or the
+    // shared expert of an MoE layer (0 when an MoE layer has none).
+    int dense_ff() const { return moe() ? shared_ff : ff(); }
     int head_dim() const { return head_dim_override > 0 ? head_dim_override : d_model / n_head; }
     int q_dim() const { return n_head * head_dim(); }                    // query / attention-output width
     // The sliding window of layer l (0 = global attention).
@@ -237,6 +252,15 @@ private:
     struct Q8 { std::vector<int8_t> w; std::vector<float> scale; };
     // 2-bit packed ternary weight + per-output-column scale, for BitNet inference.
     struct TernW { std::vector<uint8_t> packed; std::vector<float> scale; };
+    // A matmul weight with its quantized inference caches.
+    struct Mat {
+        Var w;
+        std::vector<uint16_t> bf16;
+        Q8 q8;
+        TernW tern;
+    };
+    // One routed MoE expert: gate/up [D, moe_ff], down [moe_ff, D].
+    struct Expert { Mat gate, up, down; };
     struct Layer {
         Var ln1_g, Wq, Wk, Wv, Wo, ln2_g, Wgate, Wup, Wdown;
         Var bq, bk, bv;   // optional Q/K/V projection biases (null unless attn_bias)
@@ -253,7 +277,20 @@ private:
         // 2-bit packed ternary caches (BitNet b1.58) of the same weights: `packed`
         // is K×⌈N/4⌉ bytes, `scale` is N per-column scales — see vgre/xla/ternary_gemm.h.
         TernW Wq_tern, Wk_tern, Wv_tern, Wo_tern, Wgate_tern, Wup_tern, Wdown_tern;
+        // MoE (null/empty unless cfg.n_expert > 0): router [D, E] (kept fp32 so the
+        // expert choice does not depend on the weight format), routed experts, and
+        // the optional shared-expert gate [D, 1]. The shared expert itself is
+        // Wgate/Wup/Wdown above.
+        Var router, shexp_gate;
+        std::vector<Expert> experts;
     };
+    // Matrix product Y[P,N] = X[P,K]·W[K,N] in the active weight format.
+    using RowsMM = std::function<void(const float* X, int P, const float* Wf, const uint16_t* Wb,
+                                      const Q8* q8, float* Y, int K, int N, const TernW* tw)>;
+    // The MoE FFN of layer `Ly` on P normalized rows `Hn` [P,D] → `out` [P,D]:
+    // route, run each selected expert over its tokens, gate-weighted sum, plus the
+    // (optionally gated) shared expert. Shared by every raw inference path.
+    void moeRows(const Layer& Ly, const float* Hn, int P, float* out, const RowsMM& mm) const;
     Config            cfg_;
     Var               tok_emb_;     // [V, D]
     std::vector<Layer> layers_;
