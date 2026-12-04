@@ -16,6 +16,7 @@
 #include "vgre/xla/model.h"
 #include "vgre/xla/optim.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -225,8 +226,13 @@ static void invalidSchedules() {
 // Finite-difference checks of the Mamba-2 ops, over a sequence longer than the
 // SSD scan's 64-step checkpoint chunk.
 static void gradCheckOps() {
+    // Box-Muller over the raw mt19937 stream (fully specified by the standard,
+    // unlike std::normal_distribution) so every platform checks the same values.
     std::mt19937 rng(3);
-    std::normal_distribution<float> nd(0.0f, 0.5f);
+    auto nd = [&rng](std::mt19937&) {
+        const double u1 = (rng() + 1.0) / 4294967297.0, u2 = rng() / 4294967296.0;
+        return (float)(0.5 * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2));
+    };
     const int T = 70, H = 4, Pd = 2, G = 2, N = 3, C = H * Pd + 2 * G * N, K = 4;
     auto rnd = [&](std::vector<int64_t> shape, float s = 1.0f, float off = 0.0f) {
         int64_t n = 1; for (auto d : shape) n *= d;
@@ -252,15 +258,18 @@ static void gradCheckOps() {
     const char* names[] = {"conv input", "conv taps", "conv bias", "dt", "dt bias", "A_log", "D", "gate z", "norm gain"};
     for (size_t pi = 0; pi < params.size(); ++pi) {
         auto& p = params[pi];
-        double worst = 0.0;
+        double worst = 0.0, gmax = 0.0;
         const size_t n = p->data.size(), stride = std::max<size_t>(1, n / 23);
+        for (float gv : p->grad) gmax = std::max(gmax, (double)std::fabs(gv));
         for (size_t i = 0; i < n; i += stride) {
             const float keep = p->data[i], h = 1e-2f;
             p->data[i] = keep + h; const double up = loss()->data[0];
             p->data[i] = keep - h; const double dn = loss()->data[0];
             p->data[i] = keep;
             const double fd = (up - dn) / (2.0 * h);
-            worst = std::max(worst, std::fabs(fd - p->grad[i]) / std::max(1e-3, std::fabs(fd)));
+            // Relative to the entry, floored at 2% of the parameter's largest gradient
+            // (fp32 finite differences cannot resolve much smaller entries).
+            worst = std::max(worst, std::fabs(fd - p->grad[i]) / std::max({1e-3, std::fabs(fd), 0.02 * gmax}));
         }
         std::printf("Mamba-2 op gradient %-10s worst rel err %.2e\n", names[pi], worst);
         CHECK(worst < 3e-2, std::string("Mamba-2 op gradient: ") + names[pi]);
