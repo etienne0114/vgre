@@ -652,7 +652,7 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  "moe_layer_start",
                  # Llama 4: interleaved MoE layers, input-gated experts, NoPE layers with
                  # attention temperature, chunked attention, L2 QK-norm
-                 "moe_layer_step", "moe_gate_input", "nope_interval", "attn_chunk", "qk_l2_norm",
+                 "moe_layer_step", "moe_gate_input", "moe_parallel_dense", "nope_interval", "attn_chunk", "qk_l2_norm",
                  "attn_temp_scale", "attn_temp_floor",
                  # Gemma 4: per-kind head geometry, K = V global layers, value norm,
                  # proportional partial RoPE, layer scalars, KV-sharing layers
@@ -932,7 +932,12 @@ def _gemma4_options(cfg: dict, opts: dict) -> None:
             raise ValueError("Gemma 4 per-layer input vocabulary (vocab_size_per_layer_input) must equal vocab_size")
         opts["ple_dim"] = ple
     if cfg.get("enable_moe_block"):
-        raise ValueError("the Gemma 4 mixture-of-experts block is not supported")
+        # 26B-A4B: the dense MLP (intermediate_size) and the routed experts side by side.
+        if opts.get("shared_double_ff") or cfg.get("use_double_wide_mlp") and int(cfg.get("num_kv_shared_layers") or 0):
+            raise ValueError("the Gemma 4 MoE block with double-wide MLPs is not supported")
+        opts.update(n_expert=int(cfg["num_experts"]), n_expert_used=int(cfg["top_k_experts"]),
+                    expert_ff=int(cfg.get("moe_intermediate_size") or cfg["expert_intermediate_size"]),
+                    shared_ff=opts["d_ff"], moe_parallel_dense=True, moe_norm_topk=True)
     if cfg.get("use_bidirectional_attention"):
         raise ValueError("bidirectional attention is not supported")
     hd = opts["head_dim"]

@@ -167,6 +167,7 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "moe_layer_start")    c.moe_layer_start = asInt();
                 else if (key == "moe_layer_step")     c.moe_layer_step = asInt();
                 else if (key == "moe_gate_input")     c.moe_gate_input = asBool();
+                else if (key == "moe_parallel_dense") c.moe_parallel_dense = asBool();
                 else if (key == "nope_interval")      c.nope_interval = asInt();
                 else if (key == "attn_chunk")         c.attn_chunk = asInt();
                 else if (key == "qk_l2_norm")         c.qk_l2_norm = asBool();

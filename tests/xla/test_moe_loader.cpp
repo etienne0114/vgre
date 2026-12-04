@@ -24,6 +24,9 @@
 //              gemma4 configured from its per-layer metadata arrays)
 //   gemma4_ple — Gemma 4 with per-layer embeddings (E2B-style PLE table,
 //              projection and per-layer gated injection), both formats
+//   gemma4_moe — the Gemma 4 MoE block: routed GeGLU experts (fused gate_up,
+//              router with its own norm and gain, per-expert scales) beside the
+//              dense MLP, each branch post-normed (both formats)
 // Every inference path must agree with the forward pass (sequential and batched
 // prefill, speculative verification, continuous batching), the quantized weight
 // modes keep the experts, a checkpoint that does not match the configuration is
@@ -104,6 +107,14 @@ static Config configFor(const std::string& kind) {
         Config c = gemma4Config();
         c.n_layer = 4; c.sliding_pattern = 2; c.global_kv_heads = 0; c.global_k_eq_v = false;
         c.shared_double_ff = false; c.ple_dim = 8;
+        return c;
+    }
+    if (kind == "gemma4_moe") {
+        // Gemma 4 MoE block on every layer: 4 experts (16 wide), top-2, beside the
+        // 48-wide dense MLP; no KV sharing.
+        Config c = gemma4Config();
+        c.n_layer = 4; c.sliding_pattern = 2; c.kv_shared_layers = 0; c.shared_double_ff = false;
+        c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 16; c.shared_ff = 48; c.moe_parallel_dense = true;
         return c;
     }
     Config c;
@@ -257,7 +268,10 @@ static void checkKind(const std::string& root, const std::string& kind) {
             CHECK(gc.global_head_dim == cfg.global_head_dim && gc.global_kv_heads == cfg.global_kv_heads &&
                   gc.global_k_eq_v == cfg.global_k_eq_v && gc.global_rope_dim == cfg.global_rope_dim && gc.v_norm &&
                   gc.layer_scalar && gc.kv_shared_layers == cfg.kv_shared_layers &&
-                  gc.shared_double_ff == cfg.shared_double_ff && gc.ple_dim == cfg.ple_dim,
+                  gc.shared_double_ff == cfg.shared_double_ff && gc.ple_dim == cfg.ple_dim &&
+                  gc.n_expert == cfg.n_expert && gc.n_expert_used == cfg.n_expert_used &&
+                  gc.expert_ff == cfg.expert_ff && gc.shared_ff == cfg.shared_ff &&
+                  gc.moe_parallel_dense == cfg.moe_parallel_dense,
                   kind + " GGUF per-kind geometry, K = V, KV sharing, per-layer embeddings");
             GPT g(gc, 1);
             check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
@@ -315,6 +329,17 @@ static void checkKind(const std::string& root, const std::string& kind) {
             GPT gg(bad, 1);
             CHECK(!load_gguf_llama(gg, dir + "/model.gguf"), what + " (GGUF)");
         };
+        if (kind == "gemma4_moe") {
+            Config plain = cfg; plain.moe_parallel_dense = false;
+            refuses(plain, "gemma4_moe: the parallel dense MLP / expert block must be configured");
+            Config dense = gemma4Config(); dense.n_layer = 4; dense.sliding_pattern = 2; dense.kv_shared_layers = 0;
+            dense.shared_double_ff = false;
+            refuses(dense, "gemma4_moe: a dense model refuses the MoE checkpoint");
+            Config topk = cfg; topk.n_expert_used = 1;
+            GPT gk(topk, 1);
+            CHECK(!load_gguf_llama(gk, dir + "/model.gguf"), "gemma4_moe: GGUF expert_used_count must match");
+            return;
+        }
         if (kind == "gemma4_ple") {
             Config noPle = cfg; noPle.ple_dim = 0;
             refuses(noPle, "gemma4_ple: per-layer embeddings must be configured");
@@ -517,7 +542,7 @@ static void gradCheckLlama4(bool flash) {
 // Backward through Gemma 4's per-kind head geometry, K = V global layers, value
 // norm, proportional partial RoPE, KV sharing (gradients from the sharing layers
 // flow into the source layer's K/V weights) and layer scalars vs finite differences.
-static void gradCheckGemma4(bool flash, int pleDim = 0) {
+static void gradCheckGemma4(bool flash, int pleDim = 0, bool moe = false) {
     Config c;
     c.vocab = 19; c.n_layer = 4; c.d_model = 12; c.n_head = 2; c.n_kv_head = 2; c.d_ff = 10; c.max_seq = 16;
     c.head_dim_override = 4; c.gelu_ffn = true; c.embed_scale = true; c.sandwich_norm = true; c.qk_norm = true;
@@ -526,9 +551,16 @@ static void gradCheckGemma4(bool flash, int pleDim = 0) {
     c.global_head_dim = 8; c.global_kv_heads = 1; c.global_k_eq_v = true; c.global_rope_dim = 4;
     c.v_norm = true; c.layer_scalar = true; c.kv_shared_layers = 2; c.shared_double_ff = true;
     c.flash_attention = flash; c.tie_embeddings = true; c.ple_dim = pleDim;
+    if (moe) {                                   // Gemma 4 MoE block beside the dense MLP
+        c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 6; c.shared_ff = 10; c.moe_parallel_dense = true;
+        c.kv_shared_layers = 0; c.shared_double_ff = false;
+    }
     GPT g(c, 17);
     for (auto& [name, p] : g.named_parameters())
-        for (size_t i = 0; i < p->data.size(); ++i) p->data[i] += 0.3f * std::sin(0.7f * (float)i + (float)name.size());
+        for (size_t i = 0; i < p->data.size(); ++i) {
+            const float amp = name.find("router") != std::string::npos && name.find("scale") == std::string::npos ? 3.0f : 0.3f;
+            p->data[i] += amp * std::sin(0.7f * (float)i + (float)name.size());
+        }
     const std::vector<int> ids = {1, 5, 9, 3, 7, 2, 11, 4}, tgt = {5, 9, 3, 7, 2, 11, 4, 6};
     auto lossOf = [&]() { return (double)ag::softmax_cross_entropy(g.forward(ids), tgt)->data[0]; };
     for (auto& p : g.parameters()) p->grad.assign(p->data.size(), 0.0f);
@@ -547,10 +579,11 @@ static void gradCheckGemma4(bool flash, int pleDim = 0) {
             if (err >= 2e-2) std::printf("  %s[%zu] fd=%.6g analytic=%.6g\n", name.c_str(), i, fd, (double)p->grad[i]);
             worst = std::max(worst, err);
             ++checked;
-            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + (pleDim ? "PLE " : "") + "Gemma 4 gradient of " + name);
+            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + (pleDim ? "PLE " : "") + (moe ? "MoE " : "") +
+                                  "Gemma 4 gradient of " + name);
         }
     }
-    std::printf("Gemma 4%s (%s) gradient check: %d entries, worst error %.2e\n", pleDim ? " + PLE" : "",
+    std::printf("Gemma 4%s%s (%s) gradient check: %d entries, worst error %.2e\n", pleDim ? " + PLE" : "", moe ? " + MoE" : "",
                 flash ? "flash attention" : "attention", checked, worst);
 }
 
@@ -577,7 +610,7 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/moe_tiny";
-    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4", "gemma4_ple"})
+    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4", "gemma4_ple", "gemma4_moe"})
         checkKind(root, kind);
     gradCheck(true);
     gradCheck(false);
@@ -588,6 +621,7 @@ int main(int argc, char** argv) {
     gradCheckGemma4(false);
     gradCheckGemma4(true);
     gradCheckGemma4(false, 3);
+    gradCheckGemma4(false, 0, true);
     trainSmoke();
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {

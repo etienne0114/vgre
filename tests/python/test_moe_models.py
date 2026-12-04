@@ -2,7 +2,7 @@
 (tests/data/moe_tiny/<kind>: Mixtral, Qwen2-MoE with a gated shared expert,
 Qwen3-MoE with QK-norm, DeepSeek-V2/V3 with latent attention and grouped routing, Llama 4 with
 interleaved input-gated experts, NoPE layers and chunked attention, Gemma 4
-with per-kind head geometry, K = V global layers, KV sharing and per-layer embeddings): `LanguageModel.from_gguf`
+with per-kind head geometry, K = V global layers, KV sharing, per-layer embeddings and the MoE block): `LanguageModel.from_gguf`
 (expert layout read from the GGUF metadata) and `LanguageModel.from_pretrained` (from the
 Hugging Face config.json) must both predict, at every prompt position, the same next token
 as transformers (reference logits recorded by make_fixture.py)."""
@@ -45,8 +45,10 @@ expected_opts = {
                    global_rope_dim=8, v_norm=True, layer_scalar=True, kv_shared_layers=2, shared_double_ff=True,
                    tie_embeddings=True),
     "gemma4_ple": dict(ple_dim=8, sliding_pattern=2, global_head_dim=32, kv_shared_layers=2, layer_scalar=True),
+    "gemma4_moe": dict(n_expert=4, n_expert_used=2, expert_ff=16, shared_ff=48, moe_parallel_dense=True,
+                       moe_norm_topk=True, global_kv_heads=1, global_k_eq_v=True),
 }
-for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4", "gemma4_ple"):
+for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4", "gemma4_ple", "gemma4_moe"):
     here = os.path.join(root, kind)
     opts = hf_config_options(json.load(open(os.path.join(here, "config.json"))))
     for k, v in expected_opts[kind].items():
@@ -146,7 +148,7 @@ if "global_k_eq_v" in hf_config_options(json.load(open(os.path.join(root, "gemma
     failures += 1
     print("FAIL: Gemma 4 without attention_k_eq_v mapped to global_k_eq_v")
 for bad, needle in ((dict(hidden_size_per_layer_input=8, vocab_size_per_layer_input=512), "per-layer input"),
-                    (dict(enable_moe_block=True), "mixture"),
+                    (dict(enable_moe_block=True, num_experts=4, top_k_experts=2, moe_intermediate_size=8), "double-wide"),
                     (dict(layer_types=["full_attention"] + g4["layer_types"][1:]), "layout")):
     try:
         hf_config_options(dict(g4, **bad))

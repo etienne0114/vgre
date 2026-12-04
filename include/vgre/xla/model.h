@@ -107,6 +107,12 @@ struct Config {
                                   // (Llama 4 interleave_moe_layer_step)
     bool  moe_gate_input = false; // gates scale each routed expert's input, not its
                                   // output (Llama 4)
+    bool  moe_parallel_dense = false; // Gemma 4 MoE block: the dense MLP (the layer's
+                                  // Wgate/Wup/Wdown, shared_ff wide, on the pre-FFN norm)
+                                  // and the routed experts (on their own pre-norm) run
+                                  // side by side, each RMS-normalized after, then summed;
+                                  // the router reads RMSNorm(x)·router_scale/√d_model and
+                                  // each selected gate is × a learned per-expert scale
     // ── Llama 4 attention: NoPE layers and chunked local attention ──
     int   nope_interval = 0;      // >0: layers with (l+1) % nope_interval == 0 use no RoPE
                                   // ("NoPE" layers); the others are RoPE layers
@@ -391,6 +397,9 @@ private:
         // Wgate/Wup/Wdown above.
         Var router, shexp_gate;
         Var router_bias;              // [E] selection-only bias (cfg.moe_selection_bias)
+        // Gemma 4 MoE block (cfg.moe_parallel_dense): router input gain [D], per-expert
+        // gate scale [E], the experts' pre-norm and the two branch post-norms [D].
+        Var router_scale, expert_scale, pre_ffn2_g, post_ffn1_g, post_ffn2_g;
         std::vector<Expert> experts;
         // Multi-head latent attention (cfg.mla()). Wq is then the query projection
         // from x or from the q_lora bottleneck, each head laid out [rope | nope];
@@ -411,7 +420,8 @@ private:
     // The MoE FFN of layer `Ly` on P normalized rows `Hn` [P,D] → `out` [P,D]:
     // route, run each selected expert over its tokens, gate-weighted sum, plus the
     // (optionally gated) shared expert. Shared by every raw inference path.
-    void moeRows(const Layer& Ly, const float* Hn, int P, float* out, const RowsMM& mm) const;
+    // `Xres` [P,D] are the rows before the pre-FFN norm (read by the Gemma 4 block).
+    void moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, float* out, const RowsMM& mm) const;
     // The router options of layer L (gate function, normalization, bias, groups).
     vgre::moe::RoutingOptions routingOptions(const Layer& L) const;
     // MLA projections of P normalized rows at absolute positions pos[0..P-1]:

@@ -157,6 +157,10 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT: invalid Gemma 4 attention layout (even global head size; global KV heads "
                                     "divide n_head; fewer shared-KV layers than layers; not combined with latent "
                                     "attention, attention bias or SubLN)");
+    if (cfg_.moe_parallel_dense && (!cfg_.moe() || cfg_.shared_ff <= 0 || cfg_.shared_expert_gate ||
+                                    cfg_.moe_gate_input || !cfg_.sandwich_norm))
+        throw std::invalid_argument("GPT: the Gemma 4 MoE block needs experts, a dense MLP width (shared_ff) and "
+                                    "sandwich norms, without a shared-expert gate or input gating");
     if (cfg_.ple_dim < 0 || (cfg_.ple_dim > 0 && (cfg_.mla() || cfg_.sub_norm)))
         throw std::invalid_argument("GPT: per-layer embeddings need ple_dim > 0 and are not combined with latent "
                                     "attention or SubLN");
@@ -238,6 +242,13 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             if (cfg_.moe_selection_bias)    // not a gradient-trained parameter
                 L.router_bias = make({cfg_.n_expert}, std::vector<float>((size_t)cfg_.n_expert, 0.0f), false);
             if (cfg_.shared_expert_gate) L.shexp_gate = initParam({D, 1}, s_ff, rng, params_);
+            if (cfg_.moe_parallel_dense) {  // Gemma 4 MoE block
+                L.router_scale = initOnes(D, params_);
+                L.expert_scale = initOnes(cfg_.n_expert, params_);
+                L.pre_ffn2_g = initOnes(D, params_);
+                L.post_ffn1_g = initOnes(D, params_);
+                L.post_ffn2_g = initOnes(D, params_);
+            }
             L.experts.resize((size_t)cfg_.n_expert);
             for (auto& E : L.experts) {
                 E.gate.w = initParam({D, FE}, s_ff, rng, params_);
@@ -521,7 +532,12 @@ Var GPT::forward(const std::vector<int>& ids) {
             // Sigmoid scores renormalized over the selection are the same softmax
             // of log σ(z) = -softplus(-z).
             const int E = cfg_.n_expert, K = cfg_.n_expert_used;
-            Var rl = matmul(h2, L.router);                             // [T, E]
+            // Gemma 4 block: the router reads RMSNorm(x)·router_scale/√D and the
+            // experts their own pre-norm of x; otherwise both read h2.
+            const bool par = cfg_.moe_parallel_dense;
+            Var rin = par ? scale(rms_norm(x, L.router_scale, eps), 1.0f / std::sqrt((float)cfg_.d_model)) : h2;
+            Var ein = par ? rms_norm(x, L.pre_ffn2_g, eps) : h2;
+            Var rl = matmul(rin, L.router);                            // [T, E]
             const vgre::moe::Routing r = vgre::moe::moe_route(rl->data.data(), (int)T, E, K, routingOptions(L));
             std::vector<float> sel((size_t)T * E, cfg_.moe_norm_topk ? -1e30f : 0.0f);
             std::vector<std::vector<int>> rows((size_t)E);
@@ -540,6 +556,9 @@ Var GPT::forward(const std::vector<int>& ids) {
                 gates = cfg_.moe_norm_topk ? softmax(add(rl, mask)) : mul(softmax(rl), mask);
             }
             if (cfg_.moe_route_scale != 1.0f) gates = scale(gates, cfg_.moe_route_scale);
+            if (par)                                                   // per-expert gate scale
+                gates = mul(gates, matmul(make({(int64_t)T, 1}, std::vector<float>((size_t)T, 1.0f)),
+                                          reshape(L.expert_scale, {1, (int64_t)E})));
             Var flatGates = reshape(gates, {(int64_t)T * E, 1});
             Var onesD = make({1, (int64_t)cfg_.d_model}, std::vector<float>((size_t)cfg_.d_model, 1.0f));
             for (int e = 0; e < E; ++e) {
@@ -553,12 +572,15 @@ Var GPT::forward(const std::vector<int>& ids) {
                 if (cfg_.moe_gate_input) {                             // Llama 4: gate the expert's input
                     contrib = index_add(T, gatedMlp(mul(index_select(h2, idx), ge), X.gate.w, X.up.w, X.down.w, nullptr), idx);
                 } else {
-                    Var ye = gatedMlp(index_select(h2, idx), X.gate.w, X.up.w, X.down.w, nullptr);
+                    Var ye = gatedMlp(index_select(ein, idx), X.gate.w, X.up.w, X.down.w, nullptr);
                     contrib = index_add(T, mul(ye, ge), idx);
                 }
                 ff = ff ? add(ff, contrib) : contrib;
             }
-            if (L.Wgate) {                                             // shared expert
+            if (par) {                                                 // Gemma 4: dense MLP beside the experts
+                ff = add(rms_norm(gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr), L.post_ffn1_g, eps),
+                         rms_norm(ff, L.post_ffn2_g, eps));
+            } else if (L.Wgate) {                                      // shared expert
                 Var sh = gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr);
                 if (L.shexp_gate) sh = mul(sh, matmul(sigmoid(matmul(h2, L.shexp_gate)), onesD));
                 ff = add(ff, sh);
@@ -874,12 +896,29 @@ void validateGenerationInputs(const Config& cfg, const std::vector<int>& prompt,
 }
 }  // namespace
 
-void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const RowsMM& mm) const {
+void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, float* out, const RowsMM& mm) const {
     const int D = cfg_.d_model, E = cfg_.n_expert, K = cfg_.n_expert_used, FE = cfg_.moe_ff();
+    // Gemma 4 block: the router reads RMSNorm(x)·router_scale/√D and the experts
+    // their own pre-norm of x (Xres); otherwise both read Hn.
+    const bool par = cfg_.moe_parallel_dense;
+    std::vector<float> rIn, eIn;
+    if (par) {
+        rIn.resize((size_t)P * D); eIn.resize((size_t)P * D);
+        const float rs = 1.0f / std::sqrt((float)D);
+        for (int p = 0; p < P; ++p) {
+            rmsNormVec(Xres + (size_t)p * D, Ly.router_scale->data.data(), &rIn[(size_t)p * D], D, cfg_.norm_eps);
+            for (int d = 0; d < D; ++d) rIn[(size_t)p * D + d] *= rs;
+            rmsNormVec(Xres + (size_t)p * D, Ly.pre_ffn2_g->data.data(), &eIn[(size_t)p * D], D, cfg_.norm_eps);
+        }
+    }
+    const float* rin = par ? rIn.data() : Hn;
+    const float* ein = par ? eIn.data() : Hn;
     // Router in fp32 (tiny, and the expert choice must not depend on the format).
     std::vector<float> rl((size_t)P * E);
-    intree::gemm_f32_threaded(false, false, P, E, D, Hn, Ly.router->data.data(), rl.data());
-    const vgre::moe::Routing r = vgre::moe::moe_route(rl.data(), P, E, K, routingOptions(Ly));
+    intree::gemm_f32_threaded(false, false, P, E, D, rin, Ly.router->data.data(), rl.data());
+    vgre::moe::Routing r = vgre::moe::moe_route(rl.data(), P, E, K, routingOptions(Ly));
+    if (par)                                                 // per-expert gate scale
+        for (size_t i = 0; i < r.gates.size(); ++i) r.gates[i] *= Ly.expert_scale->data[(size_t)r.ids[i]];
     std::vector<std::vector<std::pair<int, float>>> assign((size_t)E);
     for (int p = 0; p < P; ++p)
         for (int j = 0; j < K; ++j) {
@@ -901,7 +940,7 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const Row
         X.resize((size_t)ne * D);
         for (int i = 0; i < ne; ++i) {
             float* xr = &X[(size_t)i * D];
-            std::memcpy(xr, &Hn[(size_t)as[(size_t)i].first * D], sizeof(float) * D);
+            std::memcpy(xr, &ein[(size_t)as[(size_t)i].first * D], sizeof(float) * D);
             if (cfg_.moe_gate_input)                         // Llama 4: the gate scales the input
                 for (int d = 0; d < D; ++d) xr[d] *= as[(size_t)i].second;
         }
@@ -919,11 +958,22 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const Row
     }
     if (Ly.Wgate) {                                          // shared expert, every token
         const int FS = cfg_.shared_ff;
+        auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
         G.resize((size_t)P * FS); U.resize((size_t)P * FS); Y.resize((size_t)P * D);
-        mm(Hn, P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, FS, &Ly.Wgate_tern);
-        mm(Hn, P, Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   U.data(), D, FS, &Ly.Wup_tern);
+        mm(Hn, P, wf(Ly.Wgate), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, FS, &Ly.Wgate_tern);
+        mm(Hn, P, wf(Ly.Wup),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   U.data(), D, FS, &Ly.Wup_tern);
         act((size_t)P * FS);
-        mm(G.data(), P, Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Y.data(), FS, D, &Ly.Wdown_tern);
+        mm(G.data(), P, wf(Ly.Wdown), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Y.data(), FS, D, &Ly.Wdown_tern);
+        if (par) {                                           // Gemma 4: both branches post-normed, summed
+            for (int p = 0; p < P; ++p) {
+                float* o = &out[(size_t)p * D];
+                float* y = &Y[(size_t)p * D];
+                rmsNormVec(o, Ly.post_ffn2_g->data.data(), o, D, cfg_.norm_eps);
+                rmsNormVec(y, Ly.post_ffn1_g->data.data(), y, D, cfg_.norm_eps);
+                for (int d = 0; d < D; ++d) o[d] = y[d] + o[d];
+            }
+            return;
+        }
         for (int p = 0; p < P; ++p) {
             float s = 1.0f;
             if (Ly.shexp_gate) {                             // sigmoid(x·w) (Qwen2-MoE)
@@ -1383,7 +1433,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             for (int i = 0; i < D; ++i) x[i] += proj[i];                  // residual
             rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
             if (cfg_.moe_layer(l)) {
-                moeRows(Ly, h2.data(), 1, ff.data(), mvB);
+                moeRows(Ly, h2.data(), x.data(), 1, ff.data(), mvB);
             } else {
             mv(h2.data(), Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, gate.data(), D, F, &Ly.Wgate_tern);
             mv(h2.data(), Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   up.data(),   D, F, &Ly.Wup_tern);
@@ -1526,7 +1576,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
             if (cfg_.moe_layer(l)) {
-                moeRows(Ly, Hn.data(), P, Fb.data(), mvB);
+                moeRows(Ly, Hn.data(), Xb.data(), P, Fb.data(), mvB);
             } else {
             mvB(Hn.data(), P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(),  D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), P, Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   Up2.data(), D, F, &Ly.Wup_tern);
@@ -1839,6 +1889,11 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
         if (L.router) out.emplace_back(pre + "router", L.router);
         if (L.router_bias) out.emplace_back(pre + "router_bias", L.router_bias);
         if (L.shexp_gate) out.emplace_back(pre + "shexp_gate", L.shexp_gate);
+        if (L.router_scale) { out.emplace_back(pre + "router_scale", L.router_scale);
+                              out.emplace_back(pre + "expert_scale", L.expert_scale);
+                              out.emplace_back(pre + "pre_ffn2_g", L.pre_ffn2_g);
+                              out.emplace_back(pre + "post_ffn1_g", L.post_ffn1_g);
+                              out.emplace_back(pre + "post_ffn2_g", L.post_ffn2_g); }
         for (size_t e = 0; e < L.experts.size(); ++e) {
             const std::string ep = pre + "experts." + std::to_string(e) + ".";
             out.emplace_back(ep + "Wgate", L.experts[e].gate.w);
@@ -2243,7 +2298,7 @@ struct BatchDecoder::Impl {
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
             if (cfg.moe_layer(l)) {
-                m.moeRows(Ly, Hn.data(), B, Fb.data(), mmFn());
+                m.moeRows(Ly, Hn.data(), X.data(), B, Fb.data(), mmFn());
             } else {
             mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);

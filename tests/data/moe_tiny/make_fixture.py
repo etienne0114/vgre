@@ -419,7 +419,12 @@ G4_NAMES = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layern
             "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
             "mlp.down_proj.weight": "ffn_down.weight", "layer_scalar": "layer_output_scale.weight",
             "per_layer_input_gate.weight": "inp_gate.weight", "per_layer_projection.weight": "proj.weight",
-            "post_per_layer_input_norm.weight": "post_norm.weight"}
+            "post_per_layer_input_norm.weight": "post_norm.weight",
+            "router.proj.weight": "ffn_gate_inp.weight", "router.scale": "ffn_gate_inp.scale",
+            "router.per_expert_scale": "ffn_down_exps.scale", "experts.gate_up_proj": "ffn_gate_up_exps.weight",
+            "experts.down_proj": "ffn_down_exps.weight", "pre_feedforward_layernorm_2.weight": "pre_ffw_norm_2.weight",
+            "post_feedforward_layernorm_1.weight": "post_ffw_norm_1.weight",
+            "post_feedforward_layernorm_2.weight": "post_ffw_norm_2.weight"}
 G4_TOP = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "output_norm.weight",
           "model.embed_tokens_per_layer.weight": "per_layer_token_embd.weight",
           "model.per_layer_model_projection.weight": "per_layer_model_proj.weight",
@@ -445,6 +450,10 @@ def write_gemma4_gguf(path, cfg, st_path):
     w.add_final_logit_softcapping(cfg.final_logit_softcapping)
     w.add_sliding_window(cfg.sliding_window)
     w.add_shared_kv_layers(cfg.num_kv_shared_layers)
+    if cfg.enable_moe_block:
+        w.add_expert_count(cfg.num_experts)
+        w.add_expert_used_count(cfg.top_k_experts)
+        w.add_expert_feed_forward_length(cfg.moe_intermediate_size)
     w.add_embedding_length_per_layer_input(cfg.hidden_size_per_layer_input or 0)
     w.add_sliding_window_pattern(swa)
     w.add_key_length(cfg.global_head_dim)
@@ -493,6 +502,16 @@ def build_gemma4(kind):
                                 num_kv_shared_layers=2, use_double_wide_mlp=True, hidden_size_per_layer_input=0,
                                 final_logit_softcapping=30.0, max_position_embeddings=128,
                                 pad_token_id=0, bos_token_id=1, eos_token_id=2)
+    if kind == "gemma4_moe":
+        # 26B-A4B-style MoE block on every layer (4 experts, top-2) beside the dense
+        # MLP; global layers with one KV head and K = V; no KV sharing.
+        return Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=4,
+                                num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
+                                num_global_key_value_heads=1, attention_k_eq_v=True, sliding_window=4,
+                                layer_types=["sliding_attention", "full_attention"] * 2, num_kv_shared_layers=0,
+                                enable_moe_block=True, num_experts=4, top_k_experts=2, moe_intermediate_size=16,
+                                hidden_size_per_layer_input=0, final_logit_softcapping=30.0,
+                                max_position_embeddings=128, pad_token_id=0, bos_token_id=1, eos_token_id=2)
     # gemma4_ple: E2B-style per-layer embeddings (8 per layer), global layers with
     # their own V projection, no double-wide MLP.
     return Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=4,
@@ -504,8 +523,8 @@ def build_gemma4(kind):
                             max_position_embeddings=128, pad_token_id=0, bos_token_id=1, eos_token_id=2)
 
 
-for kind in [k for k in ("gemma4", "gemma4_ple") if not ONLY or k in ONLY]:
-    torch.manual_seed({"gemma4": 27, "gemma4_ple": 28}[kind])
+for kind in [k for k in ("gemma4", "gemma4_ple", "gemma4_moe") if not ONLY or k in ONLY]:
+    torch.manual_seed({"gemma4": 27, "gemma4_ple": 28, "gemma4_moe": 29}[kind])
     cfg = build_gemma4(kind)
     model = Gemma4ForCausalLM(cfg).eval()
     with torch.no_grad():
@@ -514,6 +533,11 @@ for kind in [k for k in ("gemma4", "gemma4_ple") if not ONLY or k in ONLY]:
         for name, b in model.named_buffers():
             if name.endswith("layer_scalar"):
                 b.uniform_(0.5, 1.5)
+        for name, p in model.named_parameters():
+            if name.endswith("router.proj.weight"):      # well-separated expert choices
+                p.normal_(0.0, 1.5)
+            elif name.endswith(("router.scale", "router.per_expert_scale")):
+                p.uniform_(0.5, 1.5)
     out = os.path.join(HERE, kind)
     os.makedirs(out, exist_ok=True)
     model.save_pretrained(out, safe_serialization=True)

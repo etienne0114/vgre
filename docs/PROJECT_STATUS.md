@@ -89,7 +89,7 @@ CPU tiers for anything outside its subset. The accepted language is in
 ### Machine learning on CPU
 In-tree GEMM (fp32/bf16/ternary/MXFP4), autograd, AdamW/SGD, Llama-style transformers (Llama,
 Mistral, Qwen2, Qwen3 with per-head QK-norm, Phi-3/4, Gemma 1/2/3, Gemma 4 (per-kind
-head sizes, K = V, cross-layer KV sharing, per-layer embeddings), the Mixtral,
+head sizes, K = V, cross-layer KV sharing, per-layer embeddings, the 26B-A4B MoE block), the Mixtral,
 Qwen2-MoE and Qwen3-MoE mixtures of experts, DeepSeek-V2/V3 with multi-head latent
 attention and grouped sigmoid/softmax routing, and Llama 4 with interleaved input-gated
 experts, NoPE layers and chunked attention — checked logit-for-logit against transformers on

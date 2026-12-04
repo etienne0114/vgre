@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Gemma 4 mixture-of-experts block (26B-A4B)
+
+- `Config::moe_parallel_dense` adds Gemma 4's MoE block: on every layer the dense
+  MLP (pre-FFN norm, `shared_ff` wide) and the routed GeGLU experts (their own
+  pre-norm) run side by side, each RMS-normalized, then summed before the usual
+  post-FFN norm. The router reads RMSNorm(x)·router_scale/√d_model; softmax top-k
+  gates are renormalized and multiplied by a learned per-expert scale. Training
+  forward (gradient-checked through router gain, per-expert scales and both
+  branches) and every decode path, all weight modes.
+- Loaded from safetensors (`router.proj`, `router.scale`, `router.per_expert_scale`,
+  fused `experts.gate_up_proj` [E, 2F, D] / `experts.down_proj`, the
+  `*_feedforward_layernorm_{1,2}` norms) and llama.cpp `gemma4` GGUF
+  (`ffn_gate_inp(.scale)`, `ffn_gate_up_exps` or split, `ffn_down_exps(.scale)`,
+  `pre_ffw_norm_2`, `post_ffw_norm_{1,2}`, expert metadata). Python maps
+  `enable_moe_block` / `num_experts` / `top_k_experts` / `moe_intermediate_size`.
+- New fixture `tests/data/moe_tiny/gemma4_moe`: logits within 4e-7 of transformers
+  from both formats. missingFeatures 2.5 now lists only experts on the Vulkan tier.
+
 ## 2026-12 (continued) — Gemma 4 per-layer embeddings (E2B/E4B)
 
 - `Config::ple_dim` adds Gemma 4's per-layer embeddings: a `[vocab, n_layer·ple_dim]`

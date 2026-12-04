@@ -99,6 +99,11 @@ struct LlamaNames {
     // gates each expert's input (Config::moe_gate_input must agree).
     std::string exp_gate_up = {};
     bool gate_input = false;
+    // Gemma 4 MoE block: experts fused as gate_up [E, 2F, D] (out, in; gate rows
+    // first) with down [E, D, F] in exp_down (exps_stacked); router input gain [D],
+    // per-expert gate scale [E], experts' pre-norm and the two branch post-norms.
+    std::string exp_gate_up_rows = {}, router_scale = {}, expert_scale = {};
+    std::string pre_ffn2 = {}, post_ffn1 = {}, post_ffn2 = {};
     std::string layer_scalar = {};                       // Gemma 4 per-layer output scalar
     // Gemma 4 per-layer embeddings: the table [V, L·P], the projection [L·P, D] and
     // its norm [P] (full names), and per layer the gate [P, D], the output
@@ -439,7 +444,24 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 std::vector<float> one(lit.data.begin() + (long)(per * e), lit.data.begin() + (long)(per * (e + 1)));
                 put(dstName, transpose(one, rows, cols));
             };
-            if (!nm.exp_gate_up.empty()) {
+            if (!nm.exp_gate_up_rows.empty() && rd.info(src(l, nm.exp_gate_up_rows))) {
+                // Fused (out, in) experts: gate_up [E, 2F, D] → gate = rows [0, F), up = [F, 2F).
+                const auto* tg = rd.info(src(l, nm.exp_gate_up_rows));
+                Literal gu;
+                if (tg->shape != std::vector<int64_t>{E, 2 * (int64_t)FE, D} || !rd.load(src(l, nm.exp_gate_up_rows), gu)) {
+                    VGRE_LOG_ERROR("llama_loader", "fused expert gate_up (shape n_expert x 2*expert_ff x d_model) at layer " +
+                                                       std::to_string(l));
+                    ok = false;
+                    break;
+                }
+                for (int e = 0; e < E && ok; ++e) {
+                    const std::string ep = "experts." + std::to_string(e) + ".";
+                    const float* base = gu.data.data() + (size_t)e * 2 * FE * D;
+                    put(vp(l, ep + "Wgate"), transpose(std::vector<float>(base, base + (size_t)FE * D), FE, D));
+                    put(vp(l, ep + "Wup"), transpose(std::vector<float>(base + (size_t)FE * D, base + (size_t)2 * FE * D), FE, D));
+                    expert(nm.exp_down, e, D, FE, vp(l, ep + "Wdown"));
+                }
+            } else if (!nm.exp_gate_up.empty()) {
                 // Fused (in, out) experts: gate_up [E, D, 2F] → gate = columns [0, F),
                 // up = [F, 2F); down [E, F, D] is already VGRE's [in, out].
                 const auto* tg = rd.info(src(l, nm.exp_gate_up));
@@ -468,11 +490,28 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                                                                 dn.data.begin() + (long)((size_t)(e + 1) * FE * D)));
                 }
             }
-            for (int e = 0; e < E && ok && nm.exp_gate_up.empty(); ++e) {
+            const bool fusedRows = !nm.exp_gate_up_rows.empty() && rd.info(src(l, nm.exp_gate_up_rows));
+            for (int e = 0; e < E && ok && nm.exp_gate_up.empty() && !fusedRows; ++e) {
                 const std::string ep = "experts." + std::to_string(e) + ".";
                 expert(nm.exp_gate, e, FE, D, vp(l, ep + "Wgate"));
                 expert(nm.exp_up,   e, FE, D, vp(l, ep + "Wup"));
                 expert(nm.exp_down, e, D, FE, vp(l, ep + "Wdown"));
+            }
+            // Gemma 4 MoE block: router input gain, per-expert scale and the extra norms.
+            const bool ckptPar = !nm.router_scale.empty() && rd.info(src(l, nm.router_scale)) != nullptr;
+            if (ok && c.moe_parallel_dense != ckptPar) {
+                VGRE_LOG_ERROR("llama_loader", c.moe_parallel_dense ? "moe_parallel_dense set but checkpoint has no Gemma 4 MoE block"
+                                                                    : "checkpoint has a Gemma 4 MoE block — set moe_parallel_dense");
+                ok = false;
+            }
+            if (ok && ckptPar) {
+                loadNorm(src(l, nm.router_scale), vp(l, "router_scale"));
+                auto w = loadMat(src(l, nm.expert_scale), R, C);
+                if (ok && R * C != E) { VGRE_LOG_ERROR("llama_loader", "per-expert scale shape"); ok = false; }
+                if (ok) put(vp(l, "expert_scale"), w);
+                loadNorm(src(l, nm.pre_ffn2), vp(l, "pre_ffn2_g"));
+                loadNorm(src(l, nm.post_ffn1), vp(l, "post_ffn1_g"));
+                loadNorm(src(l, nm.post_ffn2), vp(l, "post_ffn2_g"));
             }
             const bool ckptBias = !nm.router_bias.empty() && rd.info(src(l, nm.router_bias)) != nullptr;
             if (ok && c.moe_selection_bias != ckptBias) {
@@ -737,6 +776,17 @@ bool load_gemma_safetensors(GPT& model, const std::string& path) {
     nm.ple_gate = "per_layer_input_gate.weight";
     nm.ple_out = "per_layer_projection.weight";
     nm.ple_post = "post_per_layer_input_norm.weight";
+    // Gemma 4 MoE block (26B-A4B): router, fused experts, the dense MLP beside them.
+    nm.router = "router.proj.weight";
+    nm.router_scale = "router.scale";
+    nm.expert_scale = "router.per_expert_scale";
+    nm.exp_gate_up_rows = "experts.gate_up_proj";
+    nm.exp_down = "experts.down_proj";
+    nm.exps_stacked = true;
+    nm.sh_gate = "mlp.gate_proj.weight"; nm.sh_up = "mlp.up_proj.weight"; nm.sh_down = "mlp.down_proj.weight";
+    nm.pre_ffn2 = "pre_feedforward_layernorm_2.weight";
+    nm.post_ffn1 = "post_feedforward_layernorm_1.weight";
+    nm.post_ffn2 = "post_feedforward_layernorm_2.weight";
     return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
 }
 
@@ -751,6 +801,13 @@ bool load_gguf_gemma(GPT& model, const std::string& path) {
         "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
         "attn_q.bias", "attn_k.bias", "attn_v.bias", "", "",
         "post_attention_norm.weight", "post_ffw_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight"};
+    if (auto used = g->metadataNumber("gemma4.expert_used_count");
+        used && model.config().moe() && (int)*used != model.config().n_expert_used) {
+        VGRE_LOG_ERROR("gemma_loader", "GGUF routes " + std::to_string((int)*used) +
+                                           " experts per token; the model has n_expert_used=" +
+                                           std::to_string(model.config().n_expert_used));
+        return false;
+    }
     nm.layer_scalar = "layer_output_scale.weight";      // Gemma 4
     nm.ple_emb = "per_layer_token_embd.weight";
     nm.ple_proj = "per_layer_model_proj.weight";
@@ -758,6 +815,18 @@ bool load_gguf_gemma(GPT& model, const std::string& path) {
     nm.ple_gate = "inp_gate.weight";
     nm.ple_out = "proj.weight";
     nm.ple_post = "post_norm.weight";
+    // Gemma 4 MoE block: experts fused (ffn_gate_up_exps) or split, the per-expert
+    // scale folded into ffn_down_exps.scale, the router gain as ffn_gate_inp.scale.
+    nm.router = "ffn_gate_inp.weight";
+    nm.router_scale = "ffn_gate_inp.scale";
+    nm.expert_scale = "ffn_down_exps.scale";
+    nm.exp_gate_up_rows = "ffn_gate_up_exps.weight";
+    nm.exp_gate = "ffn_gate_exps.weight"; nm.exp_up = "ffn_up_exps.weight"; nm.exp_down = "ffn_down_exps.weight";
+    nm.exps_stacked = true;
+    nm.sh_gate = "ffn_gate.weight"; nm.sh_up = "ffn_up.weight"; nm.sh_down = "ffn_down.weight";
+    nm.pre_ffn2 = "pre_ffw_norm_2.weight";
+    nm.post_ffn1 = "post_ffw_norm_1.weight";
+    nm.post_ffn2 = "post_ffw_norm_2.weight";
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/true);
 }
 
@@ -793,11 +862,18 @@ bool gemma4ConfigFromGguf(const GGUF& g, int max_seq, Config& c, std::string* er
     const int L = n.n_layer;
     n.ple_dim = (int)num("embedding_length_per_layer_input").value_or(0.0);
     if (n.ple_dim < 0) return fail("bad Gemma 4 embedding_length_per_layer_input");
-    if (g.metadataNumber(a + "expert_count").value_or(0.0) > 0.0)
-        return fail("the Gemma 4 mixture-of-experts block is not supported");
-    for (int l = 0; l < L; ++l)
-        if (g.info("blk." + std::to_string(l) + ".ffn_gate_inp.weight"))
-            return fail("the Gemma 4 mixture-of-experts block is not supported");
+    // MoE block (26B-A4B): every layer has the dense MLP and routed experts side by side.
+    n.n_expert = (int)num("expert_count").value_or(0.0);
+    if (n.n_expert > 0) {
+        n.n_expert_used = (int)num("expert_used_count").value_or(0.0);
+        n.expert_ff = (int)num("expert_feed_forward_length").value_or(0.0);
+        if (n.n_expert_used <= 0 || n.expert_ff <= 0) return fail("Gemma 4 MoE GGUF needs expert_used_count and expert_feed_forward_length");
+        for (int l = 0; l < L; ++l)
+            if (!g.info("blk." + std::to_string(l) + ".ffn_gate_inp.weight"))
+                return fail("Gemma 4 MoE GGUF: every layer must have an expert router");
+        n.moe_parallel_dense = true;
+        n.moe_norm_topk = true;
+    }
     std::vector<double> pattern, kvArr, ffArr;
     if (!perLayer("attention.sliding_window_pattern", L, pattern))
         return fail("Gemma 4 GGUF needs attention.sliding_window_pattern (one entry per layer)");
@@ -839,6 +915,10 @@ bool gemma4ConfigFromGguf(const GGUF& g, int max_seq, Config& c, std::string* er
     for (int l = 0; l < L; ++l)
         if ((int)ffArr[(size_t)l] != ((n.shared_double_ff && l >= firstShared) ? 2 * n.d_ff : n.d_ff))
             return fail("this Gemma 4 feed_forward_length layout is not supported");
+    if (n.moe_parallel_dense) {
+        if (n.shared_double_ff) return fail("Gemma 4 MoE with double-wide MLPs is not supported");
+        n.shared_ff = n.d_ff;                                // the dense MLP beside the experts
+    }
     if (firstGlobal >= 0) {
         if (hdFull != n.head_dim_override) n.global_head_dim = hdFull;
         const int gkv = (int)kvArr[(size_t)firstGlobal];
