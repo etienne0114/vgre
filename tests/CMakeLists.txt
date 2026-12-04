@@ -1688,7 +1688,8 @@ set_tests_properties(DebugPtxDebugger PROPERTIES TIMEOUT 60)
 add_executable(test_gdb_client debug/test_gdb_client.cpp)
 target_link_libraries(test_gdb_client PRIVATE vgre Threads::Threads)
 add_test(NAME DebugGdbClient COMMAND test_gdb_client)
-set_tests_properties(DebugGdbClient PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+set_tests_properties(DebugGdbClient PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77
+    ENVIRONMENT "VGRE_RSP_TRACE=1")   # packet trace on stderr (shown only on failure)
 
 # Third-party fixtures (Hugging Face tokenizers, Khronos Vulkan headers) are
 # fetched by scripts/ci/fetch_test_fixtures.py into this directory (CI does it

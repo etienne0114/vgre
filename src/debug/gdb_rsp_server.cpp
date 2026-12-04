@@ -211,6 +211,9 @@ std::string GdbRspServer::laneNameHex(int thread) const {
 // ── Packet dispatch ───────────────────────────────────────────────────────────
 
 std::string GdbRspServer::handlePacket(const std::string& p) {
+    static const bool trace = std::getenv("VGRE_RSP_TRACE") != nullptr;
+    if (trace) std::fprintf(stderr, "rsp <- %s\n", p.c_str());
+    if (p.empty()) return "";
     if (p.empty()) return "";
 
     if (p == "?") return interp_.exited() ? "W00" : stopReply(StopReason::Breakpoint);
@@ -321,12 +324,14 @@ std::string GdbRspServer::handlePacket(const std::string& p) {
         size_t comma = p.find(',');
         uint64_t addr = std::strtoull(p.substr(1, comma - 1).c_str(), nullptr, 16);
         size_t len = std::strtoul(p.substr(comma + 1).c_str(), nullptr, 16);
+        if (comma == std::string::npos || len > 4096) return "E01";   // bounded by PacketSize
         std::vector<uint8_t> buf(len);
         if (!len || !PtxInterpreter::readGlobal(addr, buf.data(), len)) return "E14";
         return toHex(buf.data(), len);
     }
     if (p[0] == 'M') {                       // write memory
         size_t comma = p.find(','), colon = p.find(':');
+        if (comma == std::string::npos || colon == std::string::npos || colon < comma) return "E01";
         uint64_t addr = std::strtoull(p.substr(1, comma - 1).c_str(), nullptr, 16);
         size_t len = std::strtoul(p.substr(comma + 1, colon - comma - 1).c_str(), nullptr, 16);
         std::vector<uint8_t> data;

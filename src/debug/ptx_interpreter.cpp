@@ -21,6 +21,14 @@
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #include <sys/mman.h>
+#elif defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #endif
 
 namespace vgre {
@@ -835,49 +843,62 @@ bool PtxInterpreter::writeRegister(int thread, const std::string& name, uint64_t
     return true;
 }
 
-bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
-    if (!addr) return false;
+namespace {
+// Is [addr, addr+n) mapped (and writable when `write`)? Global loads and stores
+// — and debugger memory packets, which carry arbitrary addresses — must fail
+// cleanly rather than fault, like gdbserver's EFAULT. The last validated page
+// range is cached per thread (and per direction) so streaming kernels pay one
+// probe per page, not per access.
+bool hostRangeOk(uint64_t addr, size_t n, bool write) {
+    if (!addr || n == 0 || addr + n < addr) return false;   // null or wraps the address space
 #if defined(__linux__) || defined(__APPLE__)
-    // Probe the page range before touching it (a bad debugger poke must not
-    // crash the process, exactly like gdbserver's EFAULT handling).
-    static const long pg = sysconf(_SC_PAGESIZE);
-    uint64_t first = addr / pg, last = (addr + n - 1) / pg;
-    // Kernels stream through the same pages: remember the last validated page
-    // range per thread so a probe syscall is paid once per page, not per load.
-    thread_local uint64_t okFirst = 1, okLast = 0;
-    if (first < okFirst || last > okLast) {
+    static const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
+    const uint64_t first = addr / pg, last = (addr + n - 1) / pg;
+    thread_local uint64_t okFirst[2] = {1, 1}, okLast[2] = {0, 0};
+    if (first >= okFirst[write] && last <= okLast[write]) return true;
+    if (last - first > (1u << 20)) return false;              // > 4 GiB in one access: refuse
 #if defined(__APPLE__)
-        std::vector<char> vec((size_t)(last - first + 1));
+    std::vector<char> vec((size_t)(last - first + 1));
 #else
-        std::vector<unsigned char> vec((size_t)(last - first + 1));
+    std::vector<unsigned char> vec((size_t)(last - first + 1));
 #endif
-        if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-            return false;
-        okFirst = first; okLast = last;
+    if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
+        return false;
+    okFirst[write] = first; okLast[write] = last;
+    return true;
+#elif defined(_WIN32)
+    thread_local uint64_t okLo[2] = {1, 1}, okHi[2] = {0, 0};
+    if (addr >= okLo[write] && addr + n <= okHi[write]) return true;
+    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((LPCVOID)(uintptr_t)cur, &mbi, sizeof(mbi)) == 0) return false;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+        const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (write && !(mbi.Protect & writable)) return false;
+        const uint64_t rBase = (uint64_t)(uintptr_t)mbi.BaseAddress, rEnd = rBase + mbi.RegionSize;
+        if (!lo) lo = rBase;
+        hi = rEnd;
+        cur = rEnd;
     }
+    okLo[write] = lo; okHi[write] = hi;
+    return true;
+#else
+    (void)write;
+    return true;
 #endif
-    std::memcpy(dst, (const void*)addr, n);
+}
+}  // namespace
+
+bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
+    if (!hostRangeOk(addr, n, false)) return false;
+    std::memcpy(dst, (const void*)(uintptr_t)addr, n);
     return true;
 }
 
 bool PtxInterpreter::writeGlobal(uint64_t addr, const void* src, size_t n) {
-    if (!addr) return false;
-#if defined(__linux__) || defined(__APPLE__)
-    static const long pg = sysconf(_SC_PAGESIZE);
-    uint64_t first = addr / pg, last = (addr + n - 1) / pg;
-    thread_local uint64_t okFirst = 1, okLast = 0;   // last validated page range
-    if (first < okFirst || last > okLast) {
-#if defined(__APPLE__)
-        std::vector<char> vec((size_t)(last - first + 1));
-#else
-        std::vector<unsigned char> vec((size_t)(last - first + 1));
-#endif
-        if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-            return false;
-        okFirst = first; okLast = last;
-    }
-#endif
-    std::memcpy((void*)addr, src, n);
+    if (!hostRangeOk(addr, n, true)) return false;
+    std::memcpy((void*)(uintptr_t)addr, src, n);
     return true;
 }
 

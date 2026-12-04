@@ -117,6 +117,7 @@ static bool findDebugger(Debugger& d) {
 }
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // keep output if anything goes wrong mid-session
     Debugger dbg;
     if (!findDebugger(dbg)) {
         std::printf("SKIP: no gdb or lldb on PATH (set VGRE_DEBUGGER)\n");
@@ -186,7 +187,9 @@ int main() {
             " -o \"continue\"",
             dbg.cmd.c_str(), port, stPc, yaddr, yaddr);
     }
+    std::printf("command: %s\n", cmd);
     std::string out = run(cmd);
+    std::printf("--- debugger output ---\n%s\n--- end ---\n", out.c_str());
 
     CHECK(out.find("CTA 0 lane 0") != std::string::npos, "lanes shown as debugger threads");
     CHECK(out.find("lane 7") != std::string::npos, "all 8 lanes listed");
@@ -234,6 +237,6 @@ int main() {
     th.join();
 
     if (g_fail == 0) { std::printf("test_gdb_client: ALL CHECKS PASSED (%s)\n", dbg.cmd.c_str()); return 0; }
-    std::printf("test_gdb_client: %d FAILURE(S)\n--- debugger output ---\n%s\n", g_fail, out.c_str());
+    std::printf("test_gdb_client: %d FAILURE(S)\n", g_fail);
     return 1;
 }
