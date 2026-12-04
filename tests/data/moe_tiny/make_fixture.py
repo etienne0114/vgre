@@ -16,6 +16,10 @@ token sequence:
   `ffn_gate_inp_shexp`.
 * qwen3moe — 6 experts, top-2, renormalized gates, QK-norm, a 24-wide head.
   GGUF arch `qwen3moe`.
+
+DeepSeek-V2/V3 (latent attention, grouped routing) and Llama 4 (interleaved
+input-gated experts stored fused, NoPE layers, chunked attention) follow below;
+`python make_fixture.py llama4` regenerates only the named kinds.
 """
 import json
 import os
@@ -281,3 +285,118 @@ for kind in [k for k in ("deepseek_v2", "deepseek_v3") if not ONLY or k in ONLY]
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
     write_deepseek_gguf(os.path.join(out, "model.gguf"), kind, cfg, os.path.join(out, "model.safetensors"))
     print(kind, "written:", sorted(os.listdir(out)))
+
+
+# ── Llama 4: interleaved dense / MoE layers, input-gated sigmoid experts, NoPE ──
+# layers with attention temperature, chunked attention, L2 QK-norm, llama3 RoPE.
+from transformers import Llama4TextConfig, Llama4ForCausalLM  # noqa: E402
+
+L4 = dict(vocab_size=256, hidden_size=64, intermediate_size=32, intermediate_size_mlp=96, num_hidden_layers=4,
+          num_attention_heads=4, num_key_value_heads=2, head_dim=16, num_local_experts=4, num_experts_per_tok=2,
+          interleave_moe_layer_step=2, no_rope_layer_interval=4, attn_temperature_tuning=True, attn_scale=0.1,
+          use_qk_norm=True, rms_norm_eps=1e-5, max_position_embeddings=128, tie_word_embeddings=False,
+          rope_parameters={"rope_type": "llama3", "rope_theta": 500000.0, "factor": 8.0, "low_freq_factor": 1.0,
+                           "high_freq_factor": 4.0, "original_max_position_embeddings": 32},
+          pad_token_id=0, bos_token_id=1, eos_token_id=2)
+L4_ATTN = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layernorm.weight": "ffn_norm.weight",
+           "self_attn.q_proj.weight": "attn_q.weight", "self_attn.k_proj.weight": "attn_k.weight",
+           "self_attn.v_proj.weight": "attn_v.weight", "self_attn.o_proj.weight": "attn_output.weight",
+           "feed_forward.gate_proj.weight": "ffn_gate.weight", "feed_forward.up_proj.weight": "ffn_up.weight",
+           "feed_forward.down_proj.weight": "ffn_down.weight", "feed_forward.router.weight": "ffn_gate_inp.weight",
+           "feed_forward.shared_expert.gate_proj.weight": "ffn_gate_shexp.weight",
+           "feed_forward.shared_expert.up_proj.weight": "ffn_up_shexp.weight",
+           "feed_forward.shared_expert.down_proj.weight": "ffn_down_shexp.weight"}
+
+
+def llama3_rope_factors(cfg):
+    """llama.cpp's rope_freqs tensor for llama3 RoPE scaling (frequency divisors)."""
+    import math
+    rp = cfg.rope_parameters
+    hd = cfg.head_dim
+    freqs = 1.0 / (rp["rope_theta"] ** (np.arange(0, hd, 2, dtype=np.float32) / hd))
+    factor, lo, hi, old = rp["factor"], rp["low_freq_factor"], rp["high_freq_factor"], \
+        rp["original_max_position_embeddings"]
+    low_wl, high_wl = old / lo, old / hi
+    out = []
+    for f in freqs:
+        wl = 2 * math.pi / f
+        if wl < high_wl:
+            out.append(1.0)
+        elif wl > low_wl:
+            out.append(factor)
+        else:
+            smooth = (old / wl - lo) / (hi - lo)
+            out.append(1.0 / ((1 - smooth) / factor + smooth))
+    return np.array(out, dtype=np.float32)
+
+
+def write_llama4_gguf(path, cfg, st_path):
+    w = gguf.GGUFWriter(path, "llama4")
+    w.add_context_length(cfg.max_position_embeddings)
+    w.add_embedding_length(cfg.hidden_size)
+    w.add_feed_forward_length(cfg.intermediate_size_mlp)
+    w.add_block_count(cfg.num_hidden_layers)
+    w.add_head_count(cfg.num_attention_heads)
+    w.add_head_count_kv(cfg.num_key_value_heads)
+    w.add_key_length(cfg.head_dim)
+    w.add_value_length(cfg.head_dim)
+    w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
+    w.add_rope_dimension_count(cfg.head_dim)
+    w.add_rope_freq_base(cfg.rope_parameters["rope_theta"])
+    w.add_expert_count(cfg.num_local_experts)
+    w.add_expert_used_count(cfg.num_experts_per_tok)
+    w.add_expert_feed_forward_length(cfg.intermediate_size)
+    w.add_interleave_moe_layer_step(cfg.interleave_moe_layer_step)
+    w.add_tokenizer_model("llama")
+    w.add_token_list([f"<t{i}>".encode() for i in range(cfg.vocab_size)])
+    w.add_tensor("rope_freqs.weight", llama3_rope_factors(cfg))
+    F = cfg.intermediate_size
+    with safe_open(st_path, "pt") as f:
+        state = {k: f.get_tensor(k) for k in f.keys()}
+    for k, v in sorted(state.items()):
+        v = v.float()
+        if k in TOP:
+            w.add_tensor(TOP[k], v.numpy())
+            continue
+        parts = k.split(".")
+        layer, rest = parts[2], ".".join(parts[3:])
+        # Hugging Face stores experts (in, out); llama.cpp stacks [E, out, in] (q/k
+        # stay as they are: Llama 4 already uses adjacent-pair RoPE).
+        if rest == "feed_forward.experts.gate_up_proj":
+            w.add_tensor(f"blk.{layer}.ffn_gate_exps.weight", v[:, :, :F].transpose(1, 2).contiguous().numpy())
+            w.add_tensor(f"blk.{layer}.ffn_up_exps.weight", v[:, :, F:].transpose(1, 2).contiguous().numpy())
+            continue
+        if rest == "feed_forward.experts.down_proj":
+            w.add_tensor(f"blk.{layer}.ffn_down_exps.weight", v.transpose(1, 2).contiguous().numpy())
+            continue
+        w.add_tensor(f"blk.{layer}.{L4_ATTN[rest]}", v.numpy())
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
+if not ONLY or "llama4" in ONLY:
+    torch.manual_seed(26)
+    # Small chunks and temperature floor so 16 tokens exercise both.
+    cfg = Llama4TextConfig(attention_chunk_size=4, floor_scale=4, **L4)
+    model = Llama4ForCausalLM(cfg).eval()
+    with torch.no_grad():
+        for p in model.parameters():
+            p.normal_(0.0, 0.2)
+    out = os.path.join(HERE, "llama4")
+    os.makedirs(out, exist_ok=True)
+    model.save_pretrained(out, safe_serialization=True)
+    with torch.no_grad():
+        logits = model(torch.tensor([IDS])).logits[0].float().numpy()
+    logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
+    # llama.cpp fixes the chunk and temperature floor of a Llama 4 GGUF at 8192:
+    # the same weights under those settings are the GGUF-configured reference.
+    ref_cpp = Llama4ForCausalLM(Llama4TextConfig(attention_chunk_size=8192, floor_scale=8192, **L4)).eval()
+    ref_cpp.load_state_dict(model.state_dict())
+    with torch.no_grad():
+        logits = ref_cpp(torch.tensor([IDS])).logits[0].float().numpy()
+    logits.astype("<f4").tofile(os.path.join(out, "ref_logits_gguf.f32"))
+    json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
+    write_llama4_gguf(os.path.join(out, "model.gguf"), cfg, os.path.join(out, "model.safetensors"))
+    print("llama4 written:", sorted(os.listdir(out)))

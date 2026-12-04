@@ -477,11 +477,19 @@ Var rope(const Var& x, int num_heads, float base, float pos_scale) {
     return rope_freqs(x, num_heads, inv, 1.0f);
 }
 
+// First key a causal query row i attends to: all earlier keys, the last `window`
+// (sliding window), or those of its `chunk`-aligned block (chunked attention).
+static int64_t attnRowLo(int64_t i, bool causal, int window, int chunk) {
+    if (!causal) return 0;
+    if (chunk > 0) return i / chunk * chunk;
+    return window > 0 ? std::max<int64_t>(0, i - window + 1) : 0;
+}
+
 // ── Multi-head scaled-dot-product attention (optionally causal) ──────────────
 // Accepts rank-2 [T, H*Dh] (single sequence) or rank-3 [B, T, H*Dh] (batched);
 // the batch dim folds into an outer loop so the per-(batch,head) math is shared.
 Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
-              float scaleArg, float softcap) {
+              float scaleArg, float softcap, int chunk) {
     if ((q->shape.size() != 2 && q->shape.size() != 3) || q->shape != k->shape ||
         v->shape.size() != q->shape.size() || !std::equal(q->shape.begin(), q->shape.end() - 1, v->shape.begin()))
         throw std::runtime_error("attention: Q/K must share shape [T,H*Dh] or [B,T,H*Dh]; V [T,H*Dv] or [B,T,H*Dv]");
@@ -516,7 +524,7 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
         float* Ph = P->data() + ((size_t)b * num_heads + h) * T * T;
         for (int64_t i = 0; i < T; ++i) {
             const int64_t lim = causal ? i : (T - 1);
-            const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
+            const int64_t lo = attnRowLo(i, causal, window, chunk);
             float mx = -1e30f;
             float* Th = softcap > 0.0f ? Tc->data() + ((size_t)b * num_heads + h) * T * T : nullptr;
             for (int64_t j = lo; j <= lim; ++j) {
@@ -591,7 +599,7 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
 // L[T] per head (O(T) extra) instead of the full T×T probabilities; the backward
 // recomputes scores on the fly (FA2-style, using D_i = Σ_d dO[i,d]·O[i,d]).
 Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
-                    float scaleArg, float softcap) {
+                    float scaleArg, float softcap, int chunk) {
     if (q->shape.size() != 2 || q->shape != k->shape || v->shape.size() != 2 || v->shape[0] != q->shape[0])
         throw std::runtime_error("flash_attention: Q/K must share shape [T, H*Dh]; V is [T, H*Dv]");
     const int64_t T = q->shape[0], Dm = q->shape[1], DV = v->shape[1];
@@ -611,7 +619,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
         float* L = Lcache->data() + (size_t)h * T;
         for (int64_t i = 0; i < T; ++i) {
             const int64_t lim = causal ? i : (T - 1);
-            const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
+            const int64_t lo = attnRowLo(i, causal, window, chunk);
             const float* qi = Q + i * Dm + col;
             float m = -1e30f, l = 0.0f;
             std::vector<float> acc((size_t)Dv, 0.0f);
@@ -637,7 +645,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
     }
 
     Node* op = out.get(); Var Qv = q, Kv = k, Vv = v;
-    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, DV, Dv, num_heads, scale, causal, window, softcap]() {
+    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, DV, Dv, num_heads, scale, causal, window, softcap, chunk]() {
         const float* Q = Qv->data.data();
         const float* K = Kv->data.data();
         const float* V = Vv->data.data();
@@ -648,7 +656,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
             const float* L = Lcache->data() + (size_t)h * T;
             for (int64_t i = 0; i < T; ++i) {
                 const int64_t lim = causal ? i : (T - 1);
-                const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
+                const int64_t lo = attnRowLo(i, causal, window, chunk);
                 const float* qi = Q + i * Dm + col;
                 const float* dOi = dO + i * DV + vcol;
                 const float* Oi = O + i * DV + vcol;

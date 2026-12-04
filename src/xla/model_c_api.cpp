@@ -165,6 +165,13 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "moe_topk_group")     c.moe_topk_group = asInt();
                 else if (key == "moe_selection_bias") c.moe_selection_bias = asBool();
                 else if (key == "moe_layer_start")    c.moe_layer_start = asInt();
+                else if (key == "moe_layer_step")     c.moe_layer_step = asInt();
+                else if (key == "moe_gate_input")     c.moe_gate_input = asBool();
+                else if (key == "nope_interval")      c.nope_interval = asInt();
+                else if (key == "attn_chunk")         c.attn_chunk = asInt();
+                else if (key == "qk_l2_norm")         c.qk_l2_norm = asBool();
+                else if (key == "attn_temp_scale")    c.attn_temp_scale = asFloat();
+                else if (key == "attn_temp_floor")    c.attn_temp_floor = asFloat();
                 else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
                 else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();
@@ -208,6 +215,21 @@ vgre_lm* vgre_lm_open_deepseek_gguf(const char* path, int max_seq, unsigned seed
         h->gpt = std::make_unique<model::GPT>(c, seed);
         if (!model::load_gguf_llama(*h->gpt, path))
             throw std::runtime_error(std::string("cannot load DeepSeek weights from ") + path);
+        h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
+        return h.release();
+    } LM_CATCH(return nullptr)
+}
+
+vgre_lm* vgre_lm_open_llama4_gguf(const char* path, int max_seq, unsigned seed) {
+    if (!path) return nullptr;
+    try {
+        model::Config c;
+        std::string err;
+        if (!model::llama4_config_from_gguf(path, max_seq, c, &err)) throw std::runtime_error(err);
+        auto h = std::make_unique<vgre_lm>();
+        h->gpt = std::make_unique<model::GPT>(c, seed);
+        if (!model::load_gguf_llama(*h->gpt, path))
+            throw std::runtime_error(std::string("cannot load Llama 4 weights from ") + path);
         h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
         return h.release();
     } LM_CATCH(return nullptr)

@@ -94,6 +94,11 @@ struct LlamaNames {
     std::string shexp_gate = {};
     std::string sh_gate = {}, sh_up = {}, sh_down = {};  // shared expert (Qwen2-MoE, DeepSeek)
     std::string router_bias = {};                        // selection bias (DeepSeek-V3)
+    // Llama 4: experts fused as gate_up [E, D, 2F] and down [E, F, D], both stored
+    // (in, out) with gate columns first; set exp_gate_up and exp_down. Llama 4
+    // gates each expert's input (Config::moe_gate_input must agree).
+    std::string exp_gate_up = {};
+    bool gate_input = false;
     // Multi-head latent attention (DeepSeek). The query is `q` (no bottleneck) or
     // q_b after q_a + q_a_norm; kv_a_mqa = [latent | shared rotary key] rows; the
     // latent expansion is kv_b [H·(nope+v), latent], or llama.cpp's split k_b
@@ -317,6 +322,12 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             ok = false;
             break;
         }
+        if (c.moe_layer(l) && c.moe_gate_input != nm.gate_input) {
+            VGRE_LOG_ERROR("llama_loader", nm.gate_input ? "this checkpoint's experts gate their input — set moe_gate_input"
+                                                         : "moe_gate_input is set but this checkpoint gates expert outputs");
+            ok = false;
+            break;
+        }
         if (c.moe_layer(l)) {
             const int E = c.n_expert, FE = c.moe_ff();
             { auto w = loadMat(src(l, nm.router), R, C);
@@ -344,7 +355,36 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 std::vector<float> one(lit.data.begin() + (long)(per * e), lit.data.begin() + (long)(per * (e + 1)));
                 put(dstName, transpose(one, rows, cols));
             };
-            for (int e = 0; e < E && ok; ++e) {
+            if (!nm.exp_gate_up.empty()) {
+                // Fused (in, out) experts: gate_up [E, D, 2F] → gate = columns [0, F),
+                // up = [F, 2F); down [E, F, D] is already VGRE's [in, out].
+                const auto* tg = rd.info(src(l, nm.exp_gate_up));
+                const auto* td = rd.info(src(l, nm.exp_down));
+                Literal gu, dn;
+                if (!tg || !td || tg->shape != std::vector<int64_t>{E, D, 2 * (int64_t)FE} ||
+                    td->shape != std::vector<int64_t>{E, FE, D} || !rd.load(src(l, nm.exp_gate_up), gu) ||
+                    !rd.load(src(l, nm.exp_down), dn)) {
+                    VGRE_LOG_ERROR("llama_loader", "fused expert tensors (shape n_expert x d_model x 2*expert_ff) at layer " +
+                                                       std::to_string(l));
+                    ok = false;
+                    break;
+                }
+                for (int e = 0; e < E; ++e) {
+                    const std::string ep = "experts." + std::to_string(e) + ".";
+                    std::vector<float> g((size_t)D * FE), u((size_t)D * FE);
+                    const float* base = gu.data.data() + (size_t)e * D * 2 * FE;
+                    for (int d = 0; d < D; ++d)
+                        for (int f = 0; f < FE; ++f) {
+                            g[(size_t)d * FE + f] = base[(size_t)d * 2 * FE + f];
+                            u[(size_t)d * FE + f] = base[(size_t)d * 2 * FE + FE + f];
+                        }
+                    put(vp(l, ep + "Wgate"), g);
+                    put(vp(l, ep + "Wup"), u);
+                    put(vp(l, ep + "Wdown"), std::vector<float>(dn.data.begin() + (long)((size_t)e * FE * D),
+                                                                dn.data.begin() + (long)((size_t)(e + 1) * FE * D)));
+                }
+            }
+            for (int e = 0; e < E && ok && nm.exp_gate_up.empty(); ++e) {
                 const std::string ep = "experts." + std::to_string(e) + ".";
                 expert(nm.exp_gate, e, FE, D, vp(l, ep + "Wgate"));
                 expert(nm.exp_up,   e, FE, D, vp(l, ep + "Wup"));
@@ -765,6 +805,64 @@ bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& c, 
     return true;
 }
 
+bool llama4_config_from_gguf(const std::string& path, int max_seq, Config& c, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "llama4") return fail("not a Llama 4 GGUF (architecture '" + arch + "')");
+    auto num = [&](const std::string& key) { return g->metadataNumber(arch + "." + key); };
+    auto need = [&](const std::string& key, int& out) {
+        auto v = num(key);
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    Config n;
+    if (!need("block_count", n.n_layer) || !need("embedding_length", n.d_model) ||
+        !need("attention.head_count", n.n_head) || !need("feed_forward_length", n.d_ff))
+        return fail("Llama 4 GGUF is missing block_count/embedding_length/head_count/feed_forward_length");
+    if (num("attention.head_count_kv") && !need("attention.head_count_kv", n.n_kv_head))
+        return fail("bad attention.head_count_kv");
+    int kl = 0;
+    if (num("attention.key_length") && need("attention.key_length", kl) && kl * n.n_head != n.d_model)
+        n.head_dim_override = kl;
+    const auto* emb = g->info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-5);
+    n.rope_base = (float)num("rope.freq_base").value_or(500000.0);
+    int ctx = 4096;
+    if (auto cl = num("context_length"); cl && *cl > 0) ctx = (int)std::min(*cl, 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : ctx;
+    // As llama.cpp reads Llama 4: a sliding_window of 0 means every layer uses RoPE
+    // without chunking; otherwise 8192-token chunks on the RoPE layers, every 4th
+    // layer NoPE with attention temperature (floor 8192, scale 0.1).
+    const auto swa = num("attention.sliding_window");
+    if (!(swa && *swa == 0.0)) {
+        n.attn_chunk = 8192;
+        n.nope_interval = 4;
+        n.attn_temp_floor = 8192.0f;
+        n.attn_temp_scale = 0.1f;
+    }
+    if (auto ec = num("expert_count"); ec && *ec > 0) {
+        if (!need("expert_count", n.n_expert) || !need("expert_used_count", n.n_expert_used) ||
+            !need("expert_feed_forward_length", n.expert_ff))
+            return fail("Llama 4 GGUF MoE needs expert_count, expert_used_count and expert_feed_forward_length");
+        int step = 1;
+        if (num("interleave_moe_layer_step") && !need("interleave_moe_layer_step", step))
+            return fail("bad interleave_moe_layer_step");
+        n.moe_layer_step = step;
+        n.shared_ff = n.expert_ff;                  // one shared expert of the expert width
+        n.moe_sigmoid = true;                       // sigmoid of the selected logits, not renormalized
+        n.moe_norm_topk = false;
+        n.moe_gate_input = true;
+    }
+    n.qk_l2_norm = n.n_expert != 128;               // llama.cpp: no QK-norm for the 128-expert model
+    c = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
@@ -779,6 +877,29 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         st.reset();
         return load_gemma_safetensors(model, path);
     }
+    // Llama 4: `feed_forward.*` blocks, either a text-only checkpoint or the
+    // language model of the multimodal one (`language_model.` prefix).
+    for (const std::string lp : {"", "language_model."}) {
+        if (!st->info(lp + "model.layers.0.feed_forward.gate_proj.weight") &&
+            !st->info(lp + "model.layers.0.feed_forward.router.weight"))
+            continue;
+        LlamaNames nm{
+            lp + "model.embed_tokens.weight", lp + "model.norm.weight", lp + "lm_head.weight", lp + "model.layers.",
+            "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
+            "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
+            "feed_forward.gate_proj.weight", "feed_forward.up_proj.weight", "feed_forward.down_proj.weight",
+            "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+        nm.router = "feed_forward.router.weight";
+        nm.exp_gate_up = "feed_forward.experts.gate_up_proj";
+        nm.exp_down = "feed_forward.experts.down_proj";
+        nm.sh_gate = "feed_forward.shared_expert.gate_proj.weight";
+        nm.sh_up = "feed_forward.shared_expert.up_proj.weight";
+        nm.sh_down = "feed_forward.shared_expert.down_proj.weight";
+        nm.gate_input = true;
+        // Hugging Face Llama 4 already uses adjacent-pair (complex) RoPE: no permute.
+        return loadLlamaCore(model, *st, nm, /*ropePermute=*/false);
+    }
+    const std::string firstMoe = std::to_string(model.config().first_moe_layer());
     LlamaNames nm{
         "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight", "model.layers.",
         "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
@@ -790,7 +911,7 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         nm.exp_gate = "block_sparse_moe.experts.{e}.w1.weight";
         nm.exp_down = "block_sparse_moe.experts.{e}.w2.weight";
         nm.exp_up = "block_sparse_moe.experts.{e}.w3.weight";
-    } else if (st->info("model.layers." + std::to_string(model.config().moe_layer_start) + ".mlp.gate.weight")) {
+    } else if (st->info("model.layers." + firstMoe + ".mlp.gate.weight")) {
         // Qwen2-MoE / Qwen3-MoE / DeepSeek (the first MoE layer has the router)
         nm.router = "mlp.gate.weight";
         nm.exp_gate = "mlp.experts.{e}.gate_proj.weight";
@@ -801,8 +922,7 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         nm.sh_down = "mlp.shared_expert.down_proj.weight";
         nm.shexp_gate = "mlp.shared_expert_gate.weight";
         if (st->info("model.layers.0.self_attn.kv_a_proj_with_mqa.weight") ||
-            st->info("model.layers." + std::to_string(model.config().moe_layer_start) +
-                     ".mlp.shared_experts.gate_proj.weight")) {        // DeepSeek-V2/V3
+            st->info("model.layers." + firstMoe + ".mlp.shared_experts.gate_proj.weight")) {        // DeepSeek-V2/V3
             nm.sh_gate = "mlp.shared_experts.gate_proj.weight";
             nm.sh_up = "mlp.shared_experts.up_proj.weight";
             nm.sh_down = "mlp.shared_experts.down_proj.weight";
@@ -849,7 +969,8 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     const bool qwenMoe = arch == "qwen2moe" || arch == "qwen3moe";
     const bool neox = arch == "qwen2" || arch == "qwen3" || qwenMoe;
     const bool deepseek = arch == "deepseek2";
-    if (!arch.empty() && arch != "llama" && !neox && !deepseek) {
+    const bool llama4 = arch == "llama4";
+    if (!arch.empty() && arch != "llama" && !neox && !deepseek && !llama4) {
         VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
         return false;
     }
@@ -877,7 +998,7 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         nm.v_b = "attn_v_b.weight";
         nm.router_bias = "exp_probs_b.bias";
     }
-    const int firstMoe = model.config().moe_layer_start;
+    const int firstMoe = model.config().first_moe_layer();
     if (g->info("blk." + std::to_string(firstMoe) + ".ffn_gate_inp.weight")) {
         const Config& c = model.config();
         const std::string a = arch.empty() ? "llama" : arch;
@@ -896,6 +1017,7 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         nm.sh_up = "ffn_up_shexp.weight";
         nm.sh_down = "ffn_down_shexp.weight";
         nm.shexp_gate = "ffn_gate_inp_shexp.weight";
+        nm.gate_input = llama4;          // llama.cpp: weight_before_ffn for Llama 4
     }
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/neox);
 }

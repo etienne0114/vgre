@@ -1,4 +1,4 @@
-// Mixture-of-experts and latent-attention models: load the tiny fixtures in tests/data/moe_tiny/<kind>
+// Mixture-of-experts, latent-attention and Llama 4 models: load the tiny fixtures in tests/data/moe_tiny/<kind>
 // from Hugging Face safetensors (one tensor per expert) and from llama.cpp-layout
 // GGUF (experts stacked per projection), and match the transformers reference
 // logits recorded by make_fixture.py:
@@ -13,6 +13,10 @@
 //   deepseek_v3 — latent attention with a query bottleneck and YaRN, sigmoid
 //              gates with a selection bias, top-2-sum groups, renormalized and
 //              scaled gates (GGUF with llama.cpp's split k_b / v_b)
+//   llama4   — dense and MoE layers interleaved, input-gated sigmoid top-2
+//              experts plus a shared expert, NoPE layers with attention
+//              temperature, 4-token attention chunks, L2 QK-norm, llama3 RoPE
+//              (GGUF arch llama4, configured from metadata as llama.cpp does)
 // Every inference path must agree with the forward pass (sequential and batched
 // prefill, speculative verification, continuous batching), the quantized weight
 // modes keep the experts, a checkpoint that does not match the configuration is
@@ -61,8 +65,19 @@ static Config deepseekConfig(const std::string& kind) {
     return c;
 }
 
+static Config llama4Config() {
+    Config c;
+    c.vocab = 256; c.n_layer = 4; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.d_ff = 96; c.max_seq = 128;
+    c.norm_eps = 1e-5f; c.tie_embeddings = false; c.rope_base = 500000.0f;
+    c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 32; c.shared_ff = 32; c.moe_layer_step = 2;
+    c.moe_sigmoid = true; c.moe_norm_topk = false; c.moe_gate_input = true;
+    c.nope_interval = 4; c.attn_chunk = 4; c.qk_l2_norm = true; c.attn_temp_scale = 0.1f; c.attn_temp_floor = 4.0f;
+    return c;
+}
+
 static Config configFor(const std::string& kind) {
     if (kind.rfind("deepseek", 0) == 0) return deepseekConfig(kind);
+    if (kind == "llama4") return llama4Config();
     Config c;
     c.vocab = 256; c.n_layer = 2; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.max_seq = 128;
     c.norm_eps = 1e-5f; c.tie_embeddings = false;
@@ -88,6 +103,7 @@ static void checkKind(const std::string& root, const std::string& kind) {
         CHECK((bool)f, kind + " reference logits present");
         f.read(reinterpret_cast<char*>(ref.data()), (std::streamsize)(ref.size() * sizeof(float)));
     }
+    const std::vector<float>* want = &ref;   // the reference the next check() compares with
     auto check = [&](const std::string& what, bool loaded, GPT& g) {
         CHECK(loaded, what + " loads");
         if (!loaded) return;
@@ -96,8 +112,8 @@ static void checkKind(const std::string& root, const std::string& kind) {
         int argmaxOk = 0;
         for (int t = 0; t < T; ++t) {
             for (int v = 0; v < V; ++v)
-                worst = std::max(worst, (double)std::fabs(logits->data[(size_t)t * V + v] - ref[(size_t)t * V + v]));
-            argmaxOk += argmaxRow(&logits->data[(size_t)t * V], V) == argmaxRow(&ref[(size_t)t * V], V);
+                worst = std::max(worst, (double)std::fabs(logits->data[(size_t)t * V + v] - (*want)[(size_t)t * V + v]));
+            argmaxOk += argmaxRow(&logits->data[(size_t)t * V], V) == argmaxRow(&(*want)[(size_t)t * V], V);
         }
         std::printf("%-22s max |logit - HF| = %.2e, argmax agrees %d/%d\n", what.c_str(), worst, argmaxOk, T);
         CHECK(worst < 2e-4, what + " logits match Hugging Face");
@@ -138,9 +154,15 @@ static void checkKind(const std::string& root, const std::string& kind) {
     };
     // Safetensors carry no RoPE description: DeepSeek-V3's YaRN comes from config.json.
     auto withRope = [&](GPT& g) {
-        if (kind != "deepseek_v3") return;
         RopeScaling rs;
-        rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 32; rs.attn_factor = 1.0f;
+        if (kind == "deepseek_v3") {
+            rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 32; rs.attn_factor = 1.0f;
+        } else if (kind == "llama4") {
+            rs.type = "llama3"; rs.factor = 8.0f; rs.low_freq_factor = 1.0f; rs.high_freq_factor = 4.0f;
+            rs.original_ctx = 32;
+        } else {
+            return;
+        }
         g.set_rope_scaling(0, rs);
     };
     { GPT g(cfg, 1); withRope(g); check(kind + " safetensors", load_llama_safetensors(g, dir + "/model.safetensors"), g); }
@@ -164,6 +186,34 @@ static void checkKind(const std::string& root, const std::string& kind) {
             GPT g(gc, 1);
             check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
         }
+    } else if (kind == "llama4") {
+        // llama.cpp reads a Llama 4 GGUF with 8192-token chunks and temperature
+        // floor (whatever the original config said); the fixture's second reference
+        // runs the same weights that way.
+        std::vector<float> refGguf((size_t)T * V);
+        std::ifstream f(dir + "/ref_logits_gguf.f32", std::ios::binary);
+        CHECK((bool)f, kind + " GGUF reference logits present");
+        f.read(reinterpret_cast<char*>(refGguf.data()), (std::streamsize)(refGguf.size() * sizeof(float)));
+        Config gc;
+        std::string err;
+        const bool ok = llama4_config_from_gguf(dir + "/model.gguf", 128, gc, &err);
+        CHECK(ok, kind + " config from GGUF: " + err);
+        if (ok) {
+            CHECK(gc.n_layer == cfg.n_layer && gc.n_kv_head == cfg.n_kv_head && gc.d_ff == cfg.d_ff &&
+                  gc.head_dim() == cfg.head_dim() && gc.rope_base == cfg.rope_base, kind + " GGUF dimensions");
+            CHECK(gc.n_expert == cfg.n_expert && gc.n_expert_used == cfg.n_expert_used && gc.expert_ff == cfg.expert_ff &&
+                  gc.shared_ff == cfg.shared_ff && gc.moe_layer_step == cfg.moe_layer_step && gc.moe_sigmoid &&
+                  !gc.moe_norm_topk && gc.moe_gate_input, kind + " GGUF expert layout and routing");
+            CHECK(gc.nope_interval == 4 && gc.attn_chunk == 8192 && gc.attn_temp_floor == 8192.0f &&
+                  gc.attn_temp_scale == 0.1f && gc.qk_l2_norm, kind + " GGUF NoPE / chunk / QK-norm (llama.cpp values)");
+            GPT g(gc, 1);
+            want = &refGguf;
+            check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
+            want = &ref;
+        }
+        // The same GGUF weights under the original (4-token chunk) configuration.
+        GPT g(cfg, 1);
+        check(kind + " gguf weights", load_gguf_llama(g, dir + "/model.gguf"), g);
     } else {
         GPT g(cfg, 1);
         check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
@@ -196,6 +246,21 @@ static void checkKind(const std::string& root, const std::string& kind) {
         Config allMoe = cfg; allMoe.moe_layer_start = 0;
         GPT g3(allMoe, 1);
         CHECK(!load_gguf_llama(g3, dir + "/model.gguf"), kind + " leading dense layer must match");
+        return;
+    }
+    if (kind == "llama4") {
+        Config everyLayer = cfg; everyLayer.moe_layer_step = 1;
+        GPT g(everyLayer, 1);
+        CHECK(!load_llama_safetensors(g, dir + "/model.safetensors"), kind + " interleaved MoE layout must match");
+        Config outGate = cfg; outGate.moe_gate_input = false;
+        GPT g2(outGate, 1);
+        CHECK(!load_gguf_llama(g2, dir + "/model.gguf"), kind + " expert input gating must match");
+        Config mixtral = configFor("mixtral"); mixtral.moe_gate_input = true;
+        GPT g3(mixtral, 1);
+        CHECK(!load_llama_safetensors(g3, root + "/mixtral/model.safetensors"), "output-gated experts refuse moe_gate_input");
+        bool threw = false;
+        try { Config bad = cfg; bad.sliding_window = 8; GPT gb(bad, 1); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, "chunked attention with a sliding window is refused");
         return;
     }
 
@@ -307,6 +372,44 @@ static void gradCheckDeepseek(bool flash) {
                 flash ? "flash attention" : "attention", checked, worst);
 }
 
+// Backward through Llama 4's input-gated sigmoid experts, interleaved layers,
+// chunked attention, NoPE temperature and L2 QK-norm vs finite differences.
+static void gradCheckLlama4(bool flash) {
+    Config c;
+    c.vocab = 19; c.n_layer = 4; c.d_model = 12; c.n_head = 2; c.n_kv_head = 1; c.d_ff = 16; c.max_seq = 16;
+    c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 6; c.shared_ff = 6; c.moe_layer_step = 2;
+    c.moe_sigmoid = true; c.moe_norm_topk = false; c.moe_gate_input = true;
+    c.nope_interval = 2; c.attn_chunk = 3; c.qk_l2_norm = true; c.attn_temp_scale = 0.5f; c.attn_temp_floor = 2.0f;
+    c.flash_attention = flash; c.tie_embeddings = true;
+    GPT g(c, 13);
+    for (auto& [name, p] : g.named_parameters()) {
+        const float amp = name.find("router") != std::string::npos ? 3.0f : 0.3f;
+        for (size_t i = 0; i < p->data.size(); ++i) p->data[i] += amp * std::sin(0.7f * (float)i + (float)name.size());
+    }
+    const std::vector<int> ids = {1, 5, 9, 3, 7, 2, 11, 4}, tgt = {5, 9, 3, 7, 2, 11, 4, 6};
+    auto lossOf = [&]() { return (double)ag::softmax_cross_entropy(g.forward(ids), tgt)->data[0]; };
+    for (auto& p : g.parameters()) p->grad.assign(p->data.size(), 0.0f);
+    ag::backward(ag::softmax_cross_entropy(g.forward(ids), tgt));
+    double worst = 0.0;
+    int checked = 0;
+    for (auto& [name, p] : g.named_parameters()) {
+        for (size_t i : {(size_t)0, p->data.size() / 2, p->data.size() - 1}) {
+            const float keep = p->data[i], h = 2e-3f;
+            p->data[i] = keep + h; const double lp = lossOf();
+            p->data[i] = keep - h; const double lm = lossOf();
+            p->data[i] = keep;
+            const double fd = (lp - lm) / (2.0 * h);
+            const double err = std::fabs(fd - p->grad[i]) / (1e-2 + std::fabs(fd));
+            if (err >= 2e-2) std::printf("  %s[%zu] fd=%.6g analytic=%.6g\n", name.c_str(), i, fd, (double)p->grad[i]);
+            worst = std::max(worst, err);
+            ++checked;
+            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + "Llama 4 gradient of " + name);
+        }
+    }
+    std::printf("Llama 4 (%s) gradient check: %d entries, worst error %.2e\n",
+                flash ? "flash attention" : "attention", checked, worst);
+}
+
 // Training moves the loss down with experts in the graph.
 static void trainSmoke() {
     Config c;
@@ -330,11 +433,14 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/moe_tiny";
-    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3"}) checkKind(root, kind);
+    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4"})
+        checkKind(root, kind);
     gradCheck(true);
     gradCheck(false);
     gradCheckDeepseek(false);
     gradCheckDeepseek(true);
+    gradCheckLlama4(false);
+    gradCheckLlama4(true);
     trainSmoke();
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {
@@ -352,6 +458,6 @@ int main(int argc, char** argv) {
         CHECK(refused(sharedDense), "a shared expert needs n_expert");
         CHECK(refused(subLn), "SubLN with experts is refused");
     }
-    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2 / DeepSeek-V3 match Hugging Face\n");
+    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2 / DeepSeek-V3 / Llama 4 match Hugging Face\n");
     return g_fail == 0 ? 0 : 1;
 }

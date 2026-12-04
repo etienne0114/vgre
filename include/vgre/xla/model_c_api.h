@@ -52,6 +52,8 @@ VGRE_PUBLIC_API vgre_lm* vgre_lm_open_gemma_gguf(const char* path, int max_seq, 
 // Create a DeepSeek-V2/V3 model (latent attention, mixture of experts) from a
 // llama.cpp GGUF (arch deepseek2), configured from its metadata.
 VGRE_PUBLIC_API vgre_lm* vgre_lm_open_deepseek_gguf(const char* path, int max_seq, unsigned seed);
+// llama.cpp GGUF (arch llama4), configured from its metadata.
+VGRE_PUBLIC_API vgre_lm* vgre_lm_open_llama4_gguf(const char* path, int max_seq, unsigned seed);
 VGRE_PUBLIC_API void      vgre_lm_free(vgre_lm* m);
 // Configuration read-back: vocabulary size, and RoPE base / RMSNorm epsilon.
 VGRE_PUBLIC_API int       vgre_lm_vocab(const vgre_lm* m);

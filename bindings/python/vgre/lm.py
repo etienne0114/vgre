@@ -54,6 +54,9 @@ def _bind() -> None:
         _lib.vgre_lm_create_spec.restype = c.c_void_p
         _lib.vgre_lm_open_gemma_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
         _lib.vgre_lm_open_gemma_gguf.restype = c.c_void_p
+        if hasattr(_lib, "vgre_lm_open_llama4_gguf"):
+            _lib.vgre_lm_open_llama4_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
+            _lib.vgre_lm_open_llama4_gguf.restype = c.c_void_p
         if hasattr(_lib, "vgre_lm_open_deepseek_gguf"):
             _lib.vgre_lm_open_deepseek_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
             _lib.vgre_lm_open_deepseek_gguf.restype = c.c_void_p
@@ -647,6 +650,10 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # selection bias, leading dense layers
                  "moe_sigmoid", "moe_route_scale", "moe_n_group", "moe_topk_group", "moe_selection_bias",
                  "moe_layer_start",
+                 # Llama 4: interleaved MoE layers, input-gated experts, NoPE layers with
+                 # attention temperature, chunked attention, L2 QK-norm
+                 "moe_layer_step", "moe_gate_input", "nope_interval", "attn_chunk", "qk_l2_norm",
+                 "attn_temp_scale", "attn_temp_floor",
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
 
@@ -654,6 +661,51 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
 def _yarn_mscale(factor: float, mscale: float) -> float:
     """DeepSeek's YaRN magnitude correction (transformers' get_mscale)."""
     return 1.0 if factor <= 1.0 or not mscale else 0.1 * mscale * math.log(factor) + 1.0
+
+
+def _periodic(flags, n_layer: int, what: str) -> int:
+    """The period k with flags[l] == ((l+1) % k == 0) for every layer (0 = none set)."""
+    marked = [i for i in range(n_layer) if flags[i]]
+    if not marked:
+        return 0
+    k = marked[0] + 1
+    if marked != [i for i in range(n_layer) if (i + 1) % k == 0]:
+        raise ValueError(f"this {what} layout is not supported (needs every k-th layer)")
+    return k
+
+
+def _llama4_options(cfg: dict, opts: dict) -> None:
+    """Llama 4 text model: interleaved dense / MoE layers with input-gated sigmoid
+    experts and a shared expert, NoPE layers with attention temperature, chunked
+    attention on the RoPE layers, unweighted QK-norm."""
+    n_layer = opts["n_layer"]
+    opts["d_ff"] = int(cfg.get("intermediate_size_mlp") or cfg["intermediate_size"])
+    step = int(cfg.get("interleave_moe_layer_step") or 1)
+    moe_layers = cfg.get("moe_layers")
+    if moe_layers is None:
+        moe_layers = list(range(step - 1, n_layer, step))
+    n_expert = int(cfg.get("num_local_experts") or 0)
+    if moe_layers and n_expert:
+        ff = int(cfg["intermediate_size"])
+        opts.update(n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_tok"]), expert_ff=ff, shared_ff=ff,
+                    moe_sigmoid=True, moe_norm_topk=False, moe_gate_input=True,
+                    moe_layer_step=_periodic([i in moe_layers for i in range(n_layer)], n_layer, "MoE layer"))
+    interval = int(cfg.get("no_rope_layer_interval") or 4)
+    rope_flags = cfg.get("no_rope_layers") or [int((i + 1) % interval != 0) for i in range(n_layer)]
+    nope = _periodic([not f for f in rope_flags], n_layer, "NoPE layer")
+    if nope:
+        opts["nope_interval"] = nope
+    types = cfg.get("layer_types") or ["chunked_attention" if f else "full_attention" for f in rope_flags]
+    chunk = int(cfg.get("attention_chunk_size") or 0)
+    if [t == "chunked_attention" for t in types] != [bool(f) for f in rope_flags] and chunk:
+        raise ValueError("Llama 4 layouts whose chunked layers differ from the RoPE layers are not supported")
+    if chunk:
+        opts["attn_chunk"] = chunk
+    if cfg.get("use_qk_norm", True):
+        opts["qk_l2_norm"] = True
+    if nope and cfg.get("attn_temperature_tuning", True):
+        opts.update(attn_temp_scale=float(cfg.get("attn_scale", 0.1)),
+                    attn_temp_floor=float(cfg.get("floor_scale", 8192)))
 
 
 def _deepseek_options(cfg: dict, opts: dict) -> None:
@@ -701,7 +753,7 @@ def _deepseek_options(cfg: dict, opts: dict) -> None:
 
 def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
-    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
+    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3: the language model
@@ -710,7 +762,7 @@ def hf_config_options(cfg: dict) -> dict:
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
               "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe",
-              "deepseek_v2": "deepseek", "deepseek_v3": "deepseek"}.get(mt)
+              "deepseek_v2": "deepseek", "deepseek_v3": "deepseek", "llama4_text": "llama4"}.get(mt)
     if family is None:
         raise ValueError(f"model_type '{mt}' is not supported")
     n_head = int(cfg["num_attention_heads"])
@@ -726,6 +778,8 @@ def hf_config_options(cfg: dict) -> dict:
         opts["qk_norm"] = True
     if family == "deepseek":
         _deepseek_options(cfg, opts)
+    if family == "llama4":
+        _llama4_options(cfg, opts)
     # Hub configs name the expert count num_local_experts (Mixtral) or num_experts
     # (Qwen); newer transformers write num_local_experts for both.
     n_expert = cfg.get("num_local_experts") or cfg.get("num_experts")
@@ -1143,6 +1197,19 @@ class LanguageModel:
         return cls._from_handle(h)
 
     @classmethod
+    def open_llama4_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
+        """Load a Llama 4 GGUF (arch llama4) configured from its metadata as llama.cpp
+        reads it (8192-token attention chunks, every 4th layer NoPE)."""
+        _require()
+        if not hasattr(_lib, "vgre_lm_open_llama4_gguf"):
+            raise RuntimeError("the loaded native library predates Llama 4 support; reinstall vgre")
+        h = _lib.vgre_lm_open_llama4_gguf(os.fspath(gguf_path).encode("utf-8"), int(max_seq),
+                                          int(seed) & 0xFFFFFFFF)
+        if not h:
+            raise RuntimeError(f"cannot open Llama 4 GGUF {gguf_path}: {_last_error()}")
+        return cls._from_handle(h)
+
+    @classmethod
     def open_deepseek_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
         """Load a DeepSeek-V2/V3 GGUF (arch deepseek2): latent attention, expert
         routing and YaRN are read from the file's metadata, as llama.cpp reads them."""
@@ -1159,7 +1226,7 @@ class LanguageModel:
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
         ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
-        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Phi-3 or Gemma 1/2/3."""
+        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3 or Gemma 1/2/3."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
             opts = hf_config_options(json.load(f))

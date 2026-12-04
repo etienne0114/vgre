@@ -4,6 +4,35 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Llama 4 text models
+
+- `GPT` gains the Llama 4 block options, in training forward and every decode
+  path (sequential and batched prefill, speculative verify, `BatchDecoder`, the
+  bf16/int8/ternary weight modes):
+  - interleaved dense and MoE layers (`moe_layer_step`; dense layers keep `d_ff`,
+    MoE layers have experts plus a shared expert);
+  - experts whose sigmoid gate scales the expert's input (`moe_gate_input`);
+  - NoPE layers every `nope_interval` layers, with attention temperature tuning
+    (`attn_temp_scale`, `attn_temp_floor`) on their queries;
+  - chunked attention on the RoPE layers (`attn_chunk`; new `chunk` argument of
+    the autograd `attention` / `flash_attention`);
+  - unweighted L2 QK-norm after RoPE (`qk_l2_norm`).
+- Loaders: Hugging Face `Llama4ForCausalLM` and the language model of the
+  multimodal checkpoint (`language_model.` prefix), with fused `gate_up_proj` /
+  `down_proj` experts; llama.cpp GGUF arch `llama4`, configured from the metadata
+  as llama.cpp reads it (`llama4_config_from_gguf`, `vgre_lm_open_llama4_gguf`:
+  8192-token chunks and temperature floor, every 4th layer NoPE, no QK-norm for
+  the 128-expert model). A checkpoint whose MoE layout or expert gating disagrees
+  with the configuration is refused.
+- Python: `hf_config_options` maps `llama4_text` and multimodal `llama4`
+  configs; `LanguageModel.open_llama4_gguf`, and `from_gguf` dispatches `llama4`.
+- Verified against transformers 5.12.1 on a tiny fixture
+  (`tests/data/moe_tiny/llama4`, 4-token chunks and temperature floor so 16 tokens
+  exercise both): logits within 7e-7 from safetensors and from GGUF (the latter
+  against a second reference run with llama.cpp's settings); gradients through the
+  input-gated experts, chunked attention, NoPE temperature and QK-norm match
+  finite differences (`XlaMoeLoader`, `PythonMoeModels`).
+
 ## 2026-12 (continued) — DeepSeek-V2/V3: multi-head latent attention and DeepSeek routing
 
 - Multi-head latent attention (MLA) in `GPT`: `Config::q_lora_rank`, `kv_lora_rank`,

@@ -8,6 +8,7 @@
 #ifndef VGRE_XLA_MODEL_H
 #define VGRE_XLA_MODEL_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <random>
@@ -101,6 +102,21 @@ struct Config {
                                   // e_score_correction_bias); not trained by gradients
     int   moe_layer_start = 0;    // layers before this one keep a dense FFN of ff()
                                   // (DeepSeek first_k_dense_replace)
+    int   moe_layer_step = 1;     // >1: from moe_layer_start on, only layers with
+                                  // (l+1) % moe_layer_step == 0 are MoE, the rest dense
+                                  // (Llama 4 interleave_moe_layer_step)
+    bool  moe_gate_input = false; // gates scale each routed expert's input, not its
+                                  // output (Llama 4)
+    // ── Llama 4 attention: NoPE layers and chunked local attention ──
+    int   nope_interval = 0;      // >0: layers with (l+1) % nope_interval == 0 use no RoPE
+                                  // ("NoPE" layers); the others are RoPE layers
+    int   attn_chunk = 0;         // >0: RoPE layers attend only to keys in the query's
+                                  // attn_chunk-aligned chunk (NoPE layers stay global)
+    bool  qk_l2_norm = false;     // RoPE layers: unweighted RMS norm of each q/k head
+                                  // after RoPE (Llama 4 use_qk_norm)
+    float attn_temp_scale = 0.0f; // >0: NoPE layers scale queries at position p by
+                                  // 1 + attn_temp_scale·ln(floor((p+1)/attn_temp_floor) + 1)
+    float attn_temp_floor = 8192.0f;
     // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
     // K/V come from a shared kv_lora_rank-wide latent (cached instead of K/V) plus
     // one qk_rope_dim-wide rotary key shared by all heads; heads are
@@ -113,7 +129,19 @@ struct Config {
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     bool moe() const { return n_expert > 0; }
-    bool moe_layer(int l) const { return moe() && l >= moe_layer_start; }
+    bool moe_layer(int l) const {
+        return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0);
+    }
+    int first_moe_layer() const {                         // n_layer when there is none
+        for (int l = 0; l < n_layer; ++l) if (moe_layer(l)) return l;
+        return n_layer;
+    }
+    bool rope_layer(int l) const { return nope_interval <= 0 || (l + 1) % nope_interval != 0; }
+    // Query scale of a NoPE layer at position pos (attention temperature tuning).
+    float attn_temp(int pos) const {
+        if (attn_temp_scale <= 0.0f) return 1.0f;
+        return std::log1p(std::floor(((float)pos + 1.0f) / attn_temp_floor)) * attn_temp_scale + 1.0f;
+    }
     int moe_ff() const { return expert_ff > 0 ? expert_ff : ff(); }
     // Width of layer l's own gated MLP (Wgate/Wup/Wdown): the dense FFN, or the
     // shared expert of an MoE layer (0 when an MoE layer has none).
@@ -130,6 +158,13 @@ struct Config {
     int window_of(int l) const {
         if (sliding_window <= 0) return 0;
         return (sliding_pattern > 0 && (l + 1) % sliding_pattern == 0) ? 0 : sliding_window;
+    }
+    // First key position query position pos of layer l attends to (causal mask with
+    // the layer's sliding window or attention chunk).
+    int attn_lo(int l, int pos) const {
+        if (attn_chunk > 0 && rope_layer(l)) return pos / attn_chunk * attn_chunk;
+        const int w = window_of(l);
+        return w > 0 ? std::max(0, pos - w + 1) : 0;
     }
     int rotary_dim() const { return mla() ? qk_rope_dim : (rope_dim > 0 ? rope_dim : head_dim()); }
     float rope_mscale() const { return rope_attn_factor > 0.0f ? rope_attn_factor : 1.0f; }
@@ -468,6 +503,10 @@ bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& cfg, s
 // router (softmax or sigmoid gates, groups, weight scale and normalization), and
 // the attention scale YaRN implies. Load the weights with load_gguf_llama.
 bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Build the Config of a Llama 4 GGUF (llama.cpp arch llama4) as llama.cpp reads it:
+// interleaved MoE layers with input-gated sigmoid experts and a shared expert,
+// NoPE layers with attention temperature, chunked attention, L2 QK-norm.
+bool llama4_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

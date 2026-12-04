@@ -90,15 +90,18 @@ Var rope_freqs(const Var& x, int num_heads, const std::vector<float>& inv_freq, 
 // `scale` (0 → 1/sqrt(head_dim)) multiplies the logits; `softcap` > 0 maps each
 // logit s to softcap·tanh(s/softcap) before the softmax (Gemma 2). V may have a
 // different head width than Q/K ([T, num_heads*v_dim], DeepSeek MLA); the
-// output then is [T, num_heads*v_dim].
+// output then is [T, num_heads*v_dim]. With causal, chunk > 0 instead limits row
+// i to keys of its own chunk, floor(i/chunk)·chunk..i (Llama 4 chunked attention).
 Var attention(const Var& q, const Var& k, const Var& v, int num_heads,
-              bool causal = true, int window = 0, float scale = 0.0f, float softcap = 0.0f);
+              bool causal = true, int window = 0, float scale = 0.0f, float softcap = 0.0f,
+              int chunk = 0);
 // Flash (online-softmax) attention: numerically identical to attention() but
 // stores only O(T) per head (the output + per-row logsumexp) instead of the full
 // T×T score matrix, recomputing scores in the backward pass. Lower activation
 // memory for long sequences; same result and gradients.
 Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads,
-                    bool causal = true, int window = 0, float scale = 0.0f, float softcap = 0.0f);
+                    bool causal = true, int window = 0, float scale = 0.0f, float softcap = 0.0f,
+                    int chunk = 0);
 // Embedding lookup: weight[V,D], ids length M -> [M,D]. Gradient scatters into
 // the used rows of weight.
 Var embedding(const Var& weight, const std::vector<int>& ids);

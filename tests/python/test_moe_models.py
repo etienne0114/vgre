@@ -1,6 +1,7 @@
 """Mixture-of-experts checkpoints from Python on the tiny fixtures
 (tests/data/moe_tiny/<kind>: Mixtral, Qwen2-MoE with a gated shared expert,
-Qwen3-MoE with QK-norm, DeepSeek-V2/V3 with latent attention and grouped routing): `LanguageModel.from_gguf` (expert layout read from the
+Qwen3-MoE with QK-norm, DeepSeek-V2/V3 with latent attention and grouped routing, Llama 4 with
+interleaved input-gated experts, NoPE layers and chunked attention): `LanguageModel.from_gguf` (expert layout read from the
 GGUF metadata) and `LanguageModel.from_pretrained` (from the Hugging Face
 config.json) must both predict, at every prompt position, the same next token
 as transformers (reference logits recorded by make_fixture.py)."""
@@ -34,8 +35,11 @@ expected_opts = {
                         moe_norm_topk=True, moe_route_scale=2.5, rope_type="yarn", rope_factor=4.0,
                         rope_original_ctx=32, rope_attn_factor=1.0,
                         attn_scale=24 ** -0.5 * (1 + 0.1 * math.log(4.0)) ** 2),
+    "llama4": dict(d_ff=96, n_expert=4, n_expert_used=2, expert_ff=32, shared_ff=32, moe_layer_step=2,
+                   moe_sigmoid=True, moe_norm_topk=False, moe_gate_input=True, nope_interval=4, attn_chunk=4,
+                   qk_l2_norm=True, attn_temp_scale=0.1, attn_temp_floor=4.0, rope_type="llama3", rope_factor=8.0),
 }
-for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3"):
+for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4"):
     here = os.path.join(root, kind)
     opts = hf_config_options(json.load(open(os.path.join(here, "config.json"))))
     for k, v in expected_opts[kind].items():
@@ -44,12 +48,15 @@ for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3"):
             failures += 1
     ref = json.load(open(os.path.join(here, "ref.json")))
     ids, vocab = ref["ids"], ref["vocab"]
-    logits = array.array("f")
-    with open(os.path.join(here, "ref_logits.f32"), "rb") as f:
-        logits.frombytes(f.read())
-    want = [max(range(vocab), key=lambda v, t=t: logits[(t - 1) * vocab + v]) for t in range(1, len(ids))]
-    for how, lm in (("gguf", vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf"))),
-                    ("safetensors", vgre.LanguageModel.from_pretrained(here))):
+    def greedy(name):
+        logits = array.array("f")
+        with open(os.path.join(here, name), "rb") as f:
+            logits.frombytes(f.read())
+        return [max(range(vocab), key=lambda v, t=t: logits[(t - 1) * vocab + v]) for t in range(1, len(ids))]
+    # A Llama 4 GGUF is read with llama.cpp's fixed 8192-token chunks: its own reference.
+    gguf_ref = "ref_logits_gguf.f32" if os.path.exists(os.path.join(here, "ref_logits_gguf.f32")) else "ref_logits.f32"
+    for how, lm, want in (("gguf", vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf")), greedy(gguf_ref)),
+                          ("safetensors", vgre.LanguageModel.from_pretrained(here), greedy("ref_logits.f32"))):
         assert lm.vocab == vocab, (kind, how, lm.vocab)
         got = [lm.generate(ids[:t], n_new=1, temperature=0.0)[-1] for t in range(1, len(ids))]
         bad = sum(g != w for g, w in zip(got, want))
@@ -70,6 +77,42 @@ try:
     print("FAIL: top-k above the expert count accepted")
 except ValueError as e:
     assert "expert" in str(e), e
+l4 = json.load(open(os.path.join(root, "llama4", "config.json")))
+for bad, needle in ((dict(moe_layers=[1, 2]), "MoE layer"), (dict(no_rope_layers=[1, 0, 0, 1]), "NoPE layer")):
+    try:
+        hf_config_options(dict(l4, **bad))
+        failures += 1
+        print(f"FAIL: Llama 4 config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+# The multimodal Llama 4 checkpoint stores the language model under
+# `language_model.`: rename the fixture's tensors (header only) and load that.
+import struct  # noqa: E402
+import tempfile  # noqa: E402
+with open(os.path.join(root, "llama4", "model.safetensors"), "rb") as f:
+    n = struct.unpack("<Q", f.read(8))[0]
+    header = json.loads(f.read(n))
+    payload = f.read()
+header = {(k if k == "__metadata__" else "language_model." + k): v for k, v in header.items()}
+blob = json.dumps(header).encode()
+blob += b" " * (-len(blob) % 8)
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "model.safetensors")
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(blob)) + blob + payload)
+    lm = vgre.LanguageModel(**hf_config_options(l4))
+    lm.load_llama(path)
+    ids = json.load(open(os.path.join(root, "llama4", "ref.json")))["ids"]
+    single = vgre.LanguageModel.from_pretrained(os.path.join(root, "llama4"))
+    if lm.generate(ids[:8], n_new=4, temperature=0.0) != single.generate(ids[:8], n_new=4, temperature=0.0):
+        failures += 1
+        print("FAIL: multimodal (language_model.) Llama 4 tensor names")
+    lm.close()
+    single.close()
+mm = hf_config_options({"model_type": "llama4", "text_config": dict(l4)})   # multimodal checkpoint config
+if mm.get("moe_gate_input") is not True or mm.get("attn_chunk") != 4:
+    failures += 1
+    print("FAIL: multimodal Llama 4 config.json not mapped through text_config")
 ds3 = json.load(open(os.path.join(root, "deepseek_v3", "config.json")))
 for bad, needle in ((dict(rope_interleave=False), "rope_interleave"), (dict(moe_layer_freq=2), "moe_layer_freq"),
                     (dict(topk_method="unknown"), "topk_method")):
@@ -90,4 +133,4 @@ except ValueError:
 if failures:
     print(f"FAIL: {failures} mismatches")
     sys.exit(1)
-print("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2/V3 via from_gguf and from_pretrained match Hugging Face")
+print("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2/V3 / Llama 4 via from_gguf and from_pretrained match Hugging Face")
