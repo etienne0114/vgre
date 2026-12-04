@@ -1,6 +1,6 @@
 # VGRE Project Status
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-05
 
 This page is the single source of truth for what VGRE does today and how it is verified.
 How it works is in [`ARCHITECTURE.md`](ARCHITECTURE.md); what is still open is in
@@ -36,7 +36,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 |---|---|
 | LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`) | 424 / 424 passed |
+| Full build with LLVM 18 + OpenMP (`build`) | 439 / 439 passed |
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).
@@ -92,7 +92,8 @@ Mistral, Qwen2, Qwen3 with per-head QK-norm, Phi-3/4, Gemma 1/2/3, Gemma 4 (per-
 head sizes, K = V, cross-layer KV sharing, per-layer embeddings, the 26B-A4B MoE block), the Mixtral,
 Qwen2-MoE and Qwen3-MoE mixtures of experts, DeepSeek-V2/V3 with multi-head latent
 attention and grouped sigmoid/softmax routing, and Llama 4 with interleaved input-gated
-experts, NoPE layers and chunked attention — checked logit-for-logit against transformers on
+experts, NoPE layers and chunked attention, and the hybrid Mamba-2 / attention / MoE schedules
+of Mamba-2 and Nemotron-H — checked logit-for-logit against transformers on
 tiny fixtures), BitNet b1.58, Mamba-1/3, CPU MoE grouped SwiGLU experts with softmax/sigmoid
 routing, selection bias and an optional (gated) shared expert, trainable and served by every
 decode path,

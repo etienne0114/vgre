@@ -182,6 +182,16 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "kv_shared_layers")   c.kv_shared_layers = asInt();
                 else if (key == "shared_double_ff")   c.shared_double_ff = asBool();
                 else if (key == "ple_dim")            c.ple_dim = asInt();
+                else if (key == "layer_mixers")       c.layer_mixers = val;
+                else if (key == "layer_ffns")         c.layer_ffns = val;
+                else if (key == "ffn_relu2")          c.ffn_relu2 = asBool();
+                else if (key == "ssm_heads")          c.ssm_heads = asInt();
+                else if (key == "ssm_head_dim")       c.ssm_head_dim = asInt();
+                else if (key == "ssm_state")          c.ssm_state = asInt();
+                else if (key == "ssm_groups")         c.ssm_groups = asInt();
+                else if (key == "ssm_conv")           c.ssm_conv = asInt();
+                else if (key == "ssm_norm_groups")    c.ssm_norm_groups = asInt();
+                else if (key == "ssm_conv_bias")      c.ssm_conv_bias = asBool();
                 else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
                 else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();
@@ -255,6 +265,21 @@ vgre_lm* vgre_lm_open_gemma_gguf(const char* path, int max_seq, unsigned seed) {
         h->gpt = std::make_unique<model::GPT>(c, seed);
         if (!model::load_gguf_gemma(*h->gpt, path))
             throw std::runtime_error(std::string("cannot load Gemma weights from ") + path);
+        h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
+        return h.release();
+    } LM_CATCH(return nullptr)
+}
+
+vgre_lm* vgre_lm_open_hybrid_gguf(const char* path, int max_seq, unsigned seed) {
+    if (!path) return nullptr;
+    try {
+        model::Config c;
+        std::string err;
+        if (!model::hybrid_config_from_gguf(path, max_seq, c, &err)) throw std::runtime_error(err);
+        auto h = std::make_unique<vgre_lm>();
+        h->gpt = std::make_unique<model::GPT>(c, seed);
+        if (!model::load_gguf_hybrid(*h->gpt, path))
+            throw std::runtime_error(std::string("cannot load Mamba-2 / Nemotron-H weights from ") + path);
         h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
         return h.release();
     } LM_CATCH(return nullptr)

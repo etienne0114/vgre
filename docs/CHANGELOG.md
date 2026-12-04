@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Mamba-2 and Nemotron-H hybrid models
+
+- `GPT` layers now follow a per-layer schedule: `Config::layer_mixers` ('a' attention,
+  'm' Mamba-2, '-' none) and `Config::layer_ffns` ('f' dense, 'e' MoE, '-' none).
+  Layers without attention keep no KV cache.
+- Mamba-2 mixer (`ssm_heads`, `ssm_head_dim`, `ssm_state`, `ssm_groups`, `ssm_conv`,
+  `ssm_norm_groups`): in_proj → [z | xBC | dt], depthwise causal conv + SiLU, the SSD
+  scan (Δ = softplus(dt + bias), A = −exp(A_log), grouped B/C, D skip), y·SiLU(z) with a
+  grouped RMSNorm, out_proj. New autograd ops `slice_cols`, `causal_conv1d`,
+  `rms_norm_grouped` and `ssd_scan` (backward recomputes the states from checkpoints
+  every 64 steps), all checked against finite differences.
+- The recurrent state (conv window + scan state) is carried by cached decode, batched
+  prefill, `BatchDecoder` (per sequence) and speculative decoding, which snapshots it and
+  rolls back to the last accepted draft (prompt-lookup and early-exit drafts). The
+  projections join the bf16/int8/ternary weight caches and `drop_fp32_weights`.
+- `Config::ffn_relu2`: ungated relu² FFNs for dense layers, routed experts and the
+  shared expert (Nemotron-H).
+- Loaders: Mamba2ForCausalLM and NemotronHForCausalLM safetensors (`backbone.` or
+  `model.` names; `load_llama_safetensors` dispatches) and llama.cpp GGUF arch `mamba2`,
+  `nemotron_h`, `nemotron_h_moe` (`hybrid_config_from_gguf`, `vgre_lm_open_hybrid_gguf`,
+  `LanguageModel.open_hybrid_gguf`, `from_gguf`). Python maps both config.json forms,
+  including `hybrid_override_pattern`, and refuses latent MoE projections, Δ clamps and
+  biases.
+- New fixtures `tests/data/hybrid_tiny/{nemotron_h,mamba2}`: logits within 3e-6 of
+  transformers from both formats; every decode path agrees with the forward pass.
+
 ## 2026-12 (continued) — Gemma 4 mixture-of-experts block (26B-A4B)
 
 - `Config::moe_parallel_dense` adds Gemma 4's MoE block: on every layer the dense

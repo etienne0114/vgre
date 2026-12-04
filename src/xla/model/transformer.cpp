@@ -104,6 +104,29 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT dimensions and vocabulary must be positive");
     if (cfg_.head_dim_override <= 0 && cfg_.d_model % cfg_.n_head != 0)
         throw std::invalid_argument("GPT: d_model must be divisible by n_head (or set head_dim_override)");
+    {
+        const auto badChars = [](const std::string& sched, const char* ok) {
+            return sched.find_first_not_of(ok) != std::string::npos;
+        };
+        const bool hybrid = !cfg_.layer_mixers.empty() || !cfg_.layer_ffns.empty();
+        if ((!cfg_.layer_mixers.empty() && ((int)cfg_.layer_mixers.size() != cfg_.n_layer || badChars(cfg_.layer_mixers, "am-"))) ||
+            (!cfg_.layer_ffns.empty() && ((int)cfg_.layer_ffns.size() != cfg_.n_layer || badChars(cfg_.layer_ffns, "fe-") ||
+                                          (cfg_.layer_ffns.find('e') != std::string::npos) != cfg_.moe() ||
+                                          cfg_.moe_layer_start != 0 || cfg_.moe_layer_step != 1)) ||
+            (hybrid && (cfg_.mla() || cfg_.kv_shared_layers > 0 || cfg_.sub_norm || cfg_.ple_dim > 0 || cfg_.moe_parallel_dense)))
+            throw std::invalid_argument("GPT: invalid layer schedule (layer_mixers: one of 'a', 'm', '-' per layer; "
+                                        "layer_ffns: one of 'f', 'e', '-' per layer, 'e' exactly when there are experts, "
+                                        "no moe_layer_start/step; not combined with latent attention, KV sharing, SubLN, "
+                                        "per-layer embeddings or the Gemma 4 MoE block)");
+        if (cfg_.has_ssm() && (cfg_.ssm_heads <= 0 || cfg_.ssm_head_dim <= 0 || cfg_.ssm_state <= 0 ||
+                               cfg_.ssm_groups < 1 || cfg_.ssm_heads % cfg_.ssm_groups != 0 || cfg_.ssm_conv < 1 ||
+                               cfg_.ssm_norm_groups < 1 || cfg_.ssm_inner() % cfg_.ssm_norm_groups != 0))
+            throw std::invalid_argument("GPT: invalid Mamba-2 geometry (positive heads, head size and state size; "
+                                        "ssm_groups divides the heads; ssm_norm_groups divides the inner width)");
+        if (cfg_.ffn_relu2 && (cfg_.gelu_ffn || cfg_.sub_norm || cfg_.moe_parallel_dense || cfg_.moe_gate_input))
+            throw std::invalid_argument("GPT: the relu² FFN is not combined with GeGLU, SubLN, the Gemma 4 MoE block "
+                                        "or input-gated experts");
+    }
     if (cfg_.head_dim_override < 0 || cfg_.sliding_pattern < 0 || cfg_.attn_scale < 0.0f ||
         cfg_.attn_softcap < 0.0f || cfg_.final_softcap < 0.0f || cfg_.rope_local_base < 0.0f ||
         cfg_.rope_linear_factor < 0.0f || !std::isfinite(cfg_.attn_scale) || !std::isfinite(cfg_.attn_softcap) ||
@@ -192,8 +215,31 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         const int QD = cfg_.q_dim_of(li);       // == D unless the head size is decoupled
         const int HD = cfg_.head_dim_of(li);
         const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
-        L.ln1_g = initOnes(D, params_);
-        if (cfg_.mla()) {                   // DeepSeek multi-head latent attention
+        const char mixer = cfg_.mixer_of(li);
+        if (mixer != '-') L.ln1_g = initOnes(D, params_);
+        if (mixer == 'm') {                 // Mamba-2 mixer
+            const int Hs = cfg_.ssm_heads, In = cfg_.ssm_inner(), Cd = cfg_.ssm_conv_dim();
+            L.ssm_in.w = initParam({D, cfg_.ssm_in_dim()}, s_attn, rng, params_);
+            L.ssm_conv_w = initParam({Cd, cfg_.ssm_conv}, 1.0f / std::sqrt((float)cfg_.ssm_conv), rng, params_);
+            if (cfg_.ssm_conv_bias) {
+                L.ssm_conv_b = make({Cd}, std::vector<float>((size_t)Cd, 0.0f), true); params_.push_back(L.ssm_conv_b);
+            }
+            // Mamba-2 initialization: dt in [1e-3, 0.1] log-uniformly (dt_bias its
+            // inverse softplus), A = -[1..H], D = 1.
+            std::vector<float> dtb((size_t)Hs), alog((size_t)Hs);
+            std::uniform_real_distribution<float> ud(0.0f, 1.0f);
+            for (int h = 0; h < Hs; ++h) {
+                const float dt = std::exp(ud(rng) * (std::log(0.1f) - std::log(1e-3f)) + std::log(1e-3f));
+                dtb[(size_t)h] = dt + std::log(-std::expm1(-dt));
+                alog[(size_t)h] = std::log((float)(h + 1));
+            }
+            L.ssm_dt_bias = make({Hs}, dtb, true); params_.push_back(L.ssm_dt_bias);
+            L.ssm_A_log = make({Hs}, alog, true); params_.push_back(L.ssm_A_log);
+            L.ssm_D = initOnes(Hs, params_);
+            L.ssm_norm_g = initOnes(In, params_);
+            L.ssm_out.w = initParam({In, D}, 1.0f / std::sqrt((float)In), rng, params_);
+        } else if (mixer == '-') {
+        } else if (cfg_.mla()) {                   // DeepSeek multi-head latent attention
             const int H = cfg_.n_head, R = cfg_.kv_lora_rank;
             int qin = D;
             if (cfg_.q_lora_rank > 0) {
@@ -218,22 +264,22 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         }
         if (cfg_.layer_scalar)              // Gemma 4 per-layer output scale (loaded, not trained)
             L.layer_scalar = make({1}, std::vector<float>(1, 1.0f), false);
-        if (cfg_.attn_bias) {                                  // Q/K/V biases (Qwen2), zero-init
+        if (cfg_.attn_bias && mixer == 'a') {                  // Q/K/V biases (Qwen2), zero-init
             L.bq = make({QD},  std::vector<float>((size_t)QD, 0.0f), true); params_.push_back(L.bq);
             L.bk = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bk);
             L.bv = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bv);
         }
-        L.ln2_g = initOnes(D, params_);
+        if (cfg_.ffn_of(li) != '-') L.ln2_g = initOnes(D, params_);
         if (cfg_.sandwich_norm) {           // Gemma 2/3 post-attention / post-FFN gains
             L.post_attn_g = initOnes(D, params_);
             L.post_ffn_g  = initOnes(D, params_);
         }
-        if (cfg_.qk_norm) {                 // Gemma 3 / Qwen3 per-head q/k norm gains
+        if (cfg_.qk_norm && mixer == 'a') { // Gemma 3 / Qwen3 per-head q/k norm gains
             L.q_norm_g = initOnes(HD, params_);
             if (!cfg_.kv_shared(li)) L.k_norm_g = initOnes(HD, params_);
         }
         if (F > 0) {                        // dense FFN, or the MoE shared expert
-            L.Wgate = initParam({D, F}, s_ff, rng, params_);
+            if (!cfg_.ffn_relu2) L.Wgate = initParam({D, F}, s_ff, rng, params_);
             L.Wup   = initParam({D, F}, s_ff, rng, params_);
             L.Wdown = initParam({F, D}, s_proj, rng, params_);
         }
@@ -251,7 +297,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             }
             L.experts.resize((size_t)cfg_.n_expert);
             for (auto& E : L.experts) {
-                E.gate.w = initParam({D, FE}, s_ff, rng, params_);
+                if (!cfg_.ffn_relu2) E.gate.w = initParam({D, FE}, s_ff, rng, params_);
                 E.up.w   = initParam({D, FE}, s_ff, rng, params_);
                 E.down.w = initParam({FE, D}, s_eproj, rng, params_);
             }
@@ -452,6 +498,20 @@ Var GPT::forward(const std::vector<int>& ids) {
         const std::vector<float> invFreq = cfg_.rope_inv_freq((int)l);
         const float mscale = cfg_.rope_mscale();
         const int window = cfg_.window_of((int)l);
+        const char mixer = cfg_.mixer_of((int)l);
+        if (mixer == 'm') {                            // Mamba-2 mixer
+            const int Hs = cfg_.ssm_heads, In = cfg_.ssm_inner(), Cd = cfg_.ssm_conv_dim();
+            const int GN = cfg_.ssm_groups * cfg_.ssm_state;
+            Var zxd = matmul(rms_norm(x, L.ln1_g, eps), L.ssm_in.w);          // [T, z | xBC | dt]
+            Var u = silu(causal_conv1d(slice_cols(zxd, In, Cd), L.ssm_conv_w, L.ssm_conv_b));
+            Var y = ssd_scan(slice_cols(u, 0, In), slice_cols(zxd, In + Cd, Hs), L.ssm_dt_bias, L.ssm_A_log,
+                             slice_cols(u, In, GN), slice_cols(u, In + GN, GN), L.ssm_D, Hs, cfg_.ssm_groups);
+            y = rms_norm_grouped(mul(y, silu(slice_cols(zxd, 0, In))), L.ssm_norm_g, cfg_.ssm_norm_groups, eps);
+            Var mo = matmul(y, L.ssm_out.w);
+            if (L.post_attn_g) mo = rms_norm(mo, L.post_attn_g, eps);
+            x = add(x, dropout(mo, cfg_.dropout));
+        }
+        if (mixer == 'a') {
         // Pre-norm attention with RoPE on Q,K.
         Var h = rms_norm(x, L.ln1_g, eps);
         Var q, k, v;
@@ -511,10 +571,16 @@ Var GPT::forward(const std::vector<int>& ids) {
         Var ao = matmul(a, L.Wo);
         if (L.post_attn_g) ao = rms_norm(ao, L.post_attn_g, eps);  // Gemma 2/3 sandwich norm
         x = add(x, dropout(ao, cfg_.dropout));                  // residual (+dropout)
+        }
 
+        if (cfg_.ffn_of((int)l) != '-') {
         // Pre-norm gated MLP: (act(x·Wgate) ⊙ (x·Wup)) · Wdown — SwiGLU, or GeGLU for Gemma.
         Var h2 = rms_norm(x, L.ln2_g, eps);
         auto gatedMlp = [&](const Var& in, const Var& Wg, const Var& Wu, const Var& Wd, const Var& subG) {
+            if (cfg_.ffn_relu2) {                                      // Nemotron-H: relu(x·Wup)²·Wdown
+                Var r = relu(matmul(in, Wu));
+                return matmul(mul(r, r), Wd);
+            }
             Var gate = matmul(in, Wg);
             Var act = cfg_.gelu_ffn ? geluTanh(gate) : silu(gate);
             Var inter = mul(act, matmul(in, Wu));
@@ -580,7 +646,7 @@ Var GPT::forward(const std::vector<int>& ids) {
             if (par) {                                                 // Gemma 4: dense MLP beside the experts
                 ff = add(rms_norm(gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr), L.post_ffn1_g, eps),
                          rms_norm(ff, L.post_ffn2_g, eps));
-            } else if (L.Wgate) {                                      // shared expert
+            } else if (L.Wup) {                                        // shared expert
                 Var sh = gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr);
                 if (L.shexp_gate) sh = mul(sh, matmul(sigmoid(matmul(h2, L.shexp_gate)), onesD));
                 ff = add(ff, sh);
@@ -588,6 +654,7 @@ Var GPT::forward(const std::vector<int>& ids) {
         }
         if (L.post_ffn_g) ff = rms_norm(ff, L.post_ffn_g, eps);      // Gemma 2/3 sandwich norm
         x = add(x, dropout(ff, cfg_.dropout));                  // residual (+dropout)
+        }
         if (Pl > 0) {                                           // per-layer embedding block
             std::vector<int> rows((size_t)T);
             for (int64_t t = 0; t < T; ++t) rows[(size_t)t] = (int)(t * Lc + (int64_t)l);
@@ -928,7 +995,8 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
     std::fill(out, out + (size_t)P * D, 0.0f);
     std::vector<float> X, G, U, Y;
     auto act = [&](size_t n) {
-        if (cfg_.gelu_ffn) for (size_t i = 0; i < n; ++i) G[i] = geluTanhf(G[i]) * U[i];
+        if (cfg_.ffn_relu2) for (size_t i = 0; i < n; ++i) { const float r = std::max(U[i], 0.0f); G[i] = r * r; }
+        else if (cfg_.gelu_ffn) for (size_t i = 0; i < n; ++i) G[i] = geluTanhf(G[i]) * U[i];
         else               for (size_t i = 0; i < n; ++i) G[i] = siluf(G[i]) * U[i];
     };
     // Expert order is fixed (0..E-1) so every path sums the same terms in the same order.
@@ -946,7 +1014,8 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
         }
         G.resize((size_t)ne * FE); U.resize((size_t)ne * FE); Y.resize((size_t)ne * D);
         auto wf = [](const Mat& m) { return m.w ? m.w->data.data() : nullptr; };
-        mm(X.data(), ne, wf(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), D, FE, &X_.gate.tern);
+        if (!cfg_.ffn_relu2)
+            mm(X.data(), ne, wf(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), D, FE, &X_.gate.tern);
         mm(X.data(), ne, wf(X_.up),   X_.up.bf16.data(),   &X_.up.q8,   U.data(), D, FE, &X_.up.tern);
         act((size_t)ne * FE);
         mm(G.data(), ne, wf(X_.down), X_.down.bf16.data(), &X_.down.q8, Y.data(), FE, D, &X_.down.tern);
@@ -956,11 +1025,12 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
             for (int d = 0; d < D; ++d) o[d] += g * Y[(size_t)i * D + d];
         }
     }
-    if (Ly.Wgate) {                                          // shared expert, every token
+    if (Ly.Wup) {                                            // shared expert, every token
         const int FS = cfg_.shared_ff;
         auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
         G.resize((size_t)P * FS); U.resize((size_t)P * FS); Y.resize((size_t)P * D);
-        mm(Hn, P, wf(Ly.Wgate), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, FS, &Ly.Wgate_tern);
+        if (!cfg_.ffn_relu2)
+            mm(Hn, P, wf(Ly.Wgate), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, FS, &Ly.Wgate_tern);
         mm(Hn, P, wf(Ly.Wup),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   U.data(), D, FS, &Ly.Wup_tern);
         act((size_t)P * FS);
         mm(G.data(), P, wf(Ly.Wdown), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Y.data(), FS, D, &Ly.Wdown_tern);
@@ -1140,6 +1210,96 @@ void GPT::pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, co
     }
 }
 
+void GPT::ffnRows(const Layer& Ly, const float* Hn, int P, int F, float* out, const RowsMM& mm) const {
+    const int D = cfg_.d_model;
+    auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
+    const size_t nf = (size_t)P * F;
+    std::vector<float> G(nf);
+    if (cfg_.ffn_relu2) {                                      // relu(x·Wup)²
+        mm(Hn, P, wf(Ly.Wup), Ly.Wup_bf16.data(), &Ly.Wup_q8, G.data(), D, F, &Ly.Wup_tern);
+        for (size_t i = 0; i < nf; ++i) { const float r = std::max(G[i], 0.0f); G[i] = r * r; }
+    } else {
+        std::vector<float> U(nf);
+        mm(Hn, P, wf(Ly.Wgate), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, G.data(), D, F, &Ly.Wgate_tern);
+        mm(Hn, P, wf(Ly.Wup),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   U.data(), D, F, &Ly.Wup_tern);
+        if (cfg_.gelu_ffn) for (size_t i = 0; i < nf; ++i) G[i] = geluTanhf(G[i]) * U[i];   // GeGLU
+        else               for (size_t i = 0; i < nf; ++i) G[i] = siluf(G[i]) * U[i];       // SwiGLU
+        if (Ly.ffn_sub_g)                                      // BitNet SubLN (per row, in place)
+            for (int p = 0; p < P; ++p)
+                rmsNormVec(&G[(size_t)p * F], Ly.ffn_sub_g->data.data(), &G[(size_t)p * F], F, cfg_.norm_eps);
+    }
+    mm(G.data(), P, wf(Ly.Wdown), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, out, F, D, &Ly.Wdown_tern);
+}
+
+GPT::SsmState GPT::newSsmState() const {
+    SsmState s;
+    s.conv.assign((size_t)(cfg_.ssm_conv - 1) * cfg_.ssm_conv_dim(), 0.0f);
+    s.ssm.assign((size_t)cfg_.ssm_inner() * cfg_.ssm_state, 0.0f);
+    return s;
+}
+
+void GPT::ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, float* out, const RowsMM& mm,
+                  std::vector<SsmState>* trace) const {
+    const int D = cfg_.d_model, Hs = cfg_.ssm_heads, Pd = cfg_.ssm_head_dim, N = cfg_.ssm_state;
+    const int In = cfg_.ssm_inner(), Cd = cfg_.ssm_conv_dim(), W = cfg_.ssm_in_dim(), K = cfg_.ssm_conv;
+    const int GN = cfg_.ssm_groups * N, hpg = Hs / cfg_.ssm_groups;
+    const int ng = cfg_.ssm_norm_groups, gs = In / ng;
+    auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
+    std::vector<float> Z((size_t)P * W), Y((size_t)P * In), u((size_t)Cd);
+    mm(Hn, P, wf(Ly.ssm_in.w), Ly.ssm_in.bf16.data(), &Ly.ssm_in.q8, Z.data(), D, W, &Ly.ssm_in.tern);
+    const float* cw = Ly.ssm_conv_w->data.data();
+    const float* cb = Ly.ssm_conv_b ? Ly.ssm_conv_b->data.data() : nullptr;
+    auto& pool = vgre::xla::ThreadPool::global();
+    const bool par = Hs > 1 && (int64_t)In * N >= 16384 && pool.concurrency() > 1;
+    for (int p = 0; p < P; ++p) {
+        SsmState& s = *st[p];
+        const float* z = &Z[(size_t)p * W];
+        const float* xbc = z + In;
+        const float* dtr = xbc + Cd;
+        // Depthwise causal conv over the K-1 cached inputs and this one, then SiLU;
+        // the cache shifts by one input.
+        for (int c = 0; c < Cd; ++c) {
+            float acc = cb ? cb[c] : 0.0f;
+            for (int k = 0; k < K - 1; ++k) acc += cw[(size_t)c * K + k] * s.conv[(size_t)k * Cd + c];
+            acc += cw[(size_t)c * K + K - 1] * xbc[c];
+            u[(size_t)c] = siluf(acc);
+        }
+        if (K > 1) {
+            std::memmove(s.conv.data(), s.conv.data() + Cd, sizeof(float) * (size_t)(K - 2) * Cd);
+            std::memcpy(s.conv.data() + (size_t)(K - 2) * Cd, xbc, sizeof(float) * Cd);
+        }
+        const float* x = u.data();
+        const float* Bm = x + In;
+        const float* Cm = Bm + GN;
+        float* y = &Y[(size_t)p * In];
+        auto head = [&](int64_t h) {
+            const int g = (int)h / hpg;
+            const float v = dtr[h] + Ly.ssm_dt_bias->data[(size_t)h];
+            const float delta = std::max(v, 0.0f) + std::log1p(std::exp(-std::fabs(v)));   // softplus
+            const float a = std::exp(delta * -std::exp(Ly.ssm_A_log->data[(size_t)h]));
+            const float Dh = Ly.ssm_D->data[(size_t)h];
+            const float* b = Bm + (size_t)g * N;
+            const float* c = Cm + (size_t)g * N;
+            for (int i = 0; i < Pd; ++i) {
+                const float xi = x[(size_t)h * Pd + i], dx = delta * xi;
+                float* S = &s.ssm[((size_t)h * Pd + i) * N];
+                float acc = 0.0f;
+                for (int n = 0; n < N; ++n) { S[n] = a * S[n] + dx * b[n]; acc += S[n] * c[n]; }
+                y[(size_t)h * Pd + i] = acc + Dh * xi;
+            }
+        };
+        if (par) pool.parallelFor(Hs, 1, head);
+        else for (int h = 0; h < Hs; ++h) head(h);
+        // Gate with SiLU(z), then the grouped RMSNorm.
+        for (int i = 0; i < In; ++i) y[i] *= siluf(z[i]);
+        for (int g = 0; g < ng; ++g)
+            rmsNormVec(y + (size_t)g * gs, Ly.ssm_norm_g->data.data() + (size_t)g * gs, y + (size_t)g * gs, gs,
+                       cfg_.norm_eps);
+        if (trace) trace->push_back(s);
+    }
+    mm(Y.data(), P, wf(Ly.ssm_out.w), Ly.ssm_out.bf16.data(), &Ly.ssm_out.q8, out, In, D, &Ly.ssm_out.tern);
+}
+
 std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                                       const SampleConfig& sc, int specDraftK) {
     validateGenerationInputs(cfg_, prompt, n_new, sc, specDraftK);
@@ -1179,6 +1339,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     std::vector<std::vector<uint8_t>> Kp4(L), Vp4(L);    // int4 packed path (2/byte)
     std::vector<std::vector<float>>   Ks(L), Vs(L);      // per-(pos,head) scales
     for (int l = 0; l < L; ++l) {
+        if (!cfg_.attn_layer(l)) continue;               // Mamba-2 / FFN-only layers keep no KV
         if (mla) {
             if (kv4)      { Kp4[l].resize((size_t)cfg_.max_seq * (CW / 2)); Ks[l].resize((size_t)cfg_.max_seq * 2); }
             else if (kv8) { Kq[l].resize((size_t)cfg_.max_seq * CW);       Ks[l].resize((size_t)cfg_.max_seq * 2); }
@@ -1202,6 +1363,11 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     auto quant_head  = [](const float* src, int8_t* dst, float& sc, int n) { core::kvQuantInt8(src, dst, sc, n); };
     auto quant_head4 = [](const float* src, uint8_t* packed, float& sc, int off, int n) { core::kvQuantInt4(src, packed, sc, off, n); };
     auto deq4        = [](const uint8_t* packedRow, int gch, float sc) -> float { return core::kvDequantInt4(packedRow, gch, sc); };
+    // Mamba-2 layers' recurrent state (conv window + scan state), and the states
+    // after each verified row (speculative decoding rolls back to one of them).
+    std::vector<SsmState> ssmSt((size_t)L);
+    std::vector<std::vector<SsmState>> ssmTrace((size_t)L);
+    for (int l = 0; l < L; ++l) if (cfg_.ssm_layer(l)) ssmSt[(size_t)l] = newSsmState();
 
     // RoPE inverse frequencies (constant across the whole run) + cos/sin scratch,
     // so the token loop never recomputes pow, and cos/sin are computed once per
@@ -1226,7 +1392,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     kv8 ? &Kq[l][(size_t)pos * CW] : nullptr, kv4 ? &Kp4[l][(size_t)pos * (CW / 2)] : nullptr,
                     kv4 || kv8 ? &Ks[l][(size_t)pos * 2] : nullptr);
     };
-    std::vector<float> h2(D), gate(F), up(F), ff(D), logits(V);
+    std::vector<float> h2(D), ff(D), logits(V);
     std::vector<float> scores(cfg_.max_seq);
 
     const bool bf16 = bf16_inference_;
@@ -1336,6 +1502,14 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int nrot = (int)ropeTab[l].size();
             const int cl = cfg_.kv_source(l);
             const bool ownKV = cl == l;
+            const char mixer = cfg_.mixer_of(l);
+            if (mixer == 'm') {                          // Mamba-2: advance the recurrent state
+                rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
+                SsmState* sp = &ssmSt[(size_t)l];
+                ssmRows(Ly, h.data(), 1, &sp, proj.data(), mvB);
+                if (Ly.post_attn_g) rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
+                for (int i = 0; i < D; ++i) x[i] += proj[i];
+            } else if (mixer == 'a') {
             rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
             if (mla) {
                 latRows.resize((size_t)CW);
@@ -1431,21 +1605,15 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             if (Ly.post_attn_g)                                          // Gemma sandwich norm
                 rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += proj[i];                  // residual
-            rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
-            if (cfg_.moe_layer(l)) {
-                moeRows(Ly, h2.data(), x.data(), 1, ff.data(), mvB);
-            } else {
-            mv(h2.data(), Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, gate.data(), D, F, &Ly.Wgate_tern);
-            mv(h2.data(), Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   up.data(),   D, F, &Ly.Wup_tern);
-            if (cfg_.gelu_ffn) for (int i = 0; i < F; ++i) gate[i] = geluTanhf(gate[i]) * up[i]; // GeGLU
-            else               for (int i = 0; i < F; ++i) gate[i] = siluf(gate[i]) * up[i];     // SwiGLU
-            if (Ly.ffn_sub_g)                                            // BitNet SubLN (in place)
-                rmsNormVec(gate.data(), Ly.ffn_sub_g->data.data(), gate.data(), F, cfg_.norm_eps);
-            mv(gate.data(), Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, ff.data(), F, D, &Ly.Wdown_tern);
             }
+            if (cfg_.ffn_of(l) != '-') {
+            rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
+            if (cfg_.moe_layer(l)) moeRows(Ly, h2.data(), x.data(), 1, ff.data(), mvB);
+            else                   ffnRows(Ly, h2.data(), 1, F, ff.data(), mvB);
             if (Ly.post_ffn_g)                                           // Gemma sandwich norm
                 rmsNormVec(ff.data(), Ly.post_ffn_g->data.data(), ff.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += ff[i];                    // residual
+            }
             if (cfg_.ple_dim > 0) pleLayer(Ly, l, x.data(), pliTok.data(), 1, mvB);
             if (Ly.layer_scalar) for (int i = 0; i < D; ++i) x[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
@@ -1468,12 +1636,12 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     // applies the LM head to whichever rows it needs. Used by both the prompt
     // prefill (startPos=0, last row) and speculative verification (startPos=pos,
     // all rows).
-    auto run_chunk = [&](const std::vector<int>& toks, int startPos, std::vector<float>& Xb) {
+    auto run_chunk = [&](const std::vector<int>& toks, int startPos, std::vector<float>& Xb, bool traceSsm = false) {
         const int P = (int)toks.size();
         std::vector<float> Hn((size_t)P * D);
         std::vector<float> Qb((size_t)P * QD), Kb((size_t)P * KVD), Vb((size_t)P * KVD);
         std::vector<float> Ao((size_t)P * std::max(QD, OD)), Pj((size_t)P * D);
-        std::vector<float> Gt((size_t)P * F), Up2((size_t)P * F), Fb((size_t)P * D);
+        std::vector<float> Fb((size_t)P * D);
         std::vector<float> sc2(cfg_.max_seq);
         for (int p = 0; p < P; ++p) {                        // embed (match decode)
             float* xr = &Xb[(size_t)p * D];
@@ -1500,6 +1668,18 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int nrot = (int)ropeTab[l].size();
             const int cl = cfg_.kv_source(l);
             const bool ownKV = cl == l;
+            const char mixer = cfg_.mixer_of(l);
+            if (mixer == 'm') {                              // Mamba-2: the rows advance the state in order
+                for (int p = 0; p < P; ++p)
+                    rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
+                std::vector<SsmState*> sp((size_t)P, &ssmSt[(size_t)l]);
+                ssmTrace[(size_t)l].clear();
+                ssmRows(Ly, Hn.data(), P, sp.data(), Pj.data(), mvB, traceSsm ? &ssmTrace[(size_t)l] : nullptr);
+                if (Ly.post_attn_g)
+                    for (int p = 0; p < P; ++p)
+                        rmsNormVec(&Pj[(size_t)p * D], Ly.post_attn_g->data.data(), &Pj[(size_t)p * D], D, cfg_.norm_eps);
+                for (int i = 0; i < P * D; ++i) Xb[i] += Pj[i];
+            } else if (mixer == 'a') {
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
             if (mla) {
@@ -1573,24 +1753,17 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Pj[(size_t)p * D], Ly.post_attn_g->data.data(), &Pj[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += Pj[i];  // residual
+            }
+            if (cfg_.ffn_of(l) != '-') {
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
-            if (cfg_.moe_layer(l)) {
-                moeRows(Ly, Hn.data(), Xb.data(), P, Fb.data(), mvB);
-            } else {
-            mvB(Hn.data(), P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(),  D, F, &Ly.Wgate_tern);
-            mvB(Hn.data(), P, Ly.Wup->data.data(),   Ly.Wup_bf16.data(),   &Ly.Wup_q8,   Up2.data(), D, F, &Ly.Wup_tern);
-            if (cfg_.gelu_ffn) for (int i = 0; i < P * F; ++i) Gt[i] = geluTanhf(Gt[i]) * Up2[i];  // GeGLU
-            else               for (int i = 0; i < P * F; ++i) Gt[i] = siluf(Gt[i]) * Up2[i];      // SwiGLU
-            if (Ly.ffn_sub_g)                                               // BitNet SubLN (per row, in place)
-                for (int p = 0; p < P; ++p)
-                    rmsNormVec(&Gt[(size_t)p * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)p * F], F, cfg_.norm_eps);
-            mvB(Gt.data(), P, Ly.Wdown->data.data(), Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Fb.data(), F, D, &Ly.Wdown_tern);
-            }
+            if (cfg_.moe_layer(l)) moeRows(Ly, Hn.data(), Xb.data(), P, Fb.data(), mvB);
+            else                   ffnRows(Ly, Hn.data(), P, F, Fb.data(), mvB);
             if (Ly.post_ffn_g)                                              // Gemma sandwich norm
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Fb[(size_t)p * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += Fb[i];  // residual
+            }
             if (cfg_.ple_dim > 0) pleLayer(Ly, l, Xb.data(), pliB.data(), P, mvB);
             if (Ly.layer_scalar) for (int i = 0; i < P * D; ++i) Xb[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
@@ -1654,9 +1827,12 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             // the `logits` member) — the acceptance test for the first draft.
             std::vector<float> pred0(logits);
 
-            // Draft the likely continuation.
+            // Draft the likely continuation. Mamba-2 states are kept so drafting and
+            // rejected drafts can be undone (attention KV slots are just overwritten).
             const int room = std::min(specDraftK, cfg_.max_seq - pos);
             std::vector<int> drafts;
+            std::vector<SsmState> ssmSnap;
+            if (cfg_.has_ssm()) ssmSnap = ssmSt;
             if (sc.early_exit_draft > 0 && sc.early_exit_draft < L) {
                 // Early-exit self-speculative: autoregress `room` tokens through only
                 // the first E layers (cheap), reading out early-exit logits. Each
@@ -1670,6 +1846,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     drafts.push_back(tk);
                     ++dp;
                 }
+                if (cfg_.has_ssm()) ssmSt = ssmSnap;         // undo the draft layers' state updates
             } else {
                 drafts = draftLookup(prompt, room);          // prompt-lookup drafter
             }
@@ -1679,7 +1856,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int Kd = (int)drafts.size();
             Lrow.assign((size_t)Kd * V, 0.0f);
             Xv.assign((size_t)Kd * D, 0.0f);
-            run_chunk(drafts, pos, Xv);
+            run_chunk(drafts, pos, Xv, /*traceSsm=*/true);
             for (int i = 0; i < Kd; ++i) {
                 emitLogits(&Xv[(size_t)i * D]);
                 std::memcpy(&Lrow[(size_t)i * V], logits.data(), sizeof(float) * V);
@@ -1693,6 +1870,10 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 if (drafts[i] != argmaxV(pred, V)) break;
                 ++acc;
             }
+            // Mamba-2 states: those after the last accepted draft (or before the verify).
+            if (cfg_.has_ssm())
+                for (int l = 0; l < L; ++l)
+                    if (cfg_.ssm_layer(l)) ssmSt[(size_t)l] = acc > 0 ? ssmTrace[(size_t)l][(size_t)acc - 1] : ssmSnap[(size_t)l];
             // Accepted drafts: KV already correct in the cache (written by run_chunk
             // at pos..pos+acc-1) → reuse, just record + advance.
             for (int i = 0; i < acc && produced < n_new && pos < cfg_.max_seq; ++i) {
@@ -1765,6 +1946,7 @@ void GPT::set_int8_inference(bool on) {
         qv(L.q_a.w, L.q_a.q8); qv(L.kv_a.w, L.kv_a.q8); qv(L.k_pe.w, L.k_pe.q8);
         for (auto& E : L.experts) { qv(E.gate.w, E.gate.q8); qv(E.up.w, E.up.q8); qv(E.down.w, E.down.q8); }
         qv(L.ple_gate.w, L.ple_gate.q8); qv(L.ple_out.w, L.ple_out.q8);
+        qv(L.ssm_in.w, L.ssm_in.q8); qv(L.ssm_out.w, L.ssm_out.q8);
     }
     if (ple_emb_.w) {                                   // per-layer embeddings: table per row
         quantRows(ple_emb_.w->data, V, (int)ple_emb_.w->shape[1], ple_emb_.q8);
@@ -1795,6 +1977,7 @@ void GPT::set_ternary_inference(bool on) {
         tv(L.q_a.w, L.q_a.tern); tv(L.kv_a.w, L.kv_a.tern); tv(L.k_pe.w, L.k_pe.tern);
         for (auto& E : L.experts) { tv(E.gate.w, E.gate.tern); tv(E.up.w, E.up.tern); tv(E.down.w, E.down.tern); }
         tv(L.ple_gate.w, L.ple_gate.tern); tv(L.ple_out.w, L.ple_out.tern);
+        tv(L.ssm_in.w, L.ssm_in.tern); tv(L.ssm_out.w, L.ssm_out.tern);
     }
     tv(ple_proj_.w, ple_proj_.tern);     // the PLE table stays fp32 (gathered, like tok_emb)
     // Output head — the single largest GEMM at model scale. Untied: lm_head [D,V].
@@ -1829,6 +2012,7 @@ void GPT::drop_fp32_weights() {
         // MLA: the latent up-projections W_uk/W_uv stay fp32 (absorbed attention reads them).
         freeData(L.q_a.w); freeData(L.kv_a.w); freeData(L.k_pe.w);
         freeData(L.ple_gate.w); freeData(L.ple_out.w);
+        freeData(L.ssm_in.w); freeData(L.ssm_out.w);       // conv taps, A, D, dt bias stay fp32
     }
     freeData(ple_proj_.w);
     if (!ternary_inference_) freeData(ple_emb_.w);       // gathered from its bf16/int8 copy
@@ -1853,6 +2037,7 @@ void GPT::set_bf16_inference(bool on) {
         bv(L.q_a.w, L.q_a.bf16); bv(L.kv_a.w, L.kv_a.bf16); bv(L.k_pe.w, L.k_pe.bf16);
         for (auto& E : L.experts) { bv(E.gate.w, E.gate.bf16); bv(E.up.w, E.up.bf16); bv(E.down.w, E.down.bf16); }
         bv(L.ple_gate.w, L.ple_gate.bf16); bv(L.ple_out.w, L.ple_out.bf16);
+        bv(L.ssm_in.w, L.ssm_in.bf16); bv(L.ssm_out.w, L.ssm_out.bf16);
     }
     bv(ple_emb_.w, ple_emb_.bf16);
     bv(ple_proj_.w, ple_proj_.bf16);
@@ -1864,10 +2049,20 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
     for (size_t i = 0; i < layers_.size(); ++i) {
         const std::string pre = "layers." + std::to_string(i) + ".";
         const Layer& L = layers_[i];
-        out.emplace_back(pre + "ln1_g", L.ln1_g);
+        if (L.ln1_g) out.emplace_back(pre + "ln1_g", L.ln1_g);
+        if (L.ssm_in.w) {                  // Mamba-2 mixer
+            out.emplace_back(pre + "ssm_in", L.ssm_in.w);
+            out.emplace_back(pre + "ssm_conv_w", L.ssm_conv_w);
+            if (L.ssm_conv_b) out.emplace_back(pre + "ssm_conv_b", L.ssm_conv_b);
+            out.emplace_back(pre + "ssm_dt_bias", L.ssm_dt_bias);
+            out.emplace_back(pre + "ssm_A_log", L.ssm_A_log);
+            out.emplace_back(pre + "ssm_D", L.ssm_D);
+            out.emplace_back(pre + "ssm_norm_g", L.ssm_norm_g);
+            out.emplace_back(pre + "ssm_out", L.ssm_out.w);
+        }
         if (L.q_a.w) { out.emplace_back(pre + "q_a", L.q_a.w);
                        out.emplace_back(pre + "q_a_norm_g", L.q_a_norm_g); }
-        out.emplace_back(pre + "Wq",    L.Wq);
+        if (L.Wq) out.emplace_back(pre + "Wq", L.Wq);
         if (L.Wk) out.emplace_back(pre + "Wk", L.Wk);
         if (L.Wv) out.emplace_back(pre + "Wv", L.Wv);
         if (L.kv_a.w) { out.emplace_back(pre + "kv_a", L.kv_a.w);
@@ -1875,14 +2070,14 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
                         out.emplace_back(pre + "k_pe", L.k_pe.w);
                         out.emplace_back(pre + "W_uk", L.W_uk);
                         out.emplace_back(pre + "W_uv", L.W_uv); }
-        out.emplace_back(pre + "Wo",    L.Wo);
+        if (L.Wo) out.emplace_back(pre + "Wo", L.Wo);
         if (L.bq) { out.emplace_back(pre + "bq", L.bq);
                     out.emplace_back(pre + "bk", L.bk);
                     out.emplace_back(pre + "bv", L.bv); }
         if (L.attn_sub_g) out.emplace_back(pre + "attn_sub_g", L.attn_sub_g);
-        out.emplace_back(pre + "ln2_g", L.ln2_g);
-        if (L.Wgate) {                     // dense FFN, or the MoE shared expert
-            out.emplace_back(pre + "Wgate", L.Wgate);
+        if (L.ln2_g) out.emplace_back(pre + "ln2_g", L.ln2_g);
+        if (L.Wup) {                       // dense FFN, or the MoE shared expert
+            if (L.Wgate) out.emplace_back(pre + "Wgate", L.Wgate);
             out.emplace_back(pre + "Wup",   L.Wup);
             out.emplace_back(pre + "Wdown", L.Wdown);
         }
@@ -1896,7 +2091,7 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
                               out.emplace_back(pre + "post_ffn2_g", L.post_ffn2_g); }
         for (size_t e = 0; e < L.experts.size(); ++e) {
             const std::string ep = pre + "experts." + std::to_string(e) + ".";
-            out.emplace_back(ep + "Wgate", L.experts[e].gate.w);
+            if (L.experts[e].gate.w) out.emplace_back(ep + "Wgate", L.experts[e].gate.w);
             out.emplace_back(ep + "Wup",   L.experts[e].up.w);
             out.emplace_back(ep + "Wdown", L.experts[e].down.w);
         }
@@ -2008,6 +2203,7 @@ struct BatchDecoder::Impl {
         std::vector<std::vector<int8_t>>  Kq, Vq;
         std::vector<std::vector<uint8_t>> Kp4, Vp4;
         std::vector<std::vector<float>>   Ks, Vs;
+        std::vector<GPT::SsmState> ssm;  // Mamba-2 layers' recurrent state
     };
     struct Row { Seq* s; int token; int pos; };
 
@@ -2050,7 +2246,7 @@ struct BatchDecoder::Impl {
         auto grow = [&](auto& per, auto width) {
             per.resize(L);
             for (int l = 0; l < L; ++l)
-                if (mla || !cfg.kv_shared(l)) per[(size_t)l].resize((size_t)cap * (size_t)width(l));
+                if (cfg.attn_layer(l) && (mla || !cfg.kv_shared(l))) per[(size_t)l].resize((size_t)cap * (size_t)width(l));
         };
         auto kvd = [&](int l) { return cfg.kv_dim_of(l); };
         auto kvd2 = [&](int l) { return cfg.kv_dim_of(l) / 2; };
@@ -2208,7 +2404,7 @@ struct BatchDecoder::Impl {
     std::vector<float> forward(const std::vector<Row>& rows) {
         const int B = (int)rows.size();
         std::vector<float> X((size_t)B * D), Hn((size_t)B * D), Qb((size_t)B * QD), Kb((size_t)B * KVD),
-            Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D), Gt((size_t)B * F), Up((size_t)B * F),
+            Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D),
             Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
         for (int r = 0; r < B; ++r) {
             ensureKV(*rows[r].s, rows[r].pos + 1);
@@ -2230,6 +2426,18 @@ struct BatchDecoder::Impl {
             const int QD = cfg.q_dim_of(l), OD = cfg.o_dim_of(l), F = cfg.layer_ff(l);
             const int nrot = (int)ropeTab[(size_t)l].size();
             const bool ownKV = !cfg.kv_shared(l);
+            const char mixer = cfg.mixer_of(l);
+            if (mixer == 'm') {                            // Mamba-2: each row advances its sequence's state
+                for (int r = 0; r < B; ++r)
+                    rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+                std::vector<GPT::SsmState*> sp((size_t)B);
+                for (int r = 0; r < B; ++r) sp[(size_t)r] = &rows[(size_t)r].s->ssm[(size_t)l];
+                m.ssmRows(Ly, Hn.data(), B, sp.data(), Pj.data(), mmFn());
+                if (Ly.post_attn_g)
+                    for (int r = 0; r < B; ++r)
+                        rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
+                for (size_t i = 0; i < X.size(); ++i) X[i] += Pj[i];
+            } else if (mixer == 'a') {
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
             if (mla) {
@@ -2295,25 +2503,17 @@ struct BatchDecoder::Impl {
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += Pj[i];
+            }
+            if (cfg.ffn_of(l) != '-') {
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
-            if (cfg.moe_layer(l)) {
-                m.moeRows(Ly, Hn.data(), X.data(), B, Fb.data(), mmFn());
-            } else {
-            mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
-            mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);
-            const size_t nf = (size_t)B * F;
-            if (cfg.gelu_ffn) for (size_t i = 0; i < nf; ++i) Gt[i] = geluTanhf(Gt[i]) * Up[i];
-            else              for (size_t i = 0; i < nf; ++i) Gt[i] = siluf(Gt[i]) * Up[i];
-            if (Ly.ffn_sub_g)
-                for (int r = 0; r < B; ++r)
-                    rmsNormVec(&Gt[(size_t)r * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)r * F], F, cfg.norm_eps);
-            mvB(Gt.data(), B, Ly.Wdown ? Ly.Wdown->data.data() : nullptr, Ly.Wdown_bf16.data(), &Ly.Wdown_q8, Fb.data(), F, D, &Ly.Wdown_tern);
-            }
+            if (cfg.moe_layer(l)) m.moeRows(Ly, Hn.data(), X.data(), B, Fb.data(), mmFn());
+            else                  m.ffnRows(Ly, Hn.data(), B, F, Fb.data(), mmFn());
             if (Ly.post_ffn_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += Fb[i];
+            }
             if (cfg.ple_dim > 0) m.pleLayer(Ly, l, X.data(), pli.data(), B, mmFn());
             if (Ly.layer_scalar) for (float& xv : X) xv *= Ly.layer_scalar->data[0];   // Gemma 4
         }
@@ -2340,6 +2540,9 @@ int BatchDecoder::add(std::vector<int> prompt, int n_new, const GPT::SampleConfi
     s->emptyFinish = prompt.empty() || n_new == 0 || prompt.size() == (size_t)I.cfg.max_seq;
     s->tokens = prompt;
     if (!s->emptyFinish) s->pending = std::move(prompt);
+    s->ssm.resize((size_t)I.cfg.n_layer);
+    for (int l = 0; l < I.cfg.n_layer; ++l)
+        if (I.cfg.ssm_layer(l)) s->ssm[(size_t)l] = I.m.newSsmState();
     const int id = s->id;
     I.seqs.push_back(std::move(s));
     return id;

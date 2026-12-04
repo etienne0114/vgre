@@ -1,6 +1,6 @@
 # VGRE — Open Work
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-05
 
 This file lists **only what is not done yet**, in priority order for the mission (CUDA and
 large models on any CPU, lightweight, built in-tree). Delivered capabilities are in
@@ -25,7 +25,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 | # | Item | Today | Next step |
 |---|---|---|---|
 | 2.5 | **Mixture-of-experts on the GPU tier** | `GPT` layers can be sparse MoE in training forward, cached decode, batched prefill, `BatchDecoder` and the bf16/int8/ternary weight modes: softmax or sigmoid gates, selection-only bias, route scale, grouped top-k, renormalized or plain gates, gates on the expert output or input, an optional (gated) shared expert, leading dense layers, interleaved dense/MoE layers and Gemma 4's block (dense MLP and experts side by side). Mixtral, Qwen2/3-MoE, DeepSeek-V2/V3, Llama 4 and Gemma 4 (26B-A4B layout) load from safetensors and GGUF and match transformers. Experts run on the CPU tiers only. | Experts on the Vulkan tier. |
-| 2.7 | **Hybrid linear/SSM and attention architectures** | The separate C++ Mamba-1 model has a safetensors loader; `ssm.h` also has tested Mamba-3 MIMO scan primitives. Python provides `SSMBlock`, `MambaBlock` and a generic periodic `hybrid_blocks()` builder. C++ `GPT` config, cache and `BatchDecoder` are transformer-only; no Mamba-2, Gated DeltaNet or checkpoint-driven hybrid schedule is mapped. | Implement Mamba-2 and Gated DeltaNet state/update paths, represent per-layer SSM/linear/full/sliding-attention and MoE schedules, and load Nemotron-H/3, Qwen3-Next/4 and Jamba checkpoints for prefill and cached/batched decode. |
+| 2.7 | **More hybrid linear/SSM architectures** | `GPT` runs per-layer schedules of attention, Mamba-2, dense and MoE layers (`layer_mixers` / `layer_ffns`) in training forward, cached decode, batched prefill, speculative decoding and `BatchDecoder`; Mamba-2 and Nemotron-H (dense and MoE) load from safetensors and GGUF and match transformers. The separate C++ Mamba-1 model has its own loader; `ssm.h` has tested Mamba-3 MIMO scans. Not mapped: Gated DeltaNet (Qwen3-Next), Mamba-1 mixers inside `GPT` (Jamba), Nemotron latent-MoE projections, Granite-4 / Falcon-H1 hybrids. | Gated DeltaNet state/update and Qwen3-Next's gated attention; a Mamba-1 mixer kind for Jamba; latent MoE projections; the Granite-4 and Falcon-H1 schedules. |
 | 2.8 | **Native MTP and recursive depth** | Per-layer embeddings are done (Gemma 4 E2B/E4B: `Config::ple_dim`, every decode path, safetensors and GGUF). Python `MTPHeads`, `mtp_loss` and `mtp_draft_fn` are tested with Python speculative generation; C++ `GPT` speculative verification uses bigram or early-exit drafts, not checkpoint MTP heads. No shared-weight recursive layer or dynamic-depth loop is implemented. | Load and train native MTP heads and connect them to C++ verification and `BatchDecoder`; implement shared-weight recurrence and dynamic test-time depth. |
 
 ## 3. Real GPU execution

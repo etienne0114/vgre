@@ -1024,6 +1024,9 @@ add_test(NAME XlaRopeScaling COMMAND test_rope_scaling ${CMAKE_SOURCE_DIR}/tests
 add_executable(test_moe_loader xla/test_moe_loader.cpp)
 target_link_libraries(test_moe_loader PRIVATE vgre Threads::Threads)
 add_test(NAME XlaMoeLoader COMMAND test_moe_loader ${CMAKE_SOURCE_DIR}/tests/data/moe_tiny)
+add_executable(test_hybrid_loader xla/test_hybrid_loader.cpp)
+target_link_libraries(test_hybrid_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaHybridLoader COMMAND test_hybrid_loader ${CMAKE_SOURCE_DIR}/tests/data/hybrid_tiny)
 
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
@@ -2558,6 +2561,14 @@ if(_vgre_serve_python)
     add_test(NAME PythonRopeScaling
         COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_rope_scaling.py)
     set_tests_properties(PythonRopeScaling PROPERTIES
+        ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
+        LABELS "python;e2e"
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77
+    )
+    add_test(NAME PythonHybridModels
+        COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_hybrid_models.py)
+    set_tests_properties(PythonHybridModels PROPERTIES
         ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
         LABELS "python;e2e"
         TIMEOUT 120

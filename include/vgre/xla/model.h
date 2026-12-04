@@ -142,6 +142,26 @@ struct Config {
     // layer) is added and the sum × 1/√2 gives each layer a ple_dim-wide input.
     // After its FFN residual, layer l adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input_l)).
     int   ple_dim = 0;
+    // ── Hybrid layer schedules (Nemotron-H, Mamba-2) ──
+    // One character per layer (empty = the plain schedule). layer_mixers: 'a'
+    // attention, 'm' Mamba-2 SSM, '-' none. layer_ffns: 'f' dense FFN, 'e' MoE
+    // (needs experts; replaces moe_layer_start/step), '-' none. A layer without a
+    // mixer has no ln1 gain, one without an FFN no ln2 gain.
+    std::string layer_mixers;
+    std::string layer_ffns;
+    bool  ffn_relu2 = false;      // ungated FFNs (dense, experts, shared expert):
+                                  // relu(x·Wup)²·Wdown, no Wgate (Nemotron-H)
+    // Mamba-2 mixer of the 'm' layers: in_proj → [z | x B C | dt], a depthwise
+    // causal conv (ssm_conv taps) + SiLU on xBC, the SSD scan with ssm_heads heads of
+    // ssm_head_dim channels and ssm_groups groups of ssm_state state channels, then
+    // y·SiLU(z) RMS-normalized in ssm_norm_groups groups, then out_proj.
+    int   ssm_heads = 0;
+    int   ssm_head_dim = 0;
+    int   ssm_state = 0;
+    int   ssm_groups = 1;
+    int   ssm_conv = 4;
+    int   ssm_norm_groups = 1;
+    bool  ssm_conv_bias = true;
     // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
     // K/V come from a shared kv_lora_rank-wide latent (cached instead of K/V) plus
     // one qk_rope_dim-wide rotary key shared by all heads; heads are
@@ -154,9 +174,19 @@ struct Config {
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     bool moe() const { return n_expert > 0; }
-    bool moe_layer(int l) const {
-        return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0);
+    // Layer l's mixer ('a' attention, 'm' Mamba-2, '-' none) and FFN ('f', 'e', '-').
+    char mixer_of(int l) const { return layer_mixers.empty() ? 'a' : layer_mixers[(size_t)l]; }
+    char ffn_of(int l) const {
+        if (!layer_ffns.empty()) return layer_ffns[(size_t)l];
+        return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0) ? 'e' : 'f';
     }
+    bool attn_layer(int l) const { return mixer_of(l) == 'a'; }
+    bool ssm_layer(int l) const { return mixer_of(l) == 'm'; }
+    bool has_ssm() const { return layer_mixers.find('m') != std::string::npos; }
+    int ssm_inner() const { return ssm_heads * ssm_head_dim; }
+    int ssm_conv_dim() const { return ssm_inner() + 2 * ssm_groups * ssm_state; }
+    int ssm_in_dim() const { return ssm_inner() + ssm_conv_dim() + ssm_heads; }   // [z | xBC | dt]
+    bool moe_layer(int l) const { return ffn_of(l) == 'e'; }
     int first_moe_layer() const {                         // n_layer when there is none
         for (int l = 0; l < n_layer; ++l) if (moe_layer(l)) return l;
         return n_layer;
@@ -171,6 +201,7 @@ struct Config {
     // Width of layer l's own gated MLP (Wgate/Wup/Wdown): the dense FFN, or the
     // shared expert of an MoE layer (0 when an MoE layer has none).
     int layer_ff(int l) const {
+        if (ffn_of(l) == '-') return 0;
         if (moe_layer(l)) return shared_ff;
         return shared_double_ff && kv_shared(l) ? 2 * ff() : ff();
     }
@@ -409,6 +440,11 @@ private:
         // and the output instead).
         Mat q_a, kv_a, k_pe;
         Var q_a_norm_g, kv_a_norm_g, W_uk, W_uv;
+        // Mamba-2 mixer (cfg.ssm_layer(l)): in_proj [D, ssm_in_dim], out_proj
+        // [ssm_inner, D], conv taps [conv_dim, ssm_conv] (+ bias [conv_dim]), dt bias,
+        // A_log and D skip [ssm_heads], gated-norm gain [ssm_inner].
+        Mat ssm_in, ssm_out;
+        Var ssm_conv_w, ssm_conv_b, ssm_dt_bias, ssm_A_log, ssm_D, ssm_norm_g;
         // Per-layer embedding block (cfg.ple_dim > 0): gate [D, ple_dim], out
         // [ple_dim, D] and the RMSNorm gain [D] on its output.
         Mat ple_gate, ple_out;
@@ -445,6 +481,18 @@ private:
     // PLE block applied in place to the rows `X` [P,D] (inputs `pli` from above).
     void pleInputs(const int* toks, const float* X, int P, float* out, const RowsMM& mm) const;
     void pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, const RowsMM& mm) const;
+    // Recurrent state of one Mamba-2 layer for one sequence: the last ssm_conv-1
+    // xBC inputs (oldest first) and the scan state [ssm_heads, ssm_head_dim, ssm_state].
+    struct SsmState { std::vector<float> conv, ssm; };
+    SsmState newSsmState() const;
+    // Mamba-2 mixer of layer `Ly` on P normalized rows `Hn` [P,D] → `out` [P,D].
+    // Row p advances state `st[p]`; rows of one sequence share a state and come in
+    // position order. With `trace`, a copy of st[p] after each row is appended.
+    void ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, float* out, const RowsMM& mm,
+                 std::vector<SsmState>* trace = nullptr) const;
+    // Dense FFN of layer `Ly` (F wide) on P rows `Hn` → `out` [P,D]: the gated MLP
+    // (SwiGLU/GeGLU, BitNet SubLN) or the ungated relu² MLP.
+    void ffnRows(const Layer& Ly, const float* Hn, int P, int F, float* out, const RowsMM& mm) const;
     Config            cfg_;
     Var               tok_emb_;     // [V, D]
     std::vector<Layer> layers_;
@@ -593,6 +641,23 @@ bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& cfg
 // interleaved MoE layers with input-gated sigmoid experts and a shared expert,
 // NoPE layers with attention temperature, chunked attention, L2 QK-norm.
 bool llama4_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+
+// Mamba-2 (Mamba2ForCausalLM) and Nemotron-H (NemotronHForCausalLM, dense and
+// MoE) checkpoints: one mixer per block — Mamba-2 SSM, attention without RoPE, a
+// relu² MLP or a relu² MoE with a sigmoid router — each mapped to one GPT layer
+// whose other slot is empty (Config::layer_mixers / layer_ffns, ffn_relu2, the
+// ssm_* geometry). Safetensors use the `backbone.` (or `model.`) names;
+// load_llama_safetensors and load_gguf_llama dispatch here for them and for GGUF
+// arch mamba2 / nemotron_h / nemotron_h_moe. Returns false when a block's kind or
+// a tensor shape does not match the Config.
+bool load_hybrid_safetensors(GPT& model, const std::string& path);
+bool load_gguf_hybrid(GPT& model, const std::string& path);
+// True when a safetensors file has Mamba-2 / Nemotron-H block names.
+bool is_hybrid_safetensors(const std::string& path);
+// Build the Config of a Mamba-2 / Nemotron-H GGUF as llama.cpp reads it: a block
+// with KV heads is attention, one with neither KV heads nor an FFN width is
+// Mamba-2, the rest are MLP (or MoE when the block has an expert router).
+bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

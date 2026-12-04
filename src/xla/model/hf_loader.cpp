@@ -1176,6 +1176,11 @@ bool llama4_config_from_gguf(const std::string& path, int max_seq, Config& c, st
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
+    if (st->info("backbone.layers.0.norm.weight") || st->info("model.layers.0.mixer.in_proj.weight") ||
+        st->info("model.layers.0.mixer.q_proj.weight")) {          // Mamba-2 / Nemotron-H blocks
+        st.reset();
+        return load_hybrid_safetensors(model, path);
+    }
     if (st->info("model.layers.0.self_attn.qkv_proj.weight")) {   // Phi-3: fused projections
         st.reset();
         return load_phi3_safetensors(model, path);
@@ -1272,6 +1277,10 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     if (isGemmaArch(arch)) {
         g.reset();
         return load_gguf_gemma(model, path);
+    }
+    if (arch == "mamba2" || arch == "nemotron_h" || arch == "nemotron_h_moe") {
+        g.reset();
+        return load_gguf_hybrid(model, path);
     }
     // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
     // Llama/Mistral conversions); Qwen2 and Qwen3 keep Hugging Face's rotate-half

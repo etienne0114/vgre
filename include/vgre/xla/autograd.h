@@ -142,6 +142,20 @@ Var index_add(int64_t rows, const Var& src, const std::vector<int>& idx);
 // This is the core linear-recurrence primitive; the Mamba block builds the
 // input-dependent a/b/C around it. Backward is the exact adjoint recurrence.
 Var selective_scan(const Var& a, const Var& b);
+// Columns start..start+len-1 of a 2-D x [M,N] → [M,len].
+Var slice_cols(const Var& x, int64_t start, int64_t len);
+// Depthwise causal 1-D convolution over time: x [T,C], w [C,K], optional bias b [C]
+// (null for none); out[t,c] = b[c] + Σ_k w[c,k]·x[t-K+1+k, c] with zeros before t=0.
+Var causal_conv1d(const Var& x, const Var& w, const Var& b);
+// RMSNorm of each of `groups` equal column groups of x [M,N], times weight [N].
+Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps = 1e-5f);
+// Mamba-2 state-space scan (SSD) over T steps. x [T, H·P] (H heads of P channels),
+// dt [T,H] (raw), B and C [T, G·N] (G groups of N state channels; head h reads group
+// h/(H/G)), dt_bias, A_log and D [H]. Per head: Δ = softplus(dt + dt_bias),
+// S ← exp(-Δ·e^{A_log})·S + Δ·x ⊗ B, y = S·C + D·x; returns y [T, H·P]. The backward
+// recomputes the states from checkpoints every 64 steps (memory O(T/64·H·P·N)).
+Var ssd_scan(const Var& x, const Var& dt, const Var& dt_bias, const Var& A_log, const Var& B,
+             const Var& C, const Var& D, int heads, int groups);
 
 // ── Vision ops (so the engine trains CNNs, not only transformers) ────────────
 // 2-D convolution via im2col + GEMM. input[N,Ci,H,W], weight[Co,Ci,Kh,Kw],

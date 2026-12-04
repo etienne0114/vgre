@@ -145,6 +145,17 @@ class ModelAutoConfigurator:
             raise
         except Exception as e:
             raise GGUFFileError(f"Failed to read GGUF metadata from {gguf_path}: {e}")
+        if architecture in ('mamba2', 'nemotron_h', 'nemotron_h_moe'):
+            # Hybrid SSM/attention schedules are configured natively from the metadata.
+            if json_sidecar_path is not None:
+                raise GGUFMetadataError(f"JSON sidecars are not supported for {architecture} GGUF files")
+            try:
+                model = LanguageModel.open_hybrid_gguf(gguf_path, max_seq=cls.DEFAULT_VALUES['max_seq'])
+            except RuntimeError as e:
+                raise GGUFFileError(str(e))
+            with GGUFMetadataReader(gguf_path) as reader:
+                model._gguf_chat_template = reader.get_model_parameters().get('chat_template')
+            return model
         if architecture in ('deepseek2', 'llama4'):
             # Latent attention / Llama 4 layer layouts and expert routing are
             # configured natively from the metadata (as llama.cpp reads it).

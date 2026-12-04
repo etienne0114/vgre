@@ -951,7 +951,12 @@ int main() {
         for (int i = 0; i < N; ++i) {
             uint32_t bn, bc; std::memcpy(&bn, &on[i], 4); std::memcpy(&bc, &oc[i], 4);
             const bool nan = (bn & 0x7fffffff) > 0x7f800000 && (bc & 0x7fffffff) > 0x7f800000;
-            if (on[i] != oc[i] && !nan) { ++smis; break; }
+            if (on[i] != oc[i] && !nan) {
+                std::printf("NATIVE/COMPILED SCATTER MISMATCH it=%d i=%d  native=%.9g (0x%08x) compiled=%.9g (0x%08x)"
+                            "  a=%.9g b=%.9g\n  %s\n", it, i, (double)on[i], bn, (double)oc[i], bc, (double)a,
+                            (double)b, k.c_str());
+                ++smis; break;
+            }
         }
         if (smis > 8) break;
     }

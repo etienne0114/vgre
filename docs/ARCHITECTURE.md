@@ -162,7 +162,9 @@ kernel.
   plus Gemma 4's per-kind head geometry, K = V global layers, value norm, proportional
   partial RoPE, per-layer output scalars, cross-layer KV sharing, per-layer
   embeddings (E2B/E4B) and its MoE block (dense MLP and experts side by side);
-  BitNet b1.58 (SubLN), Mamba-1
+  per-layer schedules of attention, Mamba-2 (causal conv + SSD scan, recurrent state in
+  every decode path with speculative rollback) and dense/MoE FFN layers with relu² FFNs
+  for Mamba-2 and Nemotron-H; BitNet b1.58 (SubLN), Mamba-1
   and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
   byte-level BPE tokenizer compatible with Hugging Face `tokenizer.json`.
