@@ -1,6 +1,6 @@
 # VGRE Project Status
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 
 This page is the single source of truth for what VGRE does today and how it is verified.
 How it works is in [`ARCHITECTURE.md`](ARCHITECTURE.md); what is still open is in
@@ -25,8 +25,10 @@ scratch and keeping the shipped package small.
 | macOS Arm64 (`macos-15`) | full CTest suite, Python, SSA native execution | ✅ |
 | Windows x86-64 | full CTest suite, pretrained GGUF CLI smoke, Python | ✅ |
 
-All six lanes passed in [CI run 47065314428](https://github.com/etienne0114/vgre/actions/runs/47065314428)
-(commit `7d2c936b`, 2026-12-03), with test assertions active in every configuration.
+All six lanes passed in [CI run 47283229849](https://github.com/etienne0114/vgre/actions/runs/47283229849)
+(commit `72abe2af`, 2026-12-04) with **no skipped tests on any lane** — the debugger, Hugging Face
+tokenizer, Vulkan ABI and Vulkan GPU tests run everywhere (Vulkan on lavapipe, MoltenVK on the macOS
+runner's GPU) — and test assertions active in every configuration.
 
 Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
