@@ -22,6 +22,8 @@
 //              norm, proportional partial RoPE, the last two layers sharing K/V
 //              (with double-wide MLPs), per-layer output scalars (GGUF arch
 //              gemma4 configured from its per-layer metadata arrays)
+//   gemma4_ple — Gemma 4 with per-layer embeddings (E2B-style PLE table,
+//              projection and per-layer gated injection), both formats
 // Every inference path must agree with the forward pass (sequential and batched
 // prefill, speculative verification, continuous batching), the quantized weight
 // modes keep the experts, a checkpoint that does not match the configuration is
@@ -96,6 +98,14 @@ static Config configFor(const std::string& kind) {
     if (kind.rfind("deepseek", 0) == 0) return deepseekConfig(kind);
     if (kind == "llama4") return llama4Config();
     if (kind == "gemma4") return gemma4Config();
+    if (kind == "gemma4_ple") {
+        // Per-layer embeddings (8 per layer); global layers 32-wide with their own
+        // V projection and the sliding layers' 2 KV heads; the last two layers share K/V.
+        Config c = gemma4Config();
+        c.n_layer = 4; c.sliding_pattern = 2; c.global_kv_heads = 0; c.global_k_eq_v = false;
+        c.shared_double_ff = false; c.ple_dim = 8;
+        return c;
+    }
     Config c;
     c.vocab = 256; c.n_layer = 2; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.max_seq = 128;
     c.norm_eps = 1e-5f; c.tie_embeddings = false;
@@ -232,7 +242,7 @@ static void checkKind(const std::string& root, const std::string& kind) {
         // The same GGUF weights under the original (4-token chunk) configuration.
         GPT g(cfg, 1);
         check(kind + " gguf weights", load_gguf_llama(g, dir + "/model.gguf"), g);
-    } else if (kind == "gemma4") {
+    } else if (kind.rfind("gemma4", 0) == 0) {
         // llama.cpp's layout: the metadata alone configures the model.
         Config gc;
         std::string err;
@@ -245,9 +255,10 @@ static void checkKind(const std::string& root, const std::string& kind) {
                   gc.rope_local_base == cfg.rope_local_base && gc.attn_scale == 1.0f &&
                   gc.final_softcap == cfg.final_softcap && gc.tie_embeddings, kind + " GGUF dimensions");
             CHECK(gc.global_head_dim == cfg.global_head_dim && gc.global_kv_heads == cfg.global_kv_heads &&
-                  gc.global_k_eq_v && gc.global_rope_dim == cfg.global_rope_dim && gc.v_norm && gc.layer_scalar &&
-                  gc.kv_shared_layers == cfg.kv_shared_layers && gc.shared_double_ff,
-                  kind + " GGUF per-kind geometry, K = V, KV sharing");
+                  gc.global_k_eq_v == cfg.global_k_eq_v && gc.global_rope_dim == cfg.global_rope_dim && gc.v_norm &&
+                  gc.layer_scalar && gc.kv_shared_layers == cfg.kv_shared_layers &&
+                  gc.shared_double_ff == cfg.shared_double_ff && gc.ple_dim == cfg.ple_dim,
+                  kind + " GGUF per-kind geometry, K = V, KV sharing, per-layer embeddings");
             GPT g(gc, 1);
             check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
         }
@@ -266,7 +277,7 @@ static void checkKind(const std::string& root, const std::string& kind) {
         CHECK(g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 6), 4) == before,
               kind + " int8 decode unchanged after dropping fp32 weights");
     }
-    if (kind.rfind("deepseek", 0) == 0 || kind == "gemma4") {
+    if (kind.rfind("deepseek", 0) == 0 || kind.rfind("gemma4", 0) == 0) {
         // The KV cache quantized to int8 / int4 (DeepSeek: the compressed latent and
         // rotary key scaled separately; Gemma 4: per-layer K/V widths, shared layers
         // reading their source's cache): every decode path quantizes the same rows,
@@ -298,12 +309,25 @@ static void checkKind(const std::string& root, const std::string& kind) {
         }
         g.set_int8_kv_cache(false);
         g.set_int4_kv_cache(false);
+        auto refuses = [&](Config bad, const std::string& what) {
+            GPT gb(bad, 1);
+            CHECK(!load_llama_safetensors(gb, dir + "/model.safetensors"), what + " (safetensors)");
+            GPT gg(bad, 1);
+            CHECK(!load_gguf_llama(gg, dir + "/model.gguf"), what + " (GGUF)");
+        };
+        if (kind == "gemma4_ple") {
+            Config noPle = cfg; noPle.ple_dim = 0;
+            refuses(noPle, "gemma4_ple: per-layer embeddings must be configured");
+            Config widePle = cfg; widePle.ple_dim = 16;
+            refuses(widePle, "gemma4_ple: per-layer embedding width must match");
+            Config extra = gemma4Config(); extra.ple_dim = 8;
+            GPT ge(extra, 1);
+            CHECK(!load_llama_safetensors(ge, root + "/gemma4/model.safetensors"),
+                  "ple_dim without per-layer embeddings in the checkpoint is refused");
+            return;
+        }
         if (kind == "gemma4") {
             // A configuration that does not match the checkpoint's layout is refused.
-            auto refuses = [&](Config bad, const std::string& what) {
-                GPT gb(bad, 1);
-                CHECK(!load_llama_safetensors(gb, dir + "/model.safetensors"), what);
-            };
             Config noKeqV = cfg; noKeqV.global_k_eq_v = false;
             refuses(noKeqV, "gemma4 global layers without a value projection need global_k_eq_v");
             Config noShare = cfg; noShare.kv_shared_layers = 0; noShare.shared_double_ff = false;
@@ -493,7 +517,7 @@ static void gradCheckLlama4(bool flash) {
 // Backward through Gemma 4's per-kind head geometry, K = V global layers, value
 // norm, proportional partial RoPE, KV sharing (gradients from the sharing layers
 // flow into the source layer's K/V weights) and layer scalars vs finite differences.
-static void gradCheckGemma4(bool flash) {
+static void gradCheckGemma4(bool flash, int pleDim = 0) {
     Config c;
     c.vocab = 19; c.n_layer = 4; c.d_model = 12; c.n_head = 2; c.n_kv_head = 2; c.d_ff = 10; c.max_seq = 16;
     c.head_dim_override = 4; c.gelu_ffn = true; c.embed_scale = true; c.sandwich_norm = true; c.qk_norm = true;
@@ -501,7 +525,7 @@ static void gradCheckGemma4(bool flash) {
     c.rope_base = 1e6f; c.rope_local_base = 1e4f;
     c.global_head_dim = 8; c.global_kv_heads = 1; c.global_k_eq_v = true; c.global_rope_dim = 4;
     c.v_norm = true; c.layer_scalar = true; c.kv_shared_layers = 2; c.shared_double_ff = true;
-    c.flash_attention = flash; c.tie_embeddings = true;
+    c.flash_attention = flash; c.tie_embeddings = true; c.ple_dim = pleDim;
     GPT g(c, 17);
     for (auto& [name, p] : g.named_parameters())
         for (size_t i = 0; i < p->data.size(); ++i) p->data[i] += 0.3f * std::sin(0.7f * (float)i + (float)name.size());
@@ -523,10 +547,10 @@ static void gradCheckGemma4(bool flash) {
             if (err >= 2e-2) std::printf("  %s[%zu] fd=%.6g analytic=%.6g\n", name.c_str(), i, fd, (double)p->grad[i]);
             worst = std::max(worst, err);
             ++checked;
-            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + "Gemma 4 gradient of " + name);
+            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + (pleDim ? "PLE " : "") + "Gemma 4 gradient of " + name);
         }
     }
-    std::printf("Gemma 4 (%s) gradient check: %d entries, worst error %.2e\n",
+    std::printf("Gemma 4%s (%s) gradient check: %d entries, worst error %.2e\n", pleDim ? " + PLE" : "",
                 flash ? "flash attention" : "attention", checked, worst);
 }
 
@@ -553,7 +577,7 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/moe_tiny";
-    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4"})
+    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4", "gemma4_ple"})
         checkKind(root, kind);
     gradCheck(true);
     gradCheck(false);
@@ -563,6 +587,7 @@ int main(int argc, char** argv) {
     gradCheckLlama4(true);
     gradCheckGemma4(false);
     gradCheckGemma4(true);
+    gradCheckGemma4(false, 3);
     trainSmoke();
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {

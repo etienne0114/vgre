@@ -100,6 +100,10 @@ struct LlamaNames {
     std::string exp_gate_up = {};
     bool gate_input = false;
     std::string layer_scalar = {};                       // Gemma 4 per-layer output scalar
+    // Gemma 4 per-layer embeddings: the table [V, L·P], the projection [L·P, D] and
+    // its norm [P] (full names), and per layer the gate [P, D], the output
+    // projection [D, P] and its norm [D] (suffixes).
+    std::string ple_emb = {}, ple_proj = {}, ple_norm = {}, ple_gate = {}, ple_out = {}, ple_post = {};
     // Multi-head latent attention (DeepSeek). The query is `q` (no bottleneck) or
     // q_b after q_a + q_a_norm; kv_a_mqa = [latent | shared rotary key] rows; the
     // latent expansion is kv_b [H·(nope+v), latent], or llama.cpp's split k_b
@@ -186,6 +190,24 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
       if (ok && (R != V || C != D)) { VGRE_LOG_ERROR("llama_loader", "embed shape"); ok = false; }
       if (ok) put("tok_emb", w); }
     loadNorm(nm.norm, "final_g");
+    {   // Gemma 4 per-layer embeddings: present iff the model has ple_dim.
+        const bool ckptPle = !nm.ple_emb.empty() && rd.info(nm.ple_emb) != nullptr;
+        if ((c.ple_dim > 0) != ckptPle) {
+            VGRE_LOG_ERROR("llama_loader", c.ple_dim > 0 ? "ple_dim set but checkpoint has no per-layer embeddings"
+                                                         : "checkpoint has per-layer embeddings — set ple_dim");
+            ok = false;
+        } else if (ckptPle) {
+            const int64_t LP = (int64_t)Ln * c.ple_dim;
+            int64_t R, C;
+            auto t = loadMat(nm.ple_emb, R, C);
+            if (ok && (R != V || C != LP)) { VGRE_LOG_ERROR("llama_loader", "per-layer embedding table shape"); ok = false; }
+            if (ok) put("ple_emb", t);
+            auto pj = loadMat(nm.ple_proj, R, C);
+            if (ok && (R != LP || C != D)) { VGRE_LOG_ERROR("llama_loader", "per-layer projection shape"); ok = false; }
+            if (ok) put("ple_proj", transpose(pj, LP, D));
+            loadNorm(nm.ple_norm, "ple_norm_g");
+        }
+    }
     if (!c.tie_embeddings) {
         int64_t R, C; auto w = loadMat(nm.lmhead, R, C);
         if (ok && (R != V || C != D)) { VGRE_LOG_ERROR("llama_loader", "lm_head shape"); ok = false; }
@@ -229,6 +251,16 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             break;
         }
         loadNorm(src(l, nm.ffn_norm),  vp(l, "ln2_g"));
+        if (c.ple_dim > 0 && ok) {                     // per-layer embedding block
+            const int Pl = c.ple_dim;
+            auto g = loadMat(src(l, nm.ple_gate), R, C);
+            if (ok && (R != Pl || C != D)) { VGRE_LOG_ERROR("llama_loader", "per-layer input gate shape"); ok = false; }
+            if (ok) put(vp(l, "ple_gate"), transpose(g, Pl, D));
+            auto o = loadMat(src(l, nm.ple_out), R, C);
+            if (ok && (R != D || C != Pl)) { VGRE_LOG_ERROR("llama_loader", "per-layer projection shape"); ok = false; }
+            if (ok) put(vp(l, "ple_out"), transpose(o, D, Pl));
+            loadNorm(src(l, nm.ple_post), vp(l, "ple_post_g"));
+        }
         // Gemma 2/3 sandwich norms and Gemma 3 QK-norm: loaded iff the model was
         // built with them; a checkpoint carrying them into a model without fails.
         const bool ckptSandwich = !nm.post_attn.empty() && rd.info(src(l, nm.post_attn)) != nullptr;
@@ -699,6 +731,12 @@ bool load_gemma_safetensors(GPT& model, const std::string& path) {
     const bool gemma4 = st->info(base + "layers.0.layer_scalar") != nullptr;
     nm.norm_plus_one = !gemma4;
     nm.layer_scalar = "layer_scalar";
+    nm.ple_emb = base + "embed_tokens_per_layer.weight";
+    nm.ple_proj = base + "per_layer_model_projection.weight";
+    nm.ple_norm = base + "per_layer_projection_norm.weight";
+    nm.ple_gate = "per_layer_input_gate.weight";
+    nm.ple_out = "per_layer_projection.weight";
+    nm.ple_post = "post_per_layer_input_norm.weight";
     return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
 }
 
@@ -714,6 +752,12 @@ bool load_gguf_gemma(GPT& model, const std::string& path) {
         "attn_q.bias", "attn_k.bias", "attn_v.bias", "", "",
         "post_attention_norm.weight", "post_ffw_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight"};
     nm.layer_scalar = "layer_output_scale.weight";      // Gemma 4
+    nm.ple_emb = "per_layer_token_embd.weight";
+    nm.ple_proj = "per_layer_model_proj.weight";
+    nm.ple_norm = "per_layer_proj_norm.weight";
+    nm.ple_gate = "inp_gate.weight";
+    nm.ple_out = "proj.weight";
+    nm.ple_post = "post_norm.weight";
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/true);
 }
 
@@ -747,8 +791,8 @@ bool gemma4ConfigFromGguf(const GGUF& g, int max_seq, Config& c, std::string* er
         !posInt(num("attention.head_count"), n.n_head))
         return fail("Gemma 4 GGUF is missing block_count/embedding_length/head_count");
     const int L = n.n_layer;
-    if (num("embedding_length_per_layer_input").value_or(0.0) > 0.0)
-        return fail("Gemma 4 per-layer input embeddings (PLE) are not supported");
+    n.ple_dim = (int)num("embedding_length_per_layer_input").value_or(0.0);
+    if (n.ple_dim < 0) return fail("bad Gemma 4 embedding_length_per_layer_input");
     if (g.metadataNumber(a + "expert_count").value_or(0.0) > 0.0)
         return fail("the Gemma 4 mixture-of-experts block is not supported");
     for (int l = 0; l < L; ++l)

@@ -157,6 +157,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT: invalid Gemma 4 attention layout (even global head size; global KV heads "
                                     "divide n_head; fewer shared-KV layers than layers; not combined with latent "
                                     "attention, attention bias or SubLN)");
+    if (cfg_.ple_dim < 0 || (cfg_.ple_dim > 0 && (cfg_.mla() || cfg_.sub_norm)))
+        throw std::invalid_argument("GPT: per-layer embeddings need ple_dim > 0 and are not combined with latent "
+                                    "attention or SubLN");
     for (int l = cfg_.n_layer - cfg_.kv_shared_layers; cfg_.kv_shared_layers > 0 && l < cfg_.n_layer; ++l)
         if (!cfg_.kv_shared(l))
             throw std::invalid_argument("GPT: KV-sharing layer " + std::to_string(l) +
@@ -246,6 +249,18 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.attn_sub_g = initOnes(QD, params_);
             L.ffn_sub_g  = initOnes(F, params_);
         }
+        if (cfg_.ple_dim > 0) {             // per-layer embedding block
+            const int Pl = cfg_.ple_dim;
+            L.ple_gate.w = initParam({D, Pl}, s_ff, rng, params_);
+            L.ple_out.w  = initParam({Pl, D}, 1.0f / std::sqrt((float)Pl), rng, params_);
+            L.ple_post_g = initOnes(D, params_);
+        }
+    }
+    if (cfg_.ple_dim > 0) {
+        const int64_t LP = (int64_t)cfg_.n_layer * cfg_.ple_dim;
+        ple_emb_.w  = initParam({V, LP}, 0.02f, rng, params_);
+        ple_proj_.w = initParam({D, LP}, s_ff, rng, params_);
+        ple_norm_g_ = initOnes(cfg_.ple_dim, params_);
     }
     final_g_ = initOnes(D, params_);
     // Weight tying: reuse the token embedding [V,D] as the output projection
@@ -397,6 +412,21 @@ Var GPT::forward(const std::vector<int>& ids) {
 
     Var x = embedding(tok_emb_, ids);                  // [T, D]
     if (cfg_.embed_scale) x = scale(x, std::sqrt((float)cfg_.d_model));   // Gemma
+    // tanh-approximated GELU: 0.5·x·(1+tanh(u)) = x·sigmoid(2u), u = √(2/π)(x+0.044715x³).
+    auto geluTanh = [](const Var& g) {
+        const float k2 = 2.0f * 0.7978845608028654f;
+        return mul(g, sigmoid(scale(add(g, scale(mul(mul(g, g), g), 0.044715f)), k2)));
+    };
+    // Per-layer embeddings: rows [T·n_layer, ple_dim] (row t·n_layer + l = layer l's
+    // input at position t).
+    Var pli;
+    const int Lc = cfg_.n_layer, Pl = cfg_.ple_dim;
+    if (Pl > 0) {
+        Var tokp = scale(embedding(ple_emb_.w, ids), std::sqrt((float)Pl));
+        Var proj = scale(matmul(x, ple_proj_.w), 1.0f / std::sqrt((float)cfg_.d_model));
+        proj = reshape(rms_norm(reshape(proj, {T * Lc, (int64_t)Pl}), ple_norm_g_, eps), {T, (int64_t)Lc * Pl});
+        pli = reshape(scale(add(proj, tokp), 0.70710678118654752f), {T * Lc, (int64_t)Pl});
+    }
     // Per-head RMSNorm over a head dimension of HD (QK-norm; V-norm with ones).
     auto headNorm = [&](const Var& t, int heads, int HD, const Var& g) {
         return reshape(rms_norm(reshape(t, {T * heads, (int64_t)HD}), g, eps), {T, (int64_t)heads * HD});
@@ -475,14 +505,7 @@ Var GPT::forward(const std::vector<int>& ids) {
         Var h2 = rms_norm(x, L.ln2_g, eps);
         auto gatedMlp = [&](const Var& in, const Var& Wg, const Var& Wu, const Var& Wd, const Var& subG) {
             Var gate = matmul(in, Wg);
-            Var act;
-            if (cfg_.gelu_ffn) {
-                // tanh-approximated GELU: 0.5·x·(1+tanh(u)) = x·sigmoid(2u), u = √(2/π)(x+0.044715x³).
-                const float k2 = 2.0f * 0.7978845608028654f;
-                act = mul(gate, sigmoid(scale(add(gate, scale(mul(mul(gate, gate), gate), 0.044715f)), k2)));
-            } else {
-                act = silu(gate);
-            }
+            Var act = cfg_.gelu_ffn ? geluTanh(gate) : silu(gate);
             Var inter = mul(act, matmul(in, Wu));
             if (subG) inter = rms_norm(inter, subG, eps);              // BitNet SubLN
             return matmul(inter, Wd);
@@ -543,6 +566,12 @@ Var GPT::forward(const std::vector<int>& ids) {
         }
         if (L.post_ffn_g) ff = rms_norm(ff, L.post_ffn_g, eps);      // Gemma 2/3 sandwich norm
         x = add(x, dropout(ff, cfg_.dropout));                  // residual (+dropout)
+        if (Pl > 0) {                                           // per-layer embedding block
+            std::vector<int> rows((size_t)T);
+            for (int64_t t = 0; t < T; ++t) rows[(size_t)t] = (int)(t * Lc + (int64_t)l);
+            Var g = mul(geluTanh(matmul(x, L.ple_gate.w)), index_select(pli, rows));
+            x = add(x, rms_norm(matmul(g, L.ple_out.w), L.ple_post_g, eps));
+        }
         if (L.layer_scalar) x = scale(x, L.layer_scalar->data[0]);   // Gemma 4 layer output scale
     }
     Var xn = rms_norm(x, final_g_, eps);
@@ -1014,6 +1043,53 @@ void GPT::mlaAttend(const Layer& Ly, const float* q, const MlaCache& cache, int 
     }
 }
 
+void GPT::pleInputs(const int* toks, const float* X, int P, float* out, const RowsMM& mm) const {
+    const int D = cfg_.d_model, Lc = cfg_.n_layer, Pl = cfg_.ple_dim, LP = Lc * Pl;
+    const float tokScale = std::sqrt((float)Pl), projScale = 1.0f / std::sqrt((float)D);
+    const float mix = 0.70710678118654752f;
+    auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
+    mm(X, P, wf(ple_proj_.w), ple_proj_.bf16.data(), &ple_proj_.q8, out, D, LP, &ple_proj_.tern);
+    std::vector<float> row((size_t)LP);
+    for (int p = 0; p < P; ++p) {
+        const int token = toks[p];
+        if (int8_inference_) {                             // per-row int8 table
+            const int8_t* q = &ple_emb_.q8.w[(size_t)token * LP];
+            const float sc = ple_emb_.q8.scale[(size_t)token];
+            for (int i = 0; i < LP; ++i) row[(size_t)i] = (float)q[i] * sc;
+        } else if (bf16_inference_) {
+            const uint16_t* b = &ple_emb_.bf16[(size_t)token * LP];
+            for (int i = 0; i < LP; ++i) row[(size_t)i] = bf16_to_f32(b[i]);
+        } else {
+            std::memcpy(row.data(), &ple_emb_.w->data[(size_t)token * LP], sizeof(float) * LP);
+        }
+        float* o = out + (size_t)p * LP;
+        for (int l = 0; l < Lc; ++l) {
+            float* seg = o + (size_t)l * Pl;
+            for (int i = 0; i < Pl; ++i) seg[i] *= projScale;
+            rmsNormVec(seg, ple_norm_g_->data.data(), seg, Pl, cfg_.norm_eps);
+        }
+        for (int i = 0; i < LP; ++i) o[i] = (o[i] + row[(size_t)i] * tokScale) * mix;
+    }
+}
+
+void GPT::pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, const RowsMM& mm) const {
+    const int D = cfg_.d_model, Pl = cfg_.ple_dim, LP = cfg_.n_layer * Pl;
+    auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
+    std::vector<float> G((size_t)P * Pl), Y((size_t)P * D);
+    mm(X, P, wf(Ly.ple_gate.w), Ly.ple_gate.bf16.data(), &Ly.ple_gate.q8, G.data(), D, Pl, &Ly.ple_gate.tern);
+    for (int p = 0; p < P; ++p) {
+        const float* in = pli + (size_t)p * LP + (size_t)l * Pl;
+        for (int i = 0; i < Pl; ++i) G[(size_t)p * Pl + i] = geluTanhf(G[(size_t)p * Pl + i]) * in[i];
+    }
+    mm(G.data(), P, wf(Ly.ple_out.w), Ly.ple_out.bf16.data(), &Ly.ple_out.q8, Y.data(), Pl, D, &Ly.ple_out.tern);
+    for (int p = 0; p < P; ++p) {
+        float* y = &Y[(size_t)p * D];
+        rmsNormVec(y, Ly.ple_post_g->data.data(), y, D, cfg_.norm_eps);
+        float* x = X + (size_t)p * D;
+        for (int i = 0; i < D; ++i) x[i] += y[i];
+    }
+}
+
 std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                                       const SampleConfig& sc, int specDraftK) {
     validateGenerationInputs(cfg_, prompt, n_new, sc, specDraftK);
@@ -1131,6 +1207,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     // calls while loading each weight once. Used by the batched prefill.
     std::vector<uint16_t> xbfB;   // bf16 activation scratch [P*K]
     std::vector<float> i8accB;    // int8 accumulator scratch [P*N]
+    std::vector<float> pliTok((size_t)L * std::max(cfg_.ple_dim, 0));   // one token's per-layer embeddings
     auto mvB = [&](const float* Xf, int P, const float* Wf, const uint16_t* Wb,
                    const Q8* q8, float* Y, int K, int N, const TernW* tw = nullptr) {
         if (tern && tw) {
@@ -1199,6 +1276,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             std::memcpy(x.data(), &tok_emb_->data[(int64_t)token * D], sizeof(float) * D);
         }
         if (embScale != 1.0f) for (int i = 0; i < D; ++i) x[i] *= embScale;
+        if (cfg_.ple_dim > 0) pleInputs(&token, x.data(), 1, pliTok.data(), mvB);
         for (int l = 0; l < Lm; ++l) {
             const Layer& Ly = layers_[l];
             // This layer's attention geometry, and the layer whose K/V cache it
@@ -1318,6 +1396,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             if (Ly.post_ffn_g)                                           // Gemma sandwich norm
                 rmsNormVec(ff.data(), Ly.post_ffn_g->data.data(), ff.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += ff[i];                    // residual
+            if (cfg_.ple_dim > 0) pleLayer(Ly, l, x.data(), pliTok.data(), 1, mvB);
             if (Ly.layer_scalar) for (int i = 0; i < D; ++i) x[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
         emitLogits(x.data());
@@ -1356,6 +1435,11 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                         for (int d = 0; d < D; ++d) xr[d] = bf16_to_f32(row[d]); }
             else      { std::memcpy(xr, &tok_emb_->data[(int64_t)token * D], sizeof(float) * D); }
             if (embScale != 1.0f) for (int d = 0; d < D; ++d) xr[d] *= embScale;
+        }
+        std::vector<float> pliB;
+        if (cfg_.ple_dim > 0) {
+            pliB.resize((size_t)P * L * cfg_.ple_dim);
+            pleInputs(toks.data(), Xb.data(), P, pliB.data(), mvB);
         }
         for (int l = 0; l < L; ++l) {
             const Layer& Ly = layers_[l];
@@ -1457,6 +1541,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Fb[(size_t)p * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += Fb[i];  // residual
+            if (cfg_.ple_dim > 0) pleLayer(Ly, l, Xb.data(), pliB.data(), P, mvB);
             if (Ly.layer_scalar) for (int i = 0; i < P * D; ++i) Xb[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
     };
@@ -1629,6 +1714,11 @@ void GPT::set_int8_inference(bool on) {
         qv(L.Wgate, L.Wgate_q8); qv(L.Wup, L.Wup_q8); qv(L.Wdown, L.Wdown_q8);
         qv(L.q_a.w, L.q_a.q8); qv(L.kv_a.w, L.kv_a.q8); qv(L.k_pe.w, L.k_pe.q8);
         for (auto& E : L.experts) { qv(E.gate.w, E.gate.q8); qv(E.up.w, E.up.q8); qv(E.down.w, E.down.q8); }
+        qv(L.ple_gate.w, L.ple_gate.q8); qv(L.ple_out.w, L.ple_out.q8);
+    }
+    if (ple_emb_.w) {                                   // per-layer embeddings: table per row
+        quantRows(ple_emb_.w->data, V, (int)ple_emb_.w->shape[1], ple_emb_.q8);
+        qv(ple_proj_.w, ple_proj_.q8);
     }
     if (lm_head_) quant(lm_head_->data, D, V, lm_head_q8_);   // untied head; tied uses tok_emb_q8_
 }
@@ -1654,7 +1744,9 @@ void GPT::set_ternary_inference(bool on) {
         tv(L.Wgate, L.Wgate_tern); tv(L.Wup, L.Wup_tern); tv(L.Wdown, L.Wdown_tern);
         tv(L.q_a.w, L.q_a.tern); tv(L.kv_a.w, L.kv_a.tern); tv(L.k_pe.w, L.k_pe.tern);
         for (auto& E : L.experts) { tv(E.gate.w, E.gate.tern); tv(E.up.w, E.up.tern); tv(E.down.w, E.down.tern); }
+        tv(L.ple_gate.w, L.ple_gate.tern); tv(L.ple_out.w, L.ple_out.tern);
     }
+    tv(ple_proj_.w, ple_proj_.tern);     // the PLE table stays fp32 (gathered, like tok_emb)
     // Output head — the single largest GEMM at model scale. Untied: lm_head [D,V].
     // Tied: ternarize tok_embᵀ into a SEPARATE [D,V] cache so tok_emb itself stays
     // fp32 for the embedding gather.
@@ -1686,7 +1778,10 @@ void GPT::drop_fp32_weights() {
         for (auto& E : L.experts) { freeData(E.gate.w); freeData(E.up.w); freeData(E.down.w); }
         // MLA: the latent up-projections W_uk/W_uv stay fp32 (absorbed attention reads them).
         freeData(L.q_a.w); freeData(L.kv_a.w); freeData(L.k_pe.w);
+        freeData(L.ple_gate.w); freeData(L.ple_out.w);
     }
+    freeData(ple_proj_.w);
+    if (!ternary_inference_) freeData(ple_emb_.w);       // gathered from its bf16/int8 copy
     fp32_dropped_ = true;  // model is serve-only now (norm gains kept fp32)
 }
 
@@ -1707,7 +1802,10 @@ void GPT::set_bf16_inference(bool on) {
         bv(L.Wgate, L.Wgate_bf16); bv(L.Wup, L.Wup_bf16); bv(L.Wdown, L.Wdown_bf16);
         bv(L.q_a.w, L.q_a.bf16); bv(L.kv_a.w, L.kv_a.bf16); bv(L.k_pe.w, L.k_pe.bf16);
         for (auto& E : L.experts) { bv(E.gate.w, E.gate.bf16); bv(E.up.w, E.up.bf16); bv(E.down.w, E.down.bf16); }
+        bv(L.ple_gate.w, L.ple_gate.bf16); bv(L.ple_out.w, L.ple_out.bf16);
     }
+    bv(ple_emb_.w, ple_emb_.bf16);
+    bv(ple_proj_.w, ple_proj_.bf16);
 }
 
 std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
@@ -1753,7 +1851,13 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
         if (L.q_norm_g) out.emplace_back(pre + "q_norm_g", L.q_norm_g);
         if (L.k_norm_g) out.emplace_back(pre + "k_norm_g", L.k_norm_g);
         if (L.layer_scalar) out.emplace_back(pre + "layer_scalar", L.layer_scalar);
+        if (L.ple_gate.w) { out.emplace_back(pre + "ple_gate", L.ple_gate.w);
+                            out.emplace_back(pre + "ple_out", L.ple_out.w);
+                            out.emplace_back(pre + "ple_post_g", L.ple_post_g); }
     }
+    if (ple_emb_.w) { out.emplace_back("ple_emb", ple_emb_.w);
+                      out.emplace_back("ple_proj", ple_proj_.w);
+                      out.emplace_back("ple_norm_g", ple_norm_g_); }
     out.emplace_back("final_g", final_g_);
     if (lm_head_) out.emplace_back("lm_head", lm_head_);   // absent when tied
     return out;
@@ -2055,6 +2159,13 @@ struct BatchDecoder::Impl {
             ensureKV(*rows[r].s, rows[r].pos + 1);
             embed(rows[r].token, &X[(size_t)r * D]);
         }
+        std::vector<float> pli;                            // per-layer embeddings of every row
+        if (cfg.ple_dim > 0) {
+            std::vector<int> toks((size_t)B);
+            for (int r = 0; r < B; ++r) toks[(size_t)r] = rows[(size_t)r].token;
+            pli.resize((size_t)B * L * cfg.ple_dim);
+            m.pleInputs(toks.data(), X.data(), B, pli.data(), mmFn());
+        }
         auto& pool = vgre::xla::ThreadPool::global();
         for (int l = 0; l < L; ++l) {
             const Layer& Ly = m.layers_[l];
@@ -2148,6 +2259,7 @@ struct BatchDecoder::Impl {
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += Fb[i];
+            if (cfg.ple_dim > 0) m.pleLayer(Ly, l, X.data(), pli.data(), B, mmFn());
             if (Ly.layer_scalar) for (float& xv : X) xv *= Ly.layer_scalar->data[0];   // Gemma 4
         }
         return X;

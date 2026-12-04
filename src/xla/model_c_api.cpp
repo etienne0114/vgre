@@ -180,6 +180,7 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "layer_scalar")       c.layer_scalar = asBool();
                 else if (key == "kv_shared_layers")   c.kv_shared_layers = asInt();
                 else if (key == "shared_double_ff")   c.shared_double_ff = asBool();
+                else if (key == "ple_dim")            c.ple_dim = asInt();
                 else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
                 else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();

@@ -20,7 +20,8 @@ token sequence:
 DeepSeek-V2/V3 (latent attention, grouped routing) and Llama 4 (interleaved
 input-gated experts stored fused, NoPE layers, chunked attention) follow below;
 `python make_fixture.py llama4` regenerates only the named kinds. Dense Gemma 4
-(per-kind head geometry, K = V, KV sharing, layer scalars) is the last fixture.
+(per-kind head geometry, K = V, KV sharing, layer scalars) and Gemma 4 with per-layer
+embeddings (gemma4_ple) are the last fixtures.
 """
 import json
 import os
@@ -416,7 +417,13 @@ G4_NAMES = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layern
             "self_attn.v_proj.weight": "attn_v.weight", "self_attn.o_proj.weight": "attn_output.weight",
             "self_attn.q_norm.weight": "attn_q_norm.weight", "self_attn.k_norm.weight": "attn_k_norm.weight",
             "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
-            "mlp.down_proj.weight": "ffn_down.weight", "layer_scalar": "layer_output_scale.weight"}
+            "mlp.down_proj.weight": "ffn_down.weight", "layer_scalar": "layer_output_scale.weight",
+            "per_layer_input_gate.weight": "inp_gate.weight", "per_layer_projection.weight": "proj.weight",
+            "post_per_layer_input_norm.weight": "post_norm.weight"}
+G4_TOP = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "output_norm.weight",
+          "model.embed_tokens_per_layer.weight": "per_layer_token_embd.weight",
+          "model.per_layer_model_projection.weight": "per_layer_model_proj.weight",
+          "model.per_layer_projection_norm.weight": "per_layer_proj_norm.weight"}
 
 
 def write_gemma4_gguf(path, cfg, st_path):
@@ -438,15 +445,21 @@ def write_gemma4_gguf(path, cfg, st_path):
     w.add_final_logit_softcapping(cfg.final_logit_softcapping)
     w.add_sliding_window(cfg.sliding_window)
     w.add_shared_kv_layers(cfg.num_kv_shared_layers)
-    w.add_embedding_length_per_layer_input(0)
+    w.add_embedding_length_per_layer_input(cfg.hidden_size_per_layer_input or 0)
     w.add_sliding_window_pattern(swa)
     w.add_key_length(cfg.global_head_dim)
     w.add_value_length(cfg.global_head_dim)
     w.add_key_length_swa(cfg.head_dim)
     w.add_value_length_swa(cfg.head_dim)
     n_ff = cfg.intermediate_size
-    w.add_feed_forward_length([n_ff if i < first_shared else 2 * n_ff for i in range(L)])
-    w.add_head_count_kv([cfg.num_key_value_heads if s else cfg.num_global_key_value_heads for s in swa])
+    if cfg.use_double_wide_mlp:
+        w.add_feed_forward_length([n_ff if i < first_shared else 2 * n_ff for i in range(L)])
+    else:
+        w.add_feed_forward_length(n_ff)
+    if cfg.num_global_key_value_heads is not None:
+        w.add_head_count_kv([cfg.num_key_value_heads if s else cfg.num_global_key_value_heads for s in swa])
+    else:
+        w.add_head_count_kv(cfg.num_key_value_heads)
     w.add_rope_dimension_count(cfg.global_head_dim)
     w.add_rope_dimension_count_swa(cfg.head_dim)
     w.add_tokenizer_model("llama")
@@ -458,10 +471,8 @@ def write_gemma4_gguf(path, cfg, st_path):
         state = {k: f.get_tensor(k) for k in f.keys()}
     for k, v in sorted(state.items()):
         v = v.float()
-        if k == "model.embed_tokens.weight":
-            w.add_tensor("token_embd.weight", v.numpy())
-        elif k == "model.norm.weight":
-            w.add_tensor("output_norm.weight", v.numpy())
+        if k in G4_TOP:
+            w.add_tensor(G4_TOP[k], v.numpy())
         else:
             parts = k.split(".")
             w.add_tensor(f"blk.{parts[2]}.{G4_NAMES['.'.join(parts[3:])]}", v.numpy())
@@ -471,15 +482,31 @@ def write_gemma4_gguf(path, cfg, st_path):
     w.close()
 
 
-if not ONLY or "gemma4" in ONLY:
-    torch.manual_seed(27)
-    cfg = Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=6,
-                           num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
-                           num_global_key_value_heads=1, attention_k_eq_v=True, sliding_window=4,
-                           layer_types=["sliding_attention", "sliding_attention", "full_attention"] * 2,
-                           num_kv_shared_layers=2, use_double_wide_mlp=True, hidden_size_per_layer_input=0,
-                           final_logit_softcapping=30.0, max_position_embeddings=128,
-                           pad_token_id=0, bos_token_id=1, eos_token_id=2)
+def build_gemma4(kind):
+    if kind == "gemma4":
+        # 6 layers (sliding, sliding, global) ×2; global layers 32-wide with one KV
+        # head and keys reused as values; the last two layers share K/V.
+        return Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=6,
+                                num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
+                                num_global_key_value_heads=1, attention_k_eq_v=True, sliding_window=4,
+                                layer_types=["sliding_attention", "sliding_attention", "full_attention"] * 2,
+                                num_kv_shared_layers=2, use_double_wide_mlp=True, hidden_size_per_layer_input=0,
+                                final_logit_softcapping=30.0, max_position_embeddings=128,
+                                pad_token_id=0, bos_token_id=1, eos_token_id=2)
+    # gemma4_ple: E2B-style per-layer embeddings (8 per layer), global layers with
+    # their own V projection, no double-wide MLP.
+    return Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=4,
+                            num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
+                            attention_k_eq_v=False, sliding_window=4,
+                            layer_types=["sliding_attention", "full_attention"] * 2,
+                            num_kv_shared_layers=2, use_double_wide_mlp=False, hidden_size_per_layer_input=8,
+                            vocab_size_per_layer_input=256, final_logit_softcapping=30.0,
+                            max_position_embeddings=128, pad_token_id=0, bos_token_id=1, eos_token_id=2)
+
+
+for kind in [k for k in ("gemma4", "gemma4_ple") if not ONLY or k in ONLY]:
+    torch.manual_seed({"gemma4": 27, "gemma4_ple": 28}[kind])
+    cfg = build_gemma4(kind)
     model = Gemma4ForCausalLM(cfg).eval()
     with torch.no_grad():
         for p in model.parameters():
@@ -487,7 +514,7 @@ if not ONLY or "gemma4" in ONLY:
         for name, b in model.named_buffers():
             if name.endswith("layer_scalar"):
                 b.uniform_(0.5, 1.5)
-    out = os.path.join(HERE, "gemma4")
+    out = os.path.join(HERE, kind)
     os.makedirs(out, exist_ok=True)
     model.save_pretrained(out, safe_serialization=True)
     with torch.no_grad():
@@ -495,4 +522,4 @@ if not ONLY or "gemma4" in ONLY:
     logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
     write_gemma4_gguf(os.path.join(out, "model.gguf"), cfg, os.path.join(out, "model.safetensors"))
-    print("gemma4 written:", sorted(os.listdir(out)))
+    print(kind, "written:", sorted(os.listdir(out)))

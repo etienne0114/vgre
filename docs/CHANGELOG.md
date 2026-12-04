@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Gemma 4 per-layer embeddings (E2B/E4B)
+
+- `Config::ple_dim` adds Gemma 4's per-layer embeddings: a `[vocab, n_layer·ple_dim]`
+  table (× √ple_dim) plus a projection of the scaled token embedding (× 1/√d_model,
+  RMS-normalized per layer), summed and × 1/√2, gives every layer its own input;
+  after the FFN residual each layer adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input)).
+  In training forward (trainable, gradient-checked) and every decode path; the table
+  gets per-row int8 / bf16 copies (fp32 freed by `drop_fp32_weights`) and the
+  projections join the bf16/int8/ternary weight caches.
+- Loaded from safetensors (`embed_tokens_per_layer`, `per_layer_model_projection`,
+  `per_layer_input_gate`, ...) and llama.cpp `gemma4` GGUF (`per_layer_token_embd`,
+  `per_layer_model_proj`, `inp_gate`, `proj`, `post_norm`,
+  `embedding_length_per_layer_input`); Python maps `hidden_size_per_layer_input`.
+- New fixture `tests/data/moe_tiny/gemma4_ple` (global layers with their own V,
+  plain-width shared layers): logits within 5e-7 of transformers from both formats.
+  missingFeatures 2.8 now covers only native MTP and recursive depth.
+
 ## 2026-12 (continued) — Gemma 4 dense models
 
 - `GPT` gains the Gemma 4 block options in training forward and every decode path

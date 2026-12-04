@@ -658,6 +658,8 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # proportional partial RoPE, layer scalars, KV-sharing layers
                  "global_head_dim", "global_kv_heads", "global_k_eq_v", "global_rope_dim", "v_norm",
                  "layer_scalar", "kv_shared_layers", "shared_double_ff",
+                 # per-layer embeddings (Gemma 4 E2B/E4B)
+                 "ple_dim",
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
 
@@ -921,9 +923,14 @@ def _gemma4_options(cfg: dict, opts: dict) -> None:
     """Gemma 4 (dense): global layers with their own head size (and, with
     attention_k_eq_v, their own KV-head count and keys reused as values), an
     unweighted value norm, unscaled attention, per-layer output scalars and the
-    last num_kv_shared_layers layers reusing earlier layers' K/V."""
-    if int(cfg.get("hidden_size_per_layer_input") or 0):
-        raise ValueError("Gemma 4 per-layer input embeddings (hidden_size_per_layer_input) are not supported")
+    last num_kv_shared_layers layers reusing earlier layers' K/V; per-layer
+    input embeddings (E2B/E4B) when hidden_size_per_layer_input is set."""
+    ple = int(cfg.get("hidden_size_per_layer_input") or 0)
+    if ple:
+        # The per-layer table is indexed by the same token ids as the embedding.
+        if int(cfg.get("vocab_size_per_layer_input") or opts["vocab"]) != opts["vocab"]:
+            raise ValueError("Gemma 4 per-layer input vocabulary (vocab_size_per_layer_input) must equal vocab_size")
+        opts["ple_dim"] = ple
     if cfg.get("enable_moe_block"):
         raise ValueError("the Gemma 4 mixture-of-experts block is not supported")
     if cfg.get("use_bidirectional_attention"):

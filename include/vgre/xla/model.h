@@ -130,6 +130,12 @@ struct Config {
     int   kv_shared_layers = 0;   // the last N layers reuse the K/V of the last earlier
                                   // layer of the same kind; they have no K/V weights
     bool  shared_double_ff = false; // the KV-sharing layers have a 2·d_ff MLP
+    // ── Per-layer embeddings (Gemma 4 E2B/E4B "PLE", ple_dim > 0) ──
+    // Every token also looks up a [n_layer·ple_dim] row of its own table (× √ple_dim);
+    // a projection of the scaled token embedding (× 1/√d_model, RMS-normalized per
+    // layer) is added and the sum × 1/√2 gives each layer a ple_dim-wide input.
+    // After its FFN residual, layer l adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input_l)).
+    int   ple_dim = 0;
     // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
     // K/V come from a shared kv_lora_rank-wide latent (cached instead of K/V) plus
     // one qk_rope_dim-wide rotary key shared by all heads; heads are
@@ -394,6 +400,10 @@ private:
         // and the output instead).
         Mat q_a, kv_a, k_pe;
         Var q_a_norm_g, kv_a_norm_g, W_uk, W_uv;
+        // Per-layer embedding block (cfg.ple_dim > 0): gate [D, ple_dim], out
+        // [ple_dim, D] and the RMSNorm gain [D] on its output.
+        Mat ple_gate, ple_out;
+        Var ple_post_g;
     };
     // Matrix product Y[P,N] = X[P,K]·W[K,N] in the active weight format.
     using RowsMM = std::function<void(const float* X, int P, const float* Wf, const uint16_t* Wb,
@@ -420,11 +430,21 @@ private:
     // Absorbed MLA attention of one query row over cache rows lo..hi → `out` [o_dim].
     void mlaAttend(const Layer& Ly, const float* q, const MlaCache& cache, int lo, int hi,
                    float* out, std::vector<float>& scratch) const;
+    // Per-layer embeddings: the inputs of every layer for P tokens `toks` whose
+    // scaled embeddings are `X` [P,D] → `out` [P, n_layer·ple_dim]; and layer l's
+    // PLE block applied in place to the rows `X` [P,D] (inputs `pli` from above).
+    void pleInputs(const int* toks, const float* X, int P, float* out, const RowsMM& mm) const;
+    void pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, const RowsMM& mm) const;
     Config            cfg_;
     Var               tok_emb_;     // [V, D]
     std::vector<Layer> layers_;
     Var               final_g_;     // [D]
     Var               lm_head_;     // [D, V]
+    // Per-layer embeddings (cfg.ple_dim > 0): the table [V, n_layer·ple_dim]
+    // (its q8 cache is per row, like tok_emb), the projection [D, n_layer·ple_dim]
+    // and the per-layer RMSNorm gain [ple_dim].
+    Mat               ple_emb_, ple_proj_;
+    Var               ple_norm_g_;
     std::vector<Var>  params_;
     bool                  bf16_inference_ = false;
     bool                  int8_inference_ = false;
@@ -550,7 +570,8 @@ bool load_gguf_gemma(GPT& model, const std::string& path);
 // from its metadata, as llama.cpp interprets it (Gemma 4: the per-layer
 // sliding-pattern / head_count_kv / feed_forward_length arrays, key_length vs
 // key_length_swa, shared_kv_layers, rope_freqs for proportional RoPE, absent
-// attn_v for K = V; PLE and the MoE block are refused). `max_seq` caps the context (0 → the
+// attn_v for K = V, embedding_length_per_layer_input for per-layer embeddings;
+// the MoE block is refused). `max_seq` caps the context (0 → the
 // file's context length, at most 8192). Returns false with `err` set otherwise.
 bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 // Build the Config of a DeepSeek-V2/V3 GGUF (llama.cpp arch deepseek2): latent
