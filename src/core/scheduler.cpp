@@ -74,8 +74,14 @@ Scheduler::Scheduler(int numThreads) : numThreads_(numThreads) {
 
 // ── Destructor ─────────────────────────────────────────────────────────────
 Scheduler::~Scheduler() {
-  // Phase 1: signal shutdown so workers exit their cv_.wait loops.
-  shutdown_ = true;
+  // Phase 1: signal shutdown so workers exit their cv_.wait loops. The flag is
+  // set under the wait mutex: a worker between evaluating its wait predicate
+  // and blocking would otherwise miss the notify and sleep forever (lost
+  // wakeup), hanging the join.
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    shutdown_ = true;
+  }
   cv_.notify_all();
 
   // Phase 2: drain all per-worker deques and SPSC rings.

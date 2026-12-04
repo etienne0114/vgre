@@ -31,6 +31,11 @@ Chronological record of notable changes. The current state of the project is in
   lldb shows them); the Vulkan tier can drive a driver (ICD) library directly without a
   Vulkan loader (`VGRE_VULKAN_ICD`), which is how Windows runs Mesa's lavapipe and macOS
   runs MoltenVK on the runner's GPU.
+- **Scheduler lost wakeups (intermittent `Scheduler` CI timeout).** Shutdown and resize set
+  `shutdown_` without holding the workers' wait mutex, and work pushed to the lock-free
+  per-worker deques was not part of the workers' wait predicate — either could leave a
+  worker asleep forever (a hung join or a stranded task). Shutdown now sets the flag under
+  the mutex, and idle workers re-check every 10 ms.
 - **Debugger memory packets could crash the process.** The PTX interpreter's host-memory
   probe existed only on Linux/macOS (Windows dereferenced any address a debugger sent),
   did not guard ranges that wrap the address space, and the RSP stub accepted unbounded

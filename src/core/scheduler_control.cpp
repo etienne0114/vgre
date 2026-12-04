@@ -107,7 +107,10 @@ void Scheduler::setThreadCount(int n) {
 
   waitAll();
 
-  shutdown_ = true;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);   // no lost wakeup (see ~Scheduler)
+    shutdown_ = true;
+  }
   cv_.notify_all();
   for (auto &w : workers_) {
     if (w.joinable())

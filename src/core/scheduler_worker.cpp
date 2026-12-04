@@ -1,4 +1,6 @@
 #include "vgre/core/scheduler.h"
+
+#include <chrono>
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 #include "vgre/common/logger.h"
 
@@ -103,7 +105,11 @@ void Scheduler::workerLoop(int workerIdx) {
     // 3. Fallback: wait on global / NUMA-local priority queue
     if (!gotItem) {
       std::unique_lock<std::mutex> lock(mutex_);
-      cv_.wait(lock, [this, myNode, workerIdx] {
+      // Bounded wait: work pushed to the lock-free per-worker deques is not part
+      // of this predicate, and its notify can race the moment between the
+      // predicate check and blocking. Re-checking every 10 ms turns such a lost
+      // wakeup into a short delay instead of a stranded task (and a hung join).
+      cv_.wait_for(lock, std::chrono::milliseconds(10), [this, myNode, workerIdx] {
         if (shutdown_) return true;
         if (!queue_.empty()) return true;
 #ifdef ENABLE_VGRE_SPSC
