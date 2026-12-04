@@ -19,7 +19,8 @@ token sequence:
 
 DeepSeek-V2/V3 (latent attention, grouped routing) and Llama 4 (interleaved
 input-gated experts stored fused, NoPE layers, chunked attention) follow below;
-`python make_fixture.py llama4` regenerates only the named kinds.
+`python make_fixture.py llama4` regenerates only the named kinds. Dense Gemma 4
+(per-kind head geometry, K = V, KV sharing, layer scalars) is the last fixture.
 """
 import json
 import os
@@ -400,3 +401,98 @@ if not ONLY or "llama4" in ONLY:
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
     write_llama4_gguf(os.path.join(out, "model.gguf"), cfg, os.path.join(out, "model.safetensors"))
     print("llama4 written:", sorted(os.listdir(out)))
+
+
+# ── Gemma 4 (dense): sliding/global layers with their own head size and KV heads, ──
+# keys reused as values on global layers, unweighted value norm, proportional
+# partial RoPE, KV sharing across the last layers, double-wide shared MLPs, and
+# per-layer output scalars.
+from transformers import Gemma4TextConfig, Gemma4ForCausalLM  # noqa: E402
+
+G4_NAMES = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layernorm.weight": "post_attention_norm.weight",
+            "pre_feedforward_layernorm.weight": "ffn_norm.weight",
+            "post_feedforward_layernorm.weight": "post_ffw_norm.weight",
+            "self_attn.q_proj.weight": "attn_q.weight", "self_attn.k_proj.weight": "attn_k.weight",
+            "self_attn.v_proj.weight": "attn_v.weight", "self_attn.o_proj.weight": "attn_output.weight",
+            "self_attn.q_norm.weight": "attn_q_norm.weight", "self_attn.k_norm.weight": "attn_k_norm.weight",
+            "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
+            "mlp.down_proj.weight": "ffn_down.weight", "layer_scalar": "layer_output_scale.weight"}
+
+
+def write_gemma4_gguf(path, cfg, st_path):
+    """As llama.cpp's Gemma4Model converter writes it: per-layer arrays for the
+    sliding pattern, KV heads and FFN widths; global head size as key_length and
+    the sliding one as key_length_swa; rope_freqs marking the proportional RoPE's
+    rotated (1) and unrotated (1e30) pairs; plain norm gains; q/k unpermuted."""
+    L = cfg.num_hidden_layers
+    swa = [t == "sliding_attention" for t in cfg.layer_types]
+    first_shared = L - cfg.num_kv_shared_layers
+    w = gguf.GGUFWriter(path, "gemma4")
+    w.add_context_length(cfg.max_position_embeddings)
+    w.add_embedding_length(cfg.hidden_size)
+    w.add_block_count(L)
+    w.add_head_count(cfg.num_attention_heads)
+    w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
+    w.add_rope_freq_base(cfg.rope_parameters["full_attention"]["rope_theta"])
+    w.add_rope_freq_base_swa(cfg.rope_parameters["sliding_attention"]["rope_theta"])
+    w.add_final_logit_softcapping(cfg.final_logit_softcapping)
+    w.add_sliding_window(cfg.sliding_window)
+    w.add_shared_kv_layers(cfg.num_kv_shared_layers)
+    w.add_embedding_length_per_layer_input(0)
+    w.add_sliding_window_pattern(swa)
+    w.add_key_length(cfg.global_head_dim)
+    w.add_value_length(cfg.global_head_dim)
+    w.add_key_length_swa(cfg.head_dim)
+    w.add_value_length_swa(cfg.head_dim)
+    n_ff = cfg.intermediate_size
+    w.add_feed_forward_length([n_ff if i < first_shared else 2 * n_ff for i in range(L)])
+    w.add_head_count_kv([cfg.num_key_value_heads if s else cfg.num_global_key_value_heads for s in swa])
+    w.add_rope_dimension_count(cfg.global_head_dim)
+    w.add_rope_dimension_count_swa(cfg.head_dim)
+    w.add_tokenizer_model("llama")
+    w.add_token_list([f"<t{i}>".encode() for i in range(cfg.vocab_size)])
+    n_rot = int(cfg.global_head_dim * cfg.rope_parameters["full_attention"]["partial_rotary_factor"] / 2)
+    w.add_tensor("rope_freqs.weight",
+                 np.array([1.0] * n_rot + [1e30] * (cfg.global_head_dim // 2 - n_rot), dtype=np.float32))
+    with safe_open(st_path, "pt") as f:
+        state = {k: f.get_tensor(k) for k in f.keys()}
+    for k, v in sorted(state.items()):
+        v = v.float()
+        if k == "model.embed_tokens.weight":
+            w.add_tensor("token_embd.weight", v.numpy())
+        elif k == "model.norm.weight":
+            w.add_tensor("output_norm.weight", v.numpy())
+        else:
+            parts = k.split(".")
+            w.add_tensor(f"blk.{parts[2]}.{G4_NAMES['.'.join(parts[3:])]}", v.numpy())
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
+if not ONLY or "gemma4" in ONLY:
+    torch.manual_seed(27)
+    cfg = Gemma4TextConfig(vocab_size=256, hidden_size=64, intermediate_size=48, num_hidden_layers=6,
+                           num_attention_heads=4, num_key_value_heads=2, head_dim=16, global_head_dim=32,
+                           num_global_key_value_heads=1, attention_k_eq_v=True, sliding_window=4,
+                           layer_types=["sliding_attention", "sliding_attention", "full_attention"] * 2,
+                           num_kv_shared_layers=2, use_double_wide_mlp=True, hidden_size_per_layer_input=0,
+                           final_logit_softcapping=30.0, max_position_embeddings=128,
+                           pad_token_id=0, bos_token_id=1, eos_token_id=2)
+    model = Gemma4ForCausalLM(cfg).eval()
+    with torch.no_grad():
+        for p in model.parameters():
+            p.normal_(0.0, 0.2)
+        for name, b in model.named_buffers():
+            if name.endswith("layer_scalar"):
+                b.uniform_(0.5, 1.5)
+    out = os.path.join(HERE, "gemma4")
+    os.makedirs(out, exist_ok=True)
+    model.save_pretrained(out, safe_serialization=True)
+    with torch.no_grad():
+        logits = model(torch.tensor([IDS])).logits[0].float().numpy()
+    logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
+    json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
+    write_gemma4_gguf(os.path.join(out, "model.gguf"), cfg, os.path.join(out, "model.safetensors"))
+    print("gemma4 written:", sorted(os.listdir(out)))

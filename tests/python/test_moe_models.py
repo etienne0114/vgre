@@ -1,9 +1,10 @@
 """Mixture-of-experts checkpoints from Python on the tiny fixtures
 (tests/data/moe_tiny/<kind>: Mixtral, Qwen2-MoE with a gated shared expert,
 Qwen3-MoE with QK-norm, DeepSeek-V2/V3 with latent attention and grouped routing, Llama 4 with
-interleaved input-gated experts, NoPE layers and chunked attention): `LanguageModel.from_gguf` (expert layout read from the
-GGUF metadata) and `LanguageModel.from_pretrained` (from the Hugging Face
-config.json) must both predict, at every prompt position, the same next token
+interleaved input-gated experts, NoPE layers and chunked attention, dense Gemma 4
+with per-kind head geometry, K = V global layers and KV sharing): `LanguageModel.from_gguf`
+(expert layout read from the GGUF metadata) and `LanguageModel.from_pretrained` (from the
+Hugging Face config.json) must both predict, at every prompt position, the same next token
 as transformers (reference logits recorded by make_fixture.py)."""
 import array
 import json
@@ -38,8 +39,13 @@ expected_opts = {
     "llama4": dict(d_ff=96, n_expert=4, n_expert_used=2, expert_ff=32, shared_ff=32, moe_layer_step=2,
                    moe_sigmoid=True, moe_norm_topk=False, moe_gate_input=True, nope_interval=4, attn_chunk=4,
                    qk_l2_norm=True, attn_temp_scale=0.1, attn_temp_floor=4.0, rope_type="llama3", rope_factor=8.0),
+    "gemma4": dict(d_ff=48, head_dim=16, gelu_ffn=True, embed_scale=True, sandwich_norm=True, qk_norm=True,
+                   attn_scale=1.0, final_softcap=30.0, sliding_window=4, sliding_pattern=3, rope_theta=1e6,
+                   rope_local_base=1e4, global_head_dim=32, global_kv_heads=1, global_k_eq_v=True,
+                   global_rope_dim=8, v_norm=True, layer_scalar=True, kv_shared_layers=2, shared_double_ff=True,
+                   tie_embeddings=True),
 }
-for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4"):
+for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4"):
     here = os.path.join(root, kind)
     opts = hf_config_options(json.load(open(os.path.join(here, "config.json"))))
     for k, v in expected_opts[kind].items():
@@ -55,8 +61,12 @@ for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "l
         return [max(range(vocab), key=lambda v, t=t: logits[(t - 1) * vocab + v]) for t in range(1, len(ids))]
     # A Llama 4 GGUF is read with llama.cpp's fixed 8192-token chunks: its own reference.
     gguf_ref = "ref_logits_gguf.f32" if os.path.exists(os.path.join(here, "ref_logits_gguf.f32")) else "ref_logits.f32"
-    for how, lm, want in (("gguf", vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf")), greedy(gguf_ref)),
-                          ("safetensors", vgre.LanguageModel.from_pretrained(here), greedy("ref_logits.f32"))):
+    runs = [("safetensors", lambda: vgre.LanguageModel.from_pretrained(here), greedy("ref_logits.f32"))]
+    if os.path.exists(os.path.join(here, "model.gguf")):
+        runs.insert(0, ("gguf", lambda: vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf")),
+                        greedy(gguf_ref)))
+    for how, make, want in runs:
+        lm = make()
         assert lm.vocab == vocab, (kind, how, lm.vocab)
         got = [lm.generate(ids[:t], n_new=1, temperature=0.0)[-1] for t in range(1, len(ids))]
         bad = sum(g != w for g, w in zip(got, want))
@@ -130,7 +140,21 @@ try:
 except ValueError:
     pass
 
+g4 = json.load(open(os.path.join(root, "gemma4", "config.json")))
+for bad, needle in ((dict(hidden_size_per_layer_input=8), "per-layer input"), (dict(enable_moe_block=True), "mixture"),
+                    (dict(layer_types=["full_attention"] + g4["layer_types"][1:]), "layout")):
+    try:
+        hf_config_options(dict(g4, **bad))
+        failures += 1
+        print(f"FAIL: Gemma 4 config with {list(bad)} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+mm = hf_config_options({"model_type": "gemma4", "text_config": {k: v for k, v in g4.items() if k != "model_type"}})
+if mm.get("global_k_eq_v") is not True or mm.get("kv_shared_layers") != 2:
+    failures += 1
+    print("FAIL: multimodal Gemma 4 config.json not mapped through text_config")
+
 if failures:
     print(f"FAIL: {failures} mismatches")
     sys.exit(1)
-print("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2/V3 / Llama 4 via from_gguf and from_pretrained match Hugging Face")
+print("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2/V3 / Llama 4 / Gemma 4 via from_gguf and from_pretrained match Hugging Face")

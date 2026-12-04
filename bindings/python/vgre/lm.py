@@ -633,7 +633,7 @@ class Tokenizer:
         self.close()
 
 
-GEMMA_ARCHS = ("gemma", "gemma2", "gemma3")
+GEMMA_ARCHS = ("gemma", "gemma2", "gemma3", "gemma4")
 
 # Architecture options beyond the base Llama block, forwarded to
 # vgre_lm_create_spec. Values are the C Config fields of the same name.
@@ -654,6 +654,10 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # attention temperature, chunked attention, L2 QK-norm
                  "moe_layer_step", "moe_gate_input", "nope_interval", "attn_chunk", "qk_l2_norm",
                  "attn_temp_scale", "attn_temp_floor",
+                 # Gemma 4: per-kind head geometry, K = V global layers, value norm,
+                 # proportional partial RoPE, layer scalars, KV-sharing layers
+                 "global_head_dim", "global_kv_heads", "global_k_eq_v", "global_rope_dim", "v_norm",
+                 "layer_scalar", "kv_shared_layers", "shared_double_ff",
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
 
@@ -753,13 +757,15 @@ def _deepseek_options(cfg: dict, opts: dict) -> None:
 
 def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
-    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
+    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
-    if "text_config" in cfg:                          # multimodal Gemma 3: the language model
-        cfg = dict(cfg["text_config"], model_type=cfg["text_config"].get("model_type", "gemma3_text"))
+    if "text_config" in cfg:                          # multimodal Gemma 3/4: the language model
+        text_default = "gemma4_text" if cfg.get("model_type") == "gemma4" else "gemma3_text"
+        cfg = dict(cfg["text_config"], model_type=cfg["text_config"].get("model_type", text_default))
     mt = cfg.get("model_type", "llama")
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
+              "gemma4_text": "gemma4",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
               "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe",
               "deepseek_v2": "deepseek", "deepseek_v3": "deepseek", "llama4_text": "llama4"}.get(mt)
@@ -864,7 +870,9 @@ def hf_config_options(cfg: dict) -> dict:
         opts["rope_theta"] = theta(rope, 10000.0)
         return opts
     opts["sandwich_norm"] = True
-    opts["qk_norm"] = family == "gemma3"
+    opts["qk_norm"] = family in ("gemma3", "gemma4")
+    if family == "gemma4":
+        _gemma4_options(cfg, opts)
     # Sliding/global layer layout: the engine's form is "layer l is global when
     # (l+1) % pattern == 0", which every released Gemma 2/3 uses.
     n_layer = opts["n_layer"]
@@ -881,6 +889,24 @@ def hf_config_options(cfg: dict) -> dict:
     if family == "gemma2":
         opts["rope_theta"] = theta(rope, 10000.0)
         return opts
+    if family == "gemma4":
+        full, local = rope.get("full_attention", {}), rope.get("sliding_attention", {})
+        opts["rope_theta"] = theta(full, 1000000.0)
+        opts["rope_local_base"] = theta(local, 10000.0)
+        if local.get("rope_type", "default") != "default":
+            raise ValueError(f"Gemma 4 sliding-layer RoPE '{local.get('rope_type')}' is not supported")
+        kind = full.get("rope_type", "default")
+        if kind not in ("default", "proportional"):
+            raise ValueError(f"Gemma 4 global-layer RoPE '{kind}' is not supported")
+        ghd = opts.get("global_head_dim", opts["head_dim"])
+        if kind == "proportional":
+            # Frequencies of a full-head rotation; only the first partial·head_dim/2 pairs turn.
+            opts["global_rope_dim"] = 2 * int(float(full.get("partial_rotary_factor", 1.0)) * ghd // 2)
+        elif float(full.get("partial_rotary_factor", 1.0)) != 1.0:
+            raise ValueError("Gemma 4 partial rotary needs proportional RoPE")
+        if float(full.get("factor", 1.0)) != 1.0:
+            opts["rope_linear_factor"] = float(full["factor"])
+        return opts
     full = rope.get("full_attention", rope) if rope else {"rope_type": (cfg.get("rope_scaling") or {}).get(
         "rope_type", "default"), "factor": (cfg.get("rope_scaling") or {}).get("factor", 1.0)}
     local = rope.get("sliding_attention", {}) if rope else {}
@@ -891,9 +917,37 @@ def hf_config_options(cfg: dict) -> dict:
     return opts
 
 
+def _gemma4_options(cfg: dict, opts: dict) -> None:
+    """Gemma 4 (dense): global layers with their own head size (and, with
+    attention_k_eq_v, their own KV-head count and keys reused as values), an
+    unweighted value norm, unscaled attention, per-layer output scalars and the
+    last num_kv_shared_layers layers reusing earlier layers' K/V."""
+    if int(cfg.get("hidden_size_per_layer_input") or 0):
+        raise ValueError("Gemma 4 per-layer input embeddings (hidden_size_per_layer_input) are not supported")
+    if cfg.get("enable_moe_block"):
+        raise ValueError("the Gemma 4 mixture-of-experts block is not supported")
+    if cfg.get("use_bidirectional_attention"):
+        raise ValueError("bidirectional attention is not supported")
+    hd = opts["head_dim"]
+    ghd = int(cfg.get("global_head_dim") or hd)
+    if ghd != hd:
+        opts["global_head_dim"] = ghd
+    if cfg.get("attention_k_eq_v"):
+        opts["global_k_eq_v"] = True
+        gkv = int(cfg.get("num_global_key_value_heads") or opts["n_kv_head"])
+        if gkv != opts["n_kv_head"]:
+            opts["global_kv_heads"] = gkv
+    opts.update(v_norm=True, layer_scalar=True, attn_scale=1.0)
+    shared = int(cfg.get("num_kv_shared_layers") or 0)
+    if shared:
+        opts["kv_shared_layers"] = shared
+        if cfg.get("use_double_wide_mlp"):
+            opts["shared_double_ff"] = True
+
+
 class LanguageModel:
     """An in-tree decoder LM: the Llama block (RMSNorm, RoPE, causal attention,
-    SwiGLU), Qwen3 per-head QK-norm, and Gemma 1/2/3 options (``head_dim``, ``gelu_ffn``,
+    SwiGLU), Qwen3 per-head QK-norm, and Gemma 1/2/3/4 options (``head_dim``, ``gelu_ffn``,
     ``embed_scale``, ``sandwich_norm``, ``qk_norm``, ``attn_scale``,
     ``attn_softcap``, ``final_softcap``, ``sliding_window``, ``sliding_pattern``,
     ``rope_local_base``, ``rope_linear_factor``) as keyword arguments."""
@@ -1185,7 +1239,7 @@ class LanguageModel:
 
     @classmethod
     def open_gemma_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
-        """Load a Gemma 1/2/3 GGUF (arch gemma/gemma2/gemma3): the configuration
+        """Load a Gemma 1/2/3/4 GGUF (arch gemma/gemma2/gemma3/gemma4): the configuration
         is read from the file's metadata, as llama.cpp interprets it."""
         _require()
         if not hasattr(_lib, "vgre_lm_open_gemma_gguf"):
@@ -1226,7 +1280,7 @@ class LanguageModel:
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
         ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
-        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3 or Gemma 1/2/3."""
+        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3 or Gemma 1/2/3/4."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
             opts = hf_config_options(json.load(f))

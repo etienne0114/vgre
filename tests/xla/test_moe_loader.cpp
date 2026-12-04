@@ -17,6 +17,11 @@
 //              experts plus a shared expert, NoPE layers with attention
 //              temperature, 4-token attention chunks, L2 QK-norm, llama3 RoPE
 //              (GGUF arch llama4, configured from metadata as llama.cpp does)
+//   gemma4   — dense Gemma 4: sliding and global layers with different head
+//              sizes and KV heads, keys reused as values on global layers, value
+//              norm, proportional partial RoPE, the last two layers sharing K/V
+//              (with double-wide MLPs), per-layer output scalars (GGUF arch
+//              gemma4 configured from its per-layer metadata arrays)
 // Every inference path must agree with the forward pass (sequential and batched
 // prefill, speculative verification, continuous batching), the quantized weight
 // modes keep the experts, a checkpoint that does not match the configuration is
@@ -75,9 +80,22 @@ static Config llama4Config() {
     return c;
 }
 
+static Config gemma4Config() {
+    Config c;
+    c.vocab = 256; c.n_layer = 6; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.d_ff = 48; c.max_seq = 128;
+    c.head_dim_override = 16; c.norm_eps = 1e-6f; c.tie_embeddings = true;
+    c.gelu_ffn = true; c.embed_scale = true; c.sandwich_norm = true; c.qk_norm = true;
+    c.attn_scale = 1.0f; c.final_softcap = 30.0f;
+    c.sliding_window = 4; c.sliding_pattern = 3; c.rope_base = 1e6f; c.rope_local_base = 1e4f;
+    c.global_head_dim = 32; c.global_kv_heads = 1; c.global_k_eq_v = true; c.global_rope_dim = 8;
+    c.v_norm = true; c.layer_scalar = true; c.kv_shared_layers = 2; c.shared_double_ff = true;
+    return c;
+}
+
 static Config configFor(const std::string& kind) {
     if (kind.rfind("deepseek", 0) == 0) return deepseekConfig(kind);
     if (kind == "llama4") return llama4Config();
+    if (kind == "gemma4") return gemma4Config();
     Config c;
     c.vocab = 256; c.n_layer = 2; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.max_seq = 128;
     c.norm_eps = 1e-5f; c.tie_embeddings = false;
@@ -214,6 +232,25 @@ static void checkKind(const std::string& root, const std::string& kind) {
         // The same GGUF weights under the original (4-token chunk) configuration.
         GPT g(cfg, 1);
         check(kind + " gguf weights", load_gguf_llama(g, dir + "/model.gguf"), g);
+    } else if (kind == "gemma4") {
+        // llama.cpp's layout: the metadata alone configures the model.
+        Config gc;
+        std::string err;
+        const bool ok = gemma_config_from_gguf(dir + "/model.gguf", 128, gc, &err);
+        CHECK(ok, kind + " config from GGUF: " + err);
+        if (ok) {
+            CHECK(gc.n_layer == cfg.n_layer && gc.head_dim() == cfg.head_dim() && gc.n_kv_head == cfg.n_kv_head &&
+                  gc.d_ff == cfg.d_ff && gc.sliding_window == cfg.sliding_window &&
+                  gc.sliding_pattern == cfg.sliding_pattern && gc.rope_base == cfg.rope_base &&
+                  gc.rope_local_base == cfg.rope_local_base && gc.attn_scale == 1.0f &&
+                  gc.final_softcap == cfg.final_softcap && gc.tie_embeddings, kind + " GGUF dimensions");
+            CHECK(gc.global_head_dim == cfg.global_head_dim && gc.global_kv_heads == cfg.global_kv_heads &&
+                  gc.global_k_eq_v && gc.global_rope_dim == cfg.global_rope_dim && gc.v_norm && gc.layer_scalar &&
+                  gc.kv_shared_layers == cfg.kv_shared_layers && gc.shared_double_ff,
+                  kind + " GGUF per-kind geometry, K = V, KV sharing");
+            GPT g(gc, 1);
+            check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
+        }
     } else {
         GPT g(cfg, 1);
         check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
@@ -229,16 +266,59 @@ static void checkKind(const std::string& root, const std::string& kind) {
         CHECK(g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 6), 4) == before,
               kind + " int8 decode unchanged after dropping fp32 weights");
     }
-    if (kind.rfind("deepseek", 0) == 0) {
-        // The compressed latent is what the cache holds; quantizing it is refused.
+    if (kind.rfind("deepseek", 0) == 0 || kind == "gemma4") {
+        // The KV cache quantized to int8 / int4 (DeepSeek: the compressed latent and
+        // rotary key scaled separately; Gemma 4: per-layer K/V widths, shared layers
+        // reading their source's cache): every decode path quantizes the same rows,
+        // so the paths still agree with each other; int8 keeps the fp32 greedy tokens.
         GPT g(cfg, 1);
         withRope(g);
         CHECK(load_llama_safetensors(g, dir + "/model.safetensors"), kind + " reload");
-        g.set_int8_kv_cache(true);
-        bool threw = false;
-        try { g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 4), 2); }
-        catch (const std::invalid_argument&) { threw = true; }
-        CHECK(threw, kind + " int8 KV cache with latent attention is refused");
+        const std::vector<int> prompt(kIds.begin(), kIds.begin() + 10), other(kIds.begin() + 3, kIds.begin() + 14);
+        const auto fp32 = g.generate_cached(prompt, 5);
+        for (int bits : {8, 4}) {
+            const std::string tag = kind + (bits == 8 ? " int8" : " int4") + " latent cache";
+            g.set_int8_kv_cache(bits == 8);
+            g.set_int4_kv_cache(bits == 4);
+            g.set_batched_prefill(false);
+            const auto seq = g.generate_cached(prompt, 5);
+            g.set_batched_prefill(true);
+            CHECK(g.generate_cached(prompt, 5) == seq, tag + ": batched prefill == sequential");
+            CHECK(g.generate_cached(prompt, 5, GPT::SampleConfig{}, 3) == seq, tag + ": speculative decode");
+            const auto otherSeq = g.generate_cached(other, 4);
+            BatchDecoder bd(g, 4);
+            const int a = bd.add(prompt, 5, GPT::SampleConfig{});
+            const int b = bd.add(other, 4, GPT::SampleConfig{});
+            std::map<int, std::vector<int>> out{{a, prompt}, {b, other}};
+            for (int guard = 0; bd.active() > 0 && guard < 200; ++guard)
+                for (const auto& e : bd.step()) if (e.token >= 0) out[e.id].push_back(e.token);
+            CHECK(out[a] == seq && out[b] == otherSeq, tag + ": continuous batching == single runs");
+            if (bits == 8) CHECK(seq == fp32, tag + ": greedy tokens equal the fp32 cache");
+            else CHECK(seq.size() == fp32.size(), tag + ": decodes");
+        }
+        g.set_int8_kv_cache(false);
+        g.set_int4_kv_cache(false);
+        if (kind == "gemma4") {
+            // A configuration that does not match the checkpoint's layout is refused.
+            auto refuses = [&](Config bad, const std::string& what) {
+                GPT gb(bad, 1);
+                CHECK(!load_llama_safetensors(gb, dir + "/model.safetensors"), what);
+            };
+            Config noKeqV = cfg; noKeqV.global_k_eq_v = false;
+            refuses(noKeqV, "gemma4 global layers without a value projection need global_k_eq_v");
+            Config noShare = cfg; noShare.kv_shared_layers = 0; noShare.shared_double_ff = false;
+            refuses(noShare, "gemma4 KV-sharing layers must be configured");
+            Config noScalar = cfg; noScalar.layer_scalar = false;
+            refuses(noScalar, "gemma4 layer scalars must be configured");
+            Config gemma3ish = cfg; gemma3ish.global_head_dim = 0; gemma3ish.global_kv_heads = 0;
+            refuses(gemma3ish, "gemma4 global head size must match");
+            Config llama = configFor("mixtral"); llama.layer_scalar = true;
+            refuses(llama, "layer_scalar without per-layer scalars in the checkpoint is refused");
+            bool threw = false;
+            try { GPT gs(cfg, 1); gs.set_sliding_window(0); } catch (const std::exception&) { threw = true; }
+            CHECK(threw, "gemma4: sliding window cannot be switched off (per-kind geometry)");
+            return;
+        }
         Config noMla = cfg;
         noMla.kv_lora_rank = 0; noMla.q_lora_rank = 0; noMla.qk_nope_dim = 0; noMla.qk_rope_dim = 0; noMla.v_head_dim = 0;
         GPT g2(noMla, 1);
@@ -410,6 +490,46 @@ static void gradCheckLlama4(bool flash) {
                 flash ? "flash attention" : "attention", checked, worst);
 }
 
+// Backward through Gemma 4's per-kind head geometry, K = V global layers, value
+// norm, proportional partial RoPE, KV sharing (gradients from the sharing layers
+// flow into the source layer's K/V weights) and layer scalars vs finite differences.
+static void gradCheckGemma4(bool flash) {
+    Config c;
+    c.vocab = 19; c.n_layer = 4; c.d_model = 12; c.n_head = 2; c.n_kv_head = 2; c.d_ff = 10; c.max_seq = 16;
+    c.head_dim_override = 4; c.gelu_ffn = true; c.embed_scale = true; c.sandwich_norm = true; c.qk_norm = true;
+    c.attn_scale = 1.0f; c.final_softcap = 15.0f; c.sliding_window = 3; c.sliding_pattern = 2;
+    c.rope_base = 1e6f; c.rope_local_base = 1e4f;
+    c.global_head_dim = 8; c.global_kv_heads = 1; c.global_k_eq_v = true; c.global_rope_dim = 4;
+    c.v_norm = true; c.layer_scalar = true; c.kv_shared_layers = 2; c.shared_double_ff = true;
+    c.flash_attention = flash; c.tie_embeddings = true;
+    GPT g(c, 17);
+    for (auto& [name, p] : g.named_parameters())
+        for (size_t i = 0; i < p->data.size(); ++i) p->data[i] += 0.3f * std::sin(0.7f * (float)i + (float)name.size());
+    const std::vector<int> ids = {1, 5, 9, 3, 7, 2, 11, 4}, tgt = {5, 9, 3, 7, 2, 11, 4, 6};
+    auto lossOf = [&]() { return (double)ag::softmax_cross_entropy(g.forward(ids), tgt)->data[0]; };
+    for (auto& p : g.parameters()) p->grad.assign(p->data.size(), 0.0f);
+    ag::backward(ag::softmax_cross_entropy(g.forward(ids), tgt));
+    double worst = 0.0;
+    int checked = 0;
+    for (auto& [name, p] : g.named_parameters()) {
+        if (name.find("layer_scalar") != std::string::npos) continue;   // loaded, not trained
+        for (size_t i : {(size_t)0, p->data.size() / 2, p->data.size() - 1}) {
+            const float keep = p->data[i], h = 2e-3f;
+            p->data[i] = keep + h; const double lp = lossOf();
+            p->data[i] = keep - h; const double lm = lossOf();
+            p->data[i] = keep;
+            const double fd = (lp - lm) / (2.0 * h);
+            const double err = std::fabs(fd - p->grad[i]) / (1e-2 + std::fabs(fd));
+            if (err >= 2e-2) std::printf("  %s[%zu] fd=%.6g analytic=%.6g\n", name.c_str(), i, fd, (double)p->grad[i]);
+            worst = std::max(worst, err);
+            ++checked;
+            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + "Gemma 4 gradient of " + name);
+        }
+    }
+    std::printf("Gemma 4 (%s) gradient check: %d entries, worst error %.2e\n",
+                flash ? "flash attention" : "attention", checked, worst);
+}
+
 // Training moves the loss down with experts in the graph.
 static void trainSmoke() {
     Config c;
@@ -433,7 +553,7 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/moe_tiny";
-    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4"})
+    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "llama4", "gemma4"})
         checkKind(root, kind);
     gradCheck(true);
     gradCheck(false);
@@ -441,6 +561,8 @@ int main(int argc, char** argv) {
     gradCheckDeepseek(true);
     gradCheckLlama4(false);
     gradCheckLlama4(true);
+    gradCheckGemma4(false);
+    gradCheckGemma4(true);
     trainSmoke();
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {
@@ -458,6 +580,6 @@ int main(int argc, char** argv) {
         CHECK(refused(sharedDense), "a shared expert needs n_expert");
         CHECK(refused(subLn), "SubLN with experts is refused");
     }
-    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2 / DeepSeek-V3 / Llama 4 match Hugging Face\n");
+    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2 / DeepSeek-V3 / Llama 4 / Gemma 4 match Hugging Face\n");
     return g_fail == 0 ? 0 : 1;
 }

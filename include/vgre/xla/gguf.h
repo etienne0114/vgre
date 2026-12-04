@@ -55,6 +55,9 @@ public:
     std::optional<double> metadataNumber(const std::string& key) const;
     // Array length for metadata such as tokenizer.ggml.tokens.
     std::optional<uint64_t> metadataArrayLength(const std::string& key) const;
+    // Numeric array metadata (e.g. per-layer head_count_kv); absent for missing,
+    // scalar, string or nested arrays.
+    std::optional<std::vector<double>> metadataNumberArray(const std::string& key) const;
 
     // Materialize `name` into `out`. Default → row-major f32 Literal (dequantized).
     // keepNative=true keeps Q*_*/F16 tensors at native width (the engine dequants
@@ -74,6 +77,7 @@ private:
     std::vector<std::pair<std::string, std::string>> meta_str_;  // string metadata only
     std::vector<std::pair<std::string, double>> meta_num_;
     std::vector<std::pair<std::string, uint64_t>> meta_array_len_;
+    std::vector<std::pair<std::string, std::vector<double>>> meta_num_arr_;
 
     void* os_handle_ = nullptr;        // Windows mapping handle
     void* os_file_ = nullptr;          // Windows file handle

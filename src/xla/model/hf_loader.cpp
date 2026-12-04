@@ -99,6 +99,7 @@ struct LlamaNames {
     // gates each expert's input (Config::moe_gate_input must agree).
     std::string exp_gate_up = {};
     bool gate_input = false;
+    std::string layer_scalar = {};                       // Gemma 4 per-layer output scalar
     // Multi-head latent attention (DeepSeek). The query is `q` (no bottleneck) or
     // q_b after q_a + q_a_norm; kv_a_mqa = [latent | shared rotary key] rows; the
     // latent expansion is kv_b [H·(nope+v), latent], or llama.cpp's split k_b
@@ -110,8 +111,12 @@ struct LlamaNames {
 template <class Reader>
 bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermute) {
     const Config& c = model.config();
-    const int D = c.d_model, H = c.n_head, hd = c.head_dim(), V = c.vocab, Ln = c.n_layer;
-    const int rotDim = c.rotary_dim();
+    const int D = c.d_model, H = c.n_head, V = c.vocab, Ln = c.n_layer;
+    // Per-layer attention geometry (set at the top of each layer; Gemma 4 global
+    // layers differ). rotDim is the span of the rotate-half → interleaved permute:
+    // the whole head for Gemma 4's "proportional" RoPE, whose unrotated pairs are
+    // zero-frequency pairs of a full-head rotation.
+    int hd = c.head_dim(), rotDim = c.rotary_dim();
 
     std::unordered_map<std::string, Var> dst;
     for (auto& [name, p] : model.named_parameters()) dst[name] = p;
@@ -134,7 +139,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
     };
     auto src = [&](int i, const std::string& suf) { return nm.prefix + std::to_string(i) + "." + suf; };
     auto vp  = [&](int i, const std::string& suf) { return "layers." + std::to_string(i) + "." + suf; };
-    const int KVH = c.kv_heads();   // target K/V heads: == H for MHA, < H for GQA
+    int KVH = c.kv_heads();         // target K/V heads: == H for MHA, < H for GQA
     // Load a q/k weight [n_ckpt*hd, D] into `targetHeads` heads: expand KV heads
     // from the checkpoint's count to the target (replicate for an MHA model,
     // no-op for a matching GQA model), optional RoPE permute, transpose to [D, *].
@@ -188,7 +193,41 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
     }
     for (int l = 0; l < Ln && ok; ++l) {
         int64_t R, C;
+        hd = c.head_dim_of(l);
+        KVH = c.kv_heads_of(l);
+        rotDim = c.global_rope_dim > 0 && c.global_layer(l) ? hd : c.rotary_dim();
+        const bool ownKV = !c.kv_shared(l);
         loadNorm(src(l, nm.attn_norm), vp(l, "ln1_g"));
+        // Gemma 4 per-layer output scalar.
+        const bool ckptScalar = !nm.layer_scalar.empty() && rd.info(src(l, nm.layer_scalar)) != nullptr;
+        if (c.layer_scalar != ckptScalar) {
+            VGRE_LOG_ERROR("llama_loader", c.layer_scalar ? "layer_scalar set but checkpoint has no layer scalars"
+                                                          : "checkpoint has per-layer scalars — set layer_scalar");
+            ok = false;
+            break;
+        }
+        if (ckptScalar) {
+            auto w = loadMat(src(l, nm.layer_scalar), R, C);
+            if (ok && R * C != 1) { VGRE_LOG_ERROR("llama_loader", "layer_scalar shape"); ok = false; }
+            if (ok) put(vp(l, "layer_scalar"), w);
+        }
+        // Gemma 4 KV-sharing layers carry no K/V projections.
+        const bool ckptK = rd.info(src(l, nm.k)) != nullptr;
+        if (!c.mla() && ownKV != ckptK) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) +
+                           (ownKV ? ": checkpoint has no key projection here — check kv_shared_layers"
+                                  : ": checkpoint has a key projection in a KV-sharing layer — check kv_shared_layers"));
+            ok = false;
+            break;
+        }
+        const bool ckptV = rd.info(src(l, nm.v)) != nullptr;
+        if (!c.mla() && ownKV && c.k_eq_v(l) == ckptV) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) +
+                           (ckptV ? ": checkpoint has a value projection; the model reuses keys as values (global_k_eq_v)"
+                                  : ": checkpoint has no value projection — set global_k_eq_v"));
+            ok = false;
+            break;
+        }
         loadNorm(src(l, nm.ffn_norm),  vp(l, "ln2_g"));
         // Gemma 2/3 sandwich norms and Gemma 3 QK-norm: loaded iff the model was
         // built with them; a checkpoint carrying them into a model without fails.
@@ -208,7 +247,7 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             ok = false;
         } else if (c.qk_norm) {
             loadNorm(src(l, nm.q_norm), vp(l, "q_norm_g"), ropePermute);
-            loadNorm(src(l, nm.k_norm), vp(l, "k_norm_g"), ropePermute);
+            if (ownKV) loadNorm(src(l, nm.k_norm), vp(l, "k_norm_g"), ropePermute);
         }
         const bool ckptMla = !nm.kv_a_mqa.empty() && rd.info(src(l, nm.kv_a_mqa)) != nullptr;
         if (c.mla() != ckptMla) {
@@ -289,10 +328,23 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             if (ok) { put(vp(l, "W_uk"), uk); put(vp(l, "W_uv"), uv); }
         } else {
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
-        loadHeads(src(l, nm.k), vp(l, "Wk"), KVH, ropePermute);   // key:   KVH heads (RoPE)
-        loadHeads(src(l, nm.v), vp(l, "Wv"), KVH, false);         // value: KVH heads (no RoPE)
+        if (ownKV) {
+            loadHeads(src(l, nm.k), vp(l, "Wk"), KVH, ropePermute);   // key:   KVH heads (RoPE)
+            // value: KVH heads (no RoPE). With k_eq_v the values are the key
+            // projection (o_proj is permuted below to undo the key permute).
+            if (!c.k_eq_v(l)) loadHeads(src(l, nm.v), vp(l, "Wv"), KVH, false);
         }
-        { auto w = loadMat(src(l, nm.o),    R, C); if (ok) put(vp(l, "Wo"),    transpose(w, R, C)); }
+        }
+        { auto w = loadMat(src(l, nm.o),    R, C);
+          if (ok) {
+              auto wt = transpose(w, R, C);                     // [H*hd, D]
+              // k_eq_v: the values are the (permuted) key projection, so the
+              // attention output comes out in the permuted per-head order too —
+              // permute o_proj's input rows to match.
+              // (A KV-sharing layer reads a source layer of its own kind.)
+              if (ropePermute && c.k_eq_v(l)) wt = ropePermuteRows(wt, H, hd, D, rotDim);
+              put(vp(l, "Wo"), wt);
+          } }
         // Q/K/V bias (Qwen2): load iff the model was built with attn_bias; a
         // bias-bearing checkpoint loaded into a bias-less model fails clearly.
         const bool ckptHasBias = rd.info(src(l, nm.qb)) != nullptr;
@@ -613,7 +665,9 @@ bool load_gguf_phi3(GPT& model, const std::string& path) {
 }
 
 namespace {
-bool isGemmaArch(const std::string& arch) { return arch == "gemma" || arch == "gemma2" || arch == "gemma3"; }
+bool isGemmaArch(const std::string& arch) {
+    return arch == "gemma" || arch == "gemma2" || arch == "gemma3" || arch == "gemma4";
+}
 }  // namespace
 
 bool load_gemma_safetensors(GPT& model, const std::string& path) {
@@ -641,7 +695,10 @@ bool load_gemma_safetensors(GPT& model, const std::string& path) {
         "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias", "", ""};
     if (sandwich) { nm.post_attn = "post_attention_layernorm.weight"; nm.post_ffn = "post_feedforward_layernorm.weight"; }
     nm.q_norm = "self_attn.q_norm.weight"; nm.k_norm = "self_attn.k_norm.weight";
-    nm.norm_plus_one = true;
+    // Gemma 4 stores plain RMSNorm gains (x̂·g) and a per-layer output scalar.
+    const bool gemma4 = st->info(base + "layers.0.layer_scalar") != nullptr;
+    nm.norm_plus_one = !gemma4;
+    nm.layer_scalar = "layer_scalar";
     return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
 }
 
@@ -656,8 +713,136 @@ bool load_gguf_gemma(GPT& model, const std::string& path) {
         "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
         "attn_q.bias", "attn_k.bias", "attn_v.bias", "", "",
         "post_attention_norm.weight", "post_ffw_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight"};
+    nm.layer_scalar = "layer_output_scale.weight";      // Gemma 4
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/true);
 }
+
+namespace {
+// Gemma 4 GGUF (llama.cpp's Gemma4Model conversion): per-layer arrays for the
+// sliding-window pattern (true = sliding), KV-head counts and FFN widths (double
+// on KV-sharing layers with use_double_wide_mlp); key_length is the global head
+// size and key_length_swa the sliding one; rope_freqs (1 = rotated, 1e30 =
+// unrotated) encodes the global layers' proportional partial RoPE over the full
+// head; attn_v is absent on layers whose values are their keys; norms are stored
+// as plain gains; layer_output_scale is the per-layer output scalar.
+bool gemma4ConfigFromGguf(const GGUF& g, int max_seq, Config& c, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    const std::string a = "gemma4.";
+    auto num = [&](const std::string& key) { return g.metadataNumber(a + key); };
+    auto posInt = [](std::optional<double> v, int& out) {
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    // A per-layer value: an array of n_layer numbers, or one scalar for all.
+    auto perLayer = [&](const std::string& key, int L, std::vector<double>& out) {
+        if (auto arr = g.metadataNumberArray(a + key)) {
+            if ((int)arr->size() != L) return false;
+            out = *arr; return true;
+        }
+        if (auto v = num(key)) { out.assign((size_t)L, *v); return true; }
+        return false;
+    };
+    Config n;
+    if (!posInt(num("block_count"), n.n_layer) || !posInt(num("embedding_length"), n.d_model) ||
+        !posInt(num("attention.head_count"), n.n_head))
+        return fail("Gemma 4 GGUF is missing block_count/embedding_length/head_count");
+    const int L = n.n_layer;
+    if (num("embedding_length_per_layer_input").value_or(0.0) > 0.0)
+        return fail("Gemma 4 per-layer input embeddings (PLE) are not supported");
+    if (g.metadataNumber(a + "expert_count").value_or(0.0) > 0.0)
+        return fail("the Gemma 4 mixture-of-experts block is not supported");
+    for (int l = 0; l < L; ++l)
+        if (g.info("blk." + std::to_string(l) + ".ffn_gate_inp.weight"))
+            return fail("the Gemma 4 mixture-of-experts block is not supported");
+    std::vector<double> pattern, kvArr, ffArr;
+    if (!perLayer("attention.sliding_window_pattern", L, pattern))
+        return fail("Gemma 4 GGUF needs attention.sliding_window_pattern (one entry per layer)");
+    if (!perLayer("attention.head_count_kv", L, kvArr)) kvArr.assign((size_t)L, (double)n.n_head);
+    if (!perLayer("feed_forward_length", L, ffArr)) return fail("Gemma 4 GGUF is missing feed_forward_length");
+    int hdFull = 0, hdSwa = 0;
+    if (!posInt(num("attention.key_length"), hdFull) || !posInt(num("attention.key_length_swa"), hdSwa))
+        return fail("Gemma 4 GGUF needs attention.key_length and key_length_swa");
+    if ((int)num("attention.value_length").value_or(hdFull) != hdFull ||
+        (int)num("attention.value_length_swa").value_or(hdSwa) != hdSwa)
+        return fail("Gemma 4 GGUF with value_length != key_length is not supported");
+    // Sliding/global layout in the engine's "global when (l+1) % pattern == 0" form.
+    int firstGlobal = -1;
+    for (int l = 0; l < L && firstGlobal < 0; ++l) if (pattern[(size_t)l] == 0.0) firstGlobal = l;
+    const int period = firstGlobal >= 0 ? firstGlobal + 1 : L + 1;
+    for (int l = 0; l < L; ++l)
+        if ((pattern[(size_t)l] == 0.0) != ((l + 1) % period == 0))
+            return fail("this Gemma 4 sliding/global layer layout is not supported");
+    n.sliding_window = (int)num("attention.sliding_window").value_or(0.0);
+    if (period > 1) {
+        if (n.sliding_window <= 0) return fail("Gemma 4 GGUF is missing attention.sliding_window");
+        n.sliding_pattern = period;
+    } else {
+        n.sliding_window = 0;
+    }
+    const int sw = period > 1 ? 0 : -1;                   // first sliding layer (layer 0 when any)
+    n.head_dim_override = sw == 0 ? hdSwa : hdFull;
+    n.n_kv_head = (int)kvArr[sw == 0 ? 0 : (size_t)firstGlobal];
+    n.kv_shared_layers = (int)num("attention.shared_kv_layers").value_or(0.0);
+    if (n.kv_shared_layers < 0 || n.kv_shared_layers >= L) return fail("bad Gemma 4 attention.shared_kv_layers");
+    n.d_ff = (int)ffArr[0];
+    const int firstShared = L - n.kv_shared_layers;
+    for (int l = 0; l < L; ++l) {
+        const bool glob = pattern[(size_t)l] == 0.0;
+        if ((int)kvArr[(size_t)l] != (int)kvArr[glob ? (size_t)firstGlobal : 0])
+            return fail("Gemma 4 KV-head counts must be uniform per layer kind");
+        if (l >= firstShared && (int)ffArr[(size_t)l] == 2 * n.d_ff && n.d_ff > 0) n.shared_double_ff = true;
+    }
+    for (int l = 0; l < L; ++l)
+        if ((int)ffArr[(size_t)l] != ((n.shared_double_ff && l >= firstShared) ? 2 * n.d_ff : n.d_ff))
+            return fail("this Gemma 4 feed_forward_length layout is not supported");
+    if (firstGlobal >= 0) {
+        if (hdFull != n.head_dim_override) n.global_head_dim = hdFull;
+        const int gkv = (int)kvArr[(size_t)firstGlobal];
+        if (gkv != n.n_kv_head) n.global_kv_heads = gkv;
+        // Keys reused as values: the global layers that own K/V carry no attn_v.
+        int withV = 0, owners = 0;
+        for (int l = 0; l < firstShared; ++l)
+            if (pattern[(size_t)l] == 0.0) {
+                ++owners;
+                withV += g.info("blk." + std::to_string(l) + ".attn_v.weight") != nullptr;
+            }
+        if (withV != 0 && withV != owners) return fail("Gemma 4 global layers mix value projections and K = V");
+        n.global_k_eq_v = owners > 0 && withV == 0;
+        // Proportional RoPE: rope_freqs marks the rotated pairs (1) and the
+        // unrotated ones (1e30) of a full-head rotation.
+        if (g.info("rope_freqs.weight")) {
+            Literal f;
+            if (!g.load("rope_freqs.weight", f) || (int)f.data.size() != hdFull / 2)
+                return fail("bad Gemma 4 rope_freqs.weight");
+            int rot = 0;
+            while (rot < (int)f.data.size() && f.data[(size_t)rot] == 1.0f) ++rot;
+            for (int i = rot; i < (int)f.data.size(); ++i)
+                if (!(f.data[(size_t)i] >= 1e29f)) return fail("unsupported Gemma 4 rope_freqs values");
+            n.global_rope_dim = 2 * rot;
+        }
+        if ((int)num("rope.dimension_count").value_or(hdFull) != hdFull)
+            return fail("unsupported Gemma 4 global rope.dimension_count");
+    }
+    if (sw == 0 && (int)num("rope.dimension_count_swa").value_or(hdSwa) != hdSwa)
+        return fail("Gemma 4 partial rotary on sliding layers is not supported");
+    n.rope_base = (float)num("rope.freq_base").value_or(1000000.0);
+    if (sw == 0) n.rope_local_base = (float)num("rope.freq_base_swa").value_or(10000.0);
+    const auto* emb = g.info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g.info("output.weight") == nullptr;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-6);
+    n.gelu_ffn = n.embed_scale = n.sandwich_norm = n.qk_norm = n.v_norm = true;
+    n.attn_scale = 1.0f;
+    n.final_softcap = (float)num("final_logit_softcapping").value_or(0.0);
+    n.layer_scalar = g.info("blk.0.layer_output_scale.weight") != nullptr;
+    int ctx = 8192;
+    if (auto cl = num("context_length"); cl && *cl > 0) ctx = (int)std::min(*cl, 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : ctx;
+    c = n;
+    return true;
+}
+}  // namespace
 
 bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& c, std::string* err) {
     auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
@@ -672,6 +857,7 @@ bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& c, std
         out = (int)*v; return true;
     };
     Config n;
+    if (arch == "gemma4") return gemma4ConfigFromGguf(*g, max_seq, c, err);
     if (!need("block_count", n.n_layer) || !need("embedding_length", n.d_model) ||
         !need("attention.head_count", n.n_head) || !need("feed_forward_length", n.d_ff))
         return fail("Gemma GGUF is missing block_count/embedding_length/head_count/feed_forward_length");

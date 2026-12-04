@@ -172,6 +172,14 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "qk_l2_norm")         c.qk_l2_norm = asBool();
                 else if (key == "attn_temp_scale")    c.attn_temp_scale = asFloat();
                 else if (key == "attn_temp_floor")    c.attn_temp_floor = asFloat();
+                else if (key == "global_head_dim")    c.global_head_dim = asInt();
+                else if (key == "global_kv_heads")    c.global_kv_heads = asInt();
+                else if (key == "global_k_eq_v")      c.global_k_eq_v = asBool();
+                else if (key == "global_rope_dim")    c.global_rope_dim = asInt();
+                else if (key == "v_norm")             c.v_norm = asBool();
+                else if (key == "layer_scalar")       c.layer_scalar = asBool();
+                else if (key == "kv_shared_layers")   c.kv_shared_layers = asInt();
+                else if (key == "shared_double_ff")   c.shared_double_ff = asBool();
                 else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
                 else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();

@@ -4,6 +4,41 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Gemma 4 dense models
+
+- `GPT` gains the Gemma 4 block options in training forward and every decode path
+  (sequential and batched prefill, speculative verify, `BatchDecoder`, bf16/int8/ternary
+  weights, int8/int4 KV cache): global (full-attention) layers with their own head size
+  (`global_head_dim`) and KV-head count (`global_kv_heads`), keys reused as values on
+  global layers (`global_k_eq_v`, no V weight), an unweighted value-head norm
+  (`v_norm`), "proportional" partial RoPE over the full global head
+  (`global_rope_dim`), unscaled attention, a per-layer output scalar (`layer_scalar`),
+  and the last `kv_shared_layers` layers reusing the K/V cache of the last earlier
+  layer of the same kind (no K/V weights; `shared_double_ff` doubles their MLP).
+  Caches and scratch are sized per layer.
+- Loaders: Gemma 4 safetensors (plain RMSNorm gains, detected by `layer_scalar`;
+  text-only or multimodal prefixes) and llama.cpp `gemma4` GGUF configured from its
+  per-layer metadata arrays (sliding pattern, `head_count_kv`, `feed_forward_length`,
+  `key_length`/`key_length_swa`, `shared_kv_layers`, `rope_freqs` for proportional
+  RoPE, absent `attn_v` for K = V, `layer_output_scale`). The GGUF reader now keeps
+  small numeric metadata arrays (`GGUF::metadataNumberArray`). Python
+  `hf_config_options` maps `gemma4_text` / `gemma4` configs and refuses per-layer
+  input embeddings (2.8) and the MoE block (2.5).
+- Verified on a tiny transformers fixture (`tests/data/moe_tiny/gemma4`, 6 layers,
+  16/32-wide heads, 2 KV-sharing layers): logits within 6e-7 of transformers from
+  both formats, every decode path agrees, gradient checks pass (`XlaMoeLoader`,
+  `PythonMoeModels`). Closes missingFeatures 2.4.
+
+## 2026-12 (continued) — quantized latent KV cache (DeepSeek MLA)
+
+- The int8 / int4 KV cache now applies to multi-head latent attention: each
+  cached row (normalized latent | rotated shared key) is stored as int8 or packed
+  int4 codes with separate absmax scales for the latent and the rotary key (the
+  shared `core/kv_quant.h` codec). Absorbed attention reads the codes directly.
+  Covered in sequential and batched prefill, speculative verify and
+  `BatchDecoder`; on the DeepSeek-V2/V3 fixtures the int8 latent cache keeps the fp32
+  greedy tokens (`XlaMoeLoader`). Closes missingFeatures 2.6.
+
 ## 2026-12 (continued) — Llama 4 text models
 
 - `GPT` gains the Llama 4 block options, in training forward and every decode

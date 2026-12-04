@@ -137,7 +137,7 @@ class ModelAutoConfigurator:
             GGUFValidationError: If parameters are invalid
         """
 
-        # Gemma 1/2/3: the native loader reads the full configuration (head size,
+        # Gemma 1/2/3/4: the native loader reads the full configuration (head size,
         # soft caps, sliding/global layout, RoPE bases) from the GGUF metadata.
         try:
             architecture = cls._extract_gguf_metadata_cached(gguf_path).get('architecture')

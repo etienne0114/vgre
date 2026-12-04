@@ -84,6 +84,11 @@ void validateRope(const Config& c) {
     const int rd = c.rotary_dim();
     if (c.rope_dim < 0 || rd % 2 != 0 || rd > c.head_dim())
         throw std::invalid_argument("rope_dim must be even and at most head_dim");
+    if (c.global_rope_dim < 0 || c.global_rope_dim % 2 != 0 ||
+        (c.global_rope_dim > 0 && (c.global_rope_dim > (c.global_head_dim > 0 ? c.global_head_dim : c.head_dim()) ||
+                                   !c.rope_freq_factors.empty())))
+        throw std::invalid_argument("global_rope_dim must be even, at most the global head size, and not combined "
+                                    "with per-frequency RoPE factors");
     if (!c.rope_freq_factors.empty() && (int)c.rope_freq_factors.size() != rd / 2)
         throw std::invalid_argument("rope_freq_factors must have rope_dim/2 entries");
     for (float f : c.rope_freq_factors)
@@ -142,6 +147,20 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT: invalid NoPE / chunked-attention configuration (non-negative sizes, a "
                                     "positive temperature floor; not combined with a sliding window, weighted "
                                     "QK-norm or latent attention)");
+    if (cfg_.global_head_dim < 0 || cfg_.global_head_dim % 2 != 0 || cfg_.global_kv_heads < 0 ||
+        (cfg_.global_kv_heads > 0 && (cfg_.global_kv_heads > cfg_.n_head || cfg_.n_head % cfg_.global_kv_heads != 0)) ||
+        cfg_.kv_shared_layers < 0 || cfg_.kv_shared_layers >= cfg_.n_layer ||
+        (cfg_.shared_double_ff && cfg_.kv_shared_layers == 0) ||
+        ((cfg_.global_head_dim || cfg_.global_kv_heads || cfg_.global_k_eq_v || cfg_.global_rope_dim ||
+          cfg_.kv_shared_layers || cfg_.v_norm || cfg_.layer_scalar) &&
+         (cfg_.mla() || cfg_.attn_bias || cfg_.sub_norm)))
+        throw std::invalid_argument("GPT: invalid Gemma 4 attention layout (even global head size; global KV heads "
+                                    "divide n_head; fewer shared-KV layers than layers; not combined with latent "
+                                    "attention, attention bias or SubLN)");
+    for (int l = cfg_.n_layer - cfg_.kv_shared_layers; cfg_.kv_shared_layers > 0 && l < cfg_.n_layer; ++l)
+        if (!cfg_.kv_shared(l))
+            throw std::invalid_argument("GPT: KV-sharing layer " + std::to_string(l) +
+                                        " has no earlier layer of the same kind to share with");
     if (cfg_.n_kv_head < 0 || cfg_.kv_heads() > cfg_.n_head ||
         cfg_.n_head % cfg_.kv_heads() != 0)
         throw std::invalid_argument("GPT: n_kv_head must divide n_head and not exceed it");
@@ -152,9 +171,6 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
 
     std::mt19937 rng(seed);
     const int D = cfg_.d_model, V = cfg_.vocab;
-    const int KVD = cfg_.kv_dim();          // == D for MHA; smaller for GQA
-    const int QD = cfg_.q_dim();            // == D unless head_dim_override decouples it
-    const int HD = cfg_.head_dim();
     const float s_attn = 1.0f / std::sqrt((float)D);
     const float s_ff   = 1.0f / std::sqrt((float)D);
     const int FE = cfg_.moe_ff();
@@ -165,6 +181,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
     for (int li = 0; li < cfg_.n_layer; ++li) {
         auto& L = layers_[(size_t)li];
         const int F = cfg_.layer_ff(li);
+        const int KVD = cfg_.kv_dim_of(li);     // == D for MHA; smaller for GQA
+        const int QD = cfg_.q_dim_of(li);       // == D unless the head size is decoupled
+        const int HD = cfg_.head_dim_of(li);
         const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
         L.ln1_g = initOnes(D, params_);
         if (cfg_.mla()) {                   // DeepSeek multi-head latent attention
@@ -184,10 +203,14 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.Wo = initParam({cfg_.o_dim(), D}, 1.0f / std::sqrt((float)cfg_.o_dim()), rng, params_);
         } else {
         L.Wq    = initParam({D, QD},  s_attn, rng, params_);
-        L.Wk    = initParam({D, KVD}, s_attn, rng, params_);   // GQA: fewer KV heads
-        L.Wv    = initParam({D, KVD}, s_attn, rng, params_);
+        if (!cfg_.kv_shared(li)) {                             // KV-sharing layers reuse another's K/V
+            L.Wk = initParam({D, KVD}, s_attn, rng, params_);  // GQA: fewer KV heads
+            if (!cfg_.k_eq_v(li)) L.Wv = initParam({D, KVD}, s_attn, rng, params_);
+        }
         L.Wo    = initParam({QD, D},  s_attn, rng, params_);
         }
+        if (cfg_.layer_scalar)              // Gemma 4 per-layer output scale (loaded, not trained)
+            L.layer_scalar = make({1}, std::vector<float>(1, 1.0f), false);
         if (cfg_.attn_bias) {                                  // Q/K/V biases (Qwen2), zero-init
             L.bq = make({QD},  std::vector<float>((size_t)QD, 0.0f), true); params_.push_back(L.bq);
             L.bk = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bk);
@@ -200,7 +223,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         }
         if (cfg_.qk_norm) {                 // Gemma 3 / Qwen3 per-head q/k norm gains
             L.q_norm_g = initOnes(HD, params_);
-            L.k_norm_g = initOnes(HD, params_);
+            if (!cfg_.kv_shared(li)) L.k_norm_g = initOnes(HD, params_);
         }
         if (F > 0) {                        // dense FFN, or the MoE shared expert
             L.Wgate = initParam({D, F}, s_ff, rng, params_);
@@ -242,18 +265,25 @@ void GPT::set_rope_norm(float rope_base, float norm_eps) {
 
 void GPT::set_sliding_window(int window) {
     if (window < 0) throw std::invalid_argument("sliding window cannot be negative");
+    if ((window > 0) != (cfg_.sliding_window > 0) &&
+        (cfg_.global_head_dim || cfg_.global_kv_heads || cfg_.global_k_eq_v || cfg_.global_rope_dim || cfg_.kv_shared_layers))
+        throw std::invalid_argument("set_sliding_window: this model's sliding and global layers differ in shape; "
+                                    "the window can change but not be switched on or off");
     cfg_.sliding_window = window;
 }
 
 
 std::vector<float> Config::rope_inv_freq(int l) const {
-    const int rd = rotary_dim();
+    const int rd = rotary_dim_of(l);
+    // Gemma 4 "proportional" RoPE: the global layers' frequencies are those of a
+    // full-head rotation, of which only the first global_rope_dim/2 pairs turn.
+    const int denom = global_rope_dim > 0 && global_layer(l) ? head_dim_of(l) : rd;
     const bool local = window_of(l) > 0 && rope_local_base > 0.0f;
     const float base = local ? rope_local_base : rope_base;
     const float posScale = (!local && rope_linear_factor > 0.0f) ? 1.0f / rope_linear_factor : 1.0f;
     std::vector<float> inv((size_t)rd / 2);
     for (int i = 0; i < rd / 2; ++i) {
-        float f = std::pow(base, -2.0f * (float)i / (float)rd) * posScale;
+        float f = std::pow(base, -2.0f * (float)i / (float)denom) * posScale;
         if (!local && !rope_freq_factors.empty()) f /= rope_freq_factors[(size_t)i];
         inv[(size_t)i] = f;
     }
@@ -362,19 +392,22 @@ Var GPT::forward(const std::vector<int>& ids) {
         if (token < 0 || token >= cfg_.vocab)
             throw std::out_of_range("GPT::forward: token ID is outside the model vocabulary");
     const int H = cfg_.n_head;
-    const int KVH = cfg_.kv_heads();
-    const int HD = cfg_.head_dim();
     const int64_t T = (int64_t)ids.size();
     const float eps = cfg_.norm_eps;
 
     Var x = embedding(tok_emb_, ids);                  // [T, D]
     if (cfg_.embed_scale) x = scale(x, std::sqrt((float)cfg_.d_model));   // Gemma
-    // Per-head RMSNorm over the head dimension (Gemma 3 QK-norm).
-    auto headNorm = [&](const Var& t, int heads, const Var& g) {
+    // Per-head RMSNorm over a head dimension of HD (QK-norm; V-norm with ones).
+    auto headNorm = [&](const Var& t, int heads, int HD, const Var& g) {
         return reshape(rms_norm(reshape(t, {T * heads, (int64_t)HD}), g, eps), {T, (int64_t)heads * HD});
     };
+    std::vector<Var> layerK(layers_.size()), layerV(layers_.size());   // per-layer K/V (KV sharing)
     for (size_t l = 0; l < layers_.size(); ++l) {
         auto& L = layers_[l];
+        const int KVH = cfg_.kv_heads_of((int)l);
+        const int HD = cfg_.head_dim_of((int)l);
+        Var ones;                                      // unit gain for the unweighted norms
+        if (cfg_.qk_l2_norm || cfg_.v_norm) ones = make({(int64_t)HD}, std::vector<float>((size_t)HD, 1.0f));
         const std::vector<float> invFreq = cfg_.rope_inv_freq((int)l);
         const float mscale = cfg_.rope_mscale();
         const int window = cfg_.window_of((int)l);
@@ -393,19 +426,29 @@ Var GPT::forward(const std::vector<int>& ids) {
             v = matmul(c, L.W_uv);
         } else {
         // Q/K/V projections (+ optional bias, e.g. Qwen2), then RoPE on Q/K.
-        Var pq = matmul(h, L.Wq), pk = matmul(h, L.Wk), pv = matmul(h, L.Wv);
+        // A KV-sharing layer (Gemma 4) projects only its query and attends to the
+        // K/V of its source layer; with k_eq_v the values are the raw key projection.
+        const bool ownKV = !cfg_.kv_shared((int)l);
+        Var pq = matmul(h, L.Wq), pk, pv;
+        if (ownKV) {
+            pk = matmul(h, L.Wk);
+            pv = L.Wv ? matmul(h, L.Wv) : pk;
+        }
         if (L.bq) { pq = add(pq, L.bq); pk = add(pk, L.bk); pv = add(pv, L.bv); }
-        if (L.q_norm_g) { pq = headNorm(pq, H, L.q_norm_g); pk = headNorm(pk, KVH, L.k_norm_g); }
+        if (L.q_norm_g) pq = headNorm(pq, H, HD, L.q_norm_g);
+        if (ownKV && L.k_norm_g) pk = headNorm(pk, KVH, HD, L.k_norm_g);
+        if (ownKV && cfg_.v_norm) pv = headNorm(pv, KVH, HD, ones);
         // GQA: K/V have KVH heads, expanded to H heads for attention (no-op for MHA).
-        k = repeat_kv(pk, KVH, H);
-        v = repeat_kv(pv, KVH, H);
+        if (ownKV) {
+            k = repeat_kv(pk, KVH, H);
+            v = repeat_kv(pv, KVH, H);
+        }
         if (cfg_.rope_layer((int)l)) {
             q = rope_freqs(pq, H, invFreq, mscale);
-            k = rope_freqs(k, H, invFreq, mscale);
+            if (ownKV) k = rope_freqs(k, H, invFreq, mscale);
             if (cfg_.qk_l2_norm) {                    // Llama 4: unweighted norm after RoPE
-                Var ones = make({(int64_t)HD}, std::vector<float>((size_t)HD, 1.0f));
-                q = headNorm(q, H, ones);
-                k = headNorm(k, H, ones);
+                q = headNorm(q, H, HD, ones);
+                k = headNorm(k, H, HD, ones);
             }
         } else {                                      // NoPE layer (Llama 4)
             q = pq;
@@ -416,6 +459,8 @@ Var GPT::forward(const std::vector<int>& ids) {
                 q = mul(q, make({T, (int64_t)H * HD}, tm));
             }
         }
+        if (ownKV) { layerK[l] = k; layerV[l] = v; }
+        else { k = layerK[(size_t)cfg_.kv_source((int)l)]; v = layerV[(size_t)cfg_.kv_source((int)l)]; }
         }
         const float sc = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
         const int chunk = cfg_.rope_layer((int)l) ? cfg_.attn_chunk : 0;
@@ -498,6 +543,7 @@ Var GPT::forward(const std::vector<int>& ids) {
         }
         if (L.post_ffn_g) ff = rms_norm(ff, L.post_ffn_g, eps);      // Gemma 2/3 sandwich norm
         x = add(x, dropout(ff, cfg_.dropout));                  // residual (+dropout)
+        if (L.layer_scalar) x = scale(x, L.layer_scalar->data[0]);   // Gemma 4 layer output scale
     }
     Var xn = rms_norm(x, final_g_, eps);
     // Output projection — tied (xn · tok_embᵀ) or a dedicated lm_head.
@@ -575,22 +621,21 @@ inline void headNormPlain(float* v, int heads, int Dh, float eps) {
 // batched prefill, BatchDecoder), in the forward pass's order: per-head QK-norm
 // gains (qg/kg, may be null), RoPE — or, on a NoPE layer, the attention
 // temperature on the query — then Llama 4's unweighted QK-norm on RoPE layers.
+// `k` is null for a KV-sharing layer (only its query is prepared).
 inline void qkPrep(const Config& c, int l, const float* qg, const float* kg, float* q, float* k, int H, int KVH,
                    int Dh, int pos, const float* invFreq, int nrot, float mscale, float* cs, float* sn) {
-    if (qg) {
-        headNormVec(q, H,   Dh, qg, c.norm_eps);
-        headNormVec(k, KVH, Dh, kg, c.norm_eps);
-    }
+    if (qg) headNormVec(q, H, Dh, qg, c.norm_eps);
+    if (k && kg) headNormVec(k, KVH, Dh, kg, c.norm_eps);
     if (!c.rope_layer(l)) {
         const float t = c.attn_temp(pos);
         if (t != 1.0f) for (int i = 0; i < H * Dh; ++i) q[i] *= t;
         return;
     }
-    ropeVec(q, H,   Dh, pos, invFreq, nrot, mscale, cs, sn);
-    ropeVec(k, KVH, Dh, pos, invFreq, nrot, mscale, cs, sn);
+    ropeVec(q, H, Dh, pos, invFreq, nrot, mscale, cs, sn);
+    if (k) ropeVec(k, KVH, Dh, pos, invFreq, nrot, mscale, cs, sn);
     if (c.qk_l2_norm) {
-        headNormPlain(q, H,   Dh, c.norm_eps);
-        headNormPlain(k, KVH, Dh, c.norm_eps);
+        headNormPlain(q, H, Dh, c.norm_eps);
+        if (k) headNormPlain(k, KVH, Dh, c.norm_eps);
     }
 }
 
@@ -893,7 +938,22 @@ void GPT::mlaProject(const Layer& Ly, const float* Hn, int P, const int* pos, co
     }
 }
 
-void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo, int hi,
+// Store one latent cache row (normalized latent | rotated key) at its slot: fp32
+// as is, or int8 / packed int4 codes with separate absmax scales for the latent
+// and the rotary key (their magnitudes differ). Exactly one of f/q8/q4 is set.
+static void mlaStoreRow(const float* row, int R, int Rd, float* f, int8_t* q8, uint8_t* q4, float* scale2) {
+    if (q8) {
+        core::kvQuantInt8(row, q8, scale2[0], R);
+        core::kvQuantInt8(row + R, q8 + R, scale2[1], Rd);
+    } else if (q4) {
+        core::kvQuantInt4(row, q4, scale2[0], 0, R);
+        core::kvQuantInt4(row + R, q4, scale2[1], R, Rd);
+    } else {
+        std::memcpy(f, row, sizeof(float) * (size_t)(R + Rd));
+    }
+}
+
+void GPT::mlaAttend(const Layer& Ly, const float* q, const MlaCache& cache, int lo, int hi,
                     float* out, std::vector<float>& scratch) const {
     const int H = cfg_.n_head, R = cfg_.kv_lora_rank, Rd = cfg_.qk_rope_dim, NP = cfg_.qk_nope_dim;
     const int VD = cfg_.v_head_dim, Dh = cfg_.head_dim(), CW = cfg_.mla_cache_dim();
@@ -904,6 +964,8 @@ void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo,
     float* sc = ctx + R;                      // scores [hi+1]
     const float* Wuk = Ly.W_uk->data.data();  // [R, H*NP]
     const float* Wuv = Ly.W_uv->data.data();  // [R, H*VD]
+    // val(j, i): channel i of cache row j (dequantized for an int8/int4 cache).
+    auto run = [&](auto val) {
     for (int h = 0; h < H; ++h) {
         const float* qp = q + (size_t)h * Dh;          // rotary part
         const float* qn = qp + Rd;                      // non-rotary part
@@ -915,10 +977,9 @@ void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo,
         }
         float mx = -1e30f;
         for (int j = lo; j <= hi; ++j) {
-            const float* row = cache + (size_t)j * CW;
             float s = 0.0f;
-            for (int r = 0; r < R; ++r) s += qabs[r] * row[r];
-            for (int i = 0; i < Rd; ++i) s += qp[i] * row[R + i];
+            for (int r = 0; r < R; ++r) s += qabs[r] * val(j, r);
+            for (int i = 0; i < Rd; ++i) s += qp[i] * val(j, R + i);
             s = capScore(s * scale, cap);
             sc[j] = s;
             if (s > mx) mx = s;
@@ -929,8 +990,7 @@ void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo,
         std::fill(ctx, ctx + R, 0.0f);
         for (int j = lo; j <= hi; ++j) {
             const float pj = sc[j] * inv;
-            const float* row = cache + (size_t)j * CW;
-            for (int r = 0; r < R; ++r) ctx[r] += pj * row[r];
+            for (int r = 0; r < R; ++r) ctx[r] += pj * val(j, r);
         }
         float* o = out + (size_t)h * VD;
         std::fill(o, o + VD, 0.0f);
@@ -939,6 +999,18 @@ void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo,
             const float* w = Wuv + (size_t)r * H * VD + (size_t)h * VD;
             for (int v = 0; v < VD; ++v) o[v] += cr * w[v];
         }
+    }
+    };
+    if (cache.q8) {
+        run([&](int j, int i) {
+            return core::kvDequantInt8(cache.q8 + (size_t)j * CW, i, cache.scale[(size_t)j * 2 + (i < R ? 0 : 1)]);
+        });
+    } else if (cache.q4) {
+        run([&](int j, int i) {
+            return core::kvDequantInt4(cache.q4 + (size_t)j * (CW / 2), i, cache.scale[(size_t)j * 2 + (i < R ? 0 : 1)]);
+        });
+    } else {
+        run([&](int j, int i) { return cache.f[(size_t)j * CW + i]; });
     }
 }
 
@@ -949,18 +1021,17 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         prompt.size() == static_cast<size_t>(cfg_.max_seq))
         return prompt;
 
-    const int D = cfg_.d_model, H = cfg_.n_head, Dh = cfg_.head_dim();
-    const int F = cfg_.ff(), V = cfg_.vocab, L = cfg_.n_layer;
+    // Widths below are the largest over the layers (scratch sizing); the layer
+    // loops use each layer's own geometry (Gemma 4 global layers differ).
+    const int D = cfg_.d_model, H = cfg_.n_head, Dh = cfg_.max_head_dim();
+    const int F = cfg_.max_layer_ff(), V = cfg_.vocab, L = cfg_.n_layer;
     // Grouped-query attention: K/V have KVH heads (KVD wide); query head hd reads
     // KV head hd/group. group==1 (KVH==H, KVD==D) is plain MHA — byte-identical.
-    const int KVH = cfg_.kv_heads(), KVD = cfg_.kv_dim(), group = H / KVH;
-    const int QD = cfg_.q_dim();                       // query width (Gemma: ≠ D)
-    const int OD = cfg_.o_dim();                       // attention-output width (MLA: H·v_head_dim)
+    const int KVD = cfg_.max_kv_dim();
+    const int QD = cfg_.max_q_dim();                   // query width (Gemma: ≠ D)
+    const int OD = cfg_.max_o_dim();                   // attention-output width (MLA: H·v_head_dim)
     const bool mla = cfg_.mla();
     const int CW = mla ? cfg_.mla_cache_dim() : KVD;   // cached floats per position (K; MLA: latent)
-    if (mla && (int8_kv_cache_ || int4_kv_cache_))
-        throw std::invalid_argument("generate_cached: latent attention caches the compressed latent in fp32; "
-                                    "the int8/int4 KV cache applies to standard attention only");
     const float scale = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
     const float embScale = cfg_.embed_scale ? std::sqrt((float)D) : 1.0f;
     std::mt19937 rng(sc.seed);
@@ -972,21 +1043,30 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     // Dh=64 — which is what dominates footprint at long context. Only one of the
     // two representations is allocated.
     // int4 needs even D and Dh so head slices are byte-aligned (2 codes/byte).
-    const bool kv4 = int4_kv_cache_ && (D % 2 == 0) && (Dh % 2 == 0);
+    // MLA quantizes the latent row (latent and rotary key scaled separately); int4
+    // needs an even latent width so the key starts on a byte.
+    const int R = cfg_.kv_lora_rank, Rd = cfg_.qk_rope_dim;
+    const bool kv4 = int4_kv_cache_ && (mla ? R % 2 == 0 : (D % 2 == 0) && (Dh % 2 == 0));
     const bool kv8 = int8_kv_cache_ && !kv4;
     std::vector<std::vector<float>>   Kc(L), Vc(L);      // fp32 path
     std::vector<std::vector<int8_t>>  Kq(L), Vq(L);      // int8 path
     std::vector<std::vector<uint8_t>> Kp4(L), Vp4(L);    // int4 packed path (2/byte)
     std::vector<std::vector<float>>   Ks(L), Vs(L);      // per-(pos,head) scales
     for (int l = 0; l < L; ++l) {
+        if (mla) {
+            if (kv4)      { Kp4[l].resize((size_t)cfg_.max_seq * (CW / 2)); Ks[l].resize((size_t)cfg_.max_seq * 2); }
+            else if (kv8) { Kq[l].resize((size_t)cfg_.max_seq * CW);       Ks[l].resize((size_t)cfg_.max_seq * 2); }
+            else          Kc[l].resize((size_t)cfg_.max_seq * CW);
+            continue;
+        }
+        if (cfg_.kv_shared(l)) continue;                 // reads its source layer's cache
+        const int KVH = cfg_.kv_heads_of(l), KVD = cfg_.kv_dim_of(l);
         if (kv4) {
             Kp4[l].resize((size_t)cfg_.max_seq * (KVD / 2)); Vp4[l].resize((size_t)cfg_.max_seq * (KVD / 2));
             Ks[l].resize((size_t)cfg_.max_seq * KVH); Vs[l].resize((size_t)cfg_.max_seq * KVH);
         } else if (kv8) {
             Kq[l].resize((size_t)cfg_.max_seq * KVD); Vq[l].resize((size_t)cfg_.max_seq * KVD);
             Ks[l].resize((size_t)cfg_.max_seq * KVH); Vs[l].resize((size_t)cfg_.max_seq * KVH);
-        } else if (mla) {
-            Kc[l].resize((size_t)cfg_.max_seq * CW);
         } else {
             Kc[l].resize((size_t)cfg_.max_seq * KVD); Vc[l].resize((size_t)cfg_.max_seq * KVD);
         }
@@ -1003,12 +1083,23 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     // Per-layer inverse RoPE frequencies (local/global bases, scaling, factors).
     std::vector<std::vector<float>> ropeTab(L);
     for (int l = 0; l < L; ++l) ropeTab[l] = cfg_.rope_inv_freq(l);
-    const int nrot = cfg_.rotary_dim() / 2;
     const float mscale = cfg_.rope_mscale();
     std::vector<float> rcos(Dh / 2), rsin(Dh / 2);
 
     std::vector<float> x(D), h(D), q(QD), k(KVD), v(KVD), attnOut(std::max(QD, OD)), proj(D);
-    std::vector<float> mlaScratch;
+    std::vector<float> mlaScratch, latRows;
+    auto mlaRef = [&](int l) {
+        MlaCache c;
+        if (kv4) { c.q4 = Kp4[l].data(); c.scale = Ks[l].data(); }
+        else if (kv8) { c.q8 = Kq[l].data(); c.scale = Ks[l].data(); }
+        else c.f = Kc[l].data();
+        return c;
+    };
+    auto mlaStore = [&](int l, int pos, const float* row) {
+        mlaStoreRow(row, R, Rd, kv4 || kv8 ? nullptr : &Kc[l][(size_t)pos * CW],
+                    kv8 ? &Kq[l][(size_t)pos * CW] : nullptr, kv4 ? &Kp4[l][(size_t)pos * (CW / 2)] : nullptr,
+                    kv4 || kv8 ? &Ks[l][(size_t)pos * 2] : nullptr);
+    };
     std::vector<float> h2(D), gate(F), up(F), ff(D), logits(V);
     std::vector<float> scores(cfg_.max_seq);
 
@@ -1110,37 +1201,50 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         if (embScale != 1.0f) for (int i = 0; i < D; ++i) x[i] *= embScale;
         for (int l = 0; l < Lm; ++l) {
             const Layer& Ly = layers_[l];
+            // This layer's attention geometry, and the layer whose K/V cache it
+            // reads (itself unless it is a Gemma 4 KV-sharing layer).
+            const int Dh = cfg_.head_dim_of(l), KVH = cfg_.kv_heads_of(l), KVD = cfg_.kv_dim_of(l);
+            const int QD = cfg_.q_dim_of(l), OD = cfg_.o_dim_of(l), group = H / KVH, F = cfg_.layer_ff(l);
+            const int nrot = (int)ropeTab[l].size();
+            const int cl = cfg_.kv_source(l);
+            const bool ownKV = cl == l;
             rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
             if (mla) {
-                mlaProject(Ly, h.data(), 1, &pos, ropeTab[l].data(), q.data(), &Kc[l][(size_t)pos * CW], mvB);
-                mlaAttend(Ly, q.data(), Kc[l].data(), cfg_.attn_lo(l, pos), pos,
-                          attnOut.data(), mlaScratch);
+                latRows.resize((size_t)CW);
+                mlaProject(Ly, h.data(), 1, &pos, ropeTab[l].data(), q.data(), latRows.data(), mvB);
+                mlaStore(l, pos, latRows.data());
+                mlaAttend(Ly, q.data(), mlaRef(l), cfg_.attn_lo(l, pos), pos, attnOut.data(), mlaScratch);
             } else {
             mv(h.data(), Ly.Wq->data.data(), Ly.Wq_bf16.data(), &Ly.Wq_q8, q.data(), D, QD, &Ly.Wq_tern);
-            mv(h.data(), Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, k.data(), D, KVD, &Ly.Wk_tern);
-            mv(h.data(), Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, v.data(), D, KVD, &Ly.Wv_tern);
+            if (ownKV) {
+                mv(h.data(), Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, k.data(), D, KVD, &Ly.Wk_tern);
+                if (Ly.Wv) mv(h.data(), Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, v.data(), D, KVD, &Ly.Wv_tern);
+                else       std::memcpy(v.data(), k.data(), sizeof(float) * KVD);   // k_eq_v: raw key
+                if (cfg_.v_norm) headNormPlain(v.data(), KVH, Dh, cfg_.norm_eps);
+            }
             if (Ly.bq) {                                 // Q/K/V bias (Qwen2), before RoPE
                 for (int i = 0; i < QD;  ++i) q[i] += Ly.bq->data[i];
                 for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
             }
             qkPrep(cfg_, l, Ly.q_norm_g ? Ly.q_norm_g->data.data() : nullptr,
-                   Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q.data(), k.data(), H, KVH, Dh, pos,
+                   Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q.data(), ownKV ? k.data() : nullptr, H, KVH, Dh, pos,
                    ropeTab[l].data(), nrot, mscale, rcos.data(), rsin.data());
-            if (kv4) {                                   // 4-bit packed per KV head
+            if (!ownKV) {                                // KV-sharing layer: nothing to write
+            } else if (kv4) {                            // 4-bit packed per KV head
                 for (int hh = 0; hh < KVH; ++hh) {
                     const int off = hh * Dh;
-                    quant_head4(&k[off], &Kp4[l][(size_t)pos * (KVD / 2)], Ks[l][(size_t)pos * KVH + hh], off, Dh);
-                    quant_head4(&v[off], &Vp4[l][(size_t)pos * (KVD / 2)], Vs[l][(size_t)pos * KVH + hh], off, Dh);
+                    quant_head4(&k[off], &Kp4[cl][(size_t)pos * (KVD / 2)], Ks[cl][(size_t)pos * KVH + hh], off, Dh);
+                    quant_head4(&v[off], &Vp4[cl][(size_t)pos * (KVD / 2)], Vs[cl][(size_t)pos * KVH + hh], off, Dh);
                 }
             } else if (kv8) {                            // quantize this position's K/V per KV head
                 for (int hh = 0; hh < KVH; ++hh) {
                     const int off = hh * Dh;
-                    quant_head(&k[off], &Kq[l][(size_t)pos * KVD + off], Ks[l][(size_t)pos * KVH + hh], Dh);
-                    quant_head(&v[off], &Vq[l][(size_t)pos * KVD + off], Vs[l][(size_t)pos * KVH + hh], Dh);
+                    quant_head(&k[off], &Kq[cl][(size_t)pos * KVD + off], Ks[cl][(size_t)pos * KVH + hh], Dh);
+                    quant_head(&v[off], &Vq[cl][(size_t)pos * KVD + off], Vs[cl][(size_t)pos * KVH + hh], Dh);
                 }
             } else {
-                std::memcpy(&Kc[l][(size_t)pos * KVD], k.data(), sizeof(float) * KVD);
-                std::memcpy(&Vc[l][(size_t)pos * KVD], v.data(), sizeof(float) * KVD);
+                std::memcpy(&Kc[cl][(size_t)pos * KVD], k.data(), sizeof(float) * KVD);
+                std::memcpy(&Vc[cl][(size_t)pos * KVD], v.data(), sizeof(float) * KVD);
             }
             // Per-head attention over cached positions 0..pos. The kv4/kv8
             // branches sit outside the innermost loops so the hot path stays tight.
@@ -1153,15 +1257,15 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int j = lo; j <= pos; ++j) {
                     float s = 0.0f;
                     if (kv4) {
-                        const uint8_t* kp = &Kp4[l][(size_t)j * (KVD / 2)];
-                        const float ks = Ks[l][(size_t)j * KVH + ksc];
+                        const uint8_t* kp = &Kp4[cl][(size_t)j * (KVD / 2)];
+                        const float ks = Ks[cl][(size_t)j * KVH + ksc];
                         for (int d = 0; d < Dh; ++d) s += q[off + d] * deq4(kp, koff + d, ks);
                     } else if (kv8) {
-                        const int8_t* kj = &Kq[l][(size_t)j * KVD + koff];
-                        const float ks = Ks[l][(size_t)j * KVH + ksc];
+                        const int8_t* kj = &Kq[cl][(size_t)j * KVD + koff];
+                        const float ks = Ks[cl][(size_t)j * KVH + ksc];
                         for (int d = 0; d < Dh; ++d) s += q[off + d] * ((float)kj[d] * ks);
                     } else {
-                        const float* kj = &Kc[l][(size_t)j * KVD + koff];
+                        const float* kj = &Kc[cl][(size_t)j * KVD + koff];
                         for (int d = 0; d < Dh; ++d) s += q[off + d] * kj[d];
                     }
                     s = capScore(s * scale, cap); scores[j] = s; if (s > mx) mx = s;
@@ -1173,21 +1277,21 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
                         for (int j = lo; j <= pos; ++j)
-                            acc += scores[j] * inv * deq4(&Vp4[l][(size_t)j * (KVD / 2)], koff + d, Vs[l][(size_t)j * KVH + ksc]);
+                            acc += scores[j] * inv * deq4(&Vp4[cl][(size_t)j * (KVD / 2)], koff + d, Vs[cl][(size_t)j * KVH + ksc]);
                         attnOut[off + d] = acc;
                     }
                 } else if (kv8) {
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
                         for (int j = lo; j <= pos; ++j)
-                            acc += scores[j] * inv * ((float)Vq[l][(size_t)j * KVD + koff + d]
-                                                     * Vs[l][(size_t)j * KVH + ksc]);
+                            acc += scores[j] * inv * ((float)Vq[cl][(size_t)j * KVD + koff + d]
+                                                     * Vs[cl][(size_t)j * KVH + ksc]);
                         attnOut[off + d] = acc;
                     }
                 } else {
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = lo; j <= pos; ++j) acc += scores[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
+                        for (int j = lo; j <= pos; ++j) acc += scores[j] * inv * Vc[cl][(size_t)j * KVD + koff + d];
                         attnOut[off + d] = acc;
                     }
                 }
@@ -1214,6 +1318,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             if (Ly.post_ffn_g)                                           // Gemma sandwich norm
                 rmsNormVec(ff.data(), Ly.post_ffn_g->data.data(), ff.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += ff[i];                    // residual
+            if (Ly.layer_scalar) for (int i = 0; i < D; ++i) x[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
         emitLogits(x.data());
     };
@@ -1254,22 +1359,36 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         }
         for (int l = 0; l < L; ++l) {
             const Layer& Ly = layers_[l];
+            // This layer's attention geometry, and the layer whose K/V cache it
+            // reads (itself unless it is a Gemma 4 KV-sharing layer).
+            const int Dh = cfg_.head_dim_of(l), KVH = cfg_.kv_heads_of(l), KVD = cfg_.kv_dim_of(l);
+            const int QD = cfg_.q_dim_of(l), OD = cfg_.o_dim_of(l), group = H / KVH, F = cfg_.layer_ff(l);
+            const int nrot = (int)ropeTab[l].size();
+            const int cl = cfg_.kv_source(l);
+            const bool ownKV = cl == l;
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
             if (mla) {
-                // Latent rows go straight into the cache at their absolute positions.
+                // Latent rows go into the cache at their absolute positions.
                 std::vector<int> ps((size_t)P);
                 for (int p = 0; p < P; ++p) ps[(size_t)p] = startPos + p;
-                mlaProject(Ly, Hn.data(), P, ps.data(), ropeTab[l].data(), Qb.data(), &Kc[l][(size_t)startPos * CW], mvB);
+                latRows.resize((size_t)P * CW);
+                mlaProject(Ly, Hn.data(), P, ps.data(), ropeTab[l].data(), Qb.data(), latRows.data(), mvB);
+                for (int p = 0; p < P; ++p) mlaStore(l, startPos + p, &latRows[(size_t)p * CW]);
+                const MlaCache ref = mlaRef(l);
                 for (int p = 0; p < P; ++p) {
                     const int ap = startPos + p;
-                    mlaAttend(Ly, &Qb[(size_t)p * QD], Kc[l].data(), cfg_.attn_lo(l, ap), ap,
-                              &Ao[(size_t)p * OD], mlaScratch);
+                    mlaAttend(Ly, &Qb[(size_t)p * QD], ref, cfg_.attn_lo(l, ap), ap, &Ao[(size_t)p * OD], mlaScratch);
                 }
             } else {
             mvB(Hn.data(), P, Ly.Wq->data.data(), Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
-            mvB(Hn.data(), P, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
-            mvB(Hn.data(), P, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+            if (ownKV) {
+                mvB(Hn.data(), P, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
+                if (Ly.Wv) mvB(Hn.data(), P, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+                else       std::memcpy(Vb.data(), Kb.data(), sizeof(float) * (size_t)P * KVD);   // k_eq_v
+                if (cfg_.v_norm)
+                    for (int p = 0; p < P; ++p) headNormPlain(&Vb[(size_t)p * KVD], KVH, Dh, cfg_.norm_eps);
+            }
             if (Ly.bq) {                                 // Q/K/V bias (Qwen2), before RoPE
                 for (int p = 0; p < P; ++p) {
                     float* qq = &Qb[(size_t)p * QD]; float* kk = &Kb[(size_t)p * KVD]; float* vv = &Vb[(size_t)p * KVD];
@@ -1280,8 +1399,10 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             for (int p = 0; p < P; ++p) {
                 const int ap = startPos + p;                 // absolute position
                 qkPrep(cfg_, l, Ly.q_norm_g ? Ly.q_norm_g->data.data() : nullptr,
-                       Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, &Qb[(size_t)p * QD], &Kb[(size_t)p * KVD],
-                       H, KVH, Dh, ap, ropeTab[l].data(), nrot, mscale, rcos.data(), rsin.data());
+                       Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, &Qb[(size_t)p * QD],
+                       ownKV ? &Kb[(size_t)p * KVD] : nullptr, H, KVH, Dh, ap, ropeTab[l].data(), nrot, mscale,
+                       rcos.data(), rsin.data());
+                if (!ownKV) continue;
                 std::memcpy(&Kc[l][(size_t)ap * KVD], &Kb[(size_t)p * KVD], sizeof(float) * KVD);
                 std::memcpy(&Vc[l][(size_t)ap * KVD], &Vb[(size_t)p * KVD], sizeof(float) * KVD);
             }
@@ -1295,7 +1416,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     const int lo = cfg_.attn_lo(l, ap);
                     float mx = -1e30f;
                     for (int j = lo; j <= ap; ++j) {
-                        const float* kj = &Kc[l][(size_t)j * KVD + koff];
+                        const float* kj = &Kc[cl][(size_t)j * KVD + koff];
                         float s = 0.0f; for (int d = 0; d < Dh; ++d) s += qr[off + d] * kj[d];
                         s = capScore(s * scale, cap); sc2[j] = s; if (s > mx) mx = s;
                     }
@@ -1304,7 +1425,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     const float inv = 1.0f / sum;
                     for (int d = 0; d < Dh; ++d) {
                         float acc = 0.0f;
-                        for (int j = lo; j <= ap; ++j) acc += sc2[j] * inv * Vc[l][(size_t)j * KVD + koff + d];
+                        for (int j = lo; j <= ap; ++j) acc += sc2[j] * inv * Vc[cl][(size_t)j * KVD + koff + d];
                         aor[off + d] = acc;
                     }
                 }
@@ -1336,6 +1457,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Fb[(size_t)p * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += Fb[i];  // residual
+            if (Ly.layer_scalar) for (int i = 0; i < P * D; ++i) Xb[i] *= Ly.layer_scalar->data[0];   // Gemma 4
         }
     };
 
@@ -1598,8 +1720,8 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
         if (L.q_a.w) { out.emplace_back(pre + "q_a", L.q_a.w);
                        out.emplace_back(pre + "q_a_norm_g", L.q_a_norm_g); }
         out.emplace_back(pre + "Wq",    L.Wq);
-        if (L.Wk) { out.emplace_back(pre + "Wk", L.Wk);
-                    out.emplace_back(pre + "Wv", L.Wv); }
+        if (L.Wk) out.emplace_back(pre + "Wk", L.Wk);
+        if (L.Wv) out.emplace_back(pre + "Wv", L.Wv);
         if (L.kv_a.w) { out.emplace_back(pre + "kv_a", L.kv_a.w);
                         out.emplace_back(pre + "kv_a_norm_g", L.kv_a_norm_g);
                         out.emplace_back(pre + "k_pe", L.k_pe.w);
@@ -1628,8 +1750,9 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
         if (L.ffn_sub_g) out.emplace_back(pre + "ffn_sub_g", L.ffn_sub_g);
         if (L.post_attn_g) { out.emplace_back(pre + "post_attn_g", L.post_attn_g);
                              out.emplace_back(pre + "post_ffn_g", L.post_ffn_g); }
-        if (L.q_norm_g) { out.emplace_back(pre + "q_norm_g", L.q_norm_g);
-                          out.emplace_back(pre + "k_norm_g", L.k_norm_g); }
+        if (L.q_norm_g) out.emplace_back(pre + "q_norm_g", L.q_norm_g);
+        if (L.k_norm_g) out.emplace_back(pre + "k_norm_g", L.k_norm_g);
+        if (L.layer_scalar) out.emplace_back(pre + "layer_scalar", L.layer_scalar);
     }
     out.emplace_back("final_g", final_g_);
     if (lm_head_) out.emplace_back("lm_head", lm_head_);   // absent when tied
@@ -1732,12 +1855,11 @@ struct BatchDecoder::Impl {
     GPT& m;
     const Config& cfg;
     int maxPrefill;
-    int D, H, Dh, F, V, L, KVH, KVD, group, QD, OD;
+    int D, H, Dh, F, V, L, KVD, QD, OD;
     bool mla = false;
     float scale, cap, embScale;
     bool kv4, kv8, bf16, int8, tern;
     std::vector<std::vector<float>> ropeTab;   // per-layer inverse RoPE frequencies
-    int nrot = 0;
     float mscale = 1.0f;
     std::vector<std::unique_ptr<Seq>> seqs;
     int nextId = 0;
@@ -1746,20 +1868,17 @@ struct BatchDecoder::Impl {
 
     Impl(GPT& model, int maxPrefillRows)
         : m(model), cfg(model.cfg_), maxPrefill(std::max(1, maxPrefillRows)) {
-        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.ff(); V = cfg.vocab;
-        L = cfg.n_layer; KVH = cfg.kv_heads(); KVD = cfg.kv_dim(); group = H / KVH;
-        QD = cfg.q_dim(); OD = cfg.o_dim(); mla = cfg.mla();
-        if (mla && (m.int8_kv_cache_ || m.int4_kv_cache_))
-            throw std::invalid_argument("BatchDecoder: latent attention caches the compressed latent in fp32; "
-                                        "the int8/int4 KV cache applies to standard attention only");
+        // Largest per-layer widths (scratch); the layer code uses each layer's own.
+        D = cfg.d_model; H = cfg.n_head; Dh = cfg.max_head_dim(); F = cfg.max_layer_ff(); V = cfg.vocab;
+        L = cfg.n_layer; KVD = cfg.max_kv_dim();
+        QD = cfg.max_q_dim(); OD = cfg.max_o_dim(); mla = cfg.mla();
         scale = cfg.attn_scale_value(); cap = cfg.attn_softcap;
         embScale = cfg.embed_scale ? std::sqrt((float)D) : 1.0f;
-        kv4 = m.int4_kv_cache_ && (D % 2 == 0) && (Dh % 2 == 0);
+        kv4 = m.int4_kv_cache_ && (mla ? cfg.kv_lora_rank % 2 == 0 : (D % 2 == 0) && (Dh % 2 == 0));
         kv8 = m.int8_kv_cache_ && !kv4;
         bf16 = m.bf16_inference_; int8 = m.int8_inference_; tern = m.ternary_inference_;
         ropeTab.resize((size_t)L);
         for (int l = 0; l < L; ++l) ropeTab[(size_t)l] = cfg.rope_inv_freq(l);
-        nrot = cfg.rotary_dim() / 2;
         mscale = cfg.rope_mscale();
     }
 
@@ -1767,14 +1886,26 @@ struct BatchDecoder::Impl {
         if (need <= s.capacity) return;
         int cap = std::max(need, std::max(64, 2 * s.capacity));
         cap = std::min(cap, cfg.max_seq);
-        auto grow = [&](auto& per, size_t width) {
+        // `width(l)` = floats (or codes / scales) per position of layer l; KV-sharing
+        // layers (Gemma 4) keep no cache of their own.
+        auto grow = [&](auto& per, auto width) {
             per.resize(L);
-            for (auto& v : per) v.resize((size_t)cap * width);
+            for (int l = 0; l < L; ++l)
+                if (mla || !cfg.kv_shared(l)) per[(size_t)l].resize((size_t)cap * (size_t)width(l));
         };
-        if (kv4) { grow(s.Kp4, KVD / 2); grow(s.Vp4, KVD / 2); grow(s.Ks, KVH); grow(s.Vs, KVH); }
-        else if (kv8) { grow(s.Kq, KVD); grow(s.Vq, KVD); grow(s.Ks, KVH); grow(s.Vs, KVH); }
-        else if (mla) grow(s.Kc, (size_t)cfg.mla_cache_dim());   // latent | shared rotary key
-        else { grow(s.Kc, KVD); grow(s.Vc, KVD); }
+        auto kvd = [&](int l) { return cfg.kv_dim_of(l); };
+        auto kvd2 = [&](int l) { return cfg.kv_dim_of(l) / 2; };
+        auto kvh = [&](int l) { return cfg.kv_heads_of(l); };
+        if (mla) {                                   // latent | shared rotary key (+ 2 scales)
+            const int cw = cfg.mla_cache_dim();
+            auto two = [](int) { return 2; };
+            if (kv4)      { grow(s.Kp4, [&](int) { return cw / 2; }); grow(s.Ks, two); }
+            else if (kv8) { grow(s.Kq, [&](int) { return cw; }); grow(s.Ks, two); }
+            else          grow(s.Kc, [&](int) { return cw; });
+        }
+        else if (kv4) { grow(s.Kp4, kvd2); grow(s.Vp4, kvd2); grow(s.Ks, kvh); grow(s.Vs, kvh); }
+        else if (kv8) { grow(s.Kq, kvd); grow(s.Vq, kvd); grow(s.Ks, kvh); grow(s.Vs, kvh); }
+        else { grow(s.Kc, kvd); grow(s.Vc, kvd); }
         s.capacity = cap;
     }
 
@@ -1800,6 +1931,7 @@ struct BatchDecoder::Impl {
     }
 
     void writeKV(Seq& s, int l, int pos, const float* k, const float* v) {
+        const int Dh = cfg.head_dim_of(l), KVH = cfg.kv_heads_of(l), KVD = cfg.kv_dim_of(l);
         if (kv4) {
             for (int hh = 0; hh < KVH; ++hh) {
                 const int off = hh * Dh;
@@ -1821,9 +1953,12 @@ struct BatchDecoder::Impl {
     // Causal attention of one query row (position `pos`) over s's cache 0..pos —
     // the exact loop order of generate_cached's decode().
     void attend(const Seq& s, int l, int pos, const float* q, float* out, std::vector<float>& scores) {
+        const int Dh = cfg.head_dim_of(l), KVH = cfg.kv_heads_of(l), KVD = cfg.kv_dim_of(l), group = H / KVH;
+        const int lyr = l;
+        l = cfg.kv_source(l);                    // KV-sharing layers read their source's cache
         for (int hd = 0; hd < H; ++hd) {
             const int off = hd * Dh, koff = (hd / group) * Dh, ksc = hd / group;
-            const int lo = cfg.attn_lo(l, pos);
+            const int lo = cfg.attn_lo(lyr, pos);
             float mx = -1e30f;
             for (int j = lo; j <= pos; ++j) {
                 float sum = 0.0f;
@@ -1923,6 +2058,12 @@ struct BatchDecoder::Impl {
         auto& pool = vgre::xla::ThreadPool::global();
         for (int l = 0; l < L; ++l) {
             const Layer& Ly = m.layers_[l];
+            // This layer's geometry (Gemma 4 global layers differ); a KV-sharing
+            // layer projects only its query.
+            const int Dh = cfg.head_dim_of(l), KVH = cfg.kv_heads_of(l), KVD = cfg.kv_dim_of(l);
+            const int QD = cfg.q_dim_of(l), OD = cfg.o_dim_of(l), F = cfg.layer_ff(l);
+            const int nrot = (int)ropeTab[(size_t)l].size();
+            const bool ownKV = !cfg.kv_shared(l);
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
             if (mla) {
@@ -1931,21 +2072,35 @@ struct BatchDecoder::Impl {
                 for (int r = 0; r < B; ++r) ps[(size_t)r] = rows[(size_t)r].pos;
                 std::vector<float> lat((size_t)B * CW);
                 m.mlaProject(Ly, Hn.data(), B, ps.data(), ropeTab[(size_t)l].data(), Qb.data(), lat.data(), mmFn());
-                for (int r = 0; r < B; ++r)
-                    std::memcpy(&rows[(size_t)r].s->Kc[(size_t)l][(size_t)ps[(size_t)r] * CW], &lat[(size_t)r * CW],
-                                sizeof(float) * CW);
+                const int R = cfg.kv_lora_rank, Rd = cfg.qk_rope_dim;
+                for (int r = 0; r < B; ++r) {
+                    Seq& sq = *rows[(size_t)r].s;
+                    const size_t p = (size_t)ps[(size_t)r];
+                    mlaStoreRow(&lat[(size_t)r * CW], R, Rd, kv4 || kv8 ? nullptr : &sq.Kc[(size_t)l][p * CW],
+                                kv8 ? &sq.Kq[(size_t)l][p * CW] : nullptr, kv4 ? &sq.Kp4[(size_t)l][p * (CW / 2)] : nullptr,
+                                kv4 || kv8 ? &sq.Ks[(size_t)l][p * 2] : nullptr);
+                }
                 auto attendMla = [&](int64_t r) {
                     std::vector<float> scr;
                     const int pos = ps[(size_t)r];
-                    m.mlaAttend(Ly, &Qb[(size_t)r * QD], rows[(size_t)r].s->Kc[(size_t)l].data(),
-                                cfg.attn_lo(l, pos), pos, &Ao[(size_t)r * OD], scr);
+                    Seq& sq = *rows[(size_t)r].s;
+                    GPT::MlaCache ref;
+                    if (kv4) { ref.q4 = sq.Kp4[(size_t)l].data(); ref.scale = sq.Ks[(size_t)l].data(); }
+                    else if (kv8) { ref.q8 = sq.Kq[(size_t)l].data(); ref.scale = sq.Ks[(size_t)l].data(); }
+                    else ref.f = sq.Kc[(size_t)l].data();
+                    m.mlaAttend(Ly, &Qb[(size_t)r * QD], ref, cfg.attn_lo(l, pos), pos, &Ao[(size_t)r * OD], scr);
                 };
                 if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendMla);
                 else for (int r = 0; r < B; ++r) attendMla(r);
             } else {
             mvB(Hn.data(), B, Ly.Wq ? Ly.Wq->data.data() : nullptr, Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
-            mvB(Hn.data(), B, Ly.Wk ? Ly.Wk->data.data() : nullptr, Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
-            mvB(Hn.data(), B, Ly.Wv ? Ly.Wv->data.data() : nullptr, Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+            if (ownKV) {
+                mvB(Hn.data(), B, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
+                if (Ly.Wv) mvB(Hn.data(), B, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+                else       std::memcpy(Vb.data(), Kb.data(), sizeof(float) * (size_t)B * KVD);   // k_eq_v
+                if (cfg.v_norm)
+                    for (int r = 0; r < B; ++r) headNormPlain(&Vb[(size_t)r * KVD], KVH, Dh, cfg.norm_eps);
+            }
             for (int r = 0; r < B; ++r) {
                 float* q = &Qb[(size_t)r * QD];
                 float* k = &Kb[(size_t)r * KVD];
@@ -1955,9 +2110,9 @@ struct BatchDecoder::Impl {
                     for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
                 }
                 qkPrep(cfg, l, Ly.q_norm_g ? Ly.q_norm_g->data.data() : nullptr,
-                       Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q, k, H, KVH, Dh, rows[r].pos,
-                       ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
-                writeKV(*rows[r].s, l, rows[r].pos, k, v);
+                       Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q, ownKV ? k : nullptr, H, KVH, Dh,
+                       rows[r].pos, ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
+                if (ownKV) writeKV(*rows[r].s, l, rows[r].pos, k, v);
             }
             auto attendRow = [&](int64_t r) {
                 std::vector<float> scores((size_t)rows[(size_t)r].pos + 1);
@@ -1981,8 +2136,9 @@ struct BatchDecoder::Impl {
             } else {
             mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);
-            if (cfg.gelu_ffn) for (size_t i = 0; i < Gt.size(); ++i) Gt[i] = geluTanhf(Gt[i]) * Up[i];
-            else              for (size_t i = 0; i < Gt.size(); ++i) Gt[i] = siluf(Gt[i]) * Up[i];
+            const size_t nf = (size_t)B * F;
+            if (cfg.gelu_ffn) for (size_t i = 0; i < nf; ++i) Gt[i] = geluTanhf(Gt[i]) * Up[i];
+            else              for (size_t i = 0; i < nf; ++i) Gt[i] = siluf(Gt[i]) * Up[i];
             if (Ly.ffn_sub_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Gt[(size_t)r * F], Ly.ffn_sub_g->data.data(), &Gt[(size_t)r * F], F, cfg.norm_eps);
@@ -1992,6 +2148,7 @@ struct BatchDecoder::Impl {
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += Fb[i];
+            if (Ly.layer_scalar) for (float& xv : X) xv *= Ly.layer_scalar->data[0];   // Gemma 4
         }
         return X;
     }

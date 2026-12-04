@@ -186,8 +186,18 @@ std::unique_ptr<GGUF> GGUF::open(const std::string& path) {
             const uint64_t count = c.read<uint64_t>();
             if (key == "tokenizer.ggml.tokens")
                 g->meta_array_len_.emplace_back(key, count);
-            for (uint64_t j = 0; j < count && c.ok(); ++j)
-                skipValue(c, element_type);
+            // Small numeric arrays (per-layer hyperparameters such as head_count_kv,
+            // feed_forward_length or the sliding-window pattern) are kept.
+            if (element_type != VT_STRING && element_type != VT_ARRAY && vtFixedBytes(element_type) > 0 &&
+                count <= 65536 && key.rfind("tokenizer.", 0) != 0) {
+                std::vector<double> vals;
+                vals.reserve((size_t)count);
+                for (uint64_t j = 0; j < count && c.ok(); ++j) vals.push_back(readNumericValue(c, element_type).value_or(0.0));
+                if (c.ok()) g->meta_num_arr_.emplace_back(key, std::move(vals));
+            } else {
+                for (uint64_t j = 0; j < count && c.ok(); ++j)
+                    skipValue(c, element_type);
+            }
         } else {
             auto value = readNumericValue(c, vt);
             if (value.has_value()) {
@@ -267,6 +277,12 @@ std::string GGUF::metadataString(const std::string& key) const {
 
 std::optional<double> GGUF::metadataNumber(const std::string& key) const {
     for (const auto& kv : meta_num_)
+        if (kv.first == key) return kv.second;
+    return std::nullopt;
+}
+
+std::optional<std::vector<double>> GGUF::metadataNumberArray(const std::string& key) const {
+    for (const auto& kv : meta_num_arr_)
         if (kv.first == key) return kv.second;
     return std::nullopt;
 }

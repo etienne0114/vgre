@@ -158,7 +158,9 @@ kernel.
   latent KV cache with absorbed decode) for DeepSeek, and Llama 4's NoPE layers with
   attention temperature, chunked attention and L2 QK-norm;
   the same block with the Gemma options (decoupled head size, GeGLU, embedding scale, sandwich
-  norms, logit soft caps, local/global layer patterns and RoPE bases, QK-norm) for Gemma 1/2/3;
+  norms, logit soft caps, local/global layer patterns and RoPE bases, QK-norm) for Gemma 1/2/3,
+  plus Gemma 4's per-kind head geometry, K = V global layers, value norm, proportional
+  partial RoPE, per-layer output scalars and cross-layer KV sharing;
   BitNet b1.58 (SubLN), Mamba-1
   and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
