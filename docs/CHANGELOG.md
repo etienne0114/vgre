@@ -22,6 +22,15 @@ Chronological record of notable changes. The current state of the project is in
   from a GGUF's `<arch>.attention.sliding_window`. Applied identically by the training
   forward (`attention` and `flash_attention`, with gradients), the KV-cached decode, the
   batched prefill and `BatchDecoder` (`XlaSlidingWindow`).
+- **Small GEMMs and model construction were slow (test suite 2.5–7× slower).** Every GEMM
+  call allocated and zeroed a full KC×NC pack panel (~6 MB) regardless of the problem size,
+  so the many tiny products of small-model training cost milliseconds each; pack buffers
+  are now per-thread, reused, and sized to the problem (XlaTrain 6.3 → 0.4 s). Parameter
+  initialization drew every weight serially from `std::normal_distribution` (~25 s for a
+  134M-parameter model, paid even before a checkpoint overwrites it); it is now a
+  counter-based Box–Muller fill in parallel chunks, independent of the thread count
+  (1.5 s). `PythonNn` dropped from 179 s to 9 s on Linux; the 4096³ throughput check in
+  `XlaBlasGemm` is now 2048³ with the same ≥10× criterion.
 - **Managed-memory dirty tracking race (Windows CI flake).** The pending-fault drainer
   advanced its tail before marking the page dirty, and `clearDirtyPages` waited at most
   50 ms for it — on a loaded host a write fault from before the clear could re-dirty a

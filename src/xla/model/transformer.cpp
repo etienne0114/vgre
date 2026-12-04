@@ -34,11 +34,43 @@ using namespace vgre::xla::autograd;
 
 namespace {
 // Xavier/Kaiming-ish init: N(0, std) with std scaled to fan-in.
+//
+// Counter-based and parallel: element e of a tensor gets its value from a hash
+// of (tensor seed, e) — splitmix64 → two uniforms → Box–Muller — so tensors are
+// filled in parallel chunks with a result independent of the thread count.
+// (Drawing 134M std::normal_distribution samples serially took ~25 s for a
+// 100M-parameter model, a cost paid even before a checkpoint overwrites it.)
+inline uint64_t splitmix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
 Var initParam(std::vector<int64_t> shape, float std_dev, std::mt19937& rng,
               std::vector<Var>& sink) {
     Var p = make(shape, /*requires_grad=*/true);
-    std::normal_distribution<float> nd(0.0f, std_dev);
-    for (auto& x : p->data) x = nd(rng);
+    const uint64_t tensorSeed = ((uint64_t)rng() << 32) ^ (uint64_t)rng();
+    float* out = p->data.data();
+    const int64_t n = (int64_t)p->data.size();
+    const int64_t pairs = (n + 1) / 2;
+    constexpr int64_t kChunk = 1 << 15;                 // pairs per task
+    auto fill = [&](int64_t c) {
+        const int64_t lo = c * kChunk, hi = std::min(pairs, lo + kChunk);
+        for (int64_t i = lo; i < hi; ++i) {
+            const uint64_t r = splitmix64(tensorSeed ^ splitmix64((uint64_t)i));
+            // two 32-bit uniforms in (0, 1]
+            const double u1 = ((double)(uint32_t)(r >> 32) + 1.0) * (1.0 / 4294967296.0);
+            const double u2 = (double)(uint32_t)r * (1.0 / 4294967296.0);
+            const double rad = std::sqrt(-2.0 * std::log(u1)) * (double)std_dev;
+            const double th = 6.283185307179586 * u2;
+            out[2 * i] = (float)(rad * std::cos(th));
+            if (2 * i + 1 < n) out[2 * i + 1] = (float)(rad * std::sin(th));
+        }
+    };
+    const int64_t chunks = (pairs + kChunk - 1) / kChunk;
+    auto& pool = vgre::xla::ThreadPool::global();
+    if (chunks > 1 && pool.concurrency() > 1) pool.parallelFor(chunks, 1, fill);
+    else for (int64_t c = 0; c < chunks; ++c) fill(c);
     sink.push_back(p);
     return p;
 }

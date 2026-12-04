@@ -285,6 +285,39 @@ inline void microKernel(int kc, const float* Ap, const float* Bp, float* cbuf) {
 // TA/TB are the in-memory storage types of A/B (float or bf16-as-uint16). The
 // pack step widens them to f32, so a single micro-kernel + blocking strategy
 // serves every input dtype. Output and accumulation are always f32.
+// Per-thread pack-buffer scratch, reused across GEMM calls and sized to the
+// problem (not the cache block): a small product no longer allocates and zeroes
+// a multi-megabyte KC×NC panel on every call, which made tiny GEMMs (training
+// small models, attention heads) cost milliseconds each. A depth stack keeps a
+// GEMM nested inside another on the same thread (a pool task calling GEMM) from
+// reusing the outer call's buffer.
+class PackScratch {
+public:
+    PackScratch() : level_(depth()++) {
+        if (stack().size() <= level_) stack().resize(level_ + 1);
+    }
+    ~PackScratch() { --depth(); }
+    float* get(size_t n) {
+        std::vector<float>& v = stack()[level_];
+        if (v.size() < n) v.resize(n);
+        return v.data();
+    }
+private:
+    static std::vector<std::vector<float>>& stack() { thread_local std::vector<std::vector<float>> s; return s; }
+    static size_t& depth() { thread_local size_t d = 0; return d; }
+    size_t level_;
+};
+
+// Pack-buffer extents for an M×N×K product (panels keep the KC stride).
+inline size_t packBFloats(int64_t N, int KC, int NC, int NR_) {
+    const int64_t nc = std::min<int64_t>(NC, N);
+    return (size_t)((nc + NR_ - 1) / NR_) * NR_ * KC;
+}
+inline size_t packAFloats(int64_t M, int KC, int MC, int MR_) {
+    const int64_t mc = std::min<int64_t>(MC, M);
+    return (size_t)((mc + MR_ - 1) / MR_) * MR_ * KC;
+}
+
 template <typename TA, typename TB>
 void gemm_rows_impl(bool transA, bool transB,
                     int64_t M, int64_t N, int64_t K,
@@ -296,8 +329,9 @@ void gemm_rows_impl(bool transA, bool transB,
     (void)MC; (void)NC;
 
     // Thread-local pack buffers (reused across tiles; sized to the cache blocks).
-    std::vector<float> Apack((size_t)MC * KC);
-    std::vector<float> Bpack((size_t)KC * NC);
+    PackScratch sa, sb;
+    float* const ApackP = sa.get(packAFloats(m1 - m0, KC, MC, MR));
+    float* const BpackP = sb.get(packBFloats(N, KC, NC, NR));
     alignas(64) float cbuf[MR * NR];
 
     for (int64_t jc = 0; jc < N; jc += NC) {
@@ -310,7 +344,7 @@ void gemm_rows_impl(bool transA, bool transB,
             for (int jr = 0; jr < nc; jr += NR) {
                 const int nr = std::min(NR, nc - jr);
                 packB(transB, N, K, B, pc, kc, jc + jr, nr,
-                      Bpack.data() + (size_t)jr * KC);
+                      BpackP + (size_t)jr * KC);
             }
 
             for (int64_t ic = m0; ic < m1; ic += MC) {
@@ -319,15 +353,15 @@ void gemm_rows_impl(bool transA, bool transB,
                 for (int ir = 0; ir < mc; ir += MR) {
                     const int mr = std::min(MR, mc - ir);
                     packA(transA, M, K, A, ic + ir, mr, pc, kc,
-                          Apack.data() + (size_t)ir * KC);
+                          ApackP + (size_t)ir * KC);
                 }
 
                 for (int jr = 0; jr < nc; jr += NR) {
                     const int nr = std::min(NR, nc - jr);
-                    const float* Bp = Bpack.data() + (size_t)jr * KC;
+                    const float* Bp = BpackP + (size_t)jr * KC;
                     for (int ir = 0; ir < mc; ir += MR) {
                         const int mr = std::min(MR, mc - ir);
-                        const float* Ap = Apack.data() + (size_t)ir * KC;
+                        const float* Ap = ApackP + (size_t)ir * KC;
                         microKernel(kc, Ap, Bp, cbuf);
 
                         // Store/accumulate the valid mr×nr sub-block into C.
@@ -361,7 +395,8 @@ void gemm_threaded_impl(bool transA, bool transB,
     const int KC = blocking().kc, MC = blocking().mc, NC = blocking().nc;
     (void)MC; (void)NC;
 
-    std::vector<float> Bpack((size_t)KC * NC);   // shared, read-only during the parallel region
+    PackScratch sb;                              // shared, read-only during the parallel region
+    float* const BpackP = sb.get(packBFloats(N, KC, NC, NR));
     for (int64_t jc = 0; jc < N; jc += NC) {
         const int nc = (int)std::min<int64_t>(NC, N - jc);
         for (int64_t pc = 0; pc < K; pc += KC) {
@@ -373,7 +408,7 @@ void gemm_threaded_impl(bool transA, bool transB,
             pool.parallelFor(nPanels, 8, [&](int64_t p) {
                 const int jr = (int)p * NR;
                 const int nr = std::min(NR, nc - jr);
-                packB(transB, N, K, B, pc, kc, jc + jr, nr, Bpack.data() + (size_t)jr * KC);
+                packB(transB, N, K, B, pc, kc, jc + jr, nr, BpackP + (size_t)jr * KC);
             });
 
             // Row blocks: at most MC rows, but small enough that every worker gets
@@ -384,12 +419,13 @@ void gemm_threaded_impl(bool transA, bool transB,
             const int64_t perWorker = ((M + workers - 1) / workers + MR - 1) / MR * MR;
             const int64_t mcB = std::max<int64_t>(MR, std::min<int64_t>(MC, perWorker));
             const int64_t nIc = (M + mcB - 1) / mcB;
-            const float* Bp0 = Bpack.data();
+            const float* Bp0 = BpackP;
             std::function<void(int64_t)> body = [&](int64_t blk) {
                 const int64_t ic = blk * mcB;
                 const int mc = (int)std::min<int64_t>(mcB, M - ic);
-                thread_local std::vector<float> Apack;
-                if ((int64_t)Apack.size() < (int64_t)MC * KC) Apack.assign((size_t)MC * KC, 0.0f);
+                thread_local std::vector<float> Apack;   // a task never nests a GEMM
+                const size_t aNeed = packAFloats(mcB, KC, MC, MR);
+                if (Apack.size() < aNeed) Apack.resize(aNeed);
                 alignas(64) float cbuf[MR * NR];
 
                 for (int ir = 0; ir < mc; ir += MR) {

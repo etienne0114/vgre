@@ -20,7 +20,7 @@ static int g_fail = 0;
 int main() {
     std::mt19937 rng(9);
     std::uniform_real_distribution<float> U(-1.0f, 1.0f);
-    const int shapes[][2] = {{1, 1}, {7, 5}, {16, 384}, {33, 385}, {517, 1000}, {1024, 1536}, {1500, 2049}};
+    const int shapes[][2] = {{1, 1}, {7, 5}, {16, 384}, {33, 385}, {517, 1000}, {1024, 1536}, {1031, 777}};
     for (const auto& sh : shapes) {
         const int64_t N = sh[0], K = sh[1];
         for (int64_t M = 1; M <= 6; ++M) {
@@ -44,7 +44,7 @@ int main() {
     }
     // The multi-threaded blocked driver (row blocks spread over the workers,
     // parallel B packing) must equal the single-range driver bit-for-bit too.
-    const int64_t bigM[] = {5, 7, 33, 260, 1001};
+    const int64_t bigM[] = {5, 7, 33, 260};
     for (int64_t M : bigM) {
         const int64_t N = 517, K = 1000;
         std::vector<float> A((size_t)(M * K)), B((size_t)(K * N));

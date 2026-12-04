@@ -1,6 +1,6 @@
 // Real GEMM for the HLO engine: correctness (all transpose combos + batched,
 // vs an independent reference) and the throughput unlock (>=10x the naive
-// interpreter triple loop on a 4096x4096 GEMM — milestone L2 success criterion).
+// interpreter triple loop on a 2048x2048 GEMM — milestone L2 success criterion).
 
 #include "vgre/xla/blas_gemm.h"
 
@@ -108,9 +108,11 @@ int main() {
         CHECK(allZero, "K=0 yields zero matrix");
     }
 
-    // ── Throughput: 4096^2 GEMM, real kernel vs naive triple loop (L2) ──
+    // ── Throughput: 2048^3 GEMM, real kernel vs naive triple loop (L2) ──
+    // (2048 keeps the same cache-naive vs blocked contrast as 4096 at 1/8 the
+    // test time.)
     {
-        const int M = 4096, N = 4096, K = 4096;
+        const int M = 2048, N = 2048, K = 2048;
         std::mt19937 rng(123);
         std::uniform_real_distribution<float> d(-1.0f, 1.0f);
         std::vector<float> A((size_t)M * K), B((size_t)K * N), C((size_t)M * N);
@@ -125,9 +127,9 @@ int main() {
 
         // Naive interpreter-style triple loop on a representative sub-block
         // (a 32-row band), then scale to a full-matrix estimate. Timing the
-        // full naive 4096^3 would take far too long; a 32-row band is a faithful
+        // full naive 2048^3 would take too long; a 16-row band is a faithful
         // per-FLOP sample of the same cache-naive i-j-k loop the engine used.
-        const int Mb = 32;
+        const int Mb = 16;
         std::vector<float> Cb((size_t)Mb * N);
         auto n0 = std::chrono::steady_clock::now();
         for (int i = 0; i < Mb; ++i)
@@ -149,7 +151,7 @@ int main() {
         (void)sink;
 
         double speedup = naive_full_ms / real_ms;
-        std::printf("4096^3 GEMM: real=%.1f ms, naive(est)=%.0f ms, speedup=%.1fx\n",
+        std::printf("2048^3 GEMM: real=%.1f ms, naive(est)=%.0f ms, speedup=%.1fx\n",
                     real_ms, naive_full_ms, speedup);
         CHECK(naive_band_ms > 0.0 && speedup >= 10.0, "GEMM >=10x naive triple loop (milestone L2)");
     }
