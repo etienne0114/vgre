@@ -1685,6 +1685,11 @@ set_tests_properties(DebugPtxDebugger PROPERTIES TIMEOUT 60)
 # Same stack driven by a real, unmodified gdb client in batch mode over TCP
 # (threads-as-lanes, break/continue/stepi, register + memory inspection).
 # The debugger is gdb-multiarch, gdb or lldb (see the test); CI installs one on every platform.
+# Host-memory probe behind interpreter global access and debugger memory packets.
+add_executable(test_host_memory_probe debug/test_host_memory_probe.cpp)
+target_link_libraries(test_host_memory_probe PRIVATE vgre Threads::Threads)
+add_test(NAME DebugHostMemoryProbe COMMAND test_host_memory_probe)
+
 add_executable(test_gdb_client debug/test_gdb_client.cpp)
 target_link_libraries(test_gdb_client PRIVATE vgre Threads::Threads)
 add_test(NAME DebugGdbClient COMMAND test_gdb_client)

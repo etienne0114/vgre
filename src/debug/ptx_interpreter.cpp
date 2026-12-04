@@ -13,6 +13,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
@@ -21,6 +22,10 @@
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #include <sys/mman.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #elif defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -851,19 +856,58 @@ namespace {
 // probe per page, not per access.
 bool hostRangeOk(uint64_t addr, size_t n, bool write) {
     if (!addr || n == 0 || addr + n < addr) return false;   // null or wraps the address space
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__APPLE__)
+    // macOS's mincore() reports unmapped pages as merely non-resident, so ask the
+    // VM system for the regions and their protections instead.
+    thread_local uint64_t okLo[2] = {1, 1}, okHi[2] = {0, 0};
+    if (addr >= okLo[write] && addr + n <= okHi[write]) return true;
+    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
+    while (cur < end) {
+        mach_vm_address_t a = cur;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64,
+                           (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS)
+            return false;
+        if (a > cur) return false;                                  // a hole before the next region
+        if (!(info.protection & VM_PROT_READ)) return false;
+        if (write && !(info.protection & VM_PROT_WRITE)) return false;
+        if (!lo) lo = a;
+        hi = a + size;
+        cur = hi;
+    }
+    okLo[write] = lo; okHi[write] = hi;
+    return true;
+#elif defined(__linux__)
     static const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
     const uint64_t first = addr / pg, last = (addr + n - 1) / pg;
     thread_local uint64_t okFirst[2] = {1, 1}, okLast[2] = {0, 0};
     if (first >= okFirst[write] && last <= okLast[write]) return true;
     if (last - first > (1u << 20)) return false;              // > 4 GiB in one access: refuse
-#if defined(__APPLE__)
-    std::vector<char> vec((size_t)(last - first + 1));
-#else
     std::vector<unsigned char> vec((size_t)(last - first + 1));
-#endif
     if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-        return false;
+        return false;                                          // some page is unmapped
+    if (write) {
+        // mincore says nothing about protection: a store also needs every page
+        // writable, which /proc/self/maps records (consulted once per range).
+        std::FILE* maps = std::fopen("/proc/self/maps", "r");
+        if (!maps) return false;
+        uint64_t cur = first * pg;
+        const uint64_t end = (last + 1) * pg;
+        char line[512];
+        while (cur < end && std::fgets(line, sizeof line, maps)) {
+            unsigned long long lo = 0, hi = 0;
+            char perms[8] = {0};
+            if (std::sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
+            if (hi <= cur || lo > cur) continue;               // maps is sorted by address
+            if (perms[1] != 'w') break;
+            cur = hi;
+        }
+        std::fclose(maps);
+        if (cur < end) return false;
+    }
     okFirst[write] = first; okLast[write] = last;
     return true;
 #elif defined(_WIN32)

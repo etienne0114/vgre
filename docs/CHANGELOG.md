@@ -35,7 +35,9 @@ Chronological record of notable changes. The current state of the project is in
   probe existed only on Linux/macOS (Windows dereferenced any address a debugger sent),
   did not guard ranges that wrap the address space, and the RSP stub accepted unbounded
   `m` lengths. Probing now covers Windows (`VirtualQuery`, with write-permission checks),
-  rejects wrapping ranges, and memory packets are bounded.
+  rejects wrapping ranges, checks write permission (Linux `/proc/self/maps`), uses the
+  Mach VM regions on macOS (whose `mincore` treats unmapped pages as merely
+  non-resident), and memory packets are bounded (`DebugHostMemoryProbe`).
 - **Small GEMMs and model construction were slow (test suite 2.5–7× slower).** Every GEMM
   call allocated and zeroed a full KC×NC pack panel (~6 MB) regardless of the problem size,
   so the many tiny products of small-model training cost milliseconds each; pack buffers
