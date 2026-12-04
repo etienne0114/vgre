@@ -594,7 +594,7 @@ static inline float vgre_tex1d_f1(const __global float* data, float x) {
   s = std::regex_replace(s, getReGridDimY(), "get_num_groups(1)");
   s = std::regex_replace(s, getReGridDimZ(), "get_num_groups(2)");
   
-  // No longer need the atomicAdd_f hack if we use 'overloadable'
+  // atomicAdd on floats resolves through the shim's __attribute__((overloadable)) overloads.
   outOpenCLSource = openclShim + "\n" + s;
   VGRE_LOG_DEBUG("IGPUOpenCLExecutor",
                  "Transpiled Kernel [" + kernelName + "]:\n" + outOpenCLSource);

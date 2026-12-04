@@ -969,8 +969,8 @@ VGREResult ClangKernelParser::parse(const std::string& name,
     VGRE_LOG_INFO("ClangKernelParser", "Authoritative Parsing: " + name);
 
     // ── PTX fast path ─────────────────────────────────────────────────────────
-    // Full PTX source (.version + .target) cannot be parsed as C++ by Clang.
-    // Convert it directly to a CUDA C++ stub using PTX parameter extraction.
+    // Full PTX source (.version + .target) cannot be parsed as C++ by Clang:
+    // take the kernel signature from the PTX parameter list instead.
     if (isPTXSource(source)) {
         VGRE_LOG_INFO("ClangKernelParser",
                       "PTX source detected — converting to CUDA C++ for: " + name);

@@ -328,9 +328,33 @@ Cell coerce(const Cell& v, const Type& t) {
     }
 }
 
+// Pointers into __shared__ / per-thread / dynamic-shared arrays. This tier keeps
+// those arrays as typed Cells, not bytes, so such a pointer is a tagged
+// "cell-space address": kCellTag | space << 56 | (cell index × element size).
+// Pointer arithmetic (element-size steps) works on it unchanged, and loads and
+// stores resolve it against the running thread's state (tl_ts, set before each
+// thread or fiber runs). Host addresses never have bit 62 set.
+constexpr int64_t kCellTag = int64_t(1) << 62;
+constexpr int64_t kCellOffMask = (int64_t(1) << 56) - 1;
+enum CellSpace : int64_t { kSpaceShared = 0, kSpaceRegs = 1, kSpaceDyn = 2 };
+thread_local TS* tl_ts = nullptr;
+
+inline int64_t cellAddress(CellSpace space, size_t index, int elemBytes) {
+    return kCellTag | ((int64_t)space << 56) | (int64_t)(index * (size_t)elemBytes);
+}
+inline bool isCellAddress(int64_t a) { return (a & kCellTag) != 0; }
+inline Cell* cellAt(int64_t a, int elemBytes) {
+    TS* ts = tl_ts;
+    const int64_t space = (a >> 56) & 0x3F;
+    const size_t index = (size_t)((a & kCellOffMask) / (elemBytes > 0 ? elemBytes : 1));
+    Cell* base = space == kSpaceShared ? ts->shared : space == kSpaceRegs ? ts->regs.data() : ts->dynShared;
+    return base + index;
+}
+
 // Scalar load/store of a value of type `t` at a raw host address — used for
 // struct-pointer members (`p->field`), width- and sign-correct (1/2/4/8 bytes).
 Cell memLoad(int64_t addr, const Type& t) {
+    if (isCellAddress(addr)) return coerce(*cellAt(addr, t.isPointer() ? 8 : t.elemBytes()), t);
     void* p = reinterpret_cast<void*>(addr);
     if (t.isPointer()) { int64_t v; std::memcpy(&v, p, 8); return Cell::I(v); }
     if (t.base == Type::Half) {              // binary16 storage → its float value
@@ -352,6 +376,7 @@ Cell memLoad(int64_t addr, const Type& t) {
     }
 }
 void memStore(int64_t addr, const Type& t, const Cell& v) {
+    if (isCellAddress(addr)) { *cellAt(addr, t.isPointer() ? 8 : t.elemBytes()) = coerce(v, t); return; }
     void* p = reinterpret_cast<void*>(addr);
     if (t.isPointer()) { int64_t x = v.asI(); std::memcpy(p, &x, 8); return; }
     if (t.base == Type::Half) {
@@ -433,6 +458,7 @@ public:
             if (!coop_) {
                 for (uint32_t t = 0; t < bt; ++t) {
                     TS ts; initTS(ts, t, cx, cy, cz, nullptr, nullptr);
+                    tl_ts = &ts;
                     for (auto& s : body_) { s(ts); if (ts.returned) break; }
                 }
                 return;
@@ -515,6 +541,7 @@ public:
                 allDone = false;
                 if (fibers[t].wait != WAIT_NONE) continue;
                 ranAny = true;
+                tl_ts = fibers[t].ts;                 // cell-space pointers resolve against it
 #if VGRE_COOP_WIN
                 SwitchToFiber(fibers[t].wf);           // runs until barrier/shuffle or done
 #else
@@ -849,10 +876,14 @@ struct Compiler {
                 }
                 auto it = slot.find(e.str);
                 if (it == slot.end()) {
-                    if (arrays.count(e.str)) {
-                        fail("a pointer into the __shared__/local array '" + e.str +
-                             "' is not supported; index the array directly (" + e.str + "[i])");
-                        return {};
+                    if (auto ai = arrays.find(e.str); ai != arrays.end()) {
+                        // The array as a pointer value: a cell-space address of element 0.
+                        const LocalArr la = ai->second;
+                        const int eb = la.elem.isPointer() ? 8 : la.elem.elemBytes();
+                        if (eb <= 0) { fail("a pointer to an array of structs is not supported"); return {}; }
+                        const CellSpace sp = la.isDyn ? kSpaceDyn : la.isShared ? kSpaceShared : kSpaceRegs;
+                        const size_t base = la.base;
+                        return [sp, base, eb](TS&) { return Cell::I(cellAddress(sp, base, eb)); };
                     }
                     fail("undeclared identifier '" + e.str + "'");
                     return {};
@@ -1101,8 +1132,9 @@ struct Compiler {
         // `unsigned int` (zero-extended) load exactly as the interpreter/hardware do.
         if (pt.isFloating() || pt.isPointer() || bytes == 8 || (bytes == 4 && !pt.isUnsigned)) {
             const bool fp = pt.isFloating();
-            return [base, idx, bytes, fp](TS& ts) -> Cell {
+            return [base, idx, bytes, fp, pt](TS& ts) -> Cell {
                 int64_t addr = base(ts).asI() + idx(ts).asI() * bytes;
+                if (isCellAddress(addr)) return coerce(*cellAt(addr, bytes), pt);
                 if (fp) {
                     if (bytes == 8) { double d; std::memcpy(&d, reinterpret_cast<void*>(addr), 8); return Cell::F(d); }
                     float f; std::memcpy(&f, reinterpret_cast<void*>(addr), 4); return Cell::F(f);
@@ -1142,9 +1174,10 @@ struct Compiler {
             };
         }
         bool fp = pt.isFloating();
-        return [base, idx, value, bytes, fp](TS& ts) {
+        return [base, idx, value, bytes, fp, pt](TS& ts) {
             int64_t addr = base(ts).asI() + idx(ts).asI() * bytes;
             Cell v = value(ts);
+            if (isCellAddress(addr)) { *cellAt(addr, bytes) = coerce(v, pt); return; }
             if (fp) {
                 if (bytes == 8) { double d = v.asF(); std::memcpy(reinterpret_cast<void*>(addr), &d, 8); }
                 else { float f = static_cast<float>(v.asF()); std::memcpy(reinterpret_cast<void*>(addr), &f, 4); }
@@ -1184,7 +1217,15 @@ struct Compiler {
             if (t.kind == Expr::Unary && t.str == "*") return compileExpr(*t.args[0]);
             if (t.kind == Expr::Index) {
                 ExprFn flat;
-                if (localArrayAccess(t, flat)) { fail("'&' of a __shared__/local array element is not supported"); return {}; }
+                if (const LocalArr* la = localArrayAccess(t, flat)) {   // &shared[i] / &local[i]
+                    const int eb = la->elem.isPointer() ? 8 : la->elem.elemBytes();
+                    if (eb <= 0) { fail("'&' of a struct array element is not supported"); return {}; }
+                    const CellSpace sp = la->isDyn ? kSpaceDyn : la->isShared ? kSpaceShared : kSpaceRegs;
+                    const size_t base = la->base;
+                    return [sp, base, eb, flat](TS& ts) {
+                        return Cell::I(cellAddress(sp, base + (size_t)flat(ts).asI(), eb));
+                    };
+                }
                 if (failed) return {};
                 const Type bt = estimateType(*t.args[0]);
                 if (!bt.isPointer()) { fail("'&' of an element of a non-pointer"); return {}; }
@@ -1589,8 +1630,14 @@ struct Compiler {
         if (fp && !(op == "add" || op == "sub" || op == "exch")) { fail("atomic" + op + " is integer-only"); return {}; }
         if (bytes != 4 && bytes != 8) { fail("atomic" + op + " needs a 32- or 64-bit element"); return {}; }
         const bool uns = pt.isUnsigned;
-        return [addrOf, val, cmp, bytes, fp, uns, op, isCas](TS& ts) -> Cell {
-            void* addr = reinterpret_cast<void*>(addrOf(ts));
+        const Type ptCopy = pt;
+        return [addrOf, val, cmp, bytes, fp, uns, op, isCas, ptCopy](TS& ts) -> Cell {
+            const int64_t raw = addrOf(ts);
+            if (isCellAddress(raw)) {   // a pointer into shared/local cells (RMWs serialise per block)
+                Cell cv = isCas ? cmp(ts) : Cell::I(0);
+                return atomicApplyCell(op, cellAt(raw, bytes), val(ts), cv, ptCopy);
+            }
+            void* addr = reinterpret_cast<void*>(raw);
             // Sign/zero-extend a raw old-value back into an int64 Cell per the type.
             auto ret = [&](uint64_t o) -> Cell {
                 if (bytes == 8) return Cell::I((int64_t)o);

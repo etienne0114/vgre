@@ -13,9 +13,10 @@ Chronological record of notable changes. The current state of the project is in
   pointer stepping, row pointers, pointer differences and output pointers against a C++
   reference on every tier that accepts them. Pointers into `__shared__`/per-thread arrays
   (`xs + i`, `&xs[i]`), previously an internal codegen error (and silently wrong on the
-  compiled tier), now work: the code generator takes their generic address
-  (`cvta.shared`/`cvta.local`, which the interpreter maps to its host buffers) and the
-  compiled tier declines them with a located error so they run on the interpreter.
+  compiled tier), now work on every tier: the code generator takes their generic
+  address (`cvta.shared`/`cvta.local`, which the interpreter maps to its host buffers)
+  and the compiled tier uses tagged cell-space addresses that its loads, stores and
+  atomics resolve against the running thread.
 - **Vulkan tier: pointer variables** as (buffer or array, element offset) pairs.
 - **Sliding-window attention (Mistral).** `Config::sliding_window` / `set_sliding_window`
   / `vgre_lm_set_sliding_window` / `LanguageModel.set_sliding_window`, read automatically

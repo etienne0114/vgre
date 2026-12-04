@@ -5,8 +5,8 @@
 // and must equal an independent C++ reference exactly. Regression test for the
 // compiled tier returning the element VALUE for `&p[i]` and stepping pointers
 // by bytes instead of elements, and the interpreter's invalid PTX for `p += n`.
-// Pointers into __shared__ / per-thread arrays run on the interpreter (generic
-// addresses via cvta); the compiled tier declines them with a located error.
+// Pointers into __shared__ / per-thread arrays: generic addresses (cvta) on the
+// interpreter, cell-space addresses on the compiled tier.
 #undef NDEBUG
 #include "vgre/compiler/backend/backend_registry.h"
 #include "vgre/compiler/backend/execution_backend.h"
@@ -102,8 +102,7 @@ static void run(const char* name, const std::string& body,
     std::printf("%-10s checked on %d tiers\n", name, tiers);
 }
 
-// (float* y), one block of 64 threads: interpreter result vs `want`, and the
-// compiled tier must decline (not crash, not compute garbage).
+// (float* y), one block of 64 threads: interpreter and compiled tier vs `want`.
 static void runShared(const char* name, const std::string& body, const std::function<float(int)>& want) {
     const std::string src = std::string("extern \"C\" __global__ void ") + name + "(float* y) {\n" + body + "\n}\n";
     auto cg = fe::compileToPtx(src, name);
@@ -124,9 +123,38 @@ static void runShared(const char* name, const std::string& body, const std::func
     }
     std::string err;
     auto ck = fe::CompiledKernel::compileSource(src, name, err);
-    CHECK(!ck && err.find("not supported") != std::string::npos,
-          std::string(name) + ": the compiled tier declines with a located error: " + err);
-    std::printf("%-10s interpreter + compiled-tier decline\n", name);
+    CHECK(ck != nullptr, std::string(name) + ": the compiled tier accepts it: " + err);
+    if (ck) {
+        std::vector<float> y(64, -1.0f);
+        float* yp = y.data();
+        void* args[] = {&yp};
+        CHECK(ck->launch({1, 1, 1}, {64, 1, 1}, args, 1), name);
+        int bad = 0;
+        for (int i = 0; i < 64; ++i) bad += y[i] != want(i);
+        CHECK(bad == 0, std::string(name) + " on the compiled tier");
+    }
+    {   // SSA backend and native JIT, when they accept the kernel, must agree too
+        std::string e2;
+        if (auto sp = fe::SsaProgram::compile(src, name, e2)) {
+            std::vector<float> y(64, -1.0f);
+            float* yp = y.data();
+            void* args[] = {&yp};
+            CHECK(sp->launch({1, 1, 1}, {64, 1, 1}, args, 1), name);
+            int bad = 0;
+            for (int i = 0; i < 64; ++i) bad += y[i] != want(i);
+            CHECK(bad == 0, std::string(name) + " on the SSA backend");
+        }
+        if (auto nk = fe::NativeKernel::compileSource(src, name, e2)) {
+            std::vector<float> y(64, -1.0f);
+            float* yp = y.data();
+            void* args[] = {&yp};
+            CHECK(nk->launch({1, 1, 1}, {64, 1, 1}, args, 1), name);
+            int bad = 0;
+            for (int i = 0; i < 64; ++i) bad += y[i] != want(i);
+            CHECK(bad == 0, std::string(name) + " on the native JIT");
+        }
+    }
+    std::printf("%-10s interpreter + compiled tier\n", name);
 }
 
 int main() {
