@@ -33,7 +33,21 @@ VGRE_PUBLIC_API int       vgre_lm_set_rope_norm(vgre_lm* m, float rope_base,
 // Sliding-window attention: each position attends to the last `window`
 // positions (0 = full causal attention). Returns 1 on success, 0 on error.
 VGRE_PUBLIC_API int       vgre_lm_set_sliding_window(vgre_lm* m, int window);
+// Create a GPT from a whitespace- or comma-separated `key=value` list naming any
+// model Config field: vocab n_layer d_model n_head n_kv_head d_ff max_seq
+// rope_base norm_eps dropout tie_embeddings attn_bias sliding_window sub_norm
+// and the Gemma options head_dim gelu_ffn embed_scale sandwich_norm qk_norm
+// attn_scale attn_softcap final_softcap sliding_pattern rope_local_base
+// rope_linear_factor. Unknown keys or bad values → NULL (see vgre_ag_last_error).
+VGRE_PUBLIC_API vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed);
+// Create a Gemma 1/2/3 model from a GGUF file (arch gemma/gemma2/gemma3): the
+// Config comes from the file's metadata and the weights are loaded. max_seq<=0 →
+// the file's context length (at most 8192). NULL on error.
+VGRE_PUBLIC_API vgre_lm* vgre_lm_open_gemma_gguf(const char* path, int max_seq, unsigned seed);
 VGRE_PUBLIC_API void      vgre_lm_free(vgre_lm* m);
+// Configuration read-back: vocabulary size, and RoPE base / RMSNorm epsilon.
+VGRE_PUBLIC_API int       vgre_lm_vocab(const vgre_lm* m);
+VGRE_PUBLIC_API int       vgre_lm_get_rope_norm(const vgre_lm* m, float* rope_base, float* norm_eps);
 VGRE_PUBLIC_API long long vgre_lm_num_params(const vgre_lm* m);
 
 // Enable bf16-weight inference (half the matmul-weight footprint/bandwidth,

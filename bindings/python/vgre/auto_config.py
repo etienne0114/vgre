@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, Any, Optional, List, Union
 
-from .lm import LanguageModel, GGUFMetadataReader
+from .lm import GEMMA_ARCHS, LanguageModel, GGUFMetadataReader
 
 
 @dataclass
@@ -135,6 +135,25 @@ class ModelAutoConfigurator:
             GGUFValidationError: If parameters are invalid
         """
 
+        # Gemma 1/2/3: the native loader reads the full configuration (head size,
+        # soft caps, sliding/global layout, RoPE bases) from the GGUF metadata.
+        try:
+            architecture = cls._extract_gguf_metadata_cached(gguf_path).get('architecture')
+        except OSError:
+            raise
+        except Exception as e:
+            raise GGUFFileError(f"Failed to read GGUF metadata from {gguf_path}: {e}")
+        if architecture in GEMMA_ARCHS:
+            if json_sidecar_path is not None:
+                raise GGUFMetadataError("JSON sidecars are not supported for Gemma GGUF files")
+            try:
+                model = LanguageModel.open_gemma_gguf(gguf_path, max_seq=cls.DEFAULT_VALUES['max_seq'])
+            except RuntimeError as e:
+                raise GGUFFileError(str(e))
+            with GGUFMetadataReader(gguf_path) as reader:
+                model._gguf_chat_template = reader.get_model_parameters().get('chat_template')
+            return model
+
         params = cls.auto_configure(gguf_path, json_sidecar_path)
 
         # Step 5: Create LanguageModel with enhanced parameters
@@ -183,10 +202,15 @@ class ModelAutoConfigurator:
             cls._canonicalize_parameters(json_params),
         )
         architecture = params.get('architecture')
+        if architecture in GEMMA_ARCHS:
+            raise GGUFMetadataError(
+                f"GGUF architecture '{architecture}' is configured natively: use from_gguf() "
+                "(LanguageModel.open_gemma_gguf) instead of a Llama-style parameter set."
+            )
         if architecture and architecture not in ('llama', 'qwen2', 'phi3'):
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is not supported by the current tensor loader. "
-                "Supported architectures are llama (incl. Mistral), qwen2 and phi3."
+                "Supported architectures are llama (incl. Mistral), qwen2, phi3 and gemma/gemma2/gemma3."
             )
         params = cls._validate_and_default(params)
         return cls._add_parameter_aliases(params)

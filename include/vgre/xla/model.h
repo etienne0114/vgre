@@ -8,6 +8,7 @@
 #ifndef VGRE_XLA_MODEL_H
 #define VGRE_XLA_MODEL_H
 
+#include <cmath>
 #include <cstdint>
 #include <random>
 #include <string>
@@ -44,8 +45,38 @@ struct Config {
                                   // output (before o_proj) and on the SwiGLU intermediate
                                   // (before down_proj). Off = plain Llama block.
 
+    // ── Gemma-family options (all off = plain Llama block) ──
+    int   head_dim_override = 0;  // >0: attention head size, independent of d_model/n_head
+    bool  gelu_ffn = false;       // GeGLU (tanh-approximated GELU) instead of SwiGLU
+    bool  embed_scale = false;    // token embeddings multiplied by sqrt(d_model)
+    bool  sandwich_norm = false;  // RMSNorm on the attention output and on the FFN output
+                                  // before each residual add (Gemma 2/3)
+    bool  qk_norm = false;        // per-head RMSNorm on q and k before RoPE (Gemma 3)
+    float attn_scale = 0.0f;      // attention logit scale; 0 → 1/sqrt(head_dim)
+    float attn_softcap = 0.0f;    // >0: attention logits c·tanh(s/c) (Gemma 2)
+    float final_softcap = 0.0f;   // >0: output logits c·tanh(z/c) (Gemma 2)
+    int   sliding_pattern = 0;    // >0: layer l attends globally when (l+1) % pattern == 0
+                                  // and with sliding_window otherwise (Gemma 2: 2, Gemma 3: 6)
+    float rope_local_base = 0.0f; // RoPE base of the sliding-window layers (0 → rope_base)
+    float rope_linear_factor = 0.0f; // >1: linear RoPE scaling (positions / factor) of the
+                                  // global layers — all layers unless rope_local_base is set
+
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
-    int head_dim() const { return d_model / n_head; }
+    int head_dim() const { return head_dim_override > 0 ? head_dim_override : d_model / n_head; }
+    int q_dim() const { return n_head * head_dim(); }                    // query / attention-output width
+    // The sliding window of layer l (0 = global attention) and its RoPE base.
+    int window_of(int l) const {
+        if (sliding_window <= 0) return 0;
+        return (sliding_pattern > 0 && (l + 1) % sliding_pattern == 0) ? 0 : sliding_window;
+    }
+    float rope_base_of(int l) const {
+        return (window_of(l) > 0 && rope_local_base > 0.0f) ? rope_local_base : rope_base;
+    }
+    float rope_pos_scale_of(int l) const {
+        if (rope_linear_factor <= 0.0f || (window_of(l) > 0 && rope_local_base > 0.0f)) return 1.0f;
+        return 1.0f / rope_linear_factor;
+    }
+    float attn_scale_value() const { return attn_scale > 0.0f ? attn_scale : 1.0f / std::sqrt((float)head_dim()); }
     int kv_heads() const { return n_kv_head > 0 ? n_kv_head : n_head; }  // KV heads (== n_head for MHA)
     int kv_dim() const { return kv_heads() * head_dim(); }              // K/V projection width
 };
@@ -180,6 +211,8 @@ private:
     struct Layer {
         Var ln1_g, Wq, Wk, Wv, Wo, ln2_g, Wgate, Wup, Wdown;
         Var bq, bk, bv;   // optional Q/K/V projection biases (null unless attn_bias)
+        Var post_attn_g, post_ffn_g;  // sandwich-norm gains [D] (null unless cfg.sandwich_norm)
+        Var q_norm_g, k_norm_g;       // per-head QK-norm gains [head_dim] (null unless cfg.qk_norm)
         Var attn_sub_g, ffn_sub_g;  // BitNet SubLN gains (null unless cfg.sub_norm):
                                     // attn_sub_g[D] on the attention output before Wo,
                                     // ffn_sub_g[F] on the SwiGLU intermediate before Wdown
@@ -297,6 +330,22 @@ bool load_gguf_phi3(GPT& model, const std::string& path);
 // the model's Config must have sub_norm=true (and tie_embeddings=true — BitNet ties
 // the head). Returns false on any missing tensor or shape mismatch.
 bool load_gguf_bitnet(GPT& model, const std::string& path);
+
+// Gemma 1/2/3 text models. The Config must carry the Gemma options
+// (gemma_config_from_gguf fills them from GGUF metadata; for safetensors set them
+// from config.json: head_dim, hidden_activation → gelu_ffn, query_pre_attn_scalar
+// → attn_scale, the soft caps, sliding_window/pattern, rope_local_base_freq,
+// rope_scaling). Hugging Face stores RMSNorm gains as g with y = x̂·(1+g); the
+// safetensors loader adds the 1 (llama.cpp's GGUF conversion already has). Both
+// q/k layouts are rotate-half, so the RoPE permute applies to both formats (and
+// to the QK-norm gains). The multimodal Gemma 3 checkpoints' language-model
+// prefix is detected. load_gguf_llama dispatches here for arch gemma/gemma2/gemma3.
+bool load_gemma_safetensors(GPT& model, const std::string& path);
+bool load_gguf_gemma(GPT& model, const std::string& path);
+// Build the Config of a Gemma-family GGUF (arch gemma, gemma2 or gemma3) from its
+// metadata, as llama.cpp interprets it. `max_seq` caps the context (0 → the
+// file's context length, at most 8192). Returns false with `err` set otherwise.
+bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

@@ -1,6 +1,6 @@
 # VGRE — Open Work
 
-**Last updated:** 2026-12-03
+**Last updated:** 2026-12-04
 
 This file lists **only what is not done yet**, in priority order for the mission (CUDA and
 large models on any CPU, lightweight, built in-tree). Delivered capabilities are in
@@ -24,7 +24,7 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 2.2 | **Gemma models** (Gemma 1/2/3) | Llama, Mistral (sliding window), Qwen2, Phi-3/Phi-4 (fused QKV / gate-up), BitNet b1.58, Mamba | a head size decoupled from d_model/n_head, GeGLU, embedding scaling, `(1+g)` RMSNorm, sandwich norms, logit soft-capping, QK-norm and per-layer sliding-window/RoPE-base patterns, verified against transformers like Phi-3 |
+| 2.3 | **Other RoPE extensions** | linear scaling (Gemma 3); Llama-3.1 `llama3`, YaRN, LongRoPE (128k Phi-3) and partial-rotary (Phi-4-mini) checkpoints are refused with a clear error | per-frequency RoPE factor tables in the shared `ropeVec`/autograd `rope`, verified against transformers |
 
 ## 3. Real GPU execution
 

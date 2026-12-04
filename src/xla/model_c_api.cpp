@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <stdexcept>
 #include <memory>
 #include <string>
 #include <vector>
@@ -90,7 +91,94 @@ int vgre_lm_set_sliding_window(vgre_lm* m, int window) {
     } LM_CATCH(return 0)
 }
 
+vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
+    if (!spec) return nullptr;
+    try {
+        model::Config c;
+        std::string s(spec);
+        for (char& ch : s) if (ch == ',' || ch == '\n' || ch == '\t') ch = ' ';
+        size_t i = 0;
+        while (i < s.size()) {
+            while (i < s.size() && s[i] == ' ') ++i;
+            if (i >= s.size()) break;
+            size_t j = s.find(' ', i);
+            if (j == std::string::npos) j = s.size();
+            const std::string item = s.substr(i, j - i);
+            i = j;
+            const size_t eq = item.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 == item.size())
+                throw std::invalid_argument("spec item '" + item + "' is not key=value");
+            const std::string key = item.substr(0, eq), val = item.substr(eq + 1);
+            size_t used = 0;
+            auto asInt = [&]() { const long v = std::stol(val, &used); if (used != val.size()) throw std::invalid_argument(""); return (int)v; };
+            auto asFloat = [&]() { const float v = std::stof(val, &used); if (used != val.size()) throw std::invalid_argument(""); return v; };
+            auto asBool = [&]() { const int v = asInt(); if (v != 0 && v != 1) throw std::invalid_argument(""); return v == 1; };
+            try {
+                if      (key == "vocab")              c.vocab = asInt();
+                else if (key == "n_layer")            c.n_layer = asInt();
+                else if (key == "d_model")            c.d_model = asInt();
+                else if (key == "n_head")             c.n_head = asInt();
+                else if (key == "n_kv_head")          c.n_kv_head = asInt();
+                else if (key == "d_ff")               c.d_ff = asInt();
+                else if (key == "max_seq")            c.max_seq = asInt();
+                else if (key == "rope_base")          c.rope_base = asFloat();
+                else if (key == "norm_eps")           c.norm_eps = asFloat();
+                else if (key == "dropout")            c.dropout = asFloat();
+                else if (key == "tie_embeddings")     c.tie_embeddings = asBool();
+                else if (key == "attn_bias")          c.attn_bias = asBool();
+                else if (key == "sliding_window")     c.sliding_window = asInt();
+                else if (key == "sub_norm")           c.sub_norm = asBool();
+                else if (key == "head_dim")           c.head_dim_override = asInt();
+                else if (key == "gelu_ffn")           c.gelu_ffn = asBool();
+                else if (key == "embed_scale")        c.embed_scale = asBool();
+                else if (key == "sandwich_norm")      c.sandwich_norm = asBool();
+                else if (key == "qk_norm")            c.qk_norm = asBool();
+                else if (key == "attn_scale")         c.attn_scale = asFloat();
+                else if (key == "attn_softcap")       c.attn_softcap = asFloat();
+                else if (key == "final_softcap")      c.final_softcap = asFloat();
+                else if (key == "sliding_pattern")    c.sliding_pattern = asInt();
+                else if (key == "rope_local_base")    c.rope_local_base = asFloat();
+                else if (key == "rope_linear_factor") c.rope_linear_factor = asFloat();
+                else throw std::out_of_range("unknown model option '" + key + "'");
+            } catch (const std::out_of_range&) {
+                throw;
+            } catch (const std::exception&) {
+                throw std::invalid_argument("bad value for model option '" + key + "': " + val);
+            }
+        }
+        if (c.sliding_window < 0) throw std::invalid_argument("sliding_window cannot be negative");
+        auto h = new vgre_lm();
+        h->gpt = std::make_unique<model::GPT>(c, seed);
+        h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
+        return h;
+    } LM_CATCH(return nullptr)
+}
+
+vgre_lm* vgre_lm_open_gemma_gguf(const char* path, int max_seq, unsigned seed) {
+    if (!path) return nullptr;
+    try {
+        model::Config c;
+        std::string err;
+        if (!model::gemma_config_from_gguf(path, max_seq, c, &err)) throw std::runtime_error(err);
+        auto h = std::make_unique<vgre_lm>();
+        h->gpt = std::make_unique<model::GPT>(c, seed);
+        if (!model::load_gguf_gemma(*h->gpt, path))
+            throw std::runtime_error(std::string("cannot load Gemma weights from ") + path);
+        h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
+        return h.release();
+    } LM_CATCH(return nullptr)
+}
+
 void vgre_lm_free(vgre_lm* m) { delete m; }
+
+int vgre_lm_vocab(const vgre_lm* m) { return m ? m->gpt->config().vocab : 0; }
+
+int vgre_lm_get_rope_norm(const vgre_lm* m, float* rope_base, float* norm_eps) {
+    if (!m) return 0;
+    if (rope_base) *rope_base = m->gpt->config().rope_base;
+    if (norm_eps) *norm_eps = m->gpt->config().norm_eps;
+    return 1;
+}
 
 long long vgre_lm_num_params(const vgre_lm* m) {
     return m ? (long long)m->gpt->num_parameters() : 0;

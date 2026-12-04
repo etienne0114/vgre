@@ -150,7 +150,10 @@ kernel.
 - **Autograd and training:** reverse-mode autograd over a full transformer, AdamW/SGD,
   gradient clipping, cosine schedules, checkpointing, data/tensor/expert parallelism over the
   cluster collectives.
-- **Models:** Llama-style decoder (GQA, RoPE, SwiGLU, RMSNorm, sliding window) covering Llama, Mistral, Qwen2 and Phi-3/4, BitNet b1.58 (SubLN), Mamba-1
+- **Models:** Llama-style decoder (GQA, RoPE, SwiGLU, RMSNorm, sliding window) covering Llama, Mistral, Qwen2 and Phi-3/4;
+  the same block with the Gemma options (decoupled head size, GeGLU, embedding scale, sandwich
+  norms, logit soft caps, local/global layer patterns and RoPE bases, QK-norm) for Gemma 1/2/3;
+  BitNet b1.58 (SubLN), Mamba-1
   and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
   byte-level BPE tokenizer compatible with Hugging Face `tokenizer.json`.

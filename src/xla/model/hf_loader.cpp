@@ -26,6 +26,8 @@
 #include "vgre/xla/hlo.h"
 #include "vgre/common/logger.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -76,6 +78,10 @@ struct LlamaNames {
     std::string attn_norm, q, k, v, o, ffn_norm, gate, up, down;
     std::string qb, kb, vb;   // optional Q/K/V bias suffixes (Qwen2)
     std::string attn_sub, ffn_sub;  // optional SubLN suffixes (BitNet); empty = none
+    // Gemma: sandwich-norm and QK-norm suffixes (empty = the format has none), and
+    // whether stored RMSNorm gains are g in x̂·(1+g) (Hugging Face Gemma).
+    std::string post_attn = {}, post_ffn = {}, q_norm = {}, k_norm = {};
+    bool norm_plus_one = false;
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -136,10 +142,22 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         put(vgreName, w);
     };
 
+    // RMSNorm gain → VGRE's x̂·g form (adds 1 for checkpoints storing g of x̂·(1+g)).
+    auto loadNorm = [&](const std::string& hfName, const std::string& vgreName, bool headPermute = false) {
+        int64_t R, C; auto w = loadMat(hfName, R, C);
+        if (!ok) return;
+        if (nm.norm_plus_one) for (float& g : w) g += 1.0f;
+        if (headPermute) {                                  // per-head-dim gain follows the q/k permute
+            if (R != hd) { VGRE_LOG_ERROR("llama_loader", "head norm size for " + hfName); ok = false; return; }
+            w = ropePermuteRows(w, 1, hd, 1);
+        }
+        put(vgreName, w);
+    };
+
     { int64_t R, C; auto w = loadMat(nm.embed, R, C);
       if (ok && (R != V || C != D)) { VGRE_LOG_ERROR("llama_loader", "embed shape"); ok = false; }
       if (ok) put("tok_emb", w); }
-    { int64_t R, C; auto w = loadMat(nm.norm, R, C); if (ok) put("final_g", w); }
+    loadNorm(nm.norm, "final_g");
     if (!c.tie_embeddings) {
         int64_t R, C; auto w = loadMat(nm.lmhead, R, C);
         if (ok && (R != V || C != D)) { VGRE_LOG_ERROR("llama_loader", "lm_head shape"); ok = false; }
@@ -147,8 +165,28 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
     }
     for (int l = 0; l < Ln && ok; ++l) {
         int64_t R, C;
-        put(vp(l, "ln1_g"), loadMat(src(l, nm.attn_norm), R, C));
-        put(vp(l, "ln2_g"), loadMat(src(l, nm.ffn_norm), R, C));
+        loadNorm(src(l, nm.attn_norm), vp(l, "ln1_g"));
+        loadNorm(src(l, nm.ffn_norm),  vp(l, "ln2_g"));
+        // Gemma 2/3 sandwich norms and Gemma 3 QK-norm: loaded iff the model was
+        // built with them; a checkpoint carrying them into a model without fails.
+        const bool ckptSandwich = !nm.post_attn.empty() && rd.info(src(l, nm.post_attn)) != nullptr;
+        if (c.sandwich_norm != ckptSandwich) {
+            VGRE_LOG_ERROR("llama_loader", c.sandwich_norm ? "sandwich_norm set but checkpoint has no post-attention norm"
+                                                           : "checkpoint has sandwich norms — construct the model with sandwich_norm=true");
+            ok = false;
+        } else if (c.sandwich_norm) {
+            loadNorm(src(l, nm.post_attn), vp(l, "post_attn_g"));
+            loadNorm(src(l, nm.post_ffn),  vp(l, "post_ffn_g"));
+        }
+        const bool ckptQkNorm = !nm.q_norm.empty() && rd.info(src(l, nm.q_norm)) != nullptr;
+        if (c.qk_norm != ckptQkNorm) {
+            VGRE_LOG_ERROR("llama_loader", c.qk_norm ? "qk_norm set but checkpoint has no q/k norm"
+                                                     : "checkpoint has q/k norms — construct the model with qk_norm=true");
+            ok = false;
+        } else if (c.qk_norm) {
+            loadNorm(src(l, nm.q_norm), vp(l, "q_norm_g"), ropePermute);
+            loadNorm(src(l, nm.k_norm), vp(l, "k_norm_g"), ropePermute);
+        }
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
         loadHeads(src(l, nm.k), vp(l, "Wk"), KVH, ropePermute);   // key:   KVH heads (RoPE)
         loadHeads(src(l, nm.v), vp(l, "Wv"), KVH, false);         // value: KVH heads (no RoPE)
@@ -304,12 +342,133 @@ bool load_gguf_phi3(GPT& model, const std::string& path) {
     return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
 }
 
+namespace {
+bool isGemmaArch(const std::string& arch) { return arch == "gemma" || arch == "gemma2" || arch == "gemma3"; }
+}  // namespace
+
+bool load_gemma_safetensors(GPT& model, const std::string& path) {
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("gemma_loader", "cannot open " + path); return false; }
+    // Text-only checkpoints use `model.`; the multimodal Gemma 3 ones nest the
+    // language model (`language_model.model.`, or `model.language_model.` in newer
+    // transformers). Vision tensors are ignored.
+    std::string base;
+    for (const char* cand : {"model.", "language_model.model.", "model.language_model."})
+        if (st->info(std::string(cand) + "embed_tokens.weight")) { base = cand; break; }
+    if (base.empty()) { VGRE_LOG_ERROR("gemma_loader", "no Gemma embed_tokens tensor in " + path); return false; }
+    std::string lmhead = "lm_head.weight";
+    if (!st->info(lmhead) && st->info("language_model.lm_head.weight")) lmhead = "language_model.lm_head.weight";
+    // Gemma 1 is Llama-shaped (post_attention_layernorm is the pre-FFN norm);
+    // Gemma 2/3 add pre/post-feedforward norms and make post_attention_layernorm
+    // the norm on the attention output.
+    const bool sandwich = st->info(base + "layers.0.pre_feedforward_layernorm.weight") != nullptr;
+    LlamaNames nm{
+        base + "embed_tokens.weight", base + "norm.weight", lmhead, base + "layers.",
+        "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
+        "self_attn.v_proj.weight", "self_attn.o_proj.weight",
+        sandwich ? "pre_feedforward_layernorm.weight" : "post_attention_layernorm.weight",
+        "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias", "", ""};
+    if (sandwich) { nm.post_attn = "post_attention_layernorm.weight"; nm.post_ffn = "post_feedforward_layernorm.weight"; }
+    nm.q_norm = "self_attn.q_norm.weight"; nm.k_norm = "self_attn.k_norm.weight";
+    nm.norm_plus_one = true;
+    return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
+}
+
+bool load_gguf_gemma(GPT& model, const std::string& path) {
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("gemma_loader", "cannot open " + path); return false; }
+    // llama.cpp's Gemma conversions keep the rotate-half q/k order (no permute) and
+    // already fold the +1 into every RMSNorm gain.
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias", "", "",
+        "post_attention_norm.weight", "post_ffw_norm.weight", "attn_q_norm.weight", "attn_k_norm.weight"};
+    return loadLlamaCore(model, *g, nm, /*ropePermute=*/true);
+}
+
+bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& c, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (!isGemmaArch(arch)) return fail("not a Gemma GGUF (architecture '" + arch + "')");
+    auto num = [&](const std::string& key) { return g->metadataNumber(arch + "." + key); };
+    auto need = [&](const std::string& key, int& out) {
+        auto v = num(key);
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    Config n;
+    if (!need("block_count", n.n_layer) || !need("embedding_length", n.d_model) ||
+        !need("attention.head_count", n.n_head) || !need("feed_forward_length", n.d_ff))
+        return fail("Gemma GGUF is missing block_count/embedding_length/head_count/feed_forward_length");
+    int kv = n.n_head; if (num("attention.head_count_kv")) need("attention.head_count_kv", kv);
+    n.n_kv_head = kv;
+    int hd = n.d_model / n.n_head;
+    if (num("attention.key_length") && !need("attention.key_length", hd)) return fail("bad attention.key_length");
+    if (auto vl = num("attention.value_length"); vl && (int)*vl != hd)
+        return fail("Gemma GGUF with value_length != key_length is not supported");
+    n.head_dim_override = hd;
+    const auto* emb = g->info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-6);
+    n.gelu_ffn = true;
+    n.embed_scale = true;
+    int ctx = 8192;
+    if (auto cl = num("context_length"); cl && *cl > 0) ctx = (int)std::min(*cl, 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : ctx;
+    const float headScale = 1.0f / std::sqrt((float)hd);
+    const float modelScale = 1.0f / std::sqrt((float)(n.d_model / n.n_head));
+    if (arch == "gemma") {
+        n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    } else if (arch == "gemma2") {
+        n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+        n.sandwich_norm = true;
+        n.attn_softcap = (float)num("attn_logit_softcapping").value_or(50.0);
+        n.final_softcap = (float)num("final_logit_softcapping").value_or(30.0);
+        n.sliding_window = (int)num("attention.sliding_window").value_or(4096.0);
+        n.sliding_pattern = 2;
+        // llama.cpp: the 27B model (46 layers) scales by d_model/n_head, the
+        // others by the head size (query_pre_attn_scalar is not in the GGUF).
+        n.attn_scale = n.n_layer == 46 ? modelScale : headScale;
+    } else {  // gemma3
+        n.rope_base = (float)num("rope.freq_base").value_or(1000000.0);
+        n.rope_local_base = 10000.0f;
+        n.sandwich_norm = true;
+        n.qk_norm = true;
+        n.sliding_window = (int)num("attention.sliding_window").value_or(0.0);
+        n.sliding_pattern = n.sliding_window > 0 ? 6 : 0;
+        n.final_softcap = (float)num("final_logit_softcapping").value_or(0.0);
+        n.attn_softcap = (float)num("attn_logit_softcapping").value_or(0.0);
+        n.attn_scale = n.n_layer == 62 ? modelScale : headScale;
+        const std::string st = g->metadataString(arch + ".rope.scaling.type");
+        const double factor = num("rope.scaling.factor").value_or(0.0);
+        if (!st.empty() && st != "none" && st != "linear")
+            return fail("Gemma 3 rope scaling type '" + st + "' is not supported");
+        if (factor > 1.0) n.rope_linear_factor = (float)factor;
+    }
+    c = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
     if (st->info("model.layers.0.self_attn.qkv_proj.weight")) {   // Phi-3: fused projections
         st.reset();
         return load_phi3_safetensors(model, path);
+    }
+    // Gemma 1 uses Llama's tensor names; a model configured as Gemma (GeGLU,
+    // embedding scale) gets the Gemma loader and its (1+g) norm convention.
+    if (model.config().gelu_ffn || model.config().embed_scale ||
+        st->info("model.layers.0.pre_feedforward_layernorm.weight")) {
+        st.reset();
+        return load_gemma_safetensors(model, path);
     }
     LlamaNames nm{
         "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight", "model.layers.",
@@ -323,9 +482,14 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
 bool load_gguf_llama(GPT& model, const std::string& path) {
     auto g = GGUF::open(path);
     if (!g) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
-    if (g->metadataString("general.architecture") == "phi3") {
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch == "phi3") {
         g.reset();
         return load_gguf_phi3(model, path);
+    }
+    if (isGemmaArch(arch)) {
+        g.reset();
+        return load_gguf_gemma(model, path);
     }
     // GGUF already stores q/k interleaved (llama.cpp's conversion permute), so no
     // RoPE permute on load — it matches VGRE's interleaved RoPE directly.

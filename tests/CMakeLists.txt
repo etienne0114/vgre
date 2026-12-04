@@ -1015,6 +1015,9 @@ set_tests_properties(XlaSlidingWindow PROPERTIES TIMEOUT 120)
 add_executable(test_phi3_loader xla/test_phi3_loader.cpp)
 target_link_libraries(test_phi3_loader PRIVATE vgre Threads::Threads)
 add_test(NAME XlaPhi3Loader COMMAND test_phi3_loader ${CMAKE_SOURCE_DIR}/tests/data/phi3_tiny)
+add_executable(test_gemma_loader xla/test_gemma_loader.cpp)
+target_link_libraries(test_gemma_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaGemmaLoader COMMAND test_gemma_loader ${CMAKE_SOURCE_DIR}/tests/data/gemma_tiny)
 
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
@@ -2533,6 +2536,14 @@ if(_vgre_serve_python)
     add_test(NAME PythonPhi3Gguf
         COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_phi3_gguf.py)
     set_tests_properties(PythonPhi3Gguf PROPERTIES
+        ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
+        LABELS "python;e2e"
+        TIMEOUT 120
+        SKIP_RETURN_CODE 77
+    )
+    add_test(NAME PythonGemma
+        COMMAND "${_vgre_serve_python}" ${CMAKE_SOURCE_DIR}/tests/python/test_gemma.py)
+    set_tests_properties(PythonGemma PROPERTIES
         ENVIRONMENT "VGRE_IPC_MODE=OFF;LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR};VGRE_LIB_PATH=$<TARGET_FILE:vgre>;PYTHONPATH=${CMAKE_SOURCE_DIR}/bindings/python"
         LABELS "python;e2e"
         TIMEOUT 120

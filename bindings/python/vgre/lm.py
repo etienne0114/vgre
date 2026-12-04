@@ -48,6 +48,18 @@ def _bind() -> None:
     if hasattr(_lib, "vgre_lm_set_sliding_window"):
         _lib.vgre_lm_set_sliding_window.argtypes = [c.c_void_p, c.c_int]
         _lib.vgre_lm_set_sliding_window.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_create_spec"):
+        _lib.vgre_lm_create_spec.argtypes = [c.c_char_p, c.c_uint]
+        _lib.vgre_lm_create_spec.restype = c.c_void_p
+        _lib.vgre_lm_open_gemma_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
+        _lib.vgre_lm_open_gemma_gguf.restype = c.c_void_p
+        _lib.vgre_lm_vocab.argtypes = [c.c_void_p]
+        _lib.vgre_lm_vocab.restype = c.c_int
+        _lib.vgre_lm_get_rope_norm.argtypes = [c.c_void_p, P(c.c_float), P(c.c_float)]
+        _lib.vgre_lm_get_rope_norm.restype = c.c_int
+    if hasattr(_lib, "vgre_ag_last_error"):
+        _lib.vgre_ag_last_error.argtypes = []
+        _lib.vgre_ag_last_error.restype = c.c_char_p
     _lib.vgre_lm_create.restype = c.c_void_p
     _lib.vgre_lm_free.argtypes = [c.c_void_p]
     _lib.vgre_lm_num_params.argtypes = [c.c_void_p]
@@ -183,6 +195,14 @@ def _bind() -> None:
                                           P(c.c_int), P(c.c_int)]
     _lib.vgre_bpe_added_token.restype = c.c_int
     _bound = True
+
+
+def _last_error() -> str:
+    """The native library's last recorded error message (may be empty)."""
+    if _lib is None or not hasattr(_lib, "vgre_ag_last_error"):
+        return ""
+    msg = _lib.vgre_ag_last_error()
+    return msg.decode("utf-8", "replace") if msg else ""
 
 
 def _require():
@@ -561,20 +581,129 @@ class Tokenizer:
         self.close()
 
 
+GEMMA_ARCHS = ("gemma", "gemma2", "gemma3")
+
+# Architecture options beyond the Llama block (the Gemma family), forwarded to
+# vgre_lm_create_spec. Values are the C Config fields of the same name.
+_ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_norm", "attn_scale",
+                 "attn_softcap", "final_softcap", "sliding_window", "sliding_pattern",
+                 "rope_local_base", "rope_linear_factor")
+
+
+def hf_config_options(cfg: dict) -> dict:
+    """Map a Hugging Face ``config.json`` (Llama, Mistral, Qwen2, Phi-3, Gemma 1/2/3)
+    to :class:`LanguageModel` keyword arguments. Raises ValueError for variants
+    the engine does not implement (rather than building a wrong model)."""
+    if "text_config" in cfg:                          # multimodal Gemma 3: the language model
+        cfg = dict(cfg["text_config"], model_type=cfg["text_config"].get("model_type", "gemma3_text"))
+    mt = cfg.get("model_type", "llama")
+    family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
+              "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "phi3": "phi3"}.get(mt)
+    if family is None:
+        raise ValueError(f"model_type '{mt}' is not supported")
+    n_head = int(cfg["num_attention_heads"])
+    opts = dict(vocab=int(cfg["vocab_size"]), n_layer=int(cfg["num_hidden_layers"]),
+                d_model=int(cfg["hidden_size"]), n_head=n_head,
+                n_kv_head=int(cfg.get("num_key_value_heads") or n_head),
+                d_ff=int(cfg["intermediate_size"]),
+                max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
+                tie_embeddings=bool(cfg.get("tie_word_embeddings", family.startswith("gemma"))),
+                attn_bias=family == "qwen2",
+                norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
+    rope = cfg.get("rope_parameters") or {}
+    def theta(params, default):
+        return float(params.get("rope_theta", cfg.get("rope_theta", default)))
+    def linear(params):
+        kind = params.get("rope_type", "default")
+        if kind == "linear":
+            return float(params["factor"])
+        if kind not in ("default", None):
+            raise ValueError(f"RoPE scaling '{kind}' is not supported")
+        return 0.0
+    if not family.startswith("gemma"):
+        if family == "phi3" and (cfg.get("rope_scaling") or rope.get("rope_type", "default") != "default"):
+            raise ValueError("LongRoPE Phi-3 variants are not supported")
+        if cfg.get("head_dim") and int(cfg["head_dim"]) * n_head != opts["d_model"]:
+            opts["head_dim"] = int(cfg["head_dim"])
+        opts["rope_theta"] = theta(rope, 10000.0)
+        if linear(rope):
+            opts["rope_linear_factor"] = linear(rope)
+        if cfg.get("sliding_window") and cfg.get("use_sliding_window", True):
+            opts["sliding_window"] = int(cfg["sliding_window"])
+        return opts
+    act = cfg.get("hidden_activation") or cfg.get("hidden_act") or "gelu_pytorch_tanh"
+    if not act.startswith("gelu"):
+        raise ValueError(f"Gemma activation '{act}' is not supported")
+    opts.update(head_dim=int(cfg.get("head_dim") or opts["d_model"] // n_head), gelu_ffn=True, embed_scale=True)
+    if cfg.get("query_pre_attn_scalar"):
+        opts["attn_scale"] = float(cfg["query_pre_attn_scalar"]) ** -0.5
+    if cfg.get("attn_logit_softcapping"):
+        opts["attn_softcap"] = float(cfg["attn_logit_softcapping"])
+    if cfg.get("final_logit_softcapping"):
+        opts["final_softcap"] = float(cfg["final_logit_softcapping"])
+    if family == "gemma":
+        opts["rope_theta"] = theta(rope, 10000.0)
+        return opts
+    opts["sandwich_norm"] = True
+    opts["qk_norm"] = family == "gemma3"
+    # Sliding/global layer layout: the engine's form is "layer l is global when
+    # (l+1) % pattern == 0", which every released Gemma 2/3 uses.
+    n_layer = opts["n_layer"]
+    types = cfg.get("layer_types")
+    pattern = cfg.get("sliding_window_pattern") or (2 if family == "gemma2" else 6)
+    if types:
+        globals_ = [i for i, t in enumerate(types) if t == "full_attention"]
+        pattern = globals_[0] + 1 if globals_ else n_layer + 1
+        if [i for i in range(n_layer) if (i + 1) % pattern == 0] != globals_:
+            raise ValueError("this sliding/global layer layout is not supported")
+    window = int(cfg.get("sliding_window") or 0)
+    if window and pattern != 1:
+        opts.update(sliding_window=window, sliding_pattern=int(pattern))
+    if family == "gemma2":
+        opts["rope_theta"] = theta(rope, 10000.0)
+        return opts
+    full = rope.get("full_attention", rope) if rope else {"rope_type": (cfg.get("rope_scaling") or {}).get(
+        "rope_type", "default"), "factor": (cfg.get("rope_scaling") or {}).get("factor", 1.0)}
+    local = rope.get("sliding_attention", {}) if rope else {}
+    opts["rope_theta"] = theta(full, 1000000.0)
+    opts["rope_local_base"] = float(local.get("rope_theta", cfg.get("rope_local_base_freq", 10000.0)))
+    if linear(full):
+        opts["rope_linear_factor"] = linear(full)
+    return opts
+
+
 class LanguageModel:
-    """An in-tree Llama-style decoder LM (RMSNorm, RoPE, causal attention, SwiGLU)."""
+    """An in-tree decoder LM: the Llama block (RMSNorm, RoPE, causal attention,
+    SwiGLU) plus the Gemma 1/2/3 options (``head_dim``, ``gelu_ffn``,
+    ``embed_scale``, ``sandwich_norm``, ``qk_norm``, ``attn_scale``,
+    ``attn_softcap``, ``final_softcap``, ``sliding_window``, ``sliding_pattern``,
+    ``rope_local_base``, ``rope_linear_factor``) as keyword arguments."""
 
     def __init__(self, vocab: int, n_layer: int = 4, d_model: int = 256,
                  n_head: int = 8, d_ff: int = 0, max_seq: int = 256,
                  dropout: float = 0.0, tie_embeddings: bool = False,
                  seed: int = 1234, n_kv_head: int = 0, attn_bias: bool = False,
                  # New parameters for enhanced model support
-                 rope_theta: float = 10000.0, norm_eps: float = 1e-5) -> None:
+                 rope_theta: float = 10000.0, norm_eps: float = 1e-5, **arch) -> None:
         _require()
         self.vocab = int(vocab)
         self._gguf_chat_template = None
         self._rope_theta = rope_theta
         self._norm_eps = norm_eps
+        unknown = set(arch) - set(_ARCH_OPTIONS)
+        if unknown:
+            raise TypeError(f"unknown model options: {sorted(unknown)}")
+        if arch:
+            if not hasattr(_lib, "vgre_lm_create_spec"):
+                raise RuntimeError("the loaded native library predates Gemma model options; reinstall vgre")
+            fields = dict(vocab=vocab, n_layer=n_layer, d_model=d_model, n_head=n_head, n_kv_head=n_kv_head,
+                          d_ff=d_ff, max_seq=max_seq, dropout=dropout, tie_embeddings=tie_embeddings,
+                          attn_bias=attn_bias, rope_base=rope_theta, norm_eps=norm_eps, **arch)
+            spec = " ".join(f"{k}={int(v) if isinstance(v, bool) else v!r}" for k, v in fields.items())
+            self._h = _lib.vgre_lm_create_spec(spec.encode("utf-8"), int(seed) & 0xFFFFFFFF)
+            if not self._h:
+                raise ValueError("invalid model options: " + _last_error())
+            return
 
         # n_kv_head < n_head → grouped-query attention (smaller K/V + KV cache);
         # 0 or == n_head → plain multi-head attention. attn_bias → Qwen2-style
@@ -816,6 +945,45 @@ class LanguageModel:
         permute)."""
         if not _lib.vgre_lm_load_gguf(self._h, str(path).encode("utf-8")):
             raise RuntimeError("load_gguf failed (config mismatch or missing tensor)")
+
+    @classmethod
+    def _from_handle(cls, handle, rope_theta: float = 0.0, norm_eps: float = 0.0) -> "LanguageModel":
+        self = cls.__new__(cls)
+        self._h = handle
+        self.vocab = int(_lib.vgre_lm_vocab(handle))
+        self._gguf_chat_template = None
+        base, eps = ctypes.c_float(), ctypes.c_float()
+        _lib.vgre_lm_get_rope_norm(handle, ctypes.byref(base), ctypes.byref(eps))
+        self._rope_theta = rope_theta or base.value
+        self._norm_eps = norm_eps or eps.value
+        return self
+
+    @classmethod
+    def open_gemma_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
+        """Load a Gemma 1/2/3 GGUF (arch gemma/gemma2/gemma3): the configuration
+        is read from the file's metadata, as llama.cpp interprets it."""
+        _require()
+        if not hasattr(_lib, "vgre_lm_open_gemma_gguf"):
+            raise RuntimeError("the loaded native library predates Gemma support; reinstall vgre")
+        h = _lib.vgre_lm_open_gemma_gguf(os.fspath(gguf_path).encode("utf-8"), int(max_seq),
+                                         int(seed) & 0xFFFFFFFF)
+        if not h:
+            raise RuntimeError(f"cannot open Gemma GGUF {gguf_path}: {_last_error()}")
+        return cls._from_handle(h)
+
+    @classmethod
+    def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
+        """Build and load a Hugging Face checkpoint directory (``config.json`` +
+        ``model.safetensors``) of a supported family: Llama, Mistral, Qwen2,
+        Phi-3 or Gemma 1/2/3."""
+        import json
+        with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
+            opts = hf_config_options(json.load(f))
+        if max_seq:
+            opts["max_seq"] = int(max_seq)
+        lm = cls(**opts)
+        lm.load_llama(os.path.join(model_dir, "model.safetensors"))
+        return lm
 
     @classmethod
     def from_gguf(cls, gguf_path: str,

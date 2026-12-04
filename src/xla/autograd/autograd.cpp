@@ -414,7 +414,7 @@ Var layer_norm(const Var& x, const Var& weight, const Var& bias, float eps) {
 }
 
 // ── RoPE on x[T,H*Dh] or [B,T,H*Dh]: rotate dim-pairs by angle pos·base^(-2i/Dh)
-Var rope(const Var& x, int num_heads, float base) {
+Var rope(const Var& x, int num_heads, float base, float pos_scale) {
     if (x->shape.size() != 2 && x->shape.size() != 3)
         throw std::runtime_error("rope: x must be [T,H*Dh] or [B,T,H*Dh]");
     const bool batched = x->shape.size() == 3;
@@ -430,7 +430,7 @@ Var rope(const Var& x, int num_heads, float base) {
             for (int h = 0; h < num_heads; ++h) {
                 const int64_t off = (b * T + t) * D + (int64_t)h * Dh;
                 for (int64_t i = 0; i < half; ++i) {
-                    const float theta = (float)t * std::pow(base, -2.0f * (float)i / (float)Dh);
+                    const float theta = (float)t * pos_scale * std::pow(base, -2.0f * (float)i / (float)Dh);
                     const float cs = std::cos(theta), sn = std::sin(theta);
                     const float a = x->data[off + 2 * i], bb = x->data[off + 2 * i + 1];
                     out->data[off + 2 * i]     = a * cs - bb * sn;
@@ -438,14 +438,14 @@ Var rope(const Var& x, int num_heads, float base) {
                 }
             }
     Node* op = out.get(); Var X = x;
-    out->backward_fn = [op, X, B, T, D, Dh, num_heads, half, base]() {
+    out->backward_fn = [op, X, B, T, D, Dh, num_heads, half, base, pos_scale]() {
         if (!X->requires_grad) return;
         for (int64_t b = 0; b < B; ++b)
         for (int64_t t = 0; t < T; ++t)
             for (int h = 0; h < num_heads; ++h) {
                 const int64_t off = (b * T + t) * D + (int64_t)h * Dh;
                 for (int64_t i = 0; i < half; ++i) {
-                    const float theta = (float)t * std::pow(base, -2.0f * (float)i / (float)Dh);
+                    const float theta = (float)t * pos_scale * std::pow(base, -2.0f * (float)i / (float)Dh);
                     const float cs = std::cos(theta), sn = std::sin(theta);
                     const float da = op->grad[off + 2 * i], db = op->grad[off + 2 * i + 1];
                     // Inverse rotation (transpose of the orthogonal rotation).
@@ -460,7 +460,8 @@ Var rope(const Var& x, int num_heads, float base) {
 // ── Multi-head scaled-dot-product attention (optionally causal) ──────────────
 // Accepts rank-2 [T, H*Dh] (single sequence) or rank-3 [B, T, H*Dh] (batched);
 // the batch dim folds into an outer loop so the per-(batch,head) math is shared.
-Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window) {
+Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
+              float scaleArg, float softcap) {
     if ((q->shape.size() != 2 && q->shape.size() != 3) || q->shape != k->shape || q->shape != v->shape)
         throw std::runtime_error("attention: Q/K/V must share shape [T,H*Dh] or [B,T,H*Dh]");
     const bool batched = q->shape.size() == 3;
@@ -469,11 +470,12 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
     const int64_t D  = q->shape[batched ? 2 : 1];
     const int64_t Dh = D / num_heads;
     if (Dh * num_heads != D) throw std::runtime_error("attention: bad head_dim");
-    const float scale = 1.0f / std::sqrt((float)Dh);
+    const float scale = scaleArg > 0.0f ? scaleArg : 1.0f / std::sqrt((float)Dh);
 
     Var out = newNode(q->shape, {q, k, v}, anyReq({&q, &k, &v}));
-    // Per (batch,head) softmax probs cached for backward.
+    // Per (batch,head) softmax probs cached for backward (+ the soft-cap tanh).
     auto P = std::make_shared<std::vector<float>>((size_t)B * num_heads * T * T, 0.0f);
+    auto Tc = std::make_shared<std::vector<float>>(softcap > 0.0f ? (size_t)B * num_heads * T * T : 0, 0.0f);
 
     std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dh), S(T * T), Oh(T * Dh);
     for (int64_t b = 0; b < B; ++b)
@@ -491,7 +493,16 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
             const int64_t lim = causal ? i : (T - 1);
             const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
             float mx = -1e30f;
-            for (int64_t j = lo; j <= lim; ++j) { S[i * T + j] *= scale; mx = std::max(mx, S[i * T + j]); }
+            float* Th = softcap > 0.0f ? Tc->data() + ((size_t)b * num_heads + h) * T * T : nullptr;
+            for (int64_t j = lo; j <= lim; ++j) {
+                S[i * T + j] *= scale;
+                if (Th) {
+                    const float t = std::tanh(S[i * T + j] / softcap);
+                    Th[i * T + j] = t;
+                    S[i * T + j] = softcap * t;
+                }
+                mx = std::max(mx, S[i * T + j]);
+            }
             float sum = 0.0f;
             for (int64_t j = lo; j <= lim; ++j) { float e = std::exp(S[i * T + j] - mx); Ph[i * T + j] = e; sum += e; }
             const float invs = 1.0f / sum;
@@ -505,7 +516,7 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
     }
 
     Node* op = out.get(); Var Q = q, K = k, V = v;
-    out->backward_fn = [op, Q, K, V, P, B, T, D, Dh, num_heads, scale]() {
+    out->backward_fn = [op, Q, K, V, P, Tc, B, T, D, Dh, num_heads, scale, softcap]() {
         std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dh), dO(T * Dh);
         std::vector<float> dV(T * Dh), dP(T * T), dS(T * T), dQ(T * Dh), dK(T * Dh);
         for (int64_t b = 0; b < B; ++b)
@@ -521,11 +532,15 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
                 }
             intree::gemm_f32_rows(true, false, T, Dh, T, Ph, dO.data(), dV.data(), 0, T);
             intree::gemm_f32_rows(false, true, T, T, Dh, dO.data(), Vh.data(), dP.data(), 0, T);
+            const float* Th = softcap > 0.0f ? Tc->data() + ((size_t)b * num_heads + h) * T * T : nullptr;
             for (int64_t i = 0; i < T; ++i) {
                 float dot = 0.0f;
                 for (int64_t j = 0; j < T; ++j) dot += Ph[i * T + j] * dP[i * T + j];
-                for (int64_t j = 0; j < T; ++j)
-                    dS[i * T + j] = Ph[i * T + j] * (dP[i * T + j] - dot) * scale;
+                for (int64_t j = 0; j < T; ++j) {
+                    float g = Ph[i * T + j] * (dP[i * T + j] - dot) * scale;
+                    if (Th) g *= 1.0f - Th[i * T + j] * Th[i * T + j];   // d(c·tanh(s/c))/ds
+                    dS[i * T + j] = g;
+                }
             }
             intree::gemm_f32_rows(false, false, T, Dh, T, dS.data(), Kh.data(), dQ.data(), 0, T);
             intree::gemm_f32_rows(true, false, T, Dh, T, dS.data(), Qh.data(), dK.data(), 0, T);
@@ -544,13 +559,14 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
 // Same math as attention() but stores only O[T,Dh] and the per-row logsumexp
 // L[T] per head (O(T) extra) instead of the full T×T probabilities; the backward
 // recomputes scores on the fly (FA2-style, using D_i = Σ_d dO[i,d]·O[i,d]).
-Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window) {
+Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
+                    float scaleArg, float softcap) {
     if (q->shape.size() != 2 || q->shape != k->shape || q->shape != v->shape)
         throw std::runtime_error("flash_attention: Q/K/V must share shape [T, H*Dh]");
     const int64_t T = q->shape[0], Dm = q->shape[1];
     const int64_t Dh = Dm / num_heads;
     if (Dh * num_heads != Dm) throw std::runtime_error("flash_attention: bad head_dim");
-    const float scale = 1.0f / std::sqrt((float)Dh);
+    const float scale = scaleArg > 0.0f ? scaleArg : 1.0f / std::sqrt((float)Dh);
 
     Var out = newNode({T, Dm}, {q, k, v}, anyReq({&q, &k, &v}));
     // Per-head logsumexp L[T], cached for the backward recompute.
@@ -573,6 +589,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
                 float s = 0.0f;
                 for (int64_t d = 0; d < Dh; ++d) s += qi[d] * kj[d];
                 s *= scale;
+                if (softcap > 0.0f) s = softcap * std::tanh(s / softcap);
                 const float m_new = std::max(m, s);
                 const float corr = std::exp(m - m_new);
                 const float p = std::exp(s - m_new);
@@ -589,7 +606,7 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
     }
 
     Node* op = out.get(); Var Qv = q, Kv = k, Vv = v;
-    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, num_heads, scale, causal, window]() {
+    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, num_heads, scale, causal, window, softcap]() {
         const float* Q = Qv->data.data();
         const float* K = Kv->data.data();
         const float* V = Vv->data.data();
@@ -611,8 +628,10 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
                     const float* vj = V + j * Dm + col;
                     float s = 0.0f, dp = 0.0f;
                     for (int64_t d = 0; d < Dh; ++d) { s += qi[d] * kj[d]; dp += dOi[d] * vj[d]; }
-                    const float p  = std::exp(s * scale - L[i]);   // P[i,j]
-                    const float ds = p * (dp - Di) * scale;        // dS[i,j]
+                    float sc = s * scale, capd = 1.0f;
+                    if (softcap > 0.0f) { const float t = std::tanh(sc / softcap); sc = softcap * t; capd = 1.0f - t * t; }
+                    const float p  = std::exp(sc - L[i]);          // P[i,j]
+                    const float ds = p * (dp - Di) * scale * capd; // dS[i,j]
                     if (Qv->requires_grad) { float* dq = Qv->grad.data() + i * Dm + col; for (int64_t d = 0; d < Dh; ++d) dq[d] += ds * kj[d]; }
                     if (Kv->requires_grad) { float* dk = Kv->grad.data() + j * Dm + col; for (int64_t d = 0; d < Dh; ++d) dk[d] += ds * qi[d]; }
                     if (Vv->requires_grad) { float* dv = Vv->grad.data() + j * Dm + col; for (int64_t d = 0; d < Dh; ++d) dv[d] += p * dOi[d]; }
