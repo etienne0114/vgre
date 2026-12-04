@@ -482,31 +482,36 @@ Var rope(const Var& x, int num_heads, float base, float pos_scale) {
 // the batch dim folds into an outer loop so the per-(batch,head) math is shared.
 Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
               float scaleArg, float softcap) {
-    if ((q->shape.size() != 2 && q->shape.size() != 3) || q->shape != k->shape || q->shape != v->shape)
-        throw std::runtime_error("attention: Q/K/V must share shape [T,H*Dh] or [B,T,H*Dh]");
+    if ((q->shape.size() != 2 && q->shape.size() != 3) || q->shape != k->shape ||
+        v->shape.size() != q->shape.size() || !std::equal(q->shape.begin(), q->shape.end() - 1, v->shape.begin()))
+        throw std::runtime_error("attention: Q/K must share shape [T,H*Dh] or [B,T,H*Dh]; V [T,H*Dv] or [B,T,H*Dv]");
     const bool batched = q->shape.size() == 3;
     const int64_t B  = batched ? q->shape[0] : 1;
     const int64_t T  = q->shape[batched ? 1 : 0];
     const int64_t D  = q->shape[batched ? 2 : 1];
     const int64_t Dh = D / num_heads;
-    if (Dh * num_heads != D) throw std::runtime_error("attention: bad head_dim");
+    const int64_t DV = v->shape.back();                     // value width (MLA: Dv != Dh)
+    const int64_t Dv = DV / num_heads;
+    if (Dh * num_heads != D || Dv * num_heads != DV) throw std::runtime_error("attention: bad head_dim");
     const float scale = scaleArg > 0.0f ? scaleArg : 1.0f / std::sqrt((float)Dh);
 
-    Var out = newNode(q->shape, {q, k, v}, anyReq({&q, &k, &v}));
+    Var out = newNode(v->shape, {q, k, v}, anyReq({&q, &k, &v}));
     // Per (batch,head) softmax probs cached for backward (+ the soft-cap tanh).
     auto P = std::make_shared<std::vector<float>>((size_t)B * num_heads * T * T, 0.0f);
     auto Tc = std::make_shared<std::vector<float>>(softcap > 0.0f ? (size_t)B * num_heads * T * T : 0, 0.0f);
 
-    std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dh), S(T * T), Oh(T * Dh);
+    std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dv), S(T * T), Oh(T * Dv);
     for (int64_t b = 0; b < B; ++b)
     for (int h = 0; h < num_heads; ++h) {
         const int64_t col = b * T * D + (int64_t)h * Dh;     // base offset into [B,T,D]
-        for (int64_t t = 0; t < T; ++t)
+        const int64_t vcol = b * T * DV + (int64_t)h * Dv;   // base offset into [B,T,DV]
+        for (int64_t t = 0; t < T; ++t) {
             for (int64_t d = 0; d < Dh; ++d) {
                 Qh[t * Dh + d] = q->data[col + t * D + d];
                 Kh[t * Dh + d] = k->data[col + t * D + d];
-                Vh[t * Dh + d] = v->data[col + t * D + d];
             }
+            for (int64_t d = 0; d < Dv; ++d) Vh[t * Dv + d] = v->data[vcol + t * DV + d];
+        }
         intree::gemm_f32_rows(false, true, T, T, Dh, Qh.data(), Kh.data(), S.data(), 0, T);
         float* Ph = P->data() + ((size_t)b * num_heads + h) * T * T;
         for (int64_t i = 0; i < T; ++i) {
@@ -530,28 +535,32 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
             for (int64_t j = 0; j < lo; ++j) Ph[i * T + j] = 0.0f;
             for (int64_t j = lim + 1; j < T; ++j) Ph[i * T + j] = 0.0f;
         }
-        intree::gemm_f32_rows(false, false, T, Dh, T, Ph, Vh.data(), Oh.data(), 0, T);
+        intree::gemm_f32_rows(false, false, T, Dv, T, Ph, Vh.data(), Oh.data(), 0, T);
         for (int64_t t = 0; t < T; ++t)
-            for (int64_t d = 0; d < Dh; ++d) out->data[col + t * D + d] = Oh[t * Dh + d];
+            for (int64_t d = 0; d < Dv; ++d) out->data[vcol + t * DV + d] = Oh[t * Dv + d];
     }
 
     Node* op = out.get(); Var Q = q, K = k, V = v;
-    out->backward_fn = [op, Q, K, V, P, Tc, B, T, D, Dh, num_heads, scale, softcap]() {
-        std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dh), dO(T * Dh);
-        std::vector<float> dV(T * Dh), dP(T * T), dS(T * T), dQ(T * Dh), dK(T * Dh);
+    out->backward_fn = [op, Q, K, V, P, Tc, B, T, D, Dh, DV, Dv, num_heads, scale, softcap]() {
+        std::vector<float> Qh(T * Dh), Kh(T * Dh), Vh(T * Dv), dO(T * Dv);
+        std::vector<float> dV(T * Dv), dP(T * T), dS(T * T), dQ(T * Dh), dK(T * Dh);
         for (int64_t b = 0; b < B; ++b)
         for (int h = 0; h < num_heads; ++h) {
             const int64_t col = b * T * D + (int64_t)h * Dh;
+            const int64_t vcol = b * T * DV + (int64_t)h * Dv;
             const float* Ph = P->data() + ((size_t)b * num_heads + h) * T * T;
-            for (int64_t t = 0; t < T; ++t)
+            for (int64_t t = 0; t < T; ++t) {
                 for (int64_t d = 0; d < Dh; ++d) {
                     Qh[t * Dh + d] = Q->data[col + t * D + d];
                     Kh[t * Dh + d] = K->data[col + t * D + d];
-                    Vh[t * Dh + d] = V->data[col + t * D + d];
-                    dO[t * Dh + d] = op->grad[col + t * D + d];
                 }
-            intree::gemm_f32_rows(true, false, T, Dh, T, Ph, dO.data(), dV.data(), 0, T);
-            intree::gemm_f32_rows(false, true, T, T, Dh, dO.data(), Vh.data(), dP.data(), 0, T);
+                for (int64_t d = 0; d < Dv; ++d) {
+                    Vh[t * Dv + d] = V->data[vcol + t * DV + d];
+                    dO[t * Dv + d] = op->grad[vcol + t * DV + d];
+                }
+            }
+            intree::gemm_f32_rows(true, false, T, Dv, T, Ph, dO.data(), dV.data(), 0, T);
+            intree::gemm_f32_rows(false, true, T, T, Dv, dO.data(), Vh.data(), dP.data(), 0, T);
             const float* Th = softcap > 0.0f ? Tc->data() + ((size_t)b * num_heads + h) * T * T : nullptr;
             for (int64_t i = 0; i < T; ++i) {
                 float dot = 0.0f;
@@ -564,12 +573,14 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
             }
             intree::gemm_f32_rows(false, false, T, Dh, T, dS.data(), Kh.data(), dQ.data(), 0, T);
             intree::gemm_f32_rows(true, false, T, Dh, T, dS.data(), Qh.data(), dK.data(), 0, T);
-            for (int64_t t = 0; t < T; ++t)
+            for (int64_t t = 0; t < T; ++t) {
                 for (int64_t d = 0; d < Dh; ++d) {
                     if (Q->requires_grad) Q->grad[col + t * D + d] += dQ[t * Dh + d];
                     if (K->requires_grad) K->grad[col + t * D + d] += dK[t * Dh + d];
-                    if (V->requires_grad) V->grad[col + t * D + d] += dV[t * Dh + d];
                 }
+                if (V->requires_grad)
+                    for (int64_t d = 0; d < Dv; ++d) V->grad[vcol + t * DV + d] += dV[t * Dv + d];
+            }
         }
     };
     return out;
@@ -581,14 +592,14 @@ Var attention(const Var& q, const Var& k, const Var& v, int num_heads, bool caus
 // recomputes scores on the fly (FA2-style, using D_i = Σ_d dO[i,d]·O[i,d]).
 Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, bool causal, int window,
                     float scaleArg, float softcap) {
-    if (q->shape.size() != 2 || q->shape != k->shape || q->shape != v->shape)
-        throw std::runtime_error("flash_attention: Q/K/V must share shape [T, H*Dh]");
-    const int64_t T = q->shape[0], Dm = q->shape[1];
-    const int64_t Dh = Dm / num_heads;
-    if (Dh * num_heads != Dm) throw std::runtime_error("flash_attention: bad head_dim");
+    if (q->shape.size() != 2 || q->shape != k->shape || v->shape.size() != 2 || v->shape[0] != q->shape[0])
+        throw std::runtime_error("flash_attention: Q/K must share shape [T, H*Dh]; V is [T, H*Dv]");
+    const int64_t T = q->shape[0], Dm = q->shape[1], DV = v->shape[1];
+    const int64_t Dh = Dm / num_heads, Dv = DV / num_heads;
+    if (Dh * num_heads != Dm || Dv * num_heads != DV) throw std::runtime_error("flash_attention: bad head_dim");
     const float scale = scaleArg > 0.0f ? scaleArg : 1.0f / std::sqrt((float)Dh);
 
-    Var out = newNode({T, Dm}, {q, k, v}, anyReq({&q, &k, &v}));
+    Var out = newNode({T, DV}, {q, k, v}, anyReq({&q, &k, &v}));
     // Per-head logsumexp L[T], cached for the backward recompute.
     auto Lcache = std::make_shared<std::vector<float>>((size_t)num_heads * T, 0.0f);
 
@@ -596,14 +607,14 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
     const float* K = k->data.data();
     const float* V = v->data.data();
     for (int h = 0; h < num_heads; ++h) {
-        const int64_t col = (int64_t)h * Dh;
+        const int64_t col = (int64_t)h * Dh, vcol = (int64_t)h * Dv;
         float* L = Lcache->data() + (size_t)h * T;
         for (int64_t i = 0; i < T; ++i) {
             const int64_t lim = causal ? i : (T - 1);
             const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
             const float* qi = Q + i * Dm + col;
             float m = -1e30f, l = 0.0f;
-            std::vector<float> acc((size_t)Dh, 0.0f);
+            std::vector<float> acc((size_t)Dv, 0.0f);
             for (int64_t j = lo; j <= lim; ++j) {
                 const float* kj = K + j * Dm + col;
                 float s = 0.0f;
@@ -614,47 +625,48 @@ Var flash_attention(const Var& q, const Var& k, const Var& v, int num_heads, boo
                 const float corr = std::exp(m - m_new);
                 const float p = std::exp(s - m_new);
                 l = l * corr + p;
-                const float* vj = V + j * Dm + col;
-                for (int64_t d = 0; d < Dh; ++d) acc[d] = acc[d] * corr + p * vj[d];
+                const float* vj = V + j * DV + vcol;
+                for (int64_t d = 0; d < Dv; ++d) acc[d] = acc[d] * corr + p * vj[d];
                 m = m_new;
             }
             const float inv = (l > 0.0f) ? 1.0f / l : 0.0f;
-            float* oi = out->data.data() + i * Dm + col;
-            for (int64_t d = 0; d < Dh; ++d) oi[d] = acc[d] * inv;
+            float* oi = out->data.data() + i * DV + vcol;
+            for (int64_t d = 0; d < Dv; ++d) oi[d] = acc[d] * inv;
             L[i] = m + std::log(l > 0.0f ? l : 1.0f);   // logsumexp
         }
     }
 
     Node* op = out.get(); Var Qv = q, Kv = k, Vv = v;
-    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, num_heads, scale, causal, window, softcap]() {
+    out->backward_fn = [op, Qv, Kv, Vv, Lcache, T, Dm, Dh, DV, Dv, num_heads, scale, causal, window, softcap]() {
         const float* Q = Qv->data.data();
         const float* K = Kv->data.data();
         const float* V = Vv->data.data();
         const float* O = op->data.data();
         const float* dO = op->grad.data();
         for (int h = 0; h < num_heads; ++h) {
-            const int64_t col = (int64_t)h * Dh;
+            const int64_t col = (int64_t)h * Dh, vcol = (int64_t)h * Dv;
             const float* L = Lcache->data() + (size_t)h * T;
             for (int64_t i = 0; i < T; ++i) {
                 const int64_t lim = causal ? i : (T - 1);
                 const int64_t lo = (causal && window > 0) ? std::max<int64_t>(0, i - window + 1) : 0;
                 const float* qi = Q + i * Dm + col;
-                const float* dOi = dO + i * Dm + col;
-                const float* Oi = O + i * Dm + col;
+                const float* dOi = dO + i * DV + vcol;
+                const float* Oi = O + i * DV + vcol;
                 float Di = 0.0f;                          // FA2: D_i = Σ_d dO·O
-                for (int64_t d = 0; d < Dh; ++d) Di += dOi[d] * Oi[d];
+                for (int64_t d = 0; d < Dv; ++d) Di += dOi[d] * Oi[d];
                 for (int64_t j = lo; j <= lim; ++j) {
                     const float* kj = K + j * Dm + col;
-                    const float* vj = V + j * Dm + col;
+                    const float* vj = V + j * DV + vcol;
                     float s = 0.0f, dp = 0.0f;
-                    for (int64_t d = 0; d < Dh; ++d) { s += qi[d] * kj[d]; dp += dOi[d] * vj[d]; }
+                    for (int64_t d = 0; d < Dh; ++d) s += qi[d] * kj[d];
+                    for (int64_t d = 0; d < Dv; ++d) dp += dOi[d] * vj[d];
                     float sc = s * scale, capd = 1.0f;
                     if (softcap > 0.0f) { const float t = std::tanh(sc / softcap); sc = softcap * t; capd = 1.0f - t * t; }
                     const float p  = std::exp(sc - L[i]);          // P[i,j]
                     const float ds = p * (dp - Di) * scale * capd; // dS[i,j]
                     if (Qv->requires_grad) { float* dq = Qv->grad.data() + i * Dm + col; for (int64_t d = 0; d < Dh; ++d) dq[d] += ds * kj[d]; }
                     if (Kv->requires_grad) { float* dk = Kv->grad.data() + j * Dm + col; for (int64_t d = 0; d < Dh; ++d) dk[d] += ds * qi[d]; }
-                    if (Vv->requires_grad) { float* dv = Vv->grad.data() + j * Dm + col; for (int64_t d = 0; d < Dh; ++d) dv[d] += p * dOi[d]; }
+                    if (Vv->requires_grad) { float* dv = Vv->grad.data() + j * DV + vcol; for (int64_t d = 0; d < Dv; ++d) dv[d] += p * dOi[d]; }
                 }
             }
         }
@@ -827,6 +839,33 @@ Var selective_scan(const Var& a, const Var& b) {
             ThreadPool::global().parallelFor(D, std::max<int64_t>(1, 8192 / std::max<int64_t>(T, 1)), bwd);
         else
             for (int64_t d = 0; d < D; ++d) bwd(d);
+    };
+    return out;
+}
+
+Var concat_heads(const Var& a, const Var& b, int num_heads) {
+    if (a->shape.size() != 2 || b->shape.size() != 2 || a->shape[0] != b->shape[0] || num_heads <= 0 ||
+        a->shape[1] % num_heads != 0 || b->shape[1] % num_heads != 0)
+        throw std::runtime_error("concat_heads: a [T,H*da] and b [T,H*db] with matching T");
+    const int64_t T = a->shape[0], da = a->shape[1] / num_heads, db = b->shape[1] / num_heads;
+    const int64_t W = (int64_t)num_heads * (da + db);
+    Var out = newNode({T, W}, {a, b}, anyReq({&a, &b}));
+    for (int64_t t = 0; t < T; ++t)
+        for (int h = 0; h < num_heads; ++h) {
+            float* o = &out->data[t * W + h * (da + db)];
+            std::memcpy(o, &a->data[t * num_heads * da + h * da], sizeof(float) * da);
+            std::memcpy(o + da, &b->data[t * num_heads * db + h * db], sizeof(float) * db);
+        }
+    Node* op = out.get(); Var A = a, B = b;
+    out->backward_fn = [op, A, B, T, da, db, W, num_heads]() {
+        for (int64_t t = 0; t < T; ++t)
+            for (int h = 0; h < num_heads; ++h) {
+                const float* g = &op->grad[t * W + h * (da + db)];
+                if (A->requires_grad)
+                    for (int64_t i = 0; i < da; ++i) A->grad[t * num_heads * da + h * da + i] += g[i];
+                if (B->requires_grad)
+                    for (int64_t i = 0; i < db; ++i) B->grad[t * num_heads * db + h * db + i] += g[da + i];
+            }
     };
     return out;
 }

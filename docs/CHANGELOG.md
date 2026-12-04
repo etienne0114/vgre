@@ -4,6 +4,39 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — DeepSeek-V2/V3: multi-head latent attention and DeepSeek routing
+
+- Multi-head latent attention (MLA) in `GPT`: `Config::q_lora_rank`, `kv_lora_rank`,
+  `qk_nope_dim`, `qk_rope_dim`, `v_head_dim`. Queries go through an optional
+  low-rank bottleneck with RMSNorm; keys and values come from one RMS-normalized
+  latent plus a decoupled rotary key shared by all heads. Training forward builds
+  full K/V (new `concat_heads` autograd op; `attention` / `flash_attention` accept
+  a value width different from the key width). Cached decode, batched prefill,
+  speculative verify and `BatchDecoder` store only the latent and the rotated key
+  per token and use absorbed attention (the key up-projection folded into the
+  query, the value up-projection applied after the weighted sum). An int8/int4 KV
+  cache is refused for MLA models.
+- DeepSeek routing in `GPT`: sigmoid gates (`moe_sigmoid`), a selection-only bias
+  (`moe_selection_bias`, loaded from `e_score_correction_bias` / `exp_probs_b`), a
+  gate scale (`moe_route_scale`), group-limited top-k (`moe_n_group`,
+  `moe_topk_group`; groups ranked by their top score for softmax, by the sum of
+  their top two for sigmoid, in `core/moe.h`), and leading dense layers
+  (`moe_layer_start`). Gradients flow through the sigmoid gates.
+- Loaders: DeepSeek-V2/V3 safetensors (`kv_a_proj_with_mqa`, `kv_b_proj`,
+  `q_a_proj`/`q_b_proj`, `mlp.shared_experts`), llama.cpp `deepseek2` GGUF (joint
+  `attn_kv_b` or split `attn_k_b`/`attn_v_b`); `deepseek_config_from_gguf` /
+  `vgre_lm_open_deepseek_gguf` configure the model from the metadata, including the
+  YaRN `mscale_all_dim` attention scale.
+- Python: `hf_config_options` maps `deepseek_v2` / `deepseek_v3` `config.json`
+  (`greedy`, `group_limited_greedy` and `noaux_tc` routing, YaRN mscale);
+  `LanguageModel.open_deepseek_gguf`, and `from_gguf` dispatches `deepseek2`.
+- Verified against transformers 5.12.1 on tiny fixtures
+  (`tests/data/moe_tiny/deepseek_v2`, `deepseek_v3`, covering no query bottleneck
+  plus softmax groups plus two shared experts, and query bottleneck plus YaRN plus
+  sigmoid gates with bias): logits within 6e-7 from safetensors and GGUF, every
+  decode path equal to forward greedy, and MLA plus sigmoid-routing gradients match
+  finite differences (`XlaMoeLoader`, `PythonMoeModels`).
+
 ## 2026-12 (continued) — Mixtral, Qwen2-MoE and Qwen3-MoE models
 
 - `GPT` layers can be sparse mixtures of experts: `Config::n_expert`,

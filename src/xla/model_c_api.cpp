@@ -159,6 +159,17 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "shared_ff")          c.shared_ff = asInt();
                 else if (key == "shared_expert_gate") c.shared_expert_gate = asBool();
                 else if (key == "moe_norm_topk")      c.moe_norm_topk = asBool();
+                else if (key == "moe_sigmoid")        c.moe_sigmoid = asBool();
+                else if (key == "moe_route_scale")    c.moe_route_scale = asFloat();
+                else if (key == "moe_n_group")        c.moe_n_group = asInt();
+                else if (key == "moe_topk_group")     c.moe_topk_group = asInt();
+                else if (key == "moe_selection_bias") c.moe_selection_bias = asBool();
+                else if (key == "moe_layer_start")    c.moe_layer_start = asInt();
+                else if (key == "q_lora_rank")        c.q_lora_rank = asInt();
+                else if (key == "kv_lora_rank")       c.kv_lora_rank = asInt();
+                else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();
+                else if (key == "qk_rope_dim")        c.qk_rope_dim = asInt();
+                else if (key == "v_head_dim")         c.v_head_dim = asInt();
                 else if (key == "rope_type")          rs.type = val;
                 else if (key == "rope_factor")        rs.factor = asFloat();
                 else if (key == "rope_low_freq_factor")  rs.low_freq_factor = asFloat();
@@ -184,6 +195,21 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
         h->gpt = std::make_unique<model::GPT>(c, seed);
         h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
         return h;
+    } LM_CATCH(return nullptr)
+}
+
+vgre_lm* vgre_lm_open_deepseek_gguf(const char* path, int max_seq, unsigned seed) {
+    if (!path) return nullptr;
+    try {
+        model::Config c;
+        std::string err;
+        if (!model::deepseek_config_from_gguf(path, max_seq, c, &err)) throw std::runtime_error(err);
+        auto h = std::make_unique<vgre_lm>();
+        h->gpt = std::make_unique<model::GPT>(c, seed);
+        if (!model::load_gguf_llama(*h->gpt, path))
+            throw std::runtime_error(std::string("cannot load DeepSeek weights from ") + path);
+        h->opt = std::make_unique<optim::AdamW>(h->gpt->parameters(), 3e-3f);
+        return h.release();
     } LM_CATCH(return nullptr)
 }
 

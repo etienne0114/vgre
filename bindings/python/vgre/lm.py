@@ -20,6 +20,7 @@ Example
 """
 
 import ctypes
+import math
 import os
 from typing import List, Optional, Tuple
 
@@ -53,6 +54,9 @@ def _bind() -> None:
         _lib.vgre_lm_create_spec.restype = c.c_void_p
         _lib.vgre_lm_open_gemma_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
         _lib.vgre_lm_open_gemma_gguf.restype = c.c_void_p
+        if hasattr(_lib, "vgre_lm_open_deepseek_gguf"):
+            _lib.vgre_lm_open_deepseek_gguf.argtypes = [c.c_char_p, c.c_int, c.c_uint]
+            _lib.vgre_lm_open_deepseek_gguf.restype = c.c_void_p
         _lib.vgre_lm_vocab.argtypes = [c.c_void_p]
         _lib.vgre_lm_vocab.restype = c.c_int
         _lib.vgre_lm_get_rope_norm.argtypes = [c.c_void_p, P(c.c_float), P(c.c_float)]
@@ -638,12 +642,66 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  "rope_beta_fast", "rope_beta_slow", "rope_truncate", "rope_attn_factor", "rope_original_ctx",
                  "rope_long_factors", "rope_short_factors", "rope_freq_factors",
                  # mixture of experts (Mixtral, Qwen2-MoE, Qwen3-MoE)
-                 "n_expert", "n_expert_used", "expert_ff", "shared_ff", "shared_expert_gate", "moe_norm_topk")
+                 "n_expert", "n_expert_used", "expert_ff", "shared_ff", "shared_expert_gate", "moe_norm_topk",
+                 # DeepSeek routing: sigmoid gates, gate scale, expert groups,
+                 # selection bias, leading dense layers
+                 "moe_sigmoid", "moe_route_scale", "moe_n_group", "moe_topk_group", "moe_selection_bias",
+                 "moe_layer_start",
+                 # multi-head latent attention (DeepSeek-V2/V3)
+                 "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
+
+
+def _yarn_mscale(factor: float, mscale: float) -> float:
+    """DeepSeek's YaRN magnitude correction (transformers' get_mscale)."""
+    return 1.0 if factor <= 1.0 or not mscale else 0.1 * mscale * math.log(factor) + 1.0
+
+
+def _deepseek_options(cfg: dict, opts: dict) -> None:
+    """DeepSeek-V2/V3: multi-head latent attention plus routed/shared experts."""
+    if cfg.get("rope_interleave") is False:
+        raise ValueError("DeepSeek checkpoints with rope_interleave = false are not supported")
+    if int(cfg.get("moe_layer_freq", 1)) != 1:
+        raise ValueError("DeepSeek checkpoints with moe_layer_freq != 1 are not supported")
+    if cfg.get("attention_bias"):
+        raise ValueError("DeepSeek latent attention with projection biases is not supported")
+    nope, rope_d = int(cfg["qk_nope_head_dim"]), int(cfg["qk_rope_head_dim"])
+    opts.update(n_kv_head=opts["n_head"], attn_bias=False,
+                q_lora_rank=int(cfg.get("q_lora_rank") or 0), kv_lora_rank=int(cfg["kv_lora_rank"]),
+                qk_nope_dim=nope, qk_rope_dim=rope_d, v_head_dim=int(cfg["v_head_dim"]))
+    n_expert = int(cfg.get("n_routed_experts") or 0)
+    if n_expert:
+        moe_ff = int(cfg["moe_intermediate_size"])
+        opts.update(n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_tok"]), expert_ff=moe_ff,
+                    shared_ff=int(cfg.get("n_shared_experts") or 0) * moe_ff,
+                    moe_layer_start=int(cfg.get("first_k_dense_replace") or 0),
+                    moe_route_scale=float(cfg.get("routed_scaling_factor") or 1.0))
+        method = cfg.get("topk_method") or ("noaux_tc" if cfg["model_type"] == "deepseek_v3" else "greedy")
+        if method == "noaux_tc":                   # V3: sigmoid scores, bias-corrected selection
+            if (cfg.get("scoring_func") or "sigmoid") != "sigmoid":
+                raise ValueError("noaux_tc routing requires sigmoid scoring")
+            opts.update(moe_sigmoid=True, moe_selection_bias=True,
+                        moe_norm_topk=bool(cfg.get("norm_topk_prob", True)))
+        elif method in ("greedy", "group_limited_greedy"):
+            if (cfg.get("scoring_func") or "softmax") != "softmax":
+                raise ValueError(f"{method} routing requires softmax scoring")
+            # transformers' DeepSeek-V2 never renormalizes the selected gates.
+            opts["moe_norm_topk"] = False
+        else:
+            raise ValueError(f"DeepSeek topk_method '{method}' is not supported")
+        if method != "greedy":
+            opts.update(moe_n_group=int(cfg.get("n_group") or 1), moe_topk_group=int(cfg.get("topk_group") or 1))
+    # Attention scale: qk_head_dim^-0.5, times mscale(factor, mscale_all_dim)^2 under YaRN.
+    scale = float(nope + rope_d) ** -0.5
+    rope = cfg.get("rope_parameters") or cfg.get("rope_scaling") or {}
+    if (rope.get("rope_type") or rope.get("type")) == "yarn":
+        factor = float(rope["factor"])
+        scale *= _yarn_mscale(factor, float(rope.get("mscale_all_dim") or 0.0)) ** 2
+    opts["attn_scale"] = scale
 
 
 def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
-    Qwen2-MoE/Qwen3-MoE, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
+    Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Phi-3, Gemma 1/2/3) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3: the language model
@@ -651,7 +709,8 @@ def hf_config_options(cfg: dict) -> dict:
     mt = cfg.get("model_type", "llama")
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
-              "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe"}.get(mt)
+              "phi3": "phi3", "mixtral": "mixtral", "qwen2_moe": "qwen2moe", "qwen3_moe": "qwen3moe",
+              "deepseek_v2": "deepseek", "deepseek_v3": "deepseek"}.get(mt)
     if family is None:
         raise ValueError(f"model_type '{mt}' is not supported")
     n_head = int(cfg["num_attention_heads"])
@@ -665,6 +724,8 @@ def hf_config_options(cfg: dict) -> dict:
                 norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
     if family in ("qwen3", "qwen3moe"):
         opts["qk_norm"] = True
+    if family == "deepseek":
+        _deepseek_options(cfg, opts)
     # Hub configs name the expert count num_local_experts (Mixtral) or num_experts
     # (Qwen); newer transformers write num_local_experts for both.
     n_expert = cfg.get("num_local_experts") or cfg.get("num_experts")
@@ -692,13 +753,14 @@ def hf_config_options(cfg: dict) -> dict:
             raise ValueError(f"RoPE scaling '{kind}' is not supported for this model family")
         return 0.0
     if not family.startswith("gemma"):
-        head_dim = int(cfg.get("head_dim") or opts["d_model"] // n_head)
-        if head_dim * n_head != opts["d_model"]:
-            opts["head_dim"] = head_dim
         opts["rope_theta"] = theta(rope, 10000.0)
-        partial = float(rope.get("partial_rotary_factor", cfg.get("partial_rotary_factor", 1.0)))
-        if partial != 1.0:
-            opts["rope_dim"] = int(head_dim * partial)
+        if family != "deepseek":           # latent attention sizes its heads itself
+            head_dim = int(cfg.get("head_dim") or opts["d_model"] // n_head)
+            if head_dim * n_head != opts["d_model"]:
+                opts["head_dim"] = head_dim
+            partial = float(rope.get("partial_rotary_factor", cfg.get("partial_rotary_factor", 1.0)))
+            if partial != 1.0:
+                opts["rope_dim"] = int(head_dim * partial)
         kind = rope.get("rope_type", rope.get("type", "default")) or "default"
         orig = rope.get("original_max_position_embeddings", cfg.get("original_max_position_embeddings"))
         if kind in ("su", "longrope"):
@@ -708,7 +770,12 @@ def hf_config_options(cfg: dict) -> dict:
                         rope_short_factors=[float(x) for x in rope["short_factor"]], rope_factor=float(factor))
         elif kind == "yarn":
             factor = rope.get("factor") or (cfg.get("max_position_embeddings", 0) / orig)
-            if rope.get("mscale") and rope.get("mscale_all_dim") and rope.get("attention_factor") is None:
+            if family == "deepseek":
+                # The rotation's magnitude is mscale/mscale_all_dim; the mscale_all_dim
+                # part sits in attn_scale (see _deepseek_options).
+                opts["rope_attn_factor"] = _yarn_mscale(float(factor), float(rope.get("mscale") or 0.0)) / \
+                    _yarn_mscale(float(factor), float(rope.get("mscale_all_dim") or 0.0))
+            elif rope.get("mscale") and rope.get("mscale_all_dim") and rope.get("attention_factor") is None:
                 raise ValueError("YaRN with mscale/mscale_all_dim is not supported")
             opts.update(rope_factor=float(factor), rope_beta_fast=float(rope.get("beta_fast") or 32),
                         rope_beta_slow=float(rope.get("beta_slow") or 1),
@@ -1076,10 +1143,23 @@ class LanguageModel:
         return cls._from_handle(h)
 
     @classmethod
+    def open_deepseek_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
+        """Load a DeepSeek-V2/V3 GGUF (arch deepseek2): latent attention, expert
+        routing and YaRN are read from the file's metadata, as llama.cpp reads them."""
+        _require()
+        if not hasattr(_lib, "vgre_lm_open_deepseek_gguf"):
+            raise RuntimeError("the loaded native library predates DeepSeek support; reinstall vgre")
+        h = _lib.vgre_lm_open_deepseek_gguf(os.fspath(gguf_path).encode("utf-8"), int(max_seq),
+                                            int(seed) & 0xFFFFFFFF)
+        if not h:
+            raise RuntimeError(f"cannot open DeepSeek GGUF {gguf_path}: {_last_error()}")
+        return cls._from_handle(h)
+
+    @classmethod
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
         ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
-        Qwen2/3, Qwen2-MoE/Qwen3-MoE, Phi-3 or Gemma 1/2/3."""
+        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Phi-3 or Gemma 1/2/3."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
             opts = hf_config_options(json.load(f))

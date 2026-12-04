@@ -152,7 +152,9 @@ kernel.
   cluster collectives.
 - **Models:** Llama-style decoder (GQA, RoPE with linear/llama3/YaRN/LongRoPE scaling and partial rotary, SwiGLU, RMSNorm, sliding window) covering Llama, Mistral, Qwen2, Qwen3 (per-head QK-norm) and Phi-3/4,
   with sparse mixture-of-experts FFN layers (top-k router, optional sigmoid-gated shared
-  expert) for Mixtral, Qwen2-MoE and Qwen3-MoE;
+  expert; softmax or sigmoid gates, selection bias, grouped top-k, leading dense layers) for
+  Mixtral, Qwen2-MoE, Qwen3-MoE and DeepSeek-V2/V3, and multi-head latent attention
+  (low-rank Q/KV, decoupled rotary key, latent KV cache with absorbed decode) for DeepSeek;
   the same block with the Gemma options (decoupled head size, GeGLU, embedding scale, sandwich
   norms, logit soft caps, local/global layer patterns and RoPE bases, QK-norm) for Gemma 1/2/3;
   BitNet b1.58 (SubLN), Mamba-1

@@ -126,7 +126,10 @@ def write_gguf(path, kind, cfg, st_path):
     w.close()
 
 
-for kind in ("mixtral", "qwen2moe", "qwen3moe"):
+import sys  # noqa: E402
+ONLY = sys.argv[1:]
+
+for kind in [k for k in ("mixtral", "qwen2moe", "qwen3moe") if not ONLY or k in ONLY]:
     torch.manual_seed({"mixtral": 21, "qwen2moe": 22, "qwen3moe": 23}[kind])
     cfg, cls = build(kind)
     model = cls(cfg).eval()
@@ -141,4 +144,140 @@ for kind in ("mixtral", "qwen2moe", "qwen3moe"):
     logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
     write_gguf(os.path.join(out, "model.gguf"), kind, cfg, os.path.join(out, "model.safetensors"))
+    print(kind, "written:", sorted(os.listdir(out)))
+
+
+# ── DeepSeek-V2 / V3: multi-head latent attention + DeepSeek mixture of experts ──
+from transformers import DeepseekV2Config, DeepseekV2ForCausalLM, DeepseekV3Config, DeepseekV3ForCausalLM  # noqa: E402
+
+DS_COMMON = dict(vocab_size=256, hidden_size=64, intermediate_size=96, num_hidden_layers=3, num_attention_heads=4,
+                 num_key_value_heads=4, rms_norm_eps=1e-6, tie_word_embeddings=False, max_position_embeddings=128,
+                 kv_lora_rank=32, qk_rope_head_dim=8, qk_nope_head_dim=16, v_head_dim=12, moe_intermediate_size=32,
+                 n_routed_experts=8, num_experts_per_tok=2, first_k_dense_replace=1, n_group=4, topk_group=2,
+                 pad_token_id=0, bos_token_id=1, eos_token_id=2)
+DS_ATTN = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layernorm.weight": "ffn_norm.weight",
+           "self_attn.q_proj.weight": "attn_q.weight", "self_attn.q_a_proj.weight": "attn_q_a.weight",
+           "self_attn.q_a_layernorm.weight": "attn_q_a_norm.weight", "self_attn.q_b_proj.weight": "attn_q_b.weight",
+           "self_attn.kv_a_proj_with_mqa.weight": "attn_kv_a_mqa.weight",
+           "self_attn.kv_a_layernorm.weight": "attn_kv_a_norm.weight", "self_attn.o_proj.weight": "attn_output.weight",
+           "mlp.gate_proj.weight": "ffn_gate.weight", "mlp.up_proj.weight": "ffn_up.weight",
+           "mlp.down_proj.weight": "ffn_down.weight", "mlp.gate.weight": "ffn_gate_inp.weight",
+           "mlp.gate.e_score_correction_bias": "exp_probs_b.bias",
+           "mlp.shared_experts.gate_proj.weight": "ffn_gate_shexp.weight",
+           "mlp.shared_experts.up_proj.weight": "ffn_up_shexp.weight",
+           "mlp.shared_experts.down_proj.weight": "ffn_down_shexp.weight"}
+
+
+def build_deepseek(kind):
+    if kind == "deepseek_v2":
+        # V2-Lite style: no query bottleneck, softmax gates, group-limited greedy,
+        # two shared experts, a routed weight scale.
+        cfg = DeepseekV2Config(q_lora_rank=None, n_shared_experts=2, topk_method="group_limited_greedy",
+                               norm_topk_prob=False, routed_scaling_factor=1.5,
+                               rope_parameters={"rope_type": "default", "rope_theta": 10000.0}, **DS_COMMON)
+        return cfg, DeepseekV2ForCausalLM
+    # V3: query bottleneck, sigmoid gates with a selection bias, top-2-sum groups,
+    # renormalized and scaled gates, YaRN (with the mscale attention correction).
+    cfg = DeepseekV3Config(q_lora_rank=24, n_shared_experts=1, norm_topk_prob=True, routed_scaling_factor=2.5,
+                           rope_parameters={"rope_type": "yarn", "rope_theta": 10000.0, "factor": 4.0,
+                                            "original_max_position_embeddings": 32, "beta_fast": 32, "beta_slow": 1,
+                                            "mscale": 1.0, "mscale_all_dim": 1.0}, **DS_COMMON)
+    return cfg, DeepseekV3ForCausalLM
+
+
+def write_deepseek_gguf(path, kind, cfg, st_path):
+    import math
+    w = gguf.GGUFWriter(path, "deepseek2")
+    w.add_context_length(cfg.max_position_embeddings)
+    w.add_embedding_length(cfg.hidden_size)
+    w.add_feed_forward_length(cfg.intermediate_size)
+    w.add_block_count(cfg.num_hidden_layers)
+    w.add_head_count(cfg.num_attention_heads)
+    w.add_head_count_kv(1)
+    w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
+    w.add_rope_dimension_count(cfg.qk_rope_head_dim)
+    w.add_rope_freq_base(cfg.rope_parameters["rope_theta"])
+    if cfg.q_lora_rank:
+        w.add_q_lora_rank(cfg.q_lora_rank)
+    w.add_kv_lora_rank(cfg.kv_lora_rank)
+    # Current llama.cpp conversions: absorbed (MQA) lengths + the MLA head widths.
+    w.add_key_length(cfg.kv_lora_rank + cfg.qk_rope_head_dim)
+    w.add_value_length(cfg.kv_lora_rank)
+    w.add_key_length_mla(cfg.qk_nope_head_dim + cfg.qk_rope_head_dim)
+    w.add_value_length_mla(cfg.v_head_dim)
+    w.add_leading_dense_block_count(cfg.first_k_dense_replace)
+    w.add_expert_count(cfg.n_routed_experts)
+    w.add_expert_used_count(cfg.num_experts_per_tok)
+    w.add_expert_feed_forward_length(cfg.moe_intermediate_size)
+    w.add_expert_shared_count(cfg.n_shared_experts)
+    w.add_expert_weights_scale(cfg.routed_scaling_factor)
+    w.add_expert_weights_norm(bool(cfg.norm_topk_prob))
+    w.add_expert_gating_func(gguf.ExpertGatingFuncType.SIGMOID if kind == "deepseek_v3"
+                             else gguf.ExpertGatingFuncType.SOFTMAX)
+    w.add_expert_group_count(cfg.n_group)
+    w.add_expert_group_used_count(cfg.topk_group)
+    rp = cfg.rope_parameters
+    if rp.get("rope_type") == "yarn":
+        w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
+        w.add_rope_scaling_factor(rp["factor"])
+        w.add_rope_scaling_orig_ctx_len(rp["original_max_position_embeddings"])
+        w.add_rope_scaling_yarn_log_mul(0.1 * rp["mscale_all_dim"])
+    w.add_tokenizer_model("llama")
+    w.add_token_list([f"<t{i}>".encode() for i in range(cfg.vocab_size)])
+    H, nope, vd, R = cfg.num_attention_heads, cfg.qk_nope_head_dim, cfg.v_head_dim, cfg.kv_lora_rank
+    with safe_open(st_path, "pt") as f:
+        state = {k: f.get_tensor(k) for k in f.keys()}
+    stacks = {}
+    for k, v in sorted(state.items()):
+        v = v.float()
+        if k in TOP:
+            w.add_tensor(TOP[k], v.numpy())
+            continue
+        parts = k.split(".")
+        layer, rest = parts[2], ".".join(parts[3:])
+        if ".experts." in rest:
+            e = int(rest.split(".experts.")[1].split(".")[0])
+            stacks.setdefault((layer, EXPERT[rest.split(".")[-2]]), {})[e] = v.numpy()
+            continue
+        if rest == "self_attn.kv_b_proj.weight":
+            # llama.cpp splits the latent expansion per head: k_b [H, latent, nope]
+            # (transposed) and v_b [H, v, latent].
+            kv_b = v.view(H, nope + vd, R)
+            k_b, v_b = torch.split(kv_b, [nope, vd], dim=1)
+            w.add_tensor(f"blk.{layer}.attn_k_b.weight", k_b.transpose(1, 2).contiguous().numpy())
+            w.add_tensor(f"blk.{layer}.attn_v_b.weight", v_b.contiguous().numpy())
+            continue
+        w.add_tensor(f"blk.{layer}.{DS_ATTN[rest]}", v.numpy())
+    for (layer, name), per in sorted(stacks.items()):
+        w.add_tensor(f"blk.{layer}.{name}.weight", np.stack([per[e] for e in range(cfg.n_routed_experts)]))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+
+
+for kind in [k for k in ("deepseek_v2", "deepseek_v3") if not ONLY or k in ONLY]:
+    torch.manual_seed({"deepseek_v2": 24, "deepseek_v3": 25}[kind])
+    cfg, cls = build_deepseek(kind)
+    model = cls(cfg).eval()
+    if kind == "deepseek_v2":
+        # transformers' group_limited_greedy reads self.num_experts, which its
+        # DeepseekV2Moe never sets; supply it so the reference runs its own routing.
+        for layer in model.model.layers:
+            if hasattr(layer.mlp, "route_tokens_to_experts"):
+                layer.mlp.num_experts = cfg.n_routed_experts
+    with torch.no_grad():
+        for p in model.parameters():
+            p.normal_(0.0, 0.2)
+        for name, b in model.named_buffers():
+            if name.endswith("e_score_correction_bias"):
+                b.normal_(0.0, 0.1)
+    out = os.path.join(HERE, kind)
+    os.makedirs(out, exist_ok=True)
+    model.save_pretrained(out, safe_serialization=True)
+    with torch.no_grad():
+        logits = model(torch.tensor([IDS])).logits[0].float().numpy()
+    logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
+    json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
+    write_deepseek_gguf(os.path.join(out, "model.gguf"), kind, cfg, os.path.join(out, "model.safetensors"))
     print(kind, "written:", sorted(os.listdir(out)))

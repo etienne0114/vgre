@@ -115,6 +115,23 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                                     "(needs 1 <= n_expert_used <= n_expert; a shared-expert gate needs shared_ff)");
     if (cfg_.moe() && cfg_.sub_norm)
         throw std::invalid_argument("GPT: BitNet SubLN is not defined for mixture-of-experts layers");
+    if (!std::isfinite(cfg_.moe_route_scale) || cfg_.moe_route_scale <= 0.0f || cfg_.moe_n_group < 1 ||
+        cfg_.moe_layer_start < 0 || cfg_.moe_layer_start > cfg_.n_layer ||
+        (cfg_.moe_n_group > 1 && (!cfg_.moe() || cfg_.n_expert % cfg_.moe_n_group != 0 || cfg_.moe_topk_group < 1 ||
+                                  cfg_.moe_topk_group > cfg_.moe_n_group ||
+                                  cfg_.n_expert_used > cfg_.moe_topk_group * (cfg_.n_expert / cfg_.moe_n_group))) ||
+        (!cfg_.moe() && (cfg_.moe_selection_bias || cfg_.moe_sigmoid || cfg_.moe_layer_start != 0)))
+        throw std::invalid_argument("GPT: invalid expert routing (route scale > 0; n_group must divide n_expert "
+                                    "with 1 <= topk_group <= n_group and enough eligible experts; "
+                                    "moe_layer_start within the layers)");
+    if (cfg_.q_lora_rank < 0 || cfg_.kv_lora_rank < 0 ||
+        (cfg_.mla() && (cfg_.qk_nope_dim <= 0 || cfg_.qk_rope_dim <= 0 || cfg_.qk_rope_dim % 2 != 0 ||
+                        cfg_.v_head_dim <= 0 || cfg_.attn_bias || cfg_.qk_norm || cfg_.sub_norm ||
+                        cfg_.kv_heads() != cfg_.n_head || cfg_.rope_dim != 0 || cfg_.head_dim_override != 0)) ||
+        (!cfg_.mla() && (cfg_.q_lora_rank || cfg_.qk_nope_dim || cfg_.qk_rope_dim || cfg_.v_head_dim)))
+        throw std::invalid_argument("GPT: invalid latent-attention configuration (kv_lora_rank > 0 needs an even "
+                                    "qk_rope_dim and v_head_dim > 0, full heads, and no attention bias, QK-norm, "
+                                    "SubLN, rope_dim or head_dim override)");
     if (cfg_.n_kv_head < 0 || cfg_.kv_heads() > cfg_.n_head ||
         cfg_.n_head % cfg_.kv_heads() != 0)
         throw std::invalid_argument("GPT: n_kv_head must divide n_head and not exceed it");
@@ -124,24 +141,43 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         throw std::invalid_argument("GPT RoPE, normalization, and dropout settings are invalid");
 
     std::mt19937 rng(seed);
-    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.dense_ff();
+    const int D = cfg_.d_model, V = cfg_.vocab;
     const int KVD = cfg_.kv_dim();          // == D for MHA; smaller for GQA
     const int QD = cfg_.q_dim();            // == D unless head_dim_override decouples it
     const int HD = cfg_.head_dim();
     const float s_attn = 1.0f / std::sqrt((float)D);
     const float s_ff   = 1.0f / std::sqrt((float)D);
-    const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
     const int FE = cfg_.moe_ff();
     const float s_eproj = 1.0f / std::sqrt((float)FE);
 
     tok_emb_ = initParam({V, D}, 0.02f, rng, params_);
     layers_.resize(cfg_.n_layer);
-    for (auto& L : layers_) {
+    for (int li = 0; li < cfg_.n_layer; ++li) {
+        auto& L = layers_[(size_t)li];
+        const int F = cfg_.layer_ff(li);
+        const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
         L.ln1_g = initOnes(D, params_);
+        if (cfg_.mla()) {                   // DeepSeek multi-head latent attention
+            const int H = cfg_.n_head, R = cfg_.kv_lora_rank;
+            int qin = D;
+            if (cfg_.q_lora_rank > 0) {
+                L.q_a.w = initParam({D, cfg_.q_lora_rank}, s_attn, rng, params_);
+                L.q_a_norm_g = initOnes(cfg_.q_lora_rank, params_);
+                qin = cfg_.q_lora_rank;
+            }
+            L.Wq = initParam({qin, QD}, 1.0f / std::sqrt((float)qin), rng, params_);
+            L.kv_a.w = initParam({D, R}, s_attn, rng, params_);
+            L.kv_a_norm_g = initOnes(R, params_);
+            L.k_pe.w = initParam({D, cfg_.qk_rope_dim}, s_attn, rng, params_);
+            L.W_uk = initParam({R, (int64_t)H * cfg_.qk_nope_dim}, 1.0f / std::sqrt((float)R), rng, params_);
+            L.W_uv = initParam({R, (int64_t)H * cfg_.v_head_dim}, 1.0f / std::sqrt((float)R), rng, params_);
+            L.Wo = initParam({cfg_.o_dim(), D}, 1.0f / std::sqrt((float)cfg_.o_dim()), rng, params_);
+        } else {
         L.Wq    = initParam({D, QD},  s_attn, rng, params_);
         L.Wk    = initParam({D, KVD}, s_attn, rng, params_);   // GQA: fewer KV heads
         L.Wv    = initParam({D, KVD}, s_attn, rng, params_);
         L.Wo    = initParam({QD, D},  s_attn, rng, params_);
+        }
         if (cfg_.attn_bias) {                                  // Q/K/V biases (Qwen2), zero-init
             L.bq = make({QD},  std::vector<float>((size_t)QD, 0.0f), true); params_.push_back(L.bq);
             L.bk = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bk);
@@ -161,8 +197,10 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.Wup   = initParam({D, F}, s_ff, rng, params_);
             L.Wdown = initParam({F, D}, s_proj, rng, params_);
         }
-        if (cfg_.moe()) {
+        if (cfg_.moe_layer(li)) {
             L.router = initParam({D, cfg_.n_expert}, s_ff, rng, params_);
+            if (cfg_.moe_selection_bias)    // not a gradient-trained parameter
+                L.router_bias = make({cfg_.n_expert}, std::vector<float>((size_t)cfg_.n_expert, 0.0f), false);
             if (cfg_.shared_expert_gate) L.shexp_gate = initParam({D, 1}, s_ff, rng, params_);
             L.experts.resize((size_t)cfg_.n_expert);
             for (auto& E : L.experts) {
@@ -291,6 +329,18 @@ void GPT::set_rope_scaling(int rope_dim, const RopeScaling& rs) {
     cfg_ = c;
 }
 
+vgre::moe::RoutingOptions GPT::routingOptions(const Layer& L) const {
+    vgre::moe::RoutingOptions ro;
+    ro.gate_function = cfg_.moe_sigmoid ? vgre::moe::GateFunction::Sigmoid : vgre::moe::GateFunction::Softmax;
+    ro.renormalize = cfg_.moe_norm_topk;
+    ro.route_scale = cfg_.moe_route_scale;
+    ro.selection_bias = L.router_bias ? L.router_bias->data.data() : nullptr;
+    ro.n_group = cfg_.moe_n_group;
+    ro.topk_group = cfg_.moe_topk_group;
+    ro.group_score = cfg_.moe_sigmoid ? vgre::moe::GroupScore::TopTwoSum : vgre::moe::GroupScore::Max;
+    return ro;
+}
+
 Var GPT::forward(const std::vector<int>& ids) {
     if (fp32_dropped_)
         throw std::runtime_error("GPT::forward: model is serve-only (fp32 weights dropped)");
@@ -320,14 +370,27 @@ Var GPT::forward(const std::vector<int>& ids) {
         const int window = cfg_.window_of((int)l);
         // Pre-norm attention with RoPE on Q,K.
         Var h = rms_norm(x, L.ln1_g, eps);
+        Var q, k, v;
+        if (cfg_.mla()) {
+            // Multi-head latent attention: heads [rope | nope]. Keys = the shared
+            // rotary key beside each head's expansion of the normalized latent;
+            // values = the latent's value expansion (v_head_dim wide).
+            Var qin = L.q_a.w ? rms_norm(matmul(h, L.q_a.w), L.q_a_norm_g, eps) : h;
+            q = rope_freqs(matmul(qin, L.Wq), H, invFreq, mscale);
+            Var c = rms_norm(matmul(h, L.kv_a.w), L.kv_a_norm_g, eps);
+            Var kpe = rope_freqs(matmul(h, L.k_pe.w), 1, invFreq, mscale);
+            k = concat_heads(repeat_kv(kpe, 1, H), matmul(c, L.W_uk), H);
+            v = matmul(c, L.W_uv);
+        } else {
         // Q/K/V projections (+ optional bias, e.g. Qwen2), then RoPE on Q/K.
         Var pq = matmul(h, L.Wq), pk = matmul(h, L.Wk), pv = matmul(h, L.Wv);
         if (L.bq) { pq = add(pq, L.bq); pk = add(pk, L.bk); pv = add(pv, L.bv); }
         if (L.q_norm_g) { pq = headNorm(pq, H, L.q_norm_g); pk = headNorm(pk, KVH, L.k_norm_g); }
-        Var q = rope_freqs(pq, H, invFreq, mscale);
+        q = rope_freqs(pq, H, invFreq, mscale);
         // GQA: K/V have KVH heads, expanded to H heads for attention (no-op for MHA).
-        Var k = rope_freqs(repeat_kv(pk, KVH, H), H, invFreq, mscale);
-        Var v = repeat_kv(pv, KVH, H);
+        k = rope_freqs(repeat_kv(pk, KVH, H), H, invFreq, mscale);
+        v = repeat_kv(pv, KVH, H);
+        }
         const float sc = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
         Var a = cfg_.flash_attention ? flash_attention(q, k, v, H, /*causal=*/true, window, sc, cap)
                                      : attention(q, k, v, H, /*causal=*/true, window, sc, cap);
@@ -353,18 +416,18 @@ Var GPT::forward(const std::vector<int>& ids) {
             return matmul(inter, Wd);
         };
         Var ff;
-        if (!cfg_.moe()) {
+        if (!cfg_.moe_layer((int)l)) {
             ff = gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, L.ffn_sub_g);
         } else {
             // Mixture of experts. The top-k choice is a discrete decision taken on
             // the router logits; the gates are differentiable: renormalized top-k
             // softmax == softmax over the selected logits only (others masked to
             // -1e30), plain top-k == the full softmax times a 0/1 selection mask.
+            // Sigmoid scores renormalized over the selection are the same softmax
+            // of log σ(z) = -softplus(-z).
             const int E = cfg_.n_expert, K = cfg_.n_expert_used;
             Var rl = matmul(h2, L.router);                             // [T, E]
-            vgre::moe::RoutingOptions ro;
-            ro.renormalize = cfg_.moe_norm_topk;
-            const vgre::moe::Routing r = vgre::moe::moe_route(rl->data.data(), (int)T, E, K, ro);
+            const vgre::moe::Routing r = vgre::moe::moe_route(rl->data.data(), (int)T, E, K, routingOptions(L));
             std::vector<float> sel((size_t)T * E, cfg_.moe_norm_topk ? -1e30f : 0.0f);
             std::vector<std::vector<int>> rows((size_t)E);
             for (int t = 0; t < (int)T; ++t)
@@ -374,7 +437,14 @@ Var GPT::forward(const std::vector<int>& ids) {
                     rows[(size_t)e].push_back(t);
                 }
             Var mask = make({(int64_t)T, (int64_t)E}, sel);
-            Var gates = cfg_.moe_norm_topk ? softmax(add(rl, mask)) : mul(softmax(rl), mask);
+            Var gates;
+            if (cfg_.moe_sigmoid) {
+                gates = cfg_.moe_norm_topk ? softmax(add(scale(softplus(scale(rl, -1.0f)), -1.0f), mask))
+                                           : mul(sigmoid(rl), mask);
+            } else {
+                gates = cfg_.moe_norm_topk ? softmax(add(rl, mask)) : mul(softmax(rl), mask);
+            }
+            if (cfg_.moe_route_scale != 1.0f) gates = scale(gates, cfg_.moe_route_scale);
             Var flatGates = reshape(gates, {(int64_t)T * E, 1});
             Var onesD = make({1, (int64_t)cfg_.d_model}, std::vector<float>((size_t)cfg_.d_model, 1.0f));
             for (int e = 0; e < E; ++e) {
@@ -671,9 +741,7 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const Row
     // Router in fp32 (tiny, and the expert choice must not depend on the format).
     std::vector<float> rl((size_t)P * E);
     intree::gemm_f32_threaded(false, false, P, E, D, Hn, Ly.router->data.data(), rl.data());
-    vgre::moe::RoutingOptions ro;
-    ro.renormalize = cfg_.moe_norm_topk;
-    const vgre::moe::Routing r = vgre::moe::moe_route(rl.data(), P, E, K, ro);
+    const vgre::moe::Routing r = vgre::moe::moe_route(rl.data(), P, E, K, routingOptions(Ly));
     std::vector<std::vector<std::pair<int, float>>> assign((size_t)E);
     for (int p = 0; p < P; ++p)
         for (int j = 0; j < K; ++j) {
@@ -727,6 +795,85 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, int P, float* out, const Row
     }
 }
 
+void GPT::mlaProject(const Layer& Ly, const float* Hn, int P, const int* pos, const float* invFreq,
+                     float* Q, float* Lat, const RowsMM& mm) const {
+    const int D = cfg_.d_model, H = cfg_.n_head, R = cfg_.kv_lora_rank, Rd = cfg_.qk_rope_dim;
+    const int QD = cfg_.q_dim(), Dh = cfg_.head_dim(), CW = cfg_.mla_cache_dim();
+    auto wf = [](const Var& v) { return v ? v->data.data() : nullptr; };
+    std::vector<float> qa, c((size_t)P * R), kpe((size_t)P * Rd), cs((size_t)Rd / 2), sn((size_t)Rd / 2);
+    const float* qin = Hn;
+    int qinW = D;
+    if (Ly.q_a.w) {                                       // low-rank query bottleneck
+        const int QL = cfg_.q_lora_rank;
+        qa.resize((size_t)P * QL);
+        mm(Hn, P, wf(Ly.q_a.w), Ly.q_a.bf16.data(), &Ly.q_a.q8, qa.data(), D, QL, &Ly.q_a.tern);
+        for (int p = 0; p < P; ++p)
+            rmsNormVec(&qa[(size_t)p * QL], Ly.q_a_norm_g->data.data(), &qa[(size_t)p * QL], QL, cfg_.norm_eps);
+        qin = qa.data();
+        qinW = QL;
+    }
+    mm(qin, P, wf(Ly.Wq), Ly.Wq_bf16.data(), &Ly.Wq_q8, Q, qinW, QD, &Ly.Wq_tern);
+    mm(Hn, P, wf(Ly.kv_a.w), Ly.kv_a.bf16.data(), &Ly.kv_a.q8, c.data(), D, R, &Ly.kv_a.tern);
+    mm(Hn, P, wf(Ly.k_pe.w), Ly.k_pe.bf16.data(), &Ly.k_pe.q8, kpe.data(), D, Rd, &Ly.k_pe.tern);
+    const float msc = cfg_.rope_mscale();
+    for (int p = 0; p < P; ++p) {
+        ropeVec(&Q[(size_t)p * QD], H, Dh, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
+        ropeVec(&kpe[(size_t)p * Rd], 1, Rd, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
+        float* lat = &Lat[(size_t)p * CW];
+        rmsNormVec(&c[(size_t)p * R], Ly.kv_a_norm_g->data.data(), lat, R, cfg_.norm_eps);
+        std::memcpy(lat + R, &kpe[(size_t)p * Rd], sizeof(float) * Rd);
+    }
+}
+
+void GPT::mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo, int hi,
+                    float* out, std::vector<float>& scratch) const {
+    const int H = cfg_.n_head, R = cfg_.kv_lora_rank, Rd = cfg_.qk_rope_dim, NP = cfg_.qk_nope_dim;
+    const int VD = cfg_.v_head_dim, Dh = cfg_.head_dim(), CW = cfg_.mla_cache_dim();
+    const float scale = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
+    scratch.resize((size_t)2 * R + (size_t)hi + 1);
+    float* qabs = scratch.data();            // q_nope absorbed into latent space [R]
+    float* ctx = qabs + R;                    // probability-weighted latent [R]
+    float* sc = ctx + R;                      // scores [hi+1]
+    const float* Wuk = Ly.W_uk->data.data();  // [R, H*NP]
+    const float* Wuv = Ly.W_uv->data.data();  // [R, H*VD]
+    for (int h = 0; h < H; ++h) {
+        const float* qp = q + (size_t)h * Dh;          // rotary part
+        const float* qn = qp + Rd;                      // non-rotary part
+        for (int r = 0; r < R; ++r) {
+            const float* w = Wuk + (size_t)r * H * NP + (size_t)h * NP;
+            float a = 0.0f;
+            for (int n = 0; n < NP; ++n) a += qn[n] * w[n];
+            qabs[r] = a;
+        }
+        float mx = -1e30f;
+        for (int j = lo; j <= hi; ++j) {
+            const float* row = cache + (size_t)j * CW;
+            float s = 0.0f;
+            for (int r = 0; r < R; ++r) s += qabs[r] * row[r];
+            for (int i = 0; i < Rd; ++i) s += qp[i] * row[R + i];
+            s = capScore(s * scale, cap);
+            sc[j] = s;
+            if (s > mx) mx = s;
+        }
+        float sum = 0.0f;
+        for (int j = lo; j <= hi; ++j) { sc[j] = std::exp(sc[j] - mx); sum += sc[j]; }
+        const float inv = 1.0f / sum;
+        std::fill(ctx, ctx + R, 0.0f);
+        for (int j = lo; j <= hi; ++j) {
+            const float pj = sc[j] * inv;
+            const float* row = cache + (size_t)j * CW;
+            for (int r = 0; r < R; ++r) ctx[r] += pj * row[r];
+        }
+        float* o = out + (size_t)h * VD;
+        std::fill(o, o + VD, 0.0f);
+        for (int r = 0; r < R; ++r) {
+            const float cr = ctx[r];
+            const float* w = Wuv + (size_t)r * H * VD + (size_t)h * VD;
+            for (int v = 0; v < VD; ++v) o[v] += cr * w[v];
+        }
+    }
+}
+
 std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                                       const SampleConfig& sc, int specDraftK) {
     validateGenerationInputs(cfg_, prompt, n_new, sc, specDraftK);
@@ -735,11 +882,17 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         return prompt;
 
     const int D = cfg_.d_model, H = cfg_.n_head, Dh = cfg_.head_dim();
-    const int F = cfg_.dense_ff(), V = cfg_.vocab, L = cfg_.n_layer;
+    const int F = cfg_.ff(), V = cfg_.vocab, L = cfg_.n_layer;
     // Grouped-query attention: K/V have KVH heads (KVD wide); query head hd reads
     // KV head hd/group. group==1 (KVH==H, KVD==D) is plain MHA — byte-identical.
     const int KVH = cfg_.kv_heads(), KVD = cfg_.kv_dim(), group = H / KVH;
-    const int QD = cfg_.q_dim();                       // query/attention width (Gemma: ≠ D)
+    const int QD = cfg_.q_dim();                       // query width (Gemma: ≠ D)
+    const int OD = cfg_.o_dim();                       // attention-output width (MLA: H·v_head_dim)
+    const bool mla = cfg_.mla();
+    const int CW = mla ? cfg_.mla_cache_dim() : KVD;   // cached floats per position (K; MLA: latent)
+    if (mla && (int8_kv_cache_ || int4_kv_cache_))
+        throw std::invalid_argument("generate_cached: latent attention caches the compressed latent in fp32; "
+                                    "the int8/int4 KV cache applies to standard attention only");
     const float scale = cfg_.attn_scale_value(), cap = cfg_.attn_softcap;
     const float embScale = cfg_.embed_scale ? std::sqrt((float)D) : 1.0f;
     std::mt19937 rng(sc.seed);
@@ -764,6 +917,8 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         } else if (kv8) {
             Kq[l].resize((size_t)cfg_.max_seq * KVD); Vq[l].resize((size_t)cfg_.max_seq * KVD);
             Ks[l].resize((size_t)cfg_.max_seq * KVH); Vs[l].resize((size_t)cfg_.max_seq * KVH);
+        } else if (mla) {
+            Kc[l].resize((size_t)cfg_.max_seq * CW);
         } else {
             Kc[l].resize((size_t)cfg_.max_seq * KVD); Vc[l].resize((size_t)cfg_.max_seq * KVD);
         }
@@ -784,7 +939,8 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     const float mscale = cfg_.rope_mscale();
     std::vector<float> rcos(Dh / 2), rsin(Dh / 2);
 
-    std::vector<float> x(D), h(D), q(QD), k(KVD), v(KVD), attnOut(QD), proj(D);
+    std::vector<float> x(D), h(D), q(QD), k(KVD), v(KVD), attnOut(std::max(QD, OD)), proj(D);
+    std::vector<float> mlaScratch;
     std::vector<float> h2(D), gate(F), up(F), ff(D), logits(V);
     std::vector<float> scores(cfg_.max_seq);
 
@@ -887,6 +1043,12 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         for (int l = 0; l < Lm; ++l) {
             const Layer& Ly = layers_[l];
             rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
+            if (mla) {
+                mlaProject(Ly, h.data(), 1, &pos, ropeTab[l].data(), q.data(), &Kc[l][(size_t)pos * CW], mvB);
+                const int win = cfg_.window_of(l);
+                mlaAttend(Ly, q.data(), Kc[l].data(), win > 0 ? std::max(0, pos - win + 1) : 0, pos,
+                          attnOut.data(), mlaScratch);
+            } else {
             mv(h.data(), Ly.Wq->data.data(), Ly.Wq_bf16.data(), &Ly.Wq_q8, q.data(), D, QD, &Ly.Wq_tern);
             mv(h.data(), Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, k.data(), D, KVD, &Ly.Wk_tern);
             mv(h.data(), Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, v.data(), D, KVD, &Ly.Wv_tern);
@@ -968,14 +1130,15 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     }
                 }
             }
+            }
             if (Ly.attn_sub_g)                                           // BitNet SubLN (in place)
                 rmsNormVec(attnOut.data(), Ly.attn_sub_g->data.data(), attnOut.data(), QD, cfg_.norm_eps);
-            mv(attnOut.data(), Ly.Wo->data.data(), Ly.Wo_bf16.data(), &Ly.Wo_q8, proj.data(), QD, D, &Ly.Wo_tern);
+            mv(attnOut.data(), Ly.Wo->data.data(), Ly.Wo_bf16.data(), &Ly.Wo_q8, proj.data(), OD, D, &Ly.Wo_tern);
             if (Ly.post_attn_g)                                          // Gemma sandwich norm
                 rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += proj[i];                  // residual
             rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
-            if (cfg_.moe()) {
+            if (cfg_.moe_layer(l)) {
                 moeRows(Ly, h2.data(), 1, ff.data(), mvB);
             } else {
             mv(h2.data(), Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, gate.data(), D, F, &Ly.Wgate_tern);
@@ -1013,7 +1176,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         const int P = (int)toks.size();
         std::vector<float> Hn((size_t)P * D);
         std::vector<float> Qb((size_t)P * QD), Kb((size_t)P * KVD), Vb((size_t)P * KVD);
-        std::vector<float> Ao((size_t)P * QD), Pj((size_t)P * D);
+        std::vector<float> Ao((size_t)P * std::max(QD, OD)), Pj((size_t)P * D);
         std::vector<float> Gt((size_t)P * F), Up2((size_t)P * F), Fb((size_t)P * D);
         std::vector<float> sc2(cfg_.max_seq);
         for (int p = 0; p < P; ++p) {                        // embed (match decode)
@@ -1031,6 +1194,18 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const Layer& Ly = layers_[l];
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
+            if (mla) {
+                // Latent rows go straight into the cache at their absolute positions.
+                std::vector<int> ps((size_t)P);
+                for (int p = 0; p < P; ++p) ps[(size_t)p] = startPos + p;
+                mlaProject(Ly, Hn.data(), P, ps.data(), ropeTab[l].data(), Qb.data(), &Kc[l][(size_t)startPos * CW], mvB);
+                const int win = cfg_.window_of(l);
+                for (int p = 0; p < P; ++p) {
+                    const int ap = startPos + p;
+                    mlaAttend(Ly, &Qb[(size_t)p * QD], Kc[l].data(), win > 0 ? std::max(0, ap - win + 1) : 0, ap,
+                              &Ao[(size_t)p * OD], mlaScratch);
+                }
+            } else {
             mvB(Hn.data(), P, Ly.Wq->data.data(), Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
             mvB(Hn.data(), P, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
             mvB(Hn.data(), P, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
@@ -1078,17 +1253,18 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     }
                 }
             }
+            }
             if (Ly.attn_sub_g)                                              // BitNet SubLN (per row, in place)
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Ao[(size_t)p * QD], Ly.attn_sub_g->data.data(), &Ao[(size_t)p * QD], QD, cfg_.norm_eps);
-            mvB(Ao.data(), P, Ly.Wo->data.data(), Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), QD, D, &Ly.Wo_tern);
+            mvB(Ao.data(), P, Ly.Wo->data.data(), Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), OD, D, &Ly.Wo_tern);
             if (Ly.post_attn_g)                                             // Gemma sandwich norm
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Pj[(size_t)p * D], Ly.post_attn_g->data.data(), &Pj[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += Pj[i];  // residual
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
-            if (cfg_.moe()) {
+            if (cfg_.moe_layer(l)) {
                 moeRows(Ly, Hn.data(), P, Fb.data(), mvB);
             } else {
             mvB(Hn.data(), P, Ly.Wgate->data.data(), Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(),  D, F, &Ly.Wgate_tern);
@@ -1232,7 +1408,7 @@ void GPT::set_int8_inference(bool on) {
     int8_inference_ = on;
     if (on) { bf16_inference_ = false; ternary_inference_ = false; }   // mutually exclusive
     if (!on) return;
-    const int D = cfg_.d_model, V = cfg_.vocab, F = cfg_.dense_ff(), KVD = cfg_.kv_dim();
+    const int D = cfg_.d_model, V = cfg_.vocab;
     // Per-ROW symmetric int8 quantization of a [R,C] table (one scale per row).
     auto quantRows = [](const std::vector<float>& W, int R, int C, Q8& q) {
         if ((int64_t)q.w.size() == (int64_t)R * C) return;
@@ -1269,17 +1445,12 @@ void GPT::set_int8_inference(bool on) {
             }
         }
     };
+    auto qv = [&](const Var& w, Q8& q) { if (w) quant(w->data, (int)w->shape[0], (int)w->shape[1], q); };
     for (auto& L : layers_) {
-        quant(L.Wq->data, D, cfg_.q_dim(), L.Wq_q8);        quant(L.Wk->data, D, KVD, L.Wk_q8);
-        quant(L.Wv->data, D, KVD, L.Wv_q8);      quant(L.Wo->data, cfg_.q_dim(), D, L.Wo_q8);
-        if (L.Wgate) {
-            quant(L.Wgate->data, D, F, L.Wgate_q8); quant(L.Wup->data, D, F, L.Wup_q8);
-            quant(L.Wdown->data, F, D, L.Wdown_q8);
-        }
-        for (auto& E : L.experts) {
-            quant(E.gate.w->data, D, cfg_.moe_ff(), E.gate.q8); quant(E.up.w->data, D, cfg_.moe_ff(), E.up.q8);
-            quant(E.down.w->data, cfg_.moe_ff(), D, E.down.q8);
-        }
+        qv(L.Wq, L.Wq_q8); qv(L.Wk, L.Wk_q8); qv(L.Wv, L.Wv_q8); qv(L.Wo, L.Wo_q8);
+        qv(L.Wgate, L.Wgate_q8); qv(L.Wup, L.Wup_q8); qv(L.Wdown, L.Wdown_q8);
+        qv(L.q_a.w, L.q_a.q8); qv(L.kv_a.w, L.kv_a.q8); qv(L.k_pe.w, L.k_pe.q8);
+        for (auto& E : L.experts) { qv(E.gate.w, E.gate.q8); qv(E.up.w, E.up.q8); qv(E.down.w, E.down.q8); }
     }
     if (lm_head_) quant(lm_head_->data, D, V, lm_head_q8_);   // untied head; tied uses tok_emb_q8_
 }
@@ -1288,7 +1459,7 @@ void GPT::set_ternary_inference(bool on) {
     ternary_inference_ = on;
     if (on) { bf16_inference_ = false; int8_inference_ = false; }   // mutually exclusive
     if (!on) return;
-    const int D = cfg_.d_model, F = cfg_.dense_ff(), KVD = cfg_.kv_dim();
+    const int D = cfg_.d_model;
     // Ternary-quantize a [K,N] weight (per-column scale) and pack it 4 codes/byte.
     // Idempotent — skip if already built.
     auto quant = [](const std::vector<float>& W, int K, int N, TernW& t) {
@@ -1299,17 +1470,12 @@ void GPT::set_ternary_inference(bool on) {
         t.packed.resize((size_t)ternary::packedBytes(K, N));
         ternary::pack2bit(K, N, codes.data(), t.packed.data());
     };
+    auto tv = [&](const Var& w, TernW& t) { if (w) quant(w->data, (int)w->shape[0], (int)w->shape[1], t); };
     for (auto& L : layers_) {
-        quant(L.Wq->data, D, cfg_.q_dim(), L.Wq_tern);        quant(L.Wk->data, D, KVD, L.Wk_tern);
-        quant(L.Wv->data, D, KVD, L.Wv_tern);      quant(L.Wo->data, cfg_.q_dim(), D, L.Wo_tern);
-        if (L.Wgate) {
-            quant(L.Wgate->data, D, F, L.Wgate_tern);  quant(L.Wup->data, D, F, L.Wup_tern);
-            quant(L.Wdown->data, F, D, L.Wdown_tern);
-        }
-        for (auto& E : L.experts) {
-            quant(E.gate.w->data, D, cfg_.moe_ff(), E.gate.tern); quant(E.up.w->data, D, cfg_.moe_ff(), E.up.tern);
-            quant(E.down.w->data, cfg_.moe_ff(), D, E.down.tern);
-        }
+        tv(L.Wq, L.Wq_tern); tv(L.Wk, L.Wk_tern); tv(L.Wv, L.Wv_tern); tv(L.Wo, L.Wo_tern);
+        tv(L.Wgate, L.Wgate_tern); tv(L.Wup, L.Wup_tern); tv(L.Wdown, L.Wdown_tern);
+        tv(L.q_a.w, L.q_a.tern); tv(L.kv_a.w, L.kv_a.tern); tv(L.k_pe.w, L.k_pe.tern);
+        for (auto& E : L.experts) { tv(E.gate.w, E.gate.tern); tv(E.up.w, E.up.tern); tv(E.down.w, E.down.tern); }
     }
     // Output head — the single largest GEMM at model scale. Untied: lm_head [D,V].
     // Tied: ternarize tok_embᵀ into a SEPARATE [D,V] cache so tok_emb itself stays
@@ -1340,6 +1506,8 @@ void GPT::drop_fp32_weights() {
         freeData(L.Wq); freeData(L.Wk); freeData(L.Wv); freeData(L.Wo);
         freeData(L.Wgate); freeData(L.Wup); freeData(L.Wdown);
         for (auto& E : L.experts) { freeData(E.gate.w); freeData(E.up.w); freeData(E.down.w); }
+        // MLA: the latent up-projections W_uk/W_uv stay fp32 (absorbed attention reads them).
+        freeData(L.q_a.w); freeData(L.kv_a.w); freeData(L.k_pe.w);
     }
     fp32_dropped_ = true;  // model is serve-only now (norm gains kept fp32)
 }
@@ -1355,17 +1523,12 @@ void GPT::set_bf16_inference(bool on) {
     };
     toBf16(tok_emb_->data, tok_emb_bf16_);
     if (lm_head_) toBf16(lm_head_->data, lm_head_bf16_);   // untied head; tied uses tok_emb_bf16_
+    auto bv = [&](const Var& w, std::vector<uint16_t>& dst) { if (w) toBf16(w->data, dst); };
     for (auto& L : layers_) {
-        toBf16(L.Wq->data, L.Wq_bf16);     toBf16(L.Wk->data, L.Wk_bf16);
-        toBf16(L.Wv->data, L.Wv_bf16);     toBf16(L.Wo->data, L.Wo_bf16);
-        if (L.Wgate) {
-            toBf16(L.Wgate->data, L.Wgate_bf16); toBf16(L.Wup->data, L.Wup_bf16);
-            toBf16(L.Wdown->data, L.Wdown_bf16);
-        }
-        for (auto& E : L.experts) {
-            toBf16(E.gate.w->data, E.gate.bf16); toBf16(E.up.w->data, E.up.bf16);
-            toBf16(E.down.w->data, E.down.bf16);
-        }
+        bv(L.Wq, L.Wq_bf16); bv(L.Wk, L.Wk_bf16); bv(L.Wv, L.Wv_bf16); bv(L.Wo, L.Wo_bf16);
+        bv(L.Wgate, L.Wgate_bf16); bv(L.Wup, L.Wup_bf16); bv(L.Wdown, L.Wdown_bf16);
+        bv(L.q_a.w, L.q_a.bf16); bv(L.kv_a.w, L.kv_a.bf16); bv(L.k_pe.w, L.k_pe.bf16);
+        for (auto& E : L.experts) { bv(E.gate.w, E.gate.bf16); bv(E.up.w, E.up.bf16); bv(E.down.w, E.down.bf16); }
     }
 }
 
@@ -1376,9 +1539,16 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
         const std::string pre = "layers." + std::to_string(i) + ".";
         const Layer& L = layers_[i];
         out.emplace_back(pre + "ln1_g", L.ln1_g);
+        if (L.q_a.w) { out.emplace_back(pre + "q_a", L.q_a.w);
+                       out.emplace_back(pre + "q_a_norm_g", L.q_a_norm_g); }
         out.emplace_back(pre + "Wq",    L.Wq);
-        out.emplace_back(pre + "Wk",    L.Wk);
-        out.emplace_back(pre + "Wv",    L.Wv);
+        if (L.Wk) { out.emplace_back(pre + "Wk", L.Wk);
+                    out.emplace_back(pre + "Wv", L.Wv); }
+        if (L.kv_a.w) { out.emplace_back(pre + "kv_a", L.kv_a.w);
+                        out.emplace_back(pre + "kv_a_norm_g", L.kv_a_norm_g);
+                        out.emplace_back(pre + "k_pe", L.k_pe.w);
+                        out.emplace_back(pre + "W_uk", L.W_uk);
+                        out.emplace_back(pre + "W_uv", L.W_uv); }
         out.emplace_back(pre + "Wo",    L.Wo);
         if (L.bq) { out.emplace_back(pre + "bq", L.bq);
                     out.emplace_back(pre + "bk", L.bk);
@@ -1391,6 +1561,7 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
             out.emplace_back(pre + "Wdown", L.Wdown);
         }
         if (L.router) out.emplace_back(pre + "router", L.router);
+        if (L.router_bias) out.emplace_back(pre + "router_bias", L.router_bias);
         if (L.shexp_gate) out.emplace_back(pre + "shexp_gate", L.shexp_gate);
         for (size_t e = 0; e < L.experts.size(); ++e) {
             const std::string ep = pre + "experts." + std::to_string(e) + ".";
@@ -1505,7 +1676,8 @@ struct BatchDecoder::Impl {
     GPT& m;
     const Config& cfg;
     int maxPrefill;
-    int D, H, Dh, F, V, L, KVH, KVD, group, QD;
+    int D, H, Dh, F, V, L, KVH, KVD, group, QD, OD;
+    bool mla = false;
     float scale, cap, embScale;
     bool kv4, kv8, bf16, int8, tern;
     std::vector<std::vector<float>> ropeTab;   // per-layer inverse RoPE frequencies
@@ -1518,9 +1690,12 @@ struct BatchDecoder::Impl {
 
     Impl(GPT& model, int maxPrefillRows)
         : m(model), cfg(model.cfg_), maxPrefill(std::max(1, maxPrefillRows)) {
-        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.dense_ff(); V = cfg.vocab;
+        D = cfg.d_model; H = cfg.n_head; Dh = cfg.head_dim(); F = cfg.ff(); V = cfg.vocab;
         L = cfg.n_layer; KVH = cfg.kv_heads(); KVD = cfg.kv_dim(); group = H / KVH;
-        QD = cfg.q_dim();
+        QD = cfg.q_dim(); OD = cfg.o_dim(); mla = cfg.mla();
+        if (mla && (m.int8_kv_cache_ || m.int4_kv_cache_))
+            throw std::invalid_argument("BatchDecoder: latent attention caches the compressed latent in fp32; "
+                                        "the int8/int4 KV cache applies to standard attention only");
         scale = cfg.attn_scale_value(); cap = cfg.attn_softcap;
         embScale = cfg.embed_scale ? std::sqrt((float)D) : 1.0f;
         kv4 = m.int4_kv_cache_ && (D % 2 == 0) && (Dh % 2 == 0);
@@ -1542,6 +1717,7 @@ struct BatchDecoder::Impl {
         };
         if (kv4) { grow(s.Kp4, KVD / 2); grow(s.Vp4, KVD / 2); grow(s.Ks, KVH); grow(s.Vs, KVH); }
         else if (kv8) { grow(s.Kq, KVD); grow(s.Vq, KVD); grow(s.Ks, KVH); grow(s.Vs, KVH); }
+        else if (mla) grow(s.Kc, (size_t)cfg.mla_cache_dim());   // latent | shared rotary key
         else { grow(s.Kc, KVD); grow(s.Vc, KVD); }
         s.capacity = cap;
     }
@@ -1560,6 +1736,11 @@ struct BatchDecoder::Impl {
         } else {
             intree::gemm_f32_threaded(false, false, P, N, K, Xf, Wf, Y);
         }
+    }
+
+    GPT::RowsMM mmFn() {
+        return [this](const float* Xf, int P, const float* Wf, const uint16_t* Wb, const GPT::Q8* q8,
+                      float* Y, int K, int N, const GPT::TernW* tw) { mvB(Xf, P, Wf, Wb, q8, Y, K, N, tw); };
     }
 
     void writeKV(Seq& s, int l, int pos, const float* k, const float* v) {
@@ -1678,7 +1859,7 @@ struct BatchDecoder::Impl {
     std::vector<float> forward(const std::vector<Row>& rows) {
         const int B = (int)rows.size();
         std::vector<float> X((size_t)B * D), Hn((size_t)B * D), Qb((size_t)B * QD), Kb((size_t)B * KVD),
-            Vb((size_t)B * KVD), Ao((size_t)B * QD), Pj((size_t)B * D), Gt((size_t)B * F), Up((size_t)B * F),
+            Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D), Gt((size_t)B * F), Up((size_t)B * F),
             Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
         for (int r = 0; r < B; ++r) {
             ensureKV(*rows[r].s, rows[r].pos + 1);
@@ -1689,6 +1870,25 @@ struct BatchDecoder::Impl {
             const Layer& Ly = m.layers_[l];
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+            if (mla) {
+                const int CW = cfg.mla_cache_dim();
+                std::vector<int> ps((size_t)B);
+                for (int r = 0; r < B; ++r) ps[(size_t)r] = rows[(size_t)r].pos;
+                std::vector<float> lat((size_t)B * CW);
+                m.mlaProject(Ly, Hn.data(), B, ps.data(), ropeTab[(size_t)l].data(), Qb.data(), lat.data(), mmFn());
+                for (int r = 0; r < B; ++r)
+                    std::memcpy(&rows[(size_t)r].s->Kc[(size_t)l][(size_t)ps[(size_t)r] * CW], &lat[(size_t)r * CW],
+                                sizeof(float) * CW);
+                const int win = cfg.window_of(l);
+                auto attendMla = [&](int64_t r) {
+                    std::vector<float> scr;
+                    const int pos = ps[(size_t)r];
+                    m.mlaAttend(Ly, &Qb[(size_t)r * QD], rows[(size_t)r].s->Kc[(size_t)l].data(),
+                                win > 0 ? std::max(0, pos - win + 1) : 0, pos, &Ao[(size_t)r * OD], scr);
+                };
+                if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendMla);
+                else for (int r = 0; r < B; ++r) attendMla(r);
+            } else {
             mvB(Hn.data(), B, Ly.Wq ? Ly.Wq->data.data() : nullptr, Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
             mvB(Hn.data(), B, Ly.Wk ? Ly.Wk->data.data() : nullptr, Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
             mvB(Hn.data(), B, Ly.Wv ? Ly.Wv->data.data() : nullptr, Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
@@ -1714,20 +1914,19 @@ struct BatchDecoder::Impl {
             };
             if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendRow);
             else for (int r = 0; r < B; ++r) attendRow(r);
+            }
             if (Ly.attn_sub_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Ao[(size_t)r * QD], Ly.attn_sub_g->data.data(), &Ao[(size_t)r * QD], QD, cfg.norm_eps);
-            mvB(Ao.data(), B, Ly.Wo ? Ly.Wo->data.data() : nullptr, Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), QD, D, &Ly.Wo_tern);
+            mvB(Ao.data(), B, Ly.Wo ? Ly.Wo->data.data() : nullptr, Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), OD, D, &Ly.Wo_tern);
             if (Ly.post_attn_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += Pj[i];
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
-            if (cfg.moe()) {
-                m.moeRows(Ly, Hn.data(), B, Fb.data(),
-                          [this](const float* Xf, int P, const float* Wf, const uint16_t* Wb, const GPT::Q8* q8,
-                                 float* Y, int K, int N, const GPT::TernW* tw) { mvB(Xf, P, Wf, Wb, q8, Y, K, N, tw); });
+            if (cfg.moe_layer(l)) {
+                m.moeRows(Ly, Hn.data(), B, Fb.data(), mmFn());
             } else {
             mvB(Hn.data(), B, Ly.Wgate ? Ly.Wgate->data.data() : nullptr, Ly.Wgate_bf16.data(), &Ly.Wgate_q8, Gt.data(), D, F, &Ly.Wgate_tern);
             mvB(Hn.data(), B, Ly.Wup ? Ly.Wup->data.data() : nullptr, Ly.Wup_bf16.data(), &Ly.Wup_q8, Up.data(), D, F, &Ly.Wup_tern);

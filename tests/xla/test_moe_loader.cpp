@@ -1,4 +1,4 @@
-// Mixture-of-experts models: load the tiny fixtures in tests/data/moe_tiny/<kind>
+// Mixture-of-experts and latent-attention models: load the tiny fixtures in tests/data/moe_tiny/<kind>
 // from Hugging Face safetensors (one tensor per expert) and from llama.cpp-layout
 // GGUF (experts stacked per projection), and match the transformers reference
 // logits recorded by make_fixture.py:
@@ -7,6 +7,12 @@
 //              expert scaled by sigmoid(x·w) (GGUF arch qwen2moe)
 //   qwen3moe — 6 experts, top-2, renormalized gates, QK-norm, 24-wide head
 //              (GGUF arch qwen3moe)
+//   deepseek_v2 — multi-head latent attention without a query bottleneck, a
+//              leading dense layer, softmax group-limited routing, two shared
+//              experts, scaled gates (GGUF arch deepseek2, configured from metadata)
+//   deepseek_v3 — latent attention with a query bottleneck and YaRN, sigmoid
+//              gates with a selection bias, top-2-sum groups, renormalized and
+//              scaled gates (GGUF with llama.cpp's split k_b / v_b)
 // Every inference path must agree with the forward pass (sequential and batched
 // prefill, speculative verification, continuous batching), the quantized weight
 // modes keep the experts, a checkpoint that does not match the configuration is
@@ -37,7 +43,26 @@ static int argmaxRow(const float* row, int V) {
     return a;
 }
 
+static Config deepseekConfig(const std::string& kind) {
+    Config c;
+    c.vocab = 256; c.n_layer = 3; c.d_model = 64; c.n_head = 4; c.d_ff = 96; c.max_seq = 128;
+    c.norm_eps = 1e-6f; c.tie_embeddings = false;
+    c.kv_lora_rank = 32; c.qk_rope_dim = 8; c.qk_nope_dim = 16; c.v_head_dim = 12;
+    c.n_expert = 8; c.n_expert_used = 2; c.expert_ff = 32; c.moe_layer_start = 1;
+    c.moe_n_group = 4; c.moe_topk_group = 2;
+    if (kind == "deepseek_v2") {
+        c.shared_ff = 64; c.moe_norm_topk = false; c.moe_route_scale = 1.5f;
+    } else {
+        c.q_lora_rank = 24; c.shared_ff = 32; c.moe_sigmoid = true; c.moe_selection_bias = true;
+        c.moe_norm_topk = true; c.moe_route_scale = 2.5f;
+        const float m = 1.0f + 0.1f * std::log(4.0f);              // YaRN mscale_all_dim correction
+        c.attn_scale = m * m / std::sqrt(24.0f);
+    }
+    return c;
+}
+
 static Config configFor(const std::string& kind) {
+    if (kind.rfind("deepseek", 0) == 0) return deepseekConfig(kind);
     Config c;
     c.vocab = 256; c.n_layer = 2; c.d_model = 64; c.n_head = 4; c.n_kv_head = 2; c.max_seq = 128;
     c.norm_eps = 1e-5f; c.tie_embeddings = false;
@@ -111,19 +136,69 @@ static void checkKind(const std::string& root, const std::string& kind) {
         CHECK(g.generate_cached(prompt, 5).size() == expect.size(), what + " ternary decode runs");
         g.set_ternary_inference(false);
     };
-    { GPT g(cfg, 1); check(kind + " safetensors", load_llama_safetensors(g, dir + "/model.safetensors"), g); }
-    { GPT g(cfg, 1); check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g); }
-
+    // Safetensors carry no RoPE description: DeepSeek-V3's YaRN comes from config.json.
+    auto withRope = [&](GPT& g) {
+        if (kind != "deepseek_v3") return;
+        RopeScaling rs;
+        rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 32; rs.attn_factor = 1.0f;
+        g.set_rope_scaling(0, rs);
+    };
+    { GPT g(cfg, 1); withRope(g); check(kind + " safetensors", load_llama_safetensors(g, dir + "/model.safetensors"), g); }
+    if (kind.rfind("deepseek", 0) == 0) {
+        // The GGUF metadata alone configures the model (as llama.cpp reads it).
+        Config gc;
+        std::string err;
+        const bool ok = deepseek_config_from_gguf(dir + "/model.gguf", 128, gc, &err);
+        CHECK(ok, kind + " config from GGUF: " + err);
+        if (ok) {
+            CHECK(gc.kv_lora_rank == cfg.kv_lora_rank && gc.q_lora_rank == cfg.q_lora_rank &&
+                  gc.qk_nope_dim == cfg.qk_nope_dim && gc.qk_rope_dim == cfg.qk_rope_dim &&
+                  gc.v_head_dim == cfg.v_head_dim, kind + " GGUF latent-attention dimensions");
+            CHECK(gc.n_expert == cfg.n_expert && gc.n_expert_used == cfg.n_expert_used && gc.expert_ff == cfg.expert_ff &&
+                  gc.shared_ff == cfg.shared_ff && gc.moe_layer_start == cfg.moe_layer_start &&
+                  gc.moe_sigmoid == cfg.moe_sigmoid && gc.moe_norm_topk == cfg.moe_norm_topk &&
+                  gc.moe_route_scale == cfg.moe_route_scale && gc.moe_n_group == cfg.moe_n_group &&
+                  gc.moe_topk_group == cfg.moe_topk_group && gc.moe_selection_bias == cfg.moe_selection_bias,
+                  kind + " GGUF expert routing");
+            CHECK(std::fabs(gc.attn_scale_value() - cfg.attn_scale_value()) < 1e-6f, kind + " GGUF attention scale");
+            GPT g(gc, 1);
+            check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
+        }
+    } else {
+        GPT g(cfg, 1);
+        check(kind + " gguf", load_gguf_llama(g, dir + "/model.gguf"), g);
+    }
     // Serve-only int8: the experts' fp32 copies are freed and decode still runs.
     {
         GPT g(cfg, 1);
-        CHECK(load_gguf_llama(g, dir + "/model.gguf"), kind + " gguf reload");
+        withRope(g);
+        CHECK(load_llama_safetensors(g, dir + "/model.safetensors"), kind + " reload");
         g.set_int8_inference(true);
         const auto before = g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 6), 4);
         g.drop_fp32_weights();
         CHECK(g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 6), 4) == before,
               kind + " int8 decode unchanged after dropping fp32 weights");
     }
+    if (kind.rfind("deepseek", 0) == 0) {
+        // The compressed latent is what the cache holds; quantizing it is refused.
+        GPT g(cfg, 1);
+        withRope(g);
+        CHECK(load_llama_safetensors(g, dir + "/model.safetensors"), kind + " reload");
+        g.set_int8_kv_cache(true);
+        bool threw = false;
+        try { g.generate_cached(std::vector<int>(kIds.begin(), kIds.begin() + 4), 2); }
+        catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, kind + " int8 KV cache with latent attention is refused");
+        Config noMla = cfg;
+        noMla.kv_lora_rank = 0; noMla.q_lora_rank = 0; noMla.qk_nope_dim = 0; noMla.qk_rope_dim = 0; noMla.v_head_dim = 0;
+        GPT g2(noMla, 1);
+        CHECK(!load_llama_safetensors(g2, dir + "/model.safetensors"), kind + " standard attention refuses MLA checkpoint");
+        Config allMoe = cfg; allMoe.moe_layer_start = 0;
+        GPT g3(allMoe, 1);
+        CHECK(!load_gguf_llama(g3, dir + "/model.gguf"), kind + " leading dense layer must match");
+        return;
+    }
+
     // A model whose configuration does not match the checkpoint is refused.
     {
         Config dense = cfg; dense.n_expert = 0; dense.n_expert_used = 0; dense.expert_ff = 0;
@@ -190,6 +265,48 @@ static void gradCheck(bool renorm) {
                 renorm ? "renormalized" : "softmax", checked, worst);
 }
 
+// Backward through latent attention (with and without the query bottleneck, both
+// attention kernels) and DeepSeek-V3 routing (sigmoid gates, selection bias, groups,
+// scale, leading dense layer) vs finite differences.
+static void gradCheckDeepseek(bool flash) {
+    Config c;
+    c.vocab = 19; c.n_layer = 2; c.d_model = 12; c.n_head = 2; c.d_ff = 16; c.max_seq = 16;
+    c.kv_lora_rank = 6; c.qk_rope_dim = 4; c.qk_nope_dim = 4; c.v_head_dim = 6; c.q_lora_rank = flash ? 0 : 5;
+    c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 6; c.shared_ff = 6; c.moe_layer_start = 1;
+    c.moe_sigmoid = true; c.moe_selection_bias = true; c.moe_n_group = 2; c.moe_topk_group = 1;
+    c.moe_route_scale = 2.0f; c.moe_norm_topk = !flash; c.flash_attention = flash; c.tie_embeddings = true;
+    GPT g(c, 11);
+    RopeScaling rs; rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 4;
+    g.set_rope_scaling(0, rs);
+    for (auto& [name, p] : g.named_parameters()) {
+        const float amp = name.find("router") != std::string::npos ? 3.0f : 0.3f;
+        for (size_t i = 0; i < p->data.size(); ++i) p->data[i] += amp * std::sin(0.9f * (float)i + (float)name.size());
+    }
+    const std::vector<int> ids = {1, 5, 9, 3, 7, 2, 11, 4}, tgt = {5, 9, 3, 7, 2, 11, 4, 6};
+    auto lossOf = [&]() { return (double)ag::softmax_cross_entropy(g.forward(ids), tgt)->data[0]; };
+    for (auto& p : g.parameters()) p->grad.assign(p->data.size(), 0.0f);
+    ag::backward(ag::softmax_cross_entropy(g.forward(ids), tgt));
+    double worst = 0.0;
+    int checked = 0;
+    for (auto& [name, p] : g.named_parameters()) {
+        if (!p->requires_grad) continue;                       // the selection bias is not trained
+        for (size_t i : {(size_t)0, p->data.size() / 2, p->data.size() - 1}) {
+            const float keep = p->data[i], h = 2e-3f;
+            p->data[i] = keep + h; const double lp = lossOf();
+            p->data[i] = keep - h; const double lm = lossOf();
+            p->data[i] = keep;
+            const double fd = (lp - lm) / (2.0 * h);
+            const double err = std::fabs(fd - p->grad[i]) / (1e-2 + std::fabs(fd));
+            if (err >= 2e-2) std::printf("  %s[%zu] fd=%.6g analytic=%.6g\n", name.c_str(), i, fd, (double)p->grad[i]);
+            worst = std::max(worst, err);
+            ++checked;
+            CHECK(err < 2e-2, std::string(flash ? "flash " : "") + "MLA gradient of " + name);
+        }
+    }
+    std::printf("MLA + DeepSeek routing (%s) gradient check: %d entries, worst error %.2e\n",
+                flash ? "flash attention" : "attention", checked, worst);
+}
+
 // Training moves the loss down with experts in the graph.
 static void trainSmoke() {
     Config c;
@@ -213,9 +330,11 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/moe_tiny";
-    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe"}) checkKind(root, kind);
+    for (const char* kind : {"mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3"}) checkKind(root, kind);
     gradCheck(true);
     gradCheck(false);
+    gradCheckDeepseek(false);
+    gradCheckDeepseek(true);
     trainSmoke();
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {
@@ -233,6 +352,6 @@ int main(int argc, char** argv) {
         CHECK(refused(sharedDense), "a shared expert needs n_expert");
         CHECK(refused(subLn), "SubLN with experts is refused");
     }
-    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE match Hugging Face\n");
+    if (g_fail == 0) std::printf("PASS: Mixtral / Qwen2-MoE / Qwen3-MoE / DeepSeek-V2 / DeepSeek-V3 match Hugging Face\n");
     return g_fail == 0 ? 0 : 1;
 }

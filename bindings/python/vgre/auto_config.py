@@ -145,6 +145,18 @@ class ModelAutoConfigurator:
             raise
         except Exception as e:
             raise GGUFFileError(f"Failed to read GGUF metadata from {gguf_path}: {e}")
+        if architecture == 'deepseek2':
+            # Latent attention and expert routing are configured natively from
+            # the metadata (as llama.cpp reads it).
+            if json_sidecar_path is not None:
+                raise GGUFMetadataError("JSON sidecars are not supported for DeepSeek GGUF files")
+            try:
+                model = LanguageModel.open_deepseek_gguf(gguf_path, max_seq=cls.DEFAULT_VALUES['max_seq'])
+            except RuntimeError as e:
+                raise GGUFFileError(str(e))
+            with GGUFMetadataReader(gguf_path) as reader:
+                model._gguf_chat_template = reader.get_model_parameters().get('chat_template')
+            return model
         if architecture in GEMMA_ARCHS:
             if json_sidecar_path is not None:
                 raise GGUFMetadataError("JSON sidecars are not supported for Gemma GGUF files")
@@ -204,16 +216,16 @@ class ModelAutoConfigurator:
             cls._canonicalize_parameters(json_params),
         )
         architecture = params.get('architecture')
-        if architecture in GEMMA_ARCHS:
+        if architecture in GEMMA_ARCHS or architecture == 'deepseek2':
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is configured natively: use from_gguf() "
-                "(LanguageModel.open_gemma_gguf) instead of a Llama-style parameter set."
+                "(LanguageModel.open_gemma_gguf / open_deepseek_gguf) instead of a Llama-style parameter set."
             )
         if architecture and architecture not in ('llama', 'qwen2', 'qwen3', 'phi3', 'qwen2moe', 'qwen3moe'):
             raise GGUFMetadataError(
                 f"GGUF architecture '{architecture}' is not supported by the current tensor loader. "
                 "Supported architectures are llama (incl. Mistral and Mixtral), qwen2, qwen3, qwen2moe, "
-                "qwen3moe, phi3 and gemma/gemma2/gemma3."
+                "qwen3moe, phi3, deepseek2 and gemma/gemma2/gemma3."
             )
         if architecture in ('qwen3', 'qwen3moe'):
             params.setdefault('qk_norm', True)

@@ -92,6 +92,13 @@ struct LlamaNames {
     std::string router = {}, exp_gate = {}, exp_up = {}, exp_down = {};
     bool exps_stacked = false;
     std::string shexp_gate = {};
+    std::string sh_gate = {}, sh_up = {}, sh_down = {};  // shared expert (Qwen2-MoE, DeepSeek)
+    std::string router_bias = {};                        // selection bias (DeepSeek-V3)
+    // Multi-head latent attention (DeepSeek). The query is `q` (no bottleneck) or
+    // q_b after q_a + q_a_norm; kv_a_mqa = [latent | shared rotary key] rows; the
+    // latent expansion is kv_b [H·(nope+v), latent], or llama.cpp's split k_b
+    // [H, latent, nope] and v_b [H, v, latent].
+    std::string q_a = {}, q_a_norm = {}, q_b = {}, kv_a_mqa = {}, kv_a_norm = {}, kv_b = {}, k_b = {}, v_b = {};
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -198,9 +205,88 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             loadNorm(src(l, nm.q_norm), vp(l, "q_norm_g"), ropePermute);
             loadNorm(src(l, nm.k_norm), vp(l, "k_norm_g"), ropePermute);
         }
+        const bool ckptMla = !nm.kv_a_mqa.empty() && rd.info(src(l, nm.kv_a_mqa)) != nullptr;
+        if (c.mla() != ckptMla) {
+            VGRE_LOG_ERROR("llama_loader", c.mla() ? "kv_lora_rank set but checkpoint has no latent attention"
+                                                   : "checkpoint uses latent attention — set kv_lora_rank and the MLA dimensions");
+            ok = false;
+            break;
+        }
+        if (c.mla()) {
+            // DeepSeek layouts keep the rotary dims in adjacent pairs (VGRE's own
+            // convention), so only the per-head [nope | rope] → [rope | nope] order
+            // and the transposes change.
+            const int Rk = c.kv_lora_rank, Rd = c.qk_rope_dim, NP = c.qk_nope_dim, VD = c.v_head_dim;
+            const int Dq = NP + Rd;
+            auto queryRows = [&](const std::vector<float>& w, int64_t cols) {
+                std::vector<float> out(w.size());
+                for (int h = 0; h < H; ++h)
+                    for (int i = 0; i < Dq; ++i) {
+                        const int srcRow = h * Dq + (i < Rd ? NP + i : i - Rd);
+                        std::memcpy(&out[((size_t)h * Dq + i) * cols], &w[(size_t)srcRow * cols], sizeof(float) * cols);
+                    }
+                return out;
+            };
+            const bool ckptQa = !nm.q_a.empty() && rd.info(src(l, nm.q_a)) != nullptr;
+            if ((c.q_lora_rank > 0) != ckptQa) {
+                VGRE_LOG_ERROR("llama_loader", c.q_lora_rank > 0 ? "q_lora_rank set but checkpoint has no q_a projection"
+                                                                 : "checkpoint has a query bottleneck — set q_lora_rank");
+                ok = false;
+                break;
+            }
+            const int qin = ckptQa ? c.q_lora_rank : D;
+            if (ckptQa) {
+                auto w = loadMat(src(l, nm.q_a), R, C);
+                if (ok && (R != c.q_lora_rank || C != D)) { VGRE_LOG_ERROR("llama_loader", "q_a shape"); ok = false; }
+                if (ok) put(vp(l, "q_a"), transpose(w, R, C));
+                loadNorm(src(l, nm.q_a_norm), vp(l, "q_a_norm_g"));
+            }
+            { auto w = loadMat(src(l, ckptQa ? nm.q_b : nm.q), R, C);
+              if (ok && (R != (int64_t)H * Dq || C != qin)) { VGRE_LOG_ERROR("llama_loader", "query projection shape (heads × (nope+rope))"); ok = false; }
+              if (ok) put(vp(l, "Wq"), transpose(queryRows(w, C), R, C)); }
+            { auto w = loadMat(src(l, nm.kv_a_mqa), R, C);
+              if (ok && (R != Rk + Rd || C != D)) { VGRE_LOG_ERROR("llama_loader", "kv_a_proj_with_mqa shape (kv_lora_rank + rope)"); ok = false; }
+              if (ok) {
+                  put(vp(l, "kv_a"), transpose(std::vector<float>(w.begin(), w.begin() + (long)Rk * D), Rk, D));
+                  put(vp(l, "k_pe"), transpose(std::vector<float>(w.begin() + (long)Rk * D, w.end()), Rd, D));
+              } }
+            loadNorm(src(l, nm.kv_a_norm), vp(l, "kv_a_norm_g"));
+            std::vector<float> uk((size_t)Rk * H * NP), uv((size_t)Rk * H * VD);
+            if (!nm.kv_b.empty() && rd.info(src(l, nm.kv_b))) {
+                auto w = loadMat(src(l, nm.kv_b), R, C);
+                if (ok && (R != (int64_t)H * (NP + VD) || C != Rk)) { VGRE_LOG_ERROR("llama_loader", "kv_b_proj shape"); ok = false; }
+                if (ok)
+                    for (int h = 0; h < H; ++h)
+                        for (int r = 0; r < Rk; ++r) {
+                            for (int n = 0; n < NP; ++n)
+                                uk[(size_t)r * H * NP + (size_t)h * NP + n] = w[((size_t)h * (NP + VD) + n) * Rk + r];
+                            for (int v = 0; v < VD; ++v)
+                                uv[(size_t)r * H * VD + (size_t)h * VD + v] = w[((size_t)h * (NP + VD) + NP + v) * Rk + r];
+                        }
+            } else {                                         // llama.cpp split k_b / v_b
+                const auto* tk = nm.k_b.empty() ? nullptr : rd.info(src(l, nm.k_b));
+                const auto* tv = nm.v_b.empty() ? nullptr : rd.info(src(l, nm.v_b));
+                Literal lk, lv;
+                if (!tk || !tv || tk->shape != std::vector<int64_t>{H, Rk, NP} || tv->shape != std::vector<int64_t>{H, VD, Rk} ||
+                    !rd.load(src(l, nm.k_b), lk) || !rd.load(src(l, nm.v_b), lv)) {
+                    VGRE_LOG_ERROR("llama_loader", "latent up-projection (kv_b, or k_b [H,latent,nope] + v_b [H,v,latent]) missing or misshaped");
+                    ok = false;
+                } else {
+                    for (int h = 0; h < H; ++h)
+                        for (int r = 0; r < Rk; ++r) {
+                            for (int n = 0; n < NP; ++n)
+                                uk[(size_t)r * H * NP + (size_t)h * NP + n] = lk.data[((size_t)h * Rk + r) * NP + n];
+                            for (int v = 0; v < VD; ++v)
+                                uv[(size_t)r * H * VD + (size_t)h * VD + v] = lv.data[((size_t)h * VD + v) * Rk + r];
+                        }
+                }
+            }
+            if (ok) { put(vp(l, "W_uk"), uk); put(vp(l, "W_uv"), uv); }
+        } else {
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
         loadHeads(src(l, nm.k), vp(l, "Wk"), KVH, ropePermute);   // key:   KVH heads (RoPE)
         loadHeads(src(l, nm.v), vp(l, "Wv"), KVH, false);         // value: KVH heads (no RoPE)
+        }
         { auto w = loadMat(src(l, nm.o),    R, C); if (ok) put(vp(l, "Wo"),    transpose(w, R, C)); }
         // Q/K/V bias (Qwen2): load iff the model was built with attn_bias; a
         // bias-bearing checkpoint loaded into a bias-less model fails clearly.
@@ -224,13 +310,14 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         }
         // Mixture of experts: present in the checkpoint iff the model was built with it.
         const bool ckptMoe = !nm.router.empty() && rd.info(src(l, nm.router)) != nullptr;
-        if (c.moe() != ckptMoe) {
-            VGRE_LOG_ERROR("llama_loader", c.moe() ? "n_expert set but checkpoint has no expert router"
-                                                   : "checkpoint has mixture-of-experts layers — construct the model with n_expert");
+        if (c.moe_layer(l) != ckptMoe) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) +
+                           (c.moe_layer(l) ? ": the model expects an expert router the checkpoint does not have"
+                                           : ": checkpoint has a mixture-of-experts layer here — check n_expert / moe_layer_start"));
             ok = false;
             break;
         }
-        if (c.moe()) {
+        if (c.moe_layer(l)) {
             const int E = c.n_expert, FE = c.moe_ff();
             { auto w = loadMat(src(l, nm.router), R, C);
               if (ok && (R != E || C != D)) { VGRE_LOG_ERROR("llama_loader", "router shape (n_expert) at layer " + std::to_string(l)); ok = false; }
@@ -263,7 +350,18 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 expert(nm.exp_up,   e, FE, D, vp(l, ep + "Wup"));
                 expert(nm.exp_down, e, D, FE, vp(l, ep + "Wdown"));
             }
-            const bool ckptShared = rd.info(src(l, nm.gate)) != nullptr;
+            const bool ckptBias = !nm.router_bias.empty() && rd.info(src(l, nm.router_bias)) != nullptr;
+            if (ok && c.moe_selection_bias != ckptBias) {
+                VGRE_LOG_ERROR("llama_loader", c.moe_selection_bias ? "moe_selection_bias set but checkpoint has no expert score bias"
+                                                                    : "checkpoint has an expert score bias — set moe_selection_bias");
+                ok = false;
+            }
+            if (ok && ckptBias) {
+                auto w = loadMat(src(l, nm.router_bias), R, C);
+                if (ok && R * C != E) { VGRE_LOG_ERROR("llama_loader", "expert score bias shape"); ok = false; }
+                if (ok) put(vp(l, "router_bias"), w);
+            }
+            const bool ckptShared = !nm.sh_gate.empty() && rd.info(src(l, nm.sh_gate)) != nullptr;
             if ((c.shared_ff > 0) != ckptShared) {
                 VGRE_LOG_ERROR("llama_loader", c.shared_ff > 0 ? "shared_ff set but checkpoint has no shared expert"
                                                                : "checkpoint has a shared expert — set shared_ff");
@@ -280,7 +378,12 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 if (ok && R * C != D) { VGRE_LOG_ERROR("llama_loader", "shared-expert gate shape"); ok = false; }
                 if (ok) put(vp(l, "shexp_gate"), w);                  // [1,D] / [D] → [D,1]: same order
             }
-            if (!ok || c.shared_ff == 0) continue;
+            if (ok && c.shared_ff > 0) {
+                { auto w = loadMat(src(l, nm.sh_gate), R, C); if (ok) put(vp(l, "Wgate"), transpose(w, R, C)); }
+                { auto w = loadMat(src(l, nm.sh_up),   R, C); if (ok) put(vp(l, "Wup"),   transpose(w, R, C)); }
+                { auto w = loadMat(src(l, nm.sh_down), R, C); if (ok) put(vp(l, "Wdown"), transpose(w, R, C)); }
+            }
+            continue;
         }
         { auto w = loadMat(src(l, nm.gate), R, C); if (ok) put(vp(l, "Wgate"), transpose(w, R, C)); }
         { auto w = loadMat(src(l, nm.up),   R, C); if (ok) put(vp(l, "Wup"),   transpose(w, R, C)); }
@@ -373,7 +476,7 @@ bool applyGgufRope(GPT& model, GGUF& g, const std::string& arch, bool partialOk)
     const std::string a = arch.empty() ? "llama" : arch;
     auto num = [&](const std::string& key) { return g.metadataNumber(a + "." + key); };
     int rd = 0;
-    if (auto v = num("rope.dimension_count"); v && (int)*v != c.head_dim()) {
+    if (auto v = num("rope.dimension_count"); v && (int)*v != (c.mla() ? c.qk_rope_dim : c.head_dim())) {
         if (!partialOk || *v <= 0 || (int)*v % 2 != 0 || (int)*v > c.head_dim()) {
             VGRE_LOG_ERROR("llama_loader", "unsupported rope dimension count " + std::to_string((int)*v) + " for arch " + a);
             return false;
@@ -410,6 +513,9 @@ bool applyGgufRope(GPT& model, GGUF& g, const std::string& arch, bool partialOk)
         rs.factor = (float)num("rope.scaling.factor").value_or(1.0);
         rs.original_ctx = (int)num("rope.scaling.original_context_length").value_or(0.0);
         rs.attn_factor = (float)num("rope.scaling.yarn_attn_factor").value_or(0.0);
+        // DeepSeek: llama.cpp cancels YaRN's cos/sin magnitude and folds
+        // (1 + log_mul·ln factor)² into the attention scale instead (deepseek_config_from_gguf).
+        if (a == "deepseek2") rs.attn_factor = 1.0f;
         rs.beta_fast = (float)num("rope.scaling.yarn_beta_fast").value_or(32.0);
         rs.beta_slow = (float)num("rope.scaling.yarn_beta_slow").value_or(1.0);
         if (auto tr = num("rope.scaling.yarn_truncate")) rs.truncate = *tr != 0.0;
@@ -580,6 +686,85 @@ bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& c, std
     return true;
 }
 
+bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& c, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "deepseek2") return fail("not a DeepSeek-V2/V3 GGUF (architecture '" + arch + "')");
+    auto num = [&](const std::string& key) { return g->metadataNumber(arch + "." + key); };
+    auto need = [&](const std::string& key, int& out) {
+        auto v = num(key);
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    auto shape = [&](const std::string& name) -> std::vector<int64_t> {
+        const auto* t = g->info(name);
+        return t ? t->shape : std::vector<int64_t>{};
+    };
+    Config n;
+    if (!need("block_count", n.n_layer) || !need("embedding_length", n.d_model) ||
+        !need("attention.head_count", n.n_head) || !need("feed_forward_length", n.d_ff) ||
+        !need("attention.kv_lora_rank", n.kv_lora_rank) || !need("rope.dimension_count", n.qk_rope_dim))
+        return fail("DeepSeek GGUF is missing block_count/embedding_length/head_count/feed_forward_length/"
+                    "kv_lora_rank/rope.dimension_count");
+    if (num("attention.q_lora_rank") && !need("attention.q_lora_rank", n.q_lora_rank))
+        return fail("bad attention.q_lora_rank");
+    // Head widths: key_length_mla / value_length_mla in current conversions; older
+    // ones store them as key_length / value_length.
+    int kl = 0, vl = 0;
+    if (!(need("attention.key_length_mla", kl) || need("attention.key_length", kl)) ||
+        !(need("attention.value_length_mla", vl) || need("attention.value_length", vl)))
+        return fail("DeepSeek GGUF has no key/value head length");
+    if (kl == n.kv_lora_rank + n.qk_rope_dim && !num("attention.key_length_mla"))
+        return fail("DeepSeek GGUF stores only the absorbed key length; key_length_mla is required");
+    n.qk_nope_dim = kl - n.qk_rope_dim;
+    n.v_head_dim = vl;
+    const auto emb = shape("token_embd.weight");
+    if (emb.size() != 2 || emb[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-6);
+    n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    int ctx = 4096;
+    if (auto cl = num("context_length"); cl && *cl > 0) ctx = (int)std::min(*cl, 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : ctx;
+    float scale = 1.0f / std::sqrt((float)kl);
+    if (g->metadataString(arch + ".rope.scaling.type") == "yarn") {
+        const double factor = num("rope.scaling.factor").value_or(1.0);
+        const double logMul = num("rope.scaling.yarn_log_multiplier").value_or(0.0);
+        if (factor > 1.0 && logMul > 0.0) {
+            const double m = 1.0 + logMul * std::log(factor);
+            scale = (float)(scale * m * m);
+        }
+    }
+    n.attn_scale = scale;
+    if (auto ec = num("expert_count"); ec && *ec > 0) {
+        if (!need("expert_count", n.n_expert) || !need("expert_used_count", n.n_expert_used) ||
+            !need("expert_feed_forward_length", n.expert_ff))
+            return fail("DeepSeek GGUF MoE needs expert_count, expert_used_count and expert_feed_forward_length");
+        int lead = 0;
+        if (num("leading_dense_block_count")) {
+            auto v = num("leading_dense_block_count");
+            lead = (int)*v;
+        }
+        n.moe_layer_start = lead;
+        int shared = 0;
+        if (auto v = num("expert_shared_count"); v && *v > 0) shared = (int)*v;
+        n.shared_ff = shared * n.expert_ff;
+        n.moe_route_scale = (float)num("expert_weights_scale").value_or(1.0);
+        n.moe_norm_topk = num("expert_weights_norm").value_or(0.0) != 0.0;
+        const int gating = (int)num("expert_gating_func").value_or(1.0);   // 1 softmax, 2 sigmoid
+        if (gating != 1 && gating != 2) return fail("unsupported expert_gating_func " + std::to_string(gating));
+        n.moe_sigmoid = gating == 2;
+        n.moe_n_group = (int)num("expert_group_count").value_or(1.0);
+        n.moe_topk_group = (int)num("expert_group_used_count").value_or((double)n.moe_n_group);
+        n.moe_selection_bias = g->info("blk." + std::to_string(lead) + ".exp_probs_b.bias") != nullptr;
+    }
+    c = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
@@ -605,15 +790,33 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         nm.exp_gate = "block_sparse_moe.experts.{e}.w1.weight";
         nm.exp_down = "block_sparse_moe.experts.{e}.w2.weight";
         nm.exp_up = "block_sparse_moe.experts.{e}.w3.weight";
-    } else if (st->info("model.layers.0.mlp.gate.weight")) {          // Qwen2-MoE / Qwen3-MoE
+    } else if (st->info("model.layers." + std::to_string(model.config().moe_layer_start) + ".mlp.gate.weight")) {
+        // Qwen2-MoE / Qwen3-MoE / DeepSeek (the first MoE layer has the router)
         nm.router = "mlp.gate.weight";
         nm.exp_gate = "mlp.experts.{e}.gate_proj.weight";
         nm.exp_up = "mlp.experts.{e}.up_proj.weight";
         nm.exp_down = "mlp.experts.{e}.down_proj.weight";
-        nm.gate = "mlp.shared_expert.gate_proj.weight";
-        nm.up = "mlp.shared_expert.up_proj.weight";
-        nm.down = "mlp.shared_expert.down_proj.weight";
+        nm.sh_gate = "mlp.shared_expert.gate_proj.weight";
+        nm.sh_up = "mlp.shared_expert.up_proj.weight";
+        nm.sh_down = "mlp.shared_expert.down_proj.weight";
         nm.shexp_gate = "mlp.shared_expert_gate.weight";
+        if (st->info("model.layers.0.self_attn.kv_a_proj_with_mqa.weight") ||
+            st->info("model.layers." + std::to_string(model.config().moe_layer_start) +
+                     ".mlp.shared_experts.gate_proj.weight")) {        // DeepSeek-V2/V3
+            nm.sh_gate = "mlp.shared_experts.gate_proj.weight";
+            nm.sh_up = "mlp.shared_experts.up_proj.weight";
+            nm.sh_down = "mlp.shared_experts.down_proj.weight";
+            nm.router_bias = "mlp.gate.e_score_correction_bias";
+        }
+    }
+    if (st->info("model.layers.0.self_attn.kv_a_proj_with_mqa.weight")) {   // DeepSeek MLA
+        nm.q = "self_attn.q_proj.weight";
+        nm.q_a = "self_attn.q_a_proj.weight";
+        nm.q_a_norm = "self_attn.q_a_layernorm.weight";
+        nm.q_b = "self_attn.q_b_proj.weight";
+        nm.kv_a_mqa = "self_attn.kv_a_proj_with_mqa.weight";
+        nm.kv_a_norm = "self_attn.kv_a_layernorm.weight";
+        nm.kv_b = "self_attn.kv_b_proj.weight";
     }
     const bool hasQNorm = st->info("model.layers.0.self_attn.q_norm.weight") != nullptr;
     const bool hasKNorm = st->info("model.layers.0.self_attn.k_norm.weight") != nullptr;
@@ -645,11 +848,12 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     // order (NEOX RoPE), so those get the same permute as safetensors.
     const bool qwenMoe = arch == "qwen2moe" || arch == "qwen3moe";
     const bool neox = arch == "qwen2" || arch == "qwen3" || qwenMoe;
-    if (!arch.empty() && arch != "llama" && !neox) {
+    const bool deepseek = arch == "deepseek2";
+    if (!arch.empty() && arch != "llama" && !neox && !deepseek) {
         VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
         return false;
     }
-    if (!applyGgufRope(model, *g, arch, /*partialOk=*/neox)) return false;
+    if (!applyGgufRope(model, *g, arch, /*partialOk=*/neox || deepseek)) return false;
     LlamaNames nm{
         "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
         "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
@@ -661,7 +865,20 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     }
     // Mixture of experts (Mixtral as arch llama, Qwen2-MoE, Qwen3-MoE): llama.cpp
     // stacks each layer's experts into one [E, out, in] tensor.
-    if (g->info("blk.0.ffn_gate_inp.weight")) {
+    if (deepseek) {                     // MLA tensors (llama.cpp keeps DeepSeek's adjacent-pair RoPE)
+        nm.q = "attn_q.weight";
+        nm.q_a = "attn_q_a.weight";
+        nm.q_a_norm = "attn_q_a_norm.weight";
+        nm.q_b = "attn_q_b.weight";
+        nm.kv_a_mqa = "attn_kv_a_mqa.weight";
+        nm.kv_a_norm = "attn_kv_a_norm.weight";
+        nm.kv_b = "attn_kv_b.weight";
+        nm.k_b = "attn_k_b.weight";
+        nm.v_b = "attn_v_b.weight";
+        nm.router_bias = "exp_probs_b.bias";
+    }
+    const int firstMoe = model.config().moe_layer_start;
+    if (g->info("blk." + std::to_string(firstMoe) + ".ffn_gate_inp.weight")) {
         const Config& c = model.config();
         const std::string a = arch.empty() ? "llama" : arch;
         auto used = g->metadataNumber(a + ".expert_used_count");
@@ -675,9 +892,9 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         nm.exp_up = "ffn_up_exps.weight";
         nm.exp_down = "ffn_down_exps.weight";
         nm.exps_stacked = true;
-        nm.gate = "ffn_gate_shexp.weight";
-        nm.up = "ffn_up_shexp.weight";
-        nm.down = "ffn_down_shexp.weight";
+        nm.sh_gate = "ffn_gate_shexp.weight";
+        nm.sh_up = "ffn_up_shexp.weight";
+        nm.sh_down = "ffn_down_shexp.weight";
         nm.shexp_gate = "ffn_gate_inp_shexp.weight";
     }
     return loadLlamaCore(model, *g, nm, /*ropePermute=*/neox);

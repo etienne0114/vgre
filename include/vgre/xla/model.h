@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "vgre/xla/autograd.h"
+#include "vgre/core/moe.h"
 
 namespace vgre {
 namespace xla {
@@ -90,22 +91,47 @@ struct Config {
                                   // for every token (Qwen2-MoE); it is the layer's
                                   // Wgate/Wup/Wdown. 0 = no shared expert
     bool  shared_expert_gate = false; // shared expert output × sigmoid(x·w) (Qwen2-MoE)
-    bool  moe_norm_topk = true;   // renormalize the k selected softmax gates to sum to 1
+    bool  moe_norm_topk = true;   // renormalize the k selected gates to sum to 1
+    bool  moe_sigmoid = false;    // sigmoid expert scores instead of a softmax (DeepSeek-V3)
+    float moe_route_scale = 1.0f; // routed gates × this (DeepSeek routed_scaling_factor)
+    int   moe_n_group = 1;        // >1: group-limited routing over this many expert groups;
+    int   moe_topk_group = 1;     //     the best moe_topk_group groups stay eligible (group
+                                  //     score: best expert for softmax, top-2 sum for sigmoid)
+    bool  moe_selection_bias = false; // per-expert bias added for selection only (DeepSeek-V3
+                                  // e_score_correction_bias); not trained by gradients
+    int   moe_layer_start = 0;    // layers before this one keep a dense FFN of ff()
+                                  // (DeepSeek first_k_dense_replace)
+    // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
+    // K/V come from a shared kv_lora_rank-wide latent (cached instead of K/V) plus
+    // one qk_rope_dim-wide rotary key shared by all heads; heads are
+    // qk_nope_dim + qk_rope_dim wide for q·k and v_head_dim wide for values.
+    int   q_lora_rank = 0;        // >0: queries through a normalized low-rank bottleneck
+    int   kv_lora_rank = 0;
+    int   qk_nope_dim = 0;
+    int   qk_rope_dim = 0;
+    int   v_head_dim = 0;
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     bool moe() const { return n_expert > 0; }
+    bool moe_layer(int l) const { return moe() && l >= moe_layer_start; }
     int moe_ff() const { return expert_ff > 0 ? expert_ff : ff(); }
-    // Width of the layer's own gated MLP (Wgate/Wup/Wdown): the dense FFN, or the
+    // Width of layer l's own gated MLP (Wgate/Wup/Wdown): the dense FFN, or the
     // shared expert of an MoE layer (0 when an MoE layer has none).
-    int dense_ff() const { return moe() ? shared_ff : ff(); }
-    int head_dim() const { return head_dim_override > 0 ? head_dim_override : d_model / n_head; }
-    int q_dim() const { return n_head * head_dim(); }                    // query / attention-output width
+    int layer_ff(int l) const { return moe_layer(l) ? shared_ff : ff(); }
+    bool mla() const { return kv_lora_rank > 0; }
+    int head_dim() const {
+        if (mla()) return qk_nope_dim + qk_rope_dim;
+        return head_dim_override > 0 ? head_dim_override : d_model / n_head;
+    }
+    int q_dim() const { return n_head * head_dim(); }                    // query width
+    int o_dim() const { return mla() ? n_head * v_head_dim : q_dim(); }  // attention-output width
+    int mla_cache_dim() const { return kv_lora_rank + qk_rope_dim; }     // cached floats per position
     // The sliding window of layer l (0 = global attention).
     int window_of(int l) const {
         if (sliding_window <= 0) return 0;
         return (sliding_pattern > 0 && (l + 1) % sliding_pattern == 0) ? 0 : sliding_window;
     }
-    int rotary_dim() const { return rope_dim > 0 ? rope_dim : head_dim(); }
+    int rotary_dim() const { return mla() ? qk_rope_dim : (rope_dim > 0 ? rope_dim : head_dim()); }
     float rope_mscale() const { return rope_attn_factor > 0.0f ? rope_attn_factor : 1.0f; }
     // Inverse RoPE frequencies of layer l (rotary_dim()/2 entries): the layer's
     // base, linear scaling and per-frequency factors applied.
@@ -282,7 +308,16 @@ private:
         // the optional shared-expert gate [D, 1]. The shared expert itself is
         // Wgate/Wup/Wdown above.
         Var router, shexp_gate;
+        Var router_bias;              // [E] selection-only bias (cfg.moe_selection_bias)
         std::vector<Expert> experts;
+        // Multi-head latent attention (cfg.mla()). Wq is then the query projection
+        // from x or from the q_lora bottleneck, each head laid out [rope | nope];
+        // Wk/Wv are null. kv_a: x → latent [D, kv_lora]; k_pe: x → shared rotary
+        // key [D, qk_rope]; W_uk [kv_lora, H*nope] and W_uv [kv_lora, H*v_dim]
+        // expand the normalized latent (cached decode absorbs them into the query
+        // and the output instead).
+        Mat q_a, kv_a, k_pe;
+        Var q_a_norm_g, kv_a_norm_g, W_uk, W_uv;
     };
     // Matrix product Y[P,N] = X[P,K]·W[K,N] in the active weight format.
     using RowsMM = std::function<void(const float* X, int P, const float* Wf, const uint16_t* Wb,
@@ -291,6 +326,17 @@ private:
     // route, run each selected expert over its tokens, gate-weighted sum, plus the
     // (optionally gated) shared expert. Shared by every raw inference path.
     void moeRows(const Layer& Ly, const float* Hn, int P, float* out, const RowsMM& mm) const;
+    // The router options of layer L (gate function, normalization, bias, groups).
+    vgre::moe::RoutingOptions routingOptions(const Layer& L) const;
+    // MLA projections of P normalized rows at absolute positions pos[0..P-1]:
+    // rotated queries `Q` [P, q_dim] and cache rows `Lat` [P, mla_cache_dim]
+    // (normalized latent | rotated shared key).
+    void mlaProject(const Layer& Ly, const float* Hn, int P, const int* pos, const float* invFreq,
+                    float* Q, float* Lat, const RowsMM& mm) const;
+    // Absorbed MLA attention of one query row over cache rows lo..hi (stride
+    // mla_cache_dim) → `out` [o_dim].
+    void mlaAttend(const Layer& Ly, const float* q, const float* cache, int lo, int hi,
+                   float* out, std::vector<float>& scratch) const;
     Config            cfg_;
     Var               tok_emb_;     // [V, D]
     std::vector<Layer> layers_;
@@ -417,6 +463,11 @@ bool load_gguf_gemma(GPT& model, const std::string& path);
 // metadata, as llama.cpp interprets it. `max_seq` caps the context (0 → the
 // file's context length, at most 8192). Returns false with `err` set otherwise.
 bool gemma_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Build the Config of a DeepSeek-V2/V3 GGUF (llama.cpp arch deepseek2): latent
+// attention dimensions, leading dense layers, routed/shared experts and the
+// router (softmax or sigmoid gates, groups, weight scale and normalization), and
+// the attention scale YaRN implies. Load the weights with load_gguf_llama.
+bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

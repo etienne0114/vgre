@@ -88,7 +88,9 @@ Var rope_freqs(const Var& x, int num_heads, const std::vector<float>& inv_freq, 
 // window > 0 additionally limits row i to keys i-window+1..i (sliding-window
 // attention, e.g. Mistral). Returns the attention output O[T, num_heads*head_dim].
 // `scale` (0 → 1/sqrt(head_dim)) multiplies the logits; `softcap` > 0 maps each
-// logit s to softcap·tanh(s/softcap) before the softmax (Gemma 2).
+// logit s to softcap·tanh(s/softcap) before the softmax (Gemma 2). V may have a
+// different head width than Q/K ([T, num_heads*v_dim], DeepSeek MLA); the
+// output then is [T, num_heads*v_dim].
 Var attention(const Var& q, const Var& k, const Var& v, int num_heads,
               bool causal = true, int window = 0, float scale = 0.0f, float softcap = 0.0f);
 // Flash (online-softmax) attention: numerically identical to attention() but
@@ -126,6 +128,9 @@ Var index_select(const Var& x, const std::vector<int>& idx);
 // Expand grouped-query K/V heads [T, n_kv*hd] → [T, n_head*hd] (each KV head
 // repeated n_head/n_kv times). Identity when n_kv == n_head. Backward sums each
 // group's gradients into its KV head.
+// Per-head concatenation: a [T, H*da] and b [T, H*db] → [T, H*(da+db)] with head
+// h = [a_h | b_h] (MLA: rotary and non-rotary query/key parts).
+Var concat_heads(const Var& a, const Var& b, int num_heads);
 Var repeat_kv(const Var& x, int n_kv_head, int n_head);
 Var index_add(int64_t rows, const Var& src, const std::vector<int>& idx);
 // Selective scan — the state-space-model (Mamba) recurrence over a length-T

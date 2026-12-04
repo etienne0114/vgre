@@ -41,11 +41,22 @@ enum class GateFunction {
 // without this bias, matching routers that use a learned correction bias to
 // balance expert selection. route_scale is applied after optional top-k
 // renormalization.
+// Group-limited selection (DeepSeek): the E experts form n_group equal groups,
+// each group is scored from its experts' selection scores, only the topk_group
+// best groups stay eligible, and the top-k experts are chosen among them.
+enum class GroupScore {
+    Max,        // best expert score in the group (DeepSeek-V2 group_limited_greedy)
+    TopTwoSum   // sum of the two best expert scores (DeepSeek-V3 noaux_tc)
+};
+
 struct RoutingOptions {
     GateFunction gate_function = GateFunction::Softmax;
     bool renormalize = true;
     const float* selection_bias = nullptr; // optional [E]
     float route_scale = 1.0f;
+    int n_group = 1;                       // 1 = no group limit
+    int topk_group = 1;                    // eligible groups when n_group > 1
+    GroupScore group_score = GroupScore::Max;
 };
 
 inline Routing moe_route(const float* logits, int T, int E, int k,
@@ -58,6 +69,12 @@ inline Routing moe_route(const float* logits, int T, int E, int k,
     if (options.gate_function != GateFunction::Softmax &&
         options.gate_function != GateFunction::Sigmoid)
         throw std::invalid_argument("unknown MoE gate function");
+    const int G = options.n_group;
+    if (G < 1 || E % G != 0 || (G > 1 && (options.topk_group < 1 || options.topk_group > G ||
+                                          k > options.topk_group * (E / G) ||
+                                          (options.group_score == GroupScore::TopTwoSum && E / G < 2))))
+        throw std::invalid_argument("MoE group routing needs n_group | E, 1 <= topk_group <= n_group "
+                                    "and k within the eligible experts");
 
     Routing r; r.T = T; r.E = E; r.k = k;
     r.ids.assign(static_cast<size_t>(T) * k, 0);
@@ -95,6 +112,30 @@ inline Routing moe_route(const float* logits, int T, int E, int k,
             if (!std::isfinite(bias))
                 throw std::invalid_argument("MoE selection bias must be finite");
             score[e] = (options.selection_bias ? p[e] + bias : static_cast<double>(lg[e]));
+        }
+        if (G > 1) {
+            // Score each group from p + bias, keep the topk_group best groups and
+            // make every other expert ineligible.
+            const int per = E / G;
+            std::vector<std::pair<double, int>> gs((size_t)G);
+            for (int g = 0; g < G; ++g) {
+                double best = -INFINITY, second = -INFINITY;
+                for (int i = 0; i < per; ++i) {
+                    const int e = g * per + i;
+                    const double sv = p[e] + (options.selection_bias ? options.selection_bias[e] : 0.0f);
+                    if (sv > best) { second = best; best = sv; }
+                    else if (sv > second) second = sv;
+                }
+                gs[(size_t)g] = {options.group_score == GroupScore::Max ? best : best + second, g};
+            }
+            std::partial_sort(gs.begin(), gs.begin() + options.topk_group, gs.end(),
+                              [](const std::pair<double, int>& a, const std::pair<double, int>& b) {
+                                  return a.first != b.first ? a.first > b.first : a.second < b.second;
+                              });
+            std::vector<char> keep((size_t)G, 0);
+            for (int j = 0; j < options.topk_group; ++j) keep[(size_t)gs[(size_t)j].second] = 1;
+            for (int e = 0; e < E; ++e)
+                if (!keep[(size_t)(e / per)]) score[e] = -INFINITY;
         }
         for (int e = 0; e < E; ++e) idx[e] = e;
         std::partial_sort(idx.begin(), idx.begin() + k, idx.end(),
