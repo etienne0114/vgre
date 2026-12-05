@@ -126,6 +126,10 @@ struct LlamaNames {
     // the conv taps, dt bias, A_log, the gated-norm gain [inner] and out_proj, plus
     // the conv bias and the D skip.
     std::string ssm_conv_b = {}, ssm_D = {};
+    // Kimi Delta Attention ('g' layers with Config::ssm_kda): gdn_in is
+    // [q k v | g_a | b | f_a], gdn_dt the per-channel bias [inner]; plus the decay
+    // and output-gate up-projections f_b / g_b [inner, R] ([out, in]).
+    std::string kda_fb = {}, kda_gb = {};
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -309,13 +313,13 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             if (ownKV) loadNorm(src(l, nm.k_norm), vp(l, "k_norm_g"), ropePermute);
         }
         const bool ckptMla = !nm.kv_a_mqa.empty() && rd.info(src(l, nm.kv_a_mqa)) != nullptr;
-        if (c.mla() != ckptMla) {
+        if (c.attn_layer(l) && c.mla() != ckptMla) {
             VGRE_LOG_ERROR("llama_loader", c.mla() ? "kv_lora_rank set but checkpoint has no latent attention"
                                                    : "checkpoint uses latent attention — set kv_lora_rank and the MLA dimensions");
             ok = false;
             break;
         }
-        if (c.mla()) {
+        if (c.mla() && c.attn_layer(l)) {
             // DeepSeek layouts keep the rotary dims in adjacent pairs (VGRE's own
             // convention), so only the per-head [nope | rope] → [rope | nope] order
             // and the transposes change.
@@ -413,7 +417,17 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             { auto w = exact(nm.gdn_in, W, D); if (ok) put(vp(l, "ssm_in"), transpose(w, W, D)); }
             { auto w = exact(nm.gdn_conv, Cd, c.ssm_conv); if (ok) put(vp(l, "ssm_conv_w"), w); }
             if (ckptConvB) { auto w = exact(nm.ssm_conv_b, Cd, 1); if (ok) put(vp(l, "ssm_conv_b"), w); }
-            { auto w = exact(nm.gdn_dt, Hs, 1); if (ok) put(vp(l, "ssm_dt_bias"), w); }
+            { auto w = exact(nm.gdn_dt, c.ssm_kda ? In : Hs, 1); if (ok) put(vp(l, "ssm_dt_bias"), w); }
+            if (c.ssm_kda) {
+                const int64_t Rk = c.ssm_head_dim;
+                if (nm.kda_fb.empty()) {
+                    VGRE_LOG_ERROR("llama_loader", "ssm_kda is set but this checkpoint format has no Kimi Delta Attention");
+                    ok = false;
+                    break;
+                }
+                { auto w = exact(nm.kda_fb, In, Rk); if (ok) put(vp(l, "ssm_x"), transpose(w, In, Rk)); }
+                { auto w = exact(nm.kda_gb, In, Rk); if (ok) put(vp(l, "ssm_dt"), transpose(w, In, Rk)); }
+            }
             { auto w = exact(nm.gdn_A_log, Hs, 1); if (ok) put(vp(l, "ssm_A_log"), w); }
             if (mamba2) { auto w = exact(nm.ssm_D, Hs, 1); if (ok) put(vp(l, "ssm_D"), w); }
             const bool normL = !mamba2 || c.ssm_norm_mode != 1;
@@ -2007,9 +2021,254 @@ bool falcon_h1_config_from_gguf(const std::string& path, int max_seq, Config& cf
     return true;
 }
 
+// ── Kimi Linear (KimiLinearForCausalLM) ─────────────────────────────────────
+// Kimi Delta Attention layers ('g' with Config::ssm_kda) interleaved with NoPE
+// multi-head latent attention, a dense first layer and DeepSeek-V3-style MoE.
+namespace {
+
+// Register VGRE-layout views of every KDA layer: "gdn.in" = [q k v | g_a | b | f_a]
+// rows ([out, in]); "gdn.conv" = the q, k and v depthwise taps stacked [3·inner, K];
+// "gdn.dt" [inner]; "gdn.A_log" [H] (GGUF stores -exp(A_log)); "gdn.norm" [R];
+// "gdn.out" [D, inner]; "kda.fb" / "kda.gb" [inner, R].
+template <class Reader>
+bool addKimiViews(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& pre, bool gguf) {
+    const int64_t D = c.d_model, H = c.ssm_heads, R = c.ssm_head_dim, In = c.ssm_inner(), K = c.ssm_conv;
+    const int64_t W = 3 * In + 2 * R + H;
+    auto err = [](const std::string& m) { VGRE_LOG_ERROR("kimi_loader", m); return false; };
+    auto read = [&rd](const std::string& n, int64_t numel, float* out) {
+        Literal lit;
+        if (!rd.info(n) || !rd.load(n, lit) || (int64_t)lit.data.size() != numel) {
+            VGRE_LOG_ERROR("kimi_loader", "missing or misshaped tensor " + n);
+            return false;
+        }
+        std::memcpy(out, lit.data.data(), sizeof(float) * (size_t)numel);
+        return true;
+    };
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string b = pre + std::to_string(l) + ".";
+        const std::string a = gguf ? b : b + "self_attn.";
+        const bool kdaCkpt = rd.info(a + (gguf ? "ssm_f_a.weight" : "f_a_proj.weight")) != nullptr;
+        if (c.mixer_of(l) != 'g') {
+            if (kdaCkpt) return err("layer " + std::to_string(l) + " is a KDA layer in the checkpoint — check layer_mixers");
+            continue;
+        }
+        if (!kdaCkpt) return err("layer " + std::to_string(l) + ": no KDA block here — check layer_mixers");
+        auto nm = [&](const char* hf, const char* gg) { return a + (gguf ? gg : hf); };
+        const std::string q = nm("q_proj.weight", "attn_q.weight"), k = nm("k_proj.weight", "attn_k.weight"),
+                          v = nm("v_proj.weight", "attn_v.weight"), ga = nm("g_a_proj.weight", "ssm_g_a.weight"),
+                          bp = nm("b_proj.weight", "ssm_beta.weight"), fa = nm("f_a_proj.weight", "ssm_f_a.weight");
+        view.addDerived(b + "gdn.in", {W, D}, [=, &rd](std::vector<float>& o) {
+            o.assign((size_t)(W * D), 0.0f);
+            float* d = o.data();
+            return read(q, In * D, d) && read(k, In * D, d + In * D) && read(v, In * D, d + 2 * In * D) &&
+                   read(ga, R * D, d + 3 * In * D) && read(bp, H * D, d + (3 * In + R) * D) &&
+                   read(fa, R * D, d + (3 * In + R + H) * D);
+        });
+        const std::string cq = nm("q_conv1d.weight", "ssm_conv1d_q.weight"), ck = nm("k_conv1d.weight", "ssm_conv1d_k.weight"),
+                          cv = nm("v_conv1d.weight", "ssm_conv1d_v.weight");
+        view.addDerived(b + "gdn.conv", {3 * In, K}, [=, &rd](std::vector<float>& o) {
+            o.resize((size_t)(3 * In * K));
+            return read(cq, In * K, o.data()) && read(ck, In * K, o.data() + In * K) && read(cv, In * K, o.data() + 2 * In * K);
+        });
+        const std::string dt = nm("dt_bias", "ssm_dt.bias"), al = nm("A_log", "ssm_a");
+        view.addDerived(b + "gdn.dt", {In}, [=, &rd](std::vector<float>& o) { o.resize((size_t)In); return read(dt, In, o.data()); });
+        view.addDerived(b + "gdn.A_log", {H}, [=, &rd](std::vector<float>& o) {
+            o.resize((size_t)H);
+            if (!read(al, H, o.data())) return false;
+            if (gguf)
+                for (float& x : o) {
+                    if (!(x < 0.0f)) { VGRE_LOG_ERROR("kimi_loader", "ssm_a must be negative"); return false; }
+                    x = std::log(-x);
+                }
+            return true;
+        });
+        const std::string on = nm("o_norm.weight", "ssm_norm.weight"), op = nm("o_proj.weight", "attn_output.weight");
+        view.addDerived(b + "gdn.norm", {R}, [=, &rd](std::vector<float>& o) { o.resize((size_t)R); return read(on, R, o.data()); });
+        view.addDerived(b + "gdn.out", {D, In}, [=, &rd](std::vector<float>& o) { o.resize((size_t)(D * In)); return read(op, D * In, o.data()); });
+        const std::string fb = nm("f_b_proj.weight", "ssm_f_b.weight"), gb = nm("g_b_proj.weight", "ssm_g_b.weight");
+        view.addDerived(b + "kda.fb", {In, R}, [=, &rd](std::vector<float>& o) { o.resize((size_t)(In * R)); return read(fb, In * R, o.data()); });
+        view.addDerived(b + "kda.gb", {In, R}, [=, &rd](std::vector<float>& o) { o.resize((size_t)(In * R)); return read(gb, In * R, o.data()); });
+    }
+    return true;
+}
+
+bool checkKimiConfig(const Config& c) {
+    bool attn = false;
+    for (int l = 0; l < c.n_layer; ++l) attn = attn || c.attn_layer(l);
+    if (!c.ssm_kda || !c.gdn() || (attn && (!c.mla() || c.nope_interval != 1)) || c.attn_out_gate || c.qk_norm) {
+        VGRE_LOG_ERROR("kimi_loader", "Kimi Linear needs ssm_kda 'g' layers and NoPE latent attention (kv_lora_rank > 0, "
+                                      "nope_interval = 1), without an attention output gate or QK-norm");
+        return false;
+    }
+    return true;
+}
+
+void setKimiNames(LlamaNames& nm, bool gguf) {
+    nm.gdn_in = "gdn.in"; nm.gdn_conv = "gdn.conv"; nm.gdn_dt = "gdn.dt"; nm.gdn_A_log = "gdn.A_log";
+    nm.gdn_norm = "gdn.norm"; nm.gdn_out = "gdn.out"; nm.kda_fb = "kda.fb"; nm.kda_gb = "kda.gb";
+    if (gguf) {
+        nm.q = "attn_q.weight";
+        nm.q_a = "attn_q_a.weight"; nm.q_a_norm = "attn_q_a_norm.weight"; nm.q_b = "attn_q_b.weight";
+        nm.kv_a_mqa = "attn_kv_a_mqa.weight"; nm.kv_a_norm = "attn_kv_a_norm.weight";
+        nm.kv_b = "attn_kv_b.weight"; nm.k_b = "attn_k_b.weight"; nm.v_b = "attn_v_b.weight";
+        nm.router = "ffn_gate_inp.weight"; nm.router_bias = "exp_probs_b.bias";
+        nm.exp_gate = "ffn_gate_exps.weight"; nm.exp_up = "ffn_up_exps.weight"; nm.exp_down = "ffn_down_exps.weight";
+        nm.exps_stacked = true;
+        nm.sh_gate = "ffn_gate_shexp.weight"; nm.sh_up = "ffn_up_shexp.weight"; nm.sh_down = "ffn_down_shexp.weight";
+    } else {
+        nm.q = "self_attn.q_proj.weight";
+        nm.q_a = "self_attn.q_a_proj.weight"; nm.q_a_norm = "self_attn.q_a_layernorm.weight";
+        nm.q_b = "self_attn.q_b_proj.weight";
+        nm.kv_a_mqa = "self_attn.kv_a_proj_with_mqa.weight"; nm.kv_a_norm = "self_attn.kv_a_layernorm.weight";
+        nm.kv_b = "self_attn.kv_b_proj.weight";
+        nm.router = "block_sparse_moe.gate.weight"; nm.router_bias = "block_sparse_moe.gate.e_score_correction_bias";
+        nm.exp_gate = "block_sparse_moe.experts.{e}.w1.weight"; nm.exp_up = "block_sparse_moe.experts.{e}.w3.weight";
+        nm.exp_down = "block_sparse_moe.experts.{e}.w2.weight";
+        nm.sh_gate = "block_sparse_moe.shared_experts.gate_proj.weight";
+        nm.sh_up = "block_sparse_moe.shared_experts.up_proj.weight";
+        nm.sh_down = "block_sparse_moe.shared_experts.down_proj.weight";
+    }
+}
+
+}  // namespace
+
+bool load_kimi_linear_safetensors(GPT& model, const std::string& path) {
+    const Config& c = model.config();
+    if (!checkKimiConfig(c)) return false;
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("kimi_loader", "cannot open " + path); return false; }
+    FusedView<SafeTensors> view(*st);
+    if (!addKimiViews(view, *st, c, "model.layers.", /*gguf=*/false)) return false;
+    LlamaNames nm{
+        "model.embed_tokens.weight", "model.norm.weight", "lm_head.weight", "model.layers.",
+        "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
+        "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
+        "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    setKimiNames(nm, /*gguf=*/false);
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/false);
+}
+
+bool load_gguf_kimi_linear(GPT& model, const std::string& path) {
+    const Config& c = model.config();
+    if (!checkKimiConfig(c)) return false;
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("kimi_loader", "cannot open " + path); return false; }
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "kimi-linear") {
+        VGRE_LOG_ERROR("kimi_loader", "GGUF architecture '" + arch + "' is not kimi-linear");
+        return false;
+    }
+    if (c.moe()) {
+        auto used = g->metadataNumber(arch + ".expert_used_count");
+        if (!used || (int)*used != c.n_expert_used) {
+            VGRE_LOG_ERROR("kimi_loader", "GGUF expert_used_count does not match n_expert_used");
+            return false;
+        }
+    }
+    FusedView<GGUF> view(*g);
+    if (!addKimiViews(view, *g, c, "blk.", /*gguf=*/true)) return false;
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    setKimiNames(nm, /*gguf=*/true);
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/false);
+}
+
+bool kimi_linear_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "kimi-linear") return fail("GGUF architecture '" + arch + "' is not kimi-linear");
+    const std::string a = arch + ".";
+    auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
+    auto posInt = [](std::optional<double> v, int& out) {
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    if (num("kda.safe_gate").value_or(0.0) != 0.0 || num("kda.gate_lower_bound"))
+        return fail("kimi-linear GGUF uses the lower-bounded (safe) KDA gate, which is not supported");
+    Config n;
+    int kdaHd = 0;
+    if (!posInt(num("block_count"), n.n_layer) || !posInt(num("embedding_length"), n.d_model) ||
+        !posInt(num("attention.head_count"), n.n_head) || !posInt(num("feed_forward_length"), n.d_ff) ||
+        !posInt(num("ssm.conv_kernel"), n.ssm_conv) || !posInt(num("kda.head_dim"), kdaHd))
+        return fail("kimi-linear GGUF is missing block_count / embedding_length / head_count / feed_forward_length / "
+                    "ssm.conv_kernel / kda.head_dim");
+    const int L = n.n_layer;
+    std::vector<double> kv;
+    if (auto arr = g->metadataNumberArray(a + "attention.head_count_kv")) kv = *arr;
+    else kv.assign((size_t)L, num("attention.head_count_kv").value_or(0.0));
+    if ((int)kv.size() != L) return fail("attention.head_count_kv must have one entry per layer");
+    n.layer_mixers.assign((size_t)L, 'g');
+    int firstKda = -1;
+    bool attn = false;
+    for (int l = 0; l < L; ++l) {
+        if (kv[(size_t)l] > 0) { n.layer_mixers[(size_t)l] = 'a'; attn = true; }
+        else if (firstKda < 0) firstKda = l;
+    }
+    if (firstKda < 0) return fail("kimi-linear GGUF has no KDA layer");
+    const auto* beta = g->info("blk." + std::to_string(firstKda) + ".ssm_beta.weight");
+    if (!beta || beta->shape.size() != 2 || beta->shape[1] != n.d_model) return fail("bad ssm_beta.weight");
+    n.ssm_heads = (int)beta->shape[0];
+    n.ssm_groups = n.ssm_heads;
+    n.ssm_head_dim = n.ssm_state = kdaHd;
+    n.ssm_kda = true;
+    n.ssm_conv_bias = false;
+    if (attn) {
+        if (!posInt(num("attention.kv_lora_rank"), n.kv_lora_rank) || !posInt(num("rope.dimension_count"), n.qk_rope_dim))
+            return fail("kimi-linear GGUF attention needs attention.kv_lora_rank and rope.dimension_count");
+        if (num("attention.q_lora_rank") && !posInt(num("attention.q_lora_rank"), n.q_lora_rank))
+            return fail("bad attention.q_lora_rank");
+        int kl = 0, vl = 0;
+        if (!posInt(num("attention.key_length_mla"), kl) || !posInt(num("attention.value_length_mla"), vl) ||
+            kl <= n.qk_rope_dim)
+            return fail("kimi-linear GGUF needs attention.key_length_mla > rope.dimension_count and value_length_mla");
+        n.qk_nope_dim = kl - n.qk_rope_dim;
+        n.v_head_dim = vl;
+        n.nope_interval = 1;                              // Kimi's latent attention has no RoPE
+    } else {
+        n.n_head = 1;
+        n.head_dim_override = n.d_model % 2 == 0 ? 0 : 2;
+    }
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-5);
+    n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    n.layer_ffns.assign((size_t)L, 'f');
+    if (auto ec = num("expert_count"); ec && *ec > 0) {
+        if (!posInt(num("expert_count"), n.n_expert) || !posInt(num("expert_used_count"), n.n_expert_used) ||
+            !posInt(num("expert_feed_forward_length"), n.expert_ff))
+            return fail("kimi-linear MoE GGUF needs expert_count, expert_used_count and expert_feed_forward_length");
+        const int lead = (int)num("leading_dense_block_count").value_or(0.0);
+        if (lead < 0 || lead >= L) return fail("bad leading_dense_block_count");
+        for (int l = lead; l < L; ++l) n.layer_ffns[(size_t)l] = 'e';
+        n.shared_ff = (int)num("expert_shared_count").value_or(0.0) * n.expert_ff;
+        n.moe_route_scale = (float)num("expert_weights_scale").value_or(1.0);
+        if (!(n.moe_route_scale > 0.0f)) n.moe_route_scale = 1.0f;
+        n.moe_norm_topk = true;                           // llama.cpp's Kimi graph always renormalizes
+        const int gating = (int)num("expert_gating_func").value_or(2.0);   // 1 softmax, 2 sigmoid
+        if (gating != 1 && gating != 2) return fail("unsupported expert_gating_func " + std::to_string(gating));
+        n.moe_sigmoid = gating == 2;
+        n.moe_n_group = (int)num("expert_group_count").value_or(1.0);
+        n.moe_topk_group = (int)num("expert_group_used_count").value_or((double)n.moe_n_group);
+        n.moe_selection_bias = g->info("blk." + std::to_string(lead) + ".exp_probs_b.bias") != nullptr;
+    }
+    const auto* emb = g->info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    const int ctx = (int)std::min(num("context_length").value_or(8192.0), 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : std::max(ctx, 1);
+    cfg = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     if (model.config().mamba1()) return load_mamba1_safetensors(model, path);
     if (model.config().layer_mixers.find('h') != std::string::npos) return load_falcon_h1_safetensors(model, path);
+    if (model.config().ssm_kda) return load_kimi_linear_safetensors(model, path);
     if (model.config().gdn() || model.config().attn_out_gate) return load_qwen3next_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
@@ -2146,6 +2405,10 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     if (arch == "qwen3next" || arch == "qwen35" || arch == "qwen35moe") {
         g.reset();
         return load_gguf_qwen3next(model, path);
+    }
+    if (arch == "kimi-linear") {
+        g.reset();
+        return load_gguf_kimi_linear(model, path);
     }
     // llama.cpp permutes q/k to the interleaved order only for arch `llama` (its
     // Llama/Mistral conversions); Qwen2 and Qwen3 keep Hugging Face's rotate-half

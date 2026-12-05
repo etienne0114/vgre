@@ -116,11 +116,11 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             (!cfg_.layer_ffns.empty() && ((int)cfg_.layer_ffns.size() != cfg_.n_layer || badChars(cfg_.layer_ffns, "fe-") ||
                                           (cfg_.layer_ffns.find('e') != std::string::npos) != cfg_.moe() ||
                                           cfg_.moe_layer_start != 0 || cfg_.moe_layer_step != 1)) ||
-            (hybrid && (cfg_.mla() || cfg_.kv_shared_layers > 0 || cfg_.sub_norm || cfg_.ple_dim > 0 || cfg_.moe_parallel_dense)))
+            (hybrid && (cfg_.kv_shared_layers > 0 || cfg_.sub_norm || cfg_.ple_dim > 0 || cfg_.moe_parallel_dense)))
             throw std::invalid_argument("GPT: invalid layer schedule (layer_mixers: one of 'a', 'm', 'g', 's', 'h', '-' "
                                         "per layer, one recurrent kind (Mamba-2 'm'/'h', 'g' or 's') per model; "
                                         "layer_ffns: one of 'f', 'e', '-' per layer, 'e' exactly when there are experts, "
-                                        "no moe_layer_start/step; not combined with latent attention, KV sharing, SubLN, "
+                                        "no moe_layer_start/step; not combined with KV sharing, SubLN, "
                                         "per-layer embeddings or the Gemma 4 MoE block)");
         if (cfg_.has_ssm() && (cfg_.ssm_heads <= 0 || cfg_.ssm_head_dim <= 0 || cfg_.ssm_state <= 0 ||
                                cfg_.ssm_groups < 1 || cfg_.ssm_heads % cfg_.ssm_groups != 0 || cfg_.ssm_conv < 1 ||
@@ -132,6 +132,11 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                               cfg_.ssm_bcdt_norm < 0 || cfg_.ssm_bcdt_norm > 2 || cfg_.ssm_bcdt_eps < 0.0f))
             throw std::invalid_argument("GPT: invalid Mamba-1 geometry (ssm_heads = inner width, ssm_head_dim = 1, "
                                         "ssm_groups = 1, ssm_dt_rank > 0, ssm_bcdt_norm 0/1/2)");
+        if (cfg_.ssm_kda && (!cfg_.gdn() || cfg_.ssm_groups != cfg_.ssm_heads || cfg_.ssm_state != cfg_.ssm_head_dim ||
+                             cfg_.ssm_conv_bias))
+            throw std::invalid_argument("GPT: ssm_kda (Kimi Delta Attention) needs Gated DeltaNet ('g') layers, one key "
+                                        "head per value head (ssm_groups = ssm_heads), ssm_state = ssm_head_dim and "
+                                        "no convolution bias");
         if (!cfg_.mamba1() && (cfg_.ssm_dt_rank != 0 || cfg_.ssm_bcdt_norm != 0))
             throw std::invalid_argument("GPT: ssm_dt_rank / ssm_bcdt_norm apply only to Mamba-1 ('s') layers");
         if (cfg_.ssm_norm_mode < 0 || cfg_.ssm_norm_mode > 2 ||
@@ -160,6 +165,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         (cfg_.shared_expert_gate && cfg_.shared_ff == 0))
         throw std::invalid_argument("GPT: invalid mixture-of-experts configuration "
                                     "(needs 1 <= n_expert_used <= n_expert; a shared-expert gate needs shared_ff)");
+    if (cfg_.moe_latent < 0 || (cfg_.moe_latent > 0 && (!cfg_.moe() || cfg_.moe_gate_input || cfg_.moe_parallel_dense)))
+        throw std::invalid_argument("GPT: moe_latent needs experts and is not combined with input-gated experts or "
+                                    "the Gemma 4 MoE block");
     if (cfg_.moe() && cfg_.sub_norm)
         throw std::invalid_argument("GPT: BitNet SubLN is not defined for mixture-of-experts layers");
     if (!std::isfinite(cfg_.moe_route_scale) || cfg_.moe_route_scale <= 0.0f || cfg_.moe_n_group < 1 ||
@@ -185,7 +193,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
     if (cfg_.nope_interval < 0 || cfg_.attn_chunk < 0 || cfg_.attn_temp_scale < 0.0f ||
         !std::isfinite(cfg_.attn_temp_scale) || !std::isfinite(cfg_.attn_temp_floor) || cfg_.attn_temp_floor <= 0.0f ||
         (cfg_.attn_chunk > 0 && cfg_.sliding_window > 0) || (cfg_.qk_l2_norm && cfg_.qk_norm) ||
-        (cfg_.mla() && (cfg_.nope_interval || cfg_.attn_chunk || cfg_.qk_l2_norm || cfg_.attn_temp_scale > 0.0f)))
+        (cfg_.mla() && (cfg_.attn_chunk || cfg_.qk_l2_norm || cfg_.attn_temp_scale > 0.0f)))
         throw std::invalid_argument("GPT: invalid NoPE / chunked-attention configuration (non-negative sizes, a "
                                     "positive temperature floor; not combined with a sliding window, weighted "
                                     "QK-norm or latent attention)");
@@ -252,7 +260,17 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                 dtb[(size_t)h] = dt + std::log(-std::expm1(-dt));
                 alog[(size_t)h] = std::log((float)(h + 1));
             }
-            L.ssm_dt_bias = make({Hs}, dtb, true); params_.push_back(L.ssm_dt_bias);
+            if (mixer == 'g' && cfg_.ssm_kda) {
+                // Kimi Delta Attention: low-rank decay (f_b) and output-gate (g_b)
+                // up-projections; the decay bias is per channel.
+                const int Rk = cfg_.ssm_head_dim;
+                L.ssm_x.w = initParam({Rk, In}, 1.0f / std::sqrt((float)Rk), rng, params_);
+                L.ssm_dt.w = initParam({Rk, In}, 1.0f / std::sqrt((float)Rk), rng, params_);
+                std::vector<float> chan((size_t)In);
+                for (int i = 0; i < In; ++i) chan[(size_t)i] = dtb[(size_t)(i / cfg_.ssm_head_dim)];
+                dtb = std::move(chan);
+            }
+            L.ssm_dt_bias = make({(int64_t)dtb.size()}, dtb, true); params_.push_back(L.ssm_dt_bias);
             L.ssm_A_log = make({Hs}, alog, true); params_.push_back(L.ssm_A_log);
             if (mixer != 'g') {
                 L.ssm_D = initOnes(Hs, params_);
@@ -349,11 +367,17 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                 L.post_ffn1_g = initOnes(D, params_);
                 L.post_ffn2_g = initOnes(D, params_);
             }
+            const int ED = cfg_.moe_latent > 0 ? cfg_.moe_latent : D;   // experts' width
+            if (cfg_.moe_latent > 0) {
+                L.moe_lat_in.w = initParam({D, ED}, s_ff, rng, params_);
+                L.moe_lat_out.w = initParam({ED, D}, 1.0f / std::sqrt((float)ED), rng, params_);
+            }
             L.experts.resize((size_t)cfg_.n_expert);
             for (auto& E : L.experts) {
-                if (!cfg_.ffn_relu2) E.gate.w = initParam({D, FE}, s_ff, rng, params_);
-                E.up.w   = initParam({D, FE}, s_ff, rng, params_);
-                E.down.w = initParam({FE, D}, s_eproj, rng, params_);
+                const float s_ein = 1.0f / std::sqrt((float)ED);
+                if (!cfg_.ffn_relu2) E.gate.w = initParam({ED, FE}, s_ein, rng, params_);
+                E.up.w   = initParam({ED, FE}, s_ein, rng, params_);
+                E.down.w = initParam({FE, ED}, s_eproj, rng, params_);
             }
         }
         if (cfg_.sub_norm) {                // BitNet SubLN gains (ones = identity)
@@ -578,6 +602,18 @@ Var GPT::forward(const std::vector<int>& ids) {
             const int GN = cfg_.ssm_groups * cfg_.ssm_state;
             Var p = matmul(rms_norm(x, L.ln1_g, eps), L.ssm_in.w);            // [T, qkv | z | b | a]
             Var u = silu(causal_conv1d(slice_cols(p, 0, Cd), L.ssm_conv_w, L.ssm_conv_b));
+            if (cfg_.ssm_kda) {
+                // Kimi Delta Attention: rows [qkv | g_a | b | f_a]; per-channel decay
+                // from f_a·f_b, output gate σ(g_a·g_b).
+                const int Rk = cfg_.ssm_head_dim;
+                Var y = gated_delta_scan(slice_cols(u, 0, GN), slice_cols(u, GN, GN), slice_cols(u, 2 * GN, In),
+                                         matmul(slice_cols(p, Cd + Rk + Hs, Rk), L.ssm_x.w), slice_cols(p, Cd + Rk, Hs),
+                                         L.ssm_dt_bias, L.ssm_A_log, Hs, cfg_.ssm_groups);
+                y = mul(rms_norm_grouped(y, L.ssm_norm_g, Hs, eps), sigmoid(matmul(slice_cols(p, Cd, Rk), L.ssm_dt.w)));
+                Var mo = matmul(y, L.ssm_out.w);
+                if (L.post_attn_g) mo = rms_norm(mo, L.post_attn_g, eps);
+                x = add(x, dropout(resid(mo), cfg_.dropout));
+            } else {
             Var y = gated_delta_scan(slice_cols(u, 0, GN), slice_cols(u, GN, GN), slice_cols(u, 2 * GN, In),
                                      slice_cols(p, Cd + In + Hs, Hs), slice_cols(p, Cd + In, Hs), L.ssm_dt_bias,
                                      L.ssm_A_log, Hs, cfg_.ssm_groups);
@@ -585,6 +621,7 @@ Var GPT::forward(const std::vector<int>& ids) {
             Var mo = matmul(y, L.ssm_out.w);
             if (L.post_attn_g) mo = rms_norm(mo, L.post_attn_g, eps);
             x = add(x, dropout(resid(mo), cfg_.dropout));
+            }
         }
         if (mixer == 's') {                            // Mamba-1 mixer
             const int In = cfg_.ssm_inner(), N = cfg_.ssm_state, R = cfg_.ssm_dt_rank;
@@ -616,9 +653,13 @@ Var GPT::forward(const std::vector<int>& ids) {
             // rotary key beside each head's expansion of the normalized latent;
             // values = the latent's value expansion (v_head_dim wide).
             Var qin = L.q_a.w ? rms_norm(matmul(h, L.q_a.w), L.q_a_norm_g, eps) : h;
-            q = rope_freqs(matmul(qin, L.Wq), H, invFreq, mscale);
+            // A NoPE layer (Kimi Linear) leaves the rotary dims unrotated.
+            const bool rot = cfg_.rope_layer((int)l);
+            q = matmul(qin, L.Wq);
+            if (rot) q = rope_freqs(q, H, invFreq, mscale);
             Var c = rms_norm(matmul(h, L.kv_a.w), L.kv_a_norm_g, eps);
-            Var kpe = rope_freqs(matmul(h, L.k_pe.w), 1, invFreq, mscale);
+            Var kpe = matmul(h, L.k_pe.w);
+            if (rot) kpe = rope_freqs(kpe, 1, invFreq, mscale);
             k = concat_heads(repeat_kv(kpe, 1, H), matmul(c, L.W_uk), H);
             v = matmul(c, L.W_uv);
         } else {
@@ -724,13 +765,18 @@ Var GPT::forward(const std::vector<int>& ids) {
                                           reshape(L.expert_scale, {1, (int64_t)E})));
             Var flatGates = reshape(gates, {(int64_t)T * E, 1});
             Var onesD = make({1, (int64_t)cfg_.d_model}, std::vector<float>((size_t)cfg_.d_model, 1.0f));
+            // Latent MoE (Nemotron 3): the experts read x·W_lat_in and their gated
+            // sum goes back through W_lat_out.
+            const bool lat = cfg_.moe_latent > 0;
+            Var onesE = lat ? make({1, (int64_t)cfg_.moe_latent}, std::vector<float>((size_t)cfg_.moe_latent, 1.0f)) : onesD;
+            if (lat) ein = matmul(ein, L.moe_lat_in.w);
             for (int e = 0; e < E; ++e) {
                 const auto& idx = rows[(size_t)e];
                 if (idx.empty()) continue;
                 const auto& X = L.experts[(size_t)e];
                 std::vector<int> gi(idx.size());
                 for (size_t i = 0; i < idx.size(); ++i) gi[i] = idx[i] * E + e;
-                Var ge = matmul(index_select(flatGates, gi), onesD);   // gate broadcast over D
+                Var ge = matmul(index_select(flatGates, gi), onesE);   // gate broadcast over the width
                 Var contrib;
                 if (cfg_.moe_gate_input) {                             // Llama 4: gate the expert's input
                     contrib = index_add(T, gatedMlp(mul(index_select(h2, idx), ge), X.gate.w, X.up.w, X.down.w, nullptr), idx);
@@ -740,6 +786,7 @@ Var GPT::forward(const std::vector<int>& ids) {
                 }
                 ff = ff ? add(ff, contrib) : contrib;
             }
+            if (lat) ff = matmul(ff, L.moe_lat_out.w);
             if (par) {                                                 // Gemma 4: dense MLP beside the experts
                 ff = add(rms_norm(gatedMlp(h2, L.Wgate, L.Wup, L.Wdown, nullptr), L.post_ffn1_g, eps),
                          rms_norm(ff, L.post_ffn2_g, eps));
@@ -1078,6 +1125,19 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
     }
     const float* rin = par ? rIn.data() : Hn;
     const float* ein = par ? eIn.data() : Hn;
+    // Latent MoE (Nemotron 3): the experts work on Hn·W_lat_in (ED wide); their
+    // gated sum is projected back with W_lat_out.
+    const bool lat = cfg_.moe_latent > 0;
+    const int ED = lat ? cfg_.moe_latent : D;
+    std::vector<float> latIn, latAcc;
+    auto wfm = [](const Mat& m) { return m.w ? m.w->data.data() : nullptr; };
+    if (lat) {
+        latIn.resize((size_t)P * ED);
+        latAcc.assign((size_t)P * ED, 0.0f);
+        mm(ein, P, wfm(Ly.moe_lat_in), Ly.moe_lat_in.bf16.data(), &Ly.moe_lat_in.q8, latIn.data(), D, ED,
+           &Ly.moe_lat_in.tern);
+        ein = latIn.data();
+    }
     // Router in fp32 (tiny, and the expert choice must not depend on the format).
     std::vector<float> rl((size_t)P * E);
     intree::gemm_f32_threaded(false, false, P, E, D, rin, Ly.router->data.data(), rl.data());
@@ -1103,26 +1163,29 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
         if (as.empty()) continue;
         const int ne = (int)as.size();
         const Expert& X_ = Ly.experts[(size_t)e];
-        X.resize((size_t)ne * D);
+        X.resize((size_t)ne * ED);
         for (int i = 0; i < ne; ++i) {
-            float* xr = &X[(size_t)i * D];
-            std::memcpy(xr, &ein[(size_t)as[(size_t)i].first * D], sizeof(float) * D);
+            float* xr = &X[(size_t)i * ED];
+            std::memcpy(xr, &ein[(size_t)as[(size_t)i].first * ED], sizeof(float) * ED);
             if (cfg_.moe_gate_input)                         // Llama 4: the gate scales the input
-                for (int d = 0; d < D; ++d) xr[d] *= as[(size_t)i].second;
+                for (int d = 0; d < ED; ++d) xr[d] *= as[(size_t)i].second;
         }
-        G.resize((size_t)ne * FE); U.resize((size_t)ne * FE); Y.resize((size_t)ne * D);
-        auto wf = [](const Mat& m) { return m.w ? m.w->data.data() : nullptr; };
+        G.resize((size_t)ne * FE); U.resize((size_t)ne * FE); Y.resize((size_t)ne * ED);
         if (!cfg_.ffn_relu2)
-            mm(X.data(), ne, wf(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), D, FE, &X_.gate.tern);
-        mm(X.data(), ne, wf(X_.up),   X_.up.bf16.data(),   &X_.up.q8,   U.data(), D, FE, &X_.up.tern);
+            mm(X.data(), ne, wfm(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), ED, FE, &X_.gate.tern);
+        mm(X.data(), ne, wfm(X_.up),   X_.up.bf16.data(),   &X_.up.q8,   U.data(), ED, FE, &X_.up.tern);
         act((size_t)ne * FE);
-        mm(G.data(), ne, wf(X_.down), X_.down.bf16.data(), &X_.down.q8, Y.data(), FE, D, &X_.down.tern);
+        mm(G.data(), ne, wfm(X_.down), X_.down.bf16.data(), &X_.down.q8, Y.data(), FE, ED, &X_.down.tern);
+        float* acc = lat ? latAcc.data() : out;
         for (int i = 0; i < ne; ++i) {
-            float* o = &out[(size_t)as[(size_t)i].first * D];
+            float* o = &acc[(size_t)as[(size_t)i].first * ED];
             const float g = cfg_.moe_gate_input ? 1.0f : as[(size_t)i].second;
-            for (int d = 0; d < D; ++d) o[d] += g * Y[(size_t)i * D + d];
+            for (int d = 0; d < ED; ++d) o[d] += g * Y[(size_t)i * ED + d];
         }
     }
+    if (lat)
+        mm(latAcc.data(), P, wfm(Ly.moe_lat_out), Ly.moe_lat_out.bf16.data(), &Ly.moe_lat_out.q8, out, ED, D,
+           &Ly.moe_lat_out.tern);
     if (Ly.Wup) {                                            // shared expert, every token
         const int FS = cfg_.shared_ff;
         auto wf = [](const Var& v) { return v && !v->data.empty() ? v->data.data() : nullptr; };
@@ -1177,8 +1240,10 @@ void GPT::mlaProject(const Layer& Ly, const float* Hn, int P, const int* pos, co
     mm(Hn, P, wf(Ly.k_pe.w), Ly.k_pe.bf16.data(), &Ly.k_pe.q8, kpe.data(), D, Rd, &Ly.k_pe.tern);
     const float msc = cfg_.rope_mscale();
     for (int p = 0; p < P; ++p) {
-        ropeVec(&Q[(size_t)p * QD], H, Dh, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
-        ropeVec(&kpe[(size_t)p * Rd], 1, Rd, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
+        if (invFreq) {                                    // null: a NoPE layer
+            ropeVec(&Q[(size_t)p * QD], H, Dh, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
+            ropeVec(&kpe[(size_t)p * Rd], 1, Rd, pos[p], invFreq, Rd / 2, msc, cs.data(), sn.data());
+        }
         float* lat = &Lat[(size_t)p * CW];
         rmsNormVec(&c[(size_t)p * R], Ly.kv_a_norm_g->data.data(), lat, R, cfg_.norm_eps);
         std::memcpy(lat + R, &kpe[(size_t)p * Rd], sizeof(float) * Rd);
@@ -1431,12 +1496,25 @@ void GPT::ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, 
         return;
     }
     const bool par = Hs > 1 && (int64_t)In * N >= 16384 && pool.concurrency() > 1;
+    // Kimi Delta Attention: rows [qkv | g_a | b | f_a]; the per-channel decay inputs
+    // f_a·f_b and the output-gate inputs g_a·g_b, both [P, inner], as matrix products.
+    const bool kda = cfg_.ssm_kda;
+    const int Rk = cfg_.ssm_head_dim;
+    std::vector<float> KF, KG;
+    if (kda) {
+        std::vector<float> lo((size_t)P * Rk);
+        KF.resize((size_t)P * In); KG.resize((size_t)P * In);
+        for (int p = 0; p < P; ++p) std::memcpy(&lo[(size_t)p * Rk], &Z[(size_t)p * W] + Cd + Rk + Hs, sizeof(float) * Rk);
+        mm(lo.data(), P, wf(Ly.ssm_x.w), Ly.ssm_x.bf16.data(), &Ly.ssm_x.q8, KF.data(), Rk, In, &Ly.ssm_x.tern);
+        for (int p = 0; p < P; ++p) std::memcpy(&lo[(size_t)p * Rk], &Z[(size_t)p * W] + Cd, sizeof(float) * Rk);
+        mm(lo.data(), P, wf(Ly.ssm_dt.w), Ly.ssm_dt.bf16.data(), &Ly.ssm_dt.q8, KG.data(), Rk, In, &Ly.ssm_dt.tern);
+    }
     for (int p = 0; p < P; ++p) {
         SsmState& s = *st[p];
         // Mamba-2 rows are [z | xBC | dt], Gated DeltaNet rows [qkv | z | b | a].
         const float* z = &Z[(size_t)p * W] + (gdn ? Cd : 0);
         const float* xbc = &Z[(size_t)p * W] + (gdn ? 0 : In);
-        const float* dtr = &Z[(size_t)p * W] + In + Cd;
+        const float* dtr = &Z[(size_t)p * W] + (kda ? Cd + Rk : In + Cd);
         // Depthwise causal conv over the K-1 cached inputs and this one, then SiLU;
         // the cache shifts by one input.
         for (int c = 0; c < Cd; ++c) {
@@ -1465,25 +1543,41 @@ void GPT::ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, 
             }
             const float* braw = dtr;
             const float* araw = dtr + Hs;
+            const float* kf = kda ? &KF[(size_t)p * In] : nullptr;
+            const float* kgate = kda ? &KG[(size_t)p * In] : nullptr;
             auto ghead = [&](int64_t h) {
                 const int g = (int)h / hpg;
-                const float x = araw[h] + Ly.ssm_dt_bias->data[(size_t)h];
-                const float sp = std::max(x, 0.0f) + std::log1p(std::exp(-std::fabs(x)));   // softplus
-                const float alpha = std::exp(sp * -std::exp(Ly.ssm_A_log->data[(size_t)h]));
+                auto softp = [](float x) { return std::max(x, 0.0f) + std::log1p(std::exp(-std::fabs(x))); };
+                const float A = -std::exp(Ly.ssm_A_log->data[(size_t)h]);
+                // Decay per head, or per key channel for Kimi Delta Attention.
+                float alphaV[512];
+                std::vector<float> alphaBig;
+                float* alpha = alphaV;
+                if (N > 512) { alphaBig.resize((size_t)N); alpha = alphaBig.data(); }
+                if (kda) {
+                    for (int n = 0; n < N; ++n)
+                        alpha[n] = std::exp(A * softp(kf[(size_t)h * N + n] + Ly.ssm_dt_bias->data[(size_t)h * N + n]));
+                } else {
+                    const float a1 = std::exp(A * softp(araw[h] + Ly.ssm_dt_bias->data[(size_t)h]));
+                    for (int n = 0; n < N; ++n) alpha[n] = a1;
+                }
                 const float beta = 1.0f / (1.0f + std::exp(-braw[h]));
                 const float* kg = kk + (size_t)g * N;
                 const float* qg = q + (size_t)g * N;
                 for (int i = 0; i < Pd; ++i) {
                     float* S = &s.ssm[((size_t)h * Pd + i) * N];
                     float kv = 0.0f;
-                    for (int n = 0; n < N; ++n) { S[n] *= alpha; kv += S[n] * kg[n]; }
+                    for (int n = 0; n < N; ++n) { S[n] *= alpha[n]; kv += S[n] * kg[n]; }
                     const float d = beta * (v[(size_t)h * Pd + i] - kv);
                     float acc = 0.0f;
                     for (int n = 0; n < N; ++n) { S[n] += d * kg[n]; acc += S[n] * qg[n]; }
                     y[(size_t)h * Pd + i] = acc;
                 }
                 rmsNormVec(y + (size_t)h * Pd, Ly.ssm_norm_g->data.data(), y + (size_t)h * Pd, Pd, cfg_.norm_eps);
-                for (int i = 0; i < Pd; ++i) y[(size_t)h * Pd + i] *= siluf(z[(size_t)h * Pd + i]);
+                if (kda)
+                    for (int i = 0; i < Pd; ++i) y[(size_t)h * Pd + i] *= 1.0f / (1.0f + std::exp(-kgate[(size_t)h * Pd + i]));
+                else
+                    for (int i = 0; i < Pd; ++i) y[(size_t)h * Pd + i] *= siluf(z[(size_t)h * Pd + i]);
             };
             if (par) pool.parallelFor(Hs, 1, ghead);
             else for (int h = 0; h < Hs; ++h) ghead(h);
@@ -1745,7 +1839,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
             if (mla) {
                 latRows.resize((size_t)CW);
-                mlaProject(Ly, h.data(), 1, &pos, ropeTab[l].data(), q.data(), latRows.data(), mvB);
+                mlaProject(Ly, h.data(), 1, &pos, cfg_.rope_layer(l) ? ropeTab[l].data() : nullptr, q.data(), latRows.data(), mvB);
                 mlaStore(l, pos, latRows.data());
                 mlaAttend(Ly, q.data(), mlaRef(l), cfg_.attn_lo(l, pos), pos, attnOut.data(), mlaScratch);
             } else {
@@ -1924,7 +2018,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 std::vector<int> ps((size_t)P);
                 for (int p = 0; p < P; ++p) ps[(size_t)p] = startPos + p;
                 latRows.resize((size_t)P * CW);
-                mlaProject(Ly, Hn.data(), P, ps.data(), ropeTab[l].data(), Qb.data(), latRows.data(), mvB);
+                mlaProject(Ly, Hn.data(), P, ps.data(), cfg_.rope_layer(l) ? ropeTab[l].data() : nullptr, Qb.data(), latRows.data(), mvB);
                 for (int p = 0; p < P; ++p) mlaStore(l, startPos + p, &latRows[(size_t)p * CW]);
                 const MlaCache ref = mlaRef(l);
                 for (int p = 0; p < P; ++p) {
@@ -2186,6 +2280,7 @@ void GPT::set_int8_inference(bool on) {
         for (auto& E : L.experts) { qv(E.gate.w, E.gate.q8); qv(E.up.w, E.up.q8); qv(E.down.w, E.down.q8); }
         qv(L.ple_gate.w, L.ple_gate.q8); qv(L.ple_out.w, L.ple_out.q8);
         qv(L.ssm_in.w, L.ssm_in.q8); qv(L.ssm_out.w, L.ssm_out.q8); qv(L.ssm_x.w, L.ssm_x.q8); qv(L.ssm_dt.w, L.ssm_dt.q8); qv(L.attn_gate.w, L.attn_gate.q8);
+        qv(L.moe_lat_in.w, L.moe_lat_in.q8); qv(L.moe_lat_out.w, L.moe_lat_out.q8);
     }
     if (ple_emb_.w) {                                   // per-layer embeddings: table per row
         quantRows(ple_emb_.w->data, V, (int)ple_emb_.w->shape[1], ple_emb_.q8);
@@ -2217,6 +2312,7 @@ void GPT::set_ternary_inference(bool on) {
         for (auto& E : L.experts) { tv(E.gate.w, E.gate.tern); tv(E.up.w, E.up.tern); tv(E.down.w, E.down.tern); }
         tv(L.ple_gate.w, L.ple_gate.tern); tv(L.ple_out.w, L.ple_out.tern);
         tv(L.ssm_in.w, L.ssm_in.tern); tv(L.ssm_out.w, L.ssm_out.tern); tv(L.ssm_x.w, L.ssm_x.tern); tv(L.ssm_dt.w, L.ssm_dt.tern); tv(L.attn_gate.w, L.attn_gate.tern);
+        tv(L.moe_lat_in.w, L.moe_lat_in.tern); tv(L.moe_lat_out.w, L.moe_lat_out.tern);
     }
     tv(ple_proj_.w, ple_proj_.tern);     // the PLE table stays fp32 (gathered, like tok_emb)
     // Output head — the single largest GEMM at model scale. Untied: lm_head [D,V].
@@ -2253,6 +2349,7 @@ void GPT::drop_fp32_weights() {
         freeData(L.ple_gate.w); freeData(L.ple_out.w);
         freeData(L.ssm_in.w); freeData(L.ssm_out.w);       // conv taps, A, D, dt bias stay fp32
         freeData(L.ssm_x.w); freeData(L.ssm_dt.w);
+        freeData(L.moe_lat_in.w); freeData(L.moe_lat_out.w);
         freeData(L.attn_gate.w);
     }
     freeData(ple_proj_.w);
@@ -2279,6 +2376,7 @@ void GPT::set_bf16_inference(bool on) {
         for (auto& E : L.experts) { bv(E.gate.w, E.gate.bf16); bv(E.up.w, E.up.bf16); bv(E.down.w, E.down.bf16); }
         bv(L.ple_gate.w, L.ple_gate.bf16); bv(L.ple_out.w, L.ple_out.bf16);
         bv(L.ssm_in.w, L.ssm_in.bf16); bv(L.ssm_out.w, L.ssm_out.bf16); bv(L.ssm_x.w, L.ssm_x.bf16); bv(L.ssm_dt.w, L.ssm_dt.bf16); bv(L.attn_gate.w, L.attn_gate.bf16);
+        bv(L.moe_lat_in.w, L.moe_lat_in.bf16); bv(L.moe_lat_out.w, L.moe_lat_out.bf16);
     }
     bv(ple_emb_.w, ple_emb_.bf16);
     bv(ple_proj_.w, ple_proj_.bf16);
@@ -2336,6 +2434,8 @@ std::vector<std::pair<std::string, Var>> GPT::named_parameters() {
                               out.emplace_back(pre + "pre_ffn2_g", L.pre_ffn2_g);
                               out.emplace_back(pre + "post_ffn1_g", L.post_ffn1_g);
                               out.emplace_back(pre + "post_ffn2_g", L.post_ffn2_g); }
+        if (L.moe_lat_in.w) { out.emplace_back(pre + "moe_lat_in", L.moe_lat_in.w);
+                              out.emplace_back(pre + "moe_lat_out", L.moe_lat_out.w); }
         for (size_t e = 0; e < L.experts.size(); ++e) {
             const std::string ep = pre + "experts." + std::to_string(e) + ".";
             if (L.experts[e].gate.w) out.emplace_back(ep + "Wgate", L.experts[e].gate.w);
@@ -2698,7 +2798,7 @@ struct BatchDecoder::Impl {
                 std::vector<int> ps((size_t)B);
                 for (int r = 0; r < B; ++r) ps[(size_t)r] = rows[(size_t)r].pos;
                 std::vector<float> lat((size_t)B * CW);
-                m.mlaProject(Ly, Hn.data(), B, ps.data(), ropeTab[(size_t)l].data(), Qb.data(), lat.data(), mmFn());
+                m.mlaProject(Ly, Hn.data(), B, ps.data(), cfg.rope_layer(l) ? ropeTab[(size_t)l].data() : nullptr, Qb.data(), lat.data(), mmFn());
                 const int R = cfg.kv_lora_rank, Rd = cfg.qk_rope_dim;
                 for (int r = 0; r < B; ++r) {
                     Seq& sq = *rows[(size_t)r].s;

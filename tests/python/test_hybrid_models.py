@@ -1,11 +1,13 @@
 """Hybrid state-space / linear-attention checkpoints from Python on the tiny fixtures
 (tests/data/hybrid_tiny/<kind>: Nemotron-H with Mamba-2, attention, relu² MLP and
-MoE blocks; pure Mamba-2 with tied embeddings; tests/data/qwen3next_tiny/<kind>:
+MoE blocks, also with a latent MoE (Nemotron 3); pure Mamba-2 with tied embeddings; tests/data/qwen3next_tiny/<kind>:
 Qwen3-Next, Qwen3.5 and Qwen3.5-MoE with Gated DeltaNet and gated attention layers;
 tests/data/mamba1_tiny/<kind>: Jamba, Mamba and FalconMamba with Mamba-1 layers;
 tests/data/granite_tiny/<kind>: Granite 3.x dense and MoE, Granite-4 hybrids and
 Bamba, with the Granite µP scalars; Bamba ships no GGUF; tests/data/falcon_h1_tiny/<kind>:
-Falcon-H1 with parallel attention + Mamba-2 layers, the GGUF only for falcon_h1):
+Falcon-H1 with parallel attention + Mamba-2 layers, the GGUF only for falcon_h1;
+tests/data/kimi_linear_tiny/<kind>: Kimi Linear with Kimi Delta Attention, NoPE latent
+attention and DeepSeek-style MoE, the GGUF only for kimi_linear):
 `LanguageModel.from_gguf` (layer schedule read from the GGUF metadata) and
 `LanguageModel.from_pretrained` (from the Hugging Face config.json) must both predict,
 at every prompt position, the same next token as transformers (reference logits
@@ -34,6 +36,8 @@ expected_opts = {
                        n_kv_head=2, d_ff=48, ssm_heads=4, ssm_head_dim=8, ssm_state=8, ssm_groups=2,
                        ssm_norm_groups=2, n_expert=4, n_expert_used=2, expert_ff=16, shared_ff=24, moe_sigmoid=True,
                        moe_selection_bias=True, moe_norm_topk=True, moe_route_scale=1.5, tie_embeddings=False),
+    "nemotron_h_latent": dict(n_layer=6, layer_mixers="ma-m-a", layer_ffns="--f-e-", moe_latent=16, n_expert=4,
+                              expert_ff=16, shared_ff=24, moe_sigmoid=True, moe_selection_bias=True),
     "mamba2": dict(n_layer=3, layer_mixers="mmm", layer_ffns="---", ssm_heads=8, ssm_head_dim=8, ssm_state=8,
                    ssm_groups=1, ssm_conv=4, ssm_conv_bias=True, tie_embeddings=True),
 }
@@ -64,7 +68,7 @@ expected_opts.update({
     "granite_hybrid_dense": dict(_mup, **_m2, n_layer=3, layer_mixers="amm", layer_ffns="fff", d_ff=40),
     "bamba": dict(_m2, n_layer=3, layer_mixers="mam", layer_ffns="fff", d_ff=48, n_kv_head=2, tie_embeddings=False),
 })
-home = {"nemotron_h": root, "mamba2": root, "jamba": os.path.join(data, "mamba1_tiny"),
+home = {"nemotron_h": root, "nemotron_h_latent": root, "mamba2": root, "jamba": os.path.join(data, "mamba1_tiny"),
         "mamba": os.path.join(data, "mamba1_tiny"), "falcon_mamba": os.path.join(data, "mamba1_tiny")}
 expected_opts.update({
     "falcon_h1": dict(n_layer=3, layer_mixers="hhh", layer_ffns="fff", d_ff=48, n_kv_head=2, ssm_heads=4,
@@ -75,6 +79,20 @@ expected_opts.update({
                            tie_embeddings=True),
 })
 home.update({k: os.path.join(data, "falcon_h1_tiny") for k in ("falcon_h1", "falcon_h1_norm")})
+_kimi = dict(ssm_kda=True, ssm_head_dim=8, ssm_state=8, ssm_conv_bias=False, nope_interval=1, q_lora_rank=0,
+             moe_selection_bias=True)
+expected_opts.update({
+    "kimi_linear": dict(_kimi, n_layer=4, layer_mixers="ggag", layer_ffns="feee", d_ff=48, n_head=4, n_kv_head=4,
+                        kv_lora_rank=16, qk_nope_dim=8, qk_rope_dim=4, v_head_dim=8, ssm_heads=4, ssm_groups=4,
+                        ssm_conv=4, n_expert=8, n_expert_used=2, expert_ff=16, shared_ff=16, moe_sigmoid=True,
+                        moe_norm_topk=True, moe_route_scale=2.446, moe_n_group=2, moe_topk_group=1,
+                        tie_embeddings=False),
+    "kimi_linear_softmax": dict(_kimi, n_layer=5, layer_mixers="gagga", layer_ffns="ffefe", d_ff=40, n_head=2,
+                                kv_lora_rank=12, qk_nope_dim=6, qk_rope_dim=4, v_head_dim=10, ssm_heads=3,
+                                ssm_groups=3, ssm_conv=3, n_expert=6, n_expert_used=3, expert_ff=12, shared_ff=24,
+                                moe_sigmoid=False, moe_norm_topk=False, moe_route_scale=1.5, tie_embeddings=True),
+})
+home.update({k: os.path.join(data, "kimi_linear_tiny") for k in ("kimi_linear", "kimi_linear_softmax")})
 home.update({k: os.path.join(data, "granite_tiny")
              for k in ("granite", "granite_moe", "granite_hybrid", "granite_hybrid_dense", "bamba")})
 for kind, want_opts in expected_opts.items():
@@ -89,7 +107,7 @@ for kind, want_opts in expected_opts.items():
         logits.frombytes(f.read())
     want = [max(range(VOCAB), key=lambda v, t=t: logits[(t - 1) * VOCAB + v]) for t in range(1, len(IDS))]
     loaders = [("safetensors", lambda: vgre.LanguageModel.from_pretrained(here))]
-    if kind not in ("bamba", "falcon_h1_norm"):       # safetensors-only fixtures (see make_fixture.py)
+    if kind not in ("bamba", "falcon_h1_norm", "kimi_linear_softmax"):   # safetensors-only fixtures
         loaders.insert(0, ("gguf", lambda: vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf"))))
     for how, make in loaders:
         lm = make()
@@ -102,7 +120,7 @@ for kind, want_opts in expected_opts.items():
 
 # Variants the engine does not implement are rejected, not built wrong.
 nh = json.load(open(os.path.join(root, "nemotron_h", "config.json")))
-for bad, needle in ((dict(moe_latent_size=16), "moe_latent_size"), (dict(mlp_hidden_act="gelu"), "activation"),
+for bad, needle in ((dict(mlp_hidden_act="gelu"), "activation"),
                     (dict(time_step_limit=[0.0, 0.1]), "time_step_limit")):
     try:
         hf_config_options(dict(nh, **bad))
@@ -148,6 +166,18 @@ for bad, needle in ((dict(projectors_bias=True), "projectors_bias"), (dict(hidde
         hf_config_options(dict(fh, **bad))
         failures += 1
         print(f"FAIL: Falcon-H1 config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+ki = json.load(open(os.path.join(data, "kimi_linear_tiny", "kimi_linear", "config.json")))
+for bad, needle in ((dict(hidden_act="gelu"), "activation"), (dict(mla_use_nope=False), "RoPE"),
+                    (dict(num_shared_experts=0), "shared expert"),
+                    (dict(moe_router_activation_func="softmax"), "grouped softmax"),
+                    (dict(num_nextn_predict_layers=1), "multi-token"),
+                    (dict(linear_attn_config=dict(ki["linear_attn_config"], kda_layers=[1, 2])), "layer list")):
+    try:
+        hf_config_options(dict(ki, **bad))
+        failures += 1
+        print(f"FAIL: Kimi Linear config with {bad} accepted")
     except ValueError as e:
         assert needle in str(e), e
 ba = json.load(open(os.path.join(data, "granite_tiny", "bamba", "config.json")))

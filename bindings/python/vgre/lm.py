@@ -653,6 +653,8 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # selection bias, leading dense layers
                  "moe_sigmoid", "moe_route_scale", "moe_n_group", "moe_topk_group", "moe_selection_bias",
                  "moe_layer_start",
+                 # Nemotron 3 latent MoE: experts in a moe_latent-wide space
+                 "moe_latent",
                  # Llama 4: interleaved MoE layers, input-gated experts, NoPE layers with
                  # attention temperature, chunked attention, L2 QK-norm
                  "moe_layer_step", "moe_gate_input", "moe_parallel_dense", "nope_interval", "attn_chunk", "qk_l2_norm",
@@ -670,6 +672,8 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  "ssm_dt_rank", "ssm_bcdt_norm", "ssm_bcdt_eps",
                  # Mamba-2 gated-norm placement (Falcon-H1: none, or before the gate)
                  "ssm_norm_mode",
+                 # Kimi Delta Attention in the 'g' layers (Kimi Linear)
+                 "ssm_kda",
                  # Granite µP scalars: embedding / residual multipliers, logit divisor
                  "embed_mult", "residual_mult", "logits_scaling",
                  # multi-head latent attention (DeepSeek-V2/V3)
@@ -773,7 +777,7 @@ def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
     Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4,
     Mamba, FalconMamba, Mamba-2, Jamba, Nemotron-H, Granite 3.x dense/MoE, Granite-4
-    hybrid, Bamba, Falcon-H1) to :class:`LanguageModel` keyword
+    hybrid, Bamba, Falcon-H1, Kimi Linear) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3/4: the language model
@@ -788,6 +792,8 @@ def hf_config_options(cfg: dict) -> dict:
         return _granite_options(cfg, mt)
     if mt == "falcon_h1":
         return _falcon_h1_options(cfg)
+    if mt == "kimi_linear":
+        return _kimi_linear_options(cfg)
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "gemma4_text": "gemma4",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
@@ -1029,6 +1035,71 @@ def _falcon_h1_options(cfg: dict) -> dict:
     return opts
 
 
+def _kimi_linear_options(cfg: dict) -> dict:
+    """Kimi Linear: Kimi Delta Attention layers ('g' with ssm_kda — per-channel
+    decay, low-rank gates) between latent attention layers without RoPE, a dense
+    first block and DeepSeek-V3-style grouped sigmoid/softmax routing with a shared
+    expert. Expert selection adds e_score_correction_bias; the gate weights are the
+    unbiased scores (vLLM / llama.cpp)."""
+    def need(cond, what):
+        if not cond:
+            raise ValueError(f"kimi_linear: {what} is not supported")
+    n_layer, d_model = int(cfg["num_hidden_layers"]), int(cfg["hidden_size"])
+    n_head = int(cfg["num_attention_heads"])
+    lin = cfg.get("linear_attn_config") or {}
+    kda = set(int(i) for i in lin.get("kda_layers") or [])
+    full = set(int(i) for i in lin.get("full_attn_layers") or [])
+    need(kda and kda | full == set(range(1, n_layer + 1)) and not kda & full,
+         "a layer list that does not split the layers into kda_layers and full_attn_layers")
+    need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    need(int(cfg.get("num_nextn_predict_layers") or 0) == 0, "multi-token-prediction layers")
+    need(int(cfg.get("num_key_value_heads") or n_head) == n_head, "grouped-query latent attention")
+    if full:
+        need(cfg.get("mla_use_nope") is True, "latent attention with RoPE (mla_use_nope = false)")
+        need(cfg.get("kv_lora_rank"), "full attention without kv_lora_rank")
+    hd = int(lin["head_dim"])
+    heads = int(lin["num_heads"])
+    opts = dict(vocab=int(cfg["vocab_size"]), n_layer=n_layer, d_model=d_model, n_head=n_head, n_kv_head=n_head,
+                d_ff=int(cfg["intermediate_size"]), max_seq=int(min(cfg.get("model_max_length") or
+                                                                    cfg.get("max_position_embeddings") or 2048, 8192)),
+                tie_embeddings=bool(cfg.get("tie_word_embeddings", False)),
+                norm_eps=float(cfg.get("rms_norm_eps", 1e-6)), rope_theta=float(cfg.get("rope_theta", 10000.0)),
+                layer_mixers="".join("g" if l + 1 in kda else "a" for l in range(n_layer)),
+                ssm_kda=True, ssm_heads=heads, ssm_head_dim=hd, ssm_state=hd, ssm_groups=heads,
+                ssm_conv=int(lin.get("short_conv_kernel_size", 4)), ssm_conv_bias=False)
+    if full:
+        opts.update(q_lora_rank=int(cfg.get("q_lora_rank") or 0), kv_lora_rank=int(cfg["kv_lora_rank"]),
+                    qk_nope_dim=int(cfg["qk_nope_head_dim"]), qk_rope_dim=int(cfg["qk_rope_head_dim"]),
+                    v_head_dim=int(cfg["v_head_dim"]), nope_interval=1)
+    else:                                             # no attention layer: placeholder head geometry
+        opts.update(n_head=1, n_kv_head=1)
+        if d_model % 2:
+            opts["head_dim"] = 2
+    n_expert = int(cfg.get("num_experts") or 0)
+    if n_expert:
+        first = int(cfg.get("first_k_dense_replace") or 0)
+        freq = int(cfg.get("moe_layer_freq") or 1)
+        moe_ff = int(cfg["moe_intermediate_size"])
+        shared = int(cfg.get("num_shared_experts") or 0)
+        need(shared > 0, "a zero-width shared expert (num_shared_experts = 0)")
+        act = cfg.get("moe_router_activation_func", "sigmoid")
+        need(act in ("sigmoid", "softmax"), f"router activation '{act}'")
+        groups = int(cfg.get("num_expert_group") or 1) if cfg.get("use_grouped_topk", True) else 1
+        # Kimi ranks expert groups by their top-2 score sum; the engine does that for
+        # sigmoid routing and ranks softmax groups by their best expert.
+        need(groups == 1 or act == "sigmoid", "grouped softmax routing")
+        opts.update(layer_ffns="".join("e" if l >= first and l % freq == 0 else "f" for l in range(n_layer)),
+                    n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_token"]), expert_ff=moe_ff,
+                    shared_ff=shared * moe_ff, moe_sigmoid=act == "sigmoid", moe_selection_bias=True,
+                    moe_norm_topk=bool(cfg.get("moe_renormalize", True)),
+                    moe_route_scale=float(cfg.get("routed_scaling_factor") or 1.0))
+        if groups > 1:
+            opts.update(moe_n_group=groups, moe_topk_group=int(cfg.get("topk_group") or 1))
+    else:
+        opts["layer_ffns"] = "f" * n_layer
+    return opts
+
+
 _GRANITE_TYPES = ("granite", "granitemoe", "granitemoeshared", "granitemoehybrid", "bamba")
 
 
@@ -1204,7 +1275,6 @@ def _hybrid_options(cfg: dict, mt: str) -> dict:
     need(cfg.get("mlp_hidden_act", "relu2") == "relu2", f"MLP activation '{cfg.get('mlp_hidden_act')}'")
     need(cfg.get("mamba_hidden_act", "silu") == "silu", f"Mamba activation '{cfg.get('mamba_hidden_act')}'")
     need(not cfg.get("mlp_bias") and not cfg.get("attention_bias") and not cfg.get("mamba_proj_bias"), "biases")
-    need(cfg.get("moe_latent_size") is None, "latent MoE projections (moe_latent_size)")
     n_head = int(cfg["num_attention_heads"])
     groups = int(cfg.get("n_groups", cfg.get("mamba_n_groups", 8)))
     opts = dict(vocab=int(cfg["vocab_size"]), n_layer=len(types), d_model=d_model, n_head=n_head,
@@ -1229,6 +1299,8 @@ def _hybrid_options(cfg: dict, mt: str) -> dict:
                     * int(cfg.get("n_shared_experts", 1)),
                     moe_sigmoid=True, moe_selection_bias=True, moe_norm_topk=bool(cfg.get("norm_topk_prob", True)),
                     moe_route_scale=float(cfg.get("routed_scaling_factor", 1.0)))
+        if cfg.get("moe_latent_size") is not None:
+            opts["moe_latent"] = int(cfg["moe_latent_size"])
         if int(cfg.get("n_group", 1)) > 1:
             opts.update(moe_n_group=int(cfg["n_group"]), moe_topk_group=int(cfg.get("topk_group", 1)))
     return opts
@@ -1592,10 +1664,11 @@ class LanguageModel:
 
     @classmethod
     def open_hybrid_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
-        """Load a Mamba, Mamba-2, Jamba, Nemotron-H, Granite, Falcon-H1, Qwen3-Next or
-        Qwen3.5 GGUF (arch mamba, mamba2, jamba, nemotron_h, nemotron_h_moe, granite,
-        granitemoe, granitehybrid, falcon-h1, qwen3next, qwen35, qwen35moe): the layer
-        schedule, SSM / Gated DeltaNet geometry, attention, experts and µP scalars
+        """Load a Mamba, Mamba-2, Jamba, Nemotron-H, Granite, Falcon-H1, Qwen3-Next,
+        Qwen3.5 or Kimi Linear GGUF (arch mamba, mamba2, jamba, nemotron_h, nemotron_h_moe,
+        granite, granitemoe, granitehybrid, falcon-h1, qwen3next, qwen35, qwen35moe,
+        kimi-linear): the layer schedule, SSM / Gated DeltaNet / KDA geometry, attention,
+        experts and µP scalars
         come from the metadata."""
         _require()
         if not hasattr(_lib, "vgre_lm_open_hybrid_gguf"):

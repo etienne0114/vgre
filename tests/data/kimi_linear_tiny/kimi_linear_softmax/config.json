@@ -1,0 +1,74 @@
+{
+  "architectures": [
+    "KimiLinearForCausalLM"
+  ],
+  "bos_token_id": 1,
+  "chunk_size_feed_forward": 0,
+  "eos_token_id": 2,
+  "first_k_dense_replace": 1,
+  "head_dim": 16,
+  "hidden_act": "silu",
+  "hidden_size": 32,
+  "id2label": {
+    "0": "LABEL_0",
+    "1": "LABEL_1"
+  },
+  "initializer_range": 0.02,
+  "intermediate_size": 40,
+  "is_encoder_decoder": false,
+  "kv_lora_rank": 12,
+  "label2id": {
+    "LABEL_0": 0,
+    "LABEL_1": 1
+  },
+  "linear_attn_config": {
+    "full_attn_layers": [
+      2,
+      5
+    ],
+    "head_dim": 8,
+    "kda_layers": [
+      1,
+      3,
+      4
+    ],
+    "num_heads": 3,
+    "short_conv_kernel_size": 3
+  },
+  "max_position_embeddings": 128,
+  "mla_use_nope": true,
+  "model_type": "kimi_linear",
+  "moe_intermediate_size": 12,
+  "moe_layer_freq": 2,
+  "moe_renormalize": false,
+  "moe_router_activation_func": "softmax",
+  "num_attention_heads": 2,
+  "num_expert_group": 1,
+  "num_experts": 6,
+  "num_experts_per_token": 3,
+  "num_hidden_layers": 5,
+  "num_key_value_heads": 2,
+  "num_nextn_predict_layers": 0,
+  "num_shared_experts": 2,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "problem_type": null,
+  "q_lora_rank": null,
+  "qk_nope_head_dim": 6,
+  "qk_rope_head_dim": 4,
+  "return_dict": true,
+  "rms_norm_eps": 1e-05,
+  "rope_parameters": {
+    "rope_theta": 10000.0,
+    "rope_type": "default"
+  },
+  "rope_theta": 10000.0,
+  "routed_scaling_factor": 1.5,
+  "tie_word_embeddings": true,
+  "topk_group": 1,
+  "use_cache": true,
+  "use_grouped_topk": true,
+  "v_head_dim": 10,
+  "vocab_size": 256
+}

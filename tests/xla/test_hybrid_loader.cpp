@@ -5,6 +5,8 @@
 //                a relu² MLP and a relu² MoE (sigmoid router with selection bias,
 //                renormalized and scaled gates, shared expert); GGUF configured
 //                from its metadata as llama.cpp reads it
+//   nemotron_h_latent — the same blocks with a latent MoE (Nemotron 3: routed
+//                experts in a 16-wide space between fc1/fc2 latent projections)
 //   mamba2     — pure Mamba-2 with tied embeddings (GGUF arch mamba2)
 // Every inference path must agree with the forward pass: sequential and batched
 // prefill, speculative verification (prompt-lookup and early-exit drafts, which
@@ -44,7 +46,8 @@ static Config configFor(const std::string& kind) {
     Config c;
     c.vocab = 256; c.d_model = 32; c.max_seq = 128; c.norm_eps = 1e-5f;
     c.ssm_conv = 4; c.ssm_state = 8; c.ffn_relu2 = true;
-    if (kind == "nemotron_h") {
+    if (kind == "nemotron_h" || kind == "nemotron_h_latent") {
+        if (kind == "nemotron_h_latent") c.moe_latent = 16;
         c.n_layer = 6; c.layer_mixers = "ma-m-a"; c.layer_ffns = "--f-e-";
         c.n_head = 4; c.n_kv_head = 2; c.head_dim_override = 8; c.nope_interval = 1; c.d_ff = 48;
         c.n_expert = 4; c.n_expert_used = 2; c.expert_ff = 16; c.shared_ff = 24;
@@ -153,8 +156,8 @@ static void checkKind(const std::string& root, const std::string& kind) {
             CHECK(gc.ssm_heads == cfg.ssm_heads && gc.ssm_head_dim == cfg.ssm_head_dim && gc.ssm_state == cfg.ssm_state &&
                   gc.ssm_groups == cfg.ssm_groups && gc.ssm_conv == cfg.ssm_conv &&
                   gc.ssm_norm_groups == cfg.ssm_norm_groups && gc.ssm_conv_bias, kind + " GGUF Mamba-2 geometry");
-            if (kind == "nemotron_h")
-                CHECK(gc.n_head == cfg.n_head && gc.n_kv_head == cfg.n_kv_head && gc.head_dim() == cfg.head_dim() &&
+            if (kind != "mamba2")
+                CHECK(gc.moe_latent == cfg.moe_latent && gc.n_head == cfg.n_head && gc.n_kv_head == cfg.n_kv_head && gc.head_dim() == cfg.head_dim() &&
                       gc.nope_interval == 1 && gc.d_ff == cfg.d_ff && gc.n_expert == cfg.n_expert &&
                       gc.n_expert_used == cfg.n_expert_used && gc.expert_ff == cfg.expert_ff &&
                       gc.shared_ff == cfg.shared_ff && gc.moe_sigmoid && gc.moe_selection_bias && gc.moe_norm_topk &&
@@ -190,7 +193,14 @@ static void checkKind(const std::string& root, const std::string& kind) {
         GPT gg(bad, 1);
         CHECK(!load_gguf_llama(gg, dir + "/model.gguf"), what + " (GGUF)");
     };
-    if (kind == "nemotron_h") {
+    if (kind == "nemotron_h_latent") {
+        Config full = cfg; full.moe_latent = 0;
+        refuses(full, "nemotron_h_latent: the latent projections must be configured");
+        Config wide = cfg; wide.moe_latent = 8;
+        refuses(wide, "nemotron_h_latent: the latent width must match");
+    } else if (kind == "nemotron_h") {
+        Config lat = cfg; lat.moe_latent = 16;
+        refuses(lat, "nemotron_h: a latent MoE needs latent projections in the checkpoint");
         Config swapped = cfg; swapped.layer_mixers = "aa-m-a";
         refuses(swapped, "nemotron_h: a Mamba-2 block configured as attention");
         Config noBias = cfg; noBias.moe_selection_bias = false;
@@ -211,6 +221,8 @@ static void checkKind(const std::string& root, const std::string& kind) {
 static void invalidSchedules() {
     auto throws = [](Config c) { try { GPT g(c, 1); } catch (const std::invalid_argument&) { return true; } return false; };
     Config base = configFor("nemotron_h");
+    Config latentNoMoE = configFor("mamba2"); latentNoMoE.moe_latent = 8;
+    CHECK(throws(latentNoMoE), "moe_latent without experts is refused");
     Config shortSched = base; shortSched.layer_mixers = "ma-";
     CHECK(throws(shortSched), "layer_mixers must have one entry per layer");
     Config badChar = base; badChar.layer_ffns = "--x-e-";
@@ -220,7 +232,7 @@ static void invalidSchedules() {
     Config badGroups = base; badGroups.ssm_groups = 3;
     CHECK(throws(badGroups), "ssm_groups must divide the heads");
     Config mla = base; mla.kv_lora_rank = 8;
-    CHECK(throws(mla), "latent attention is not combined with a layer schedule");
+    CHECK(throws(mla), "latent attention in a layer schedule still needs its head sizes");
 }
 
 // Finite-difference checks of the Mamba-2 ops, over a sequence longer than the
@@ -278,8 +290,9 @@ static void gradCheckOps() {
 
 // Backward through a whole hybrid GPT (Mamba-2, attention, relu² MLP and MoE)
 // against finite differences on a few parameters of each kind.
-static void gradCheckModel() {
+static void gradCheckModel(int latent) {
     Config c = configFor("nemotron_h");
+    c.moe_latent = latent;
     c.vocab = 23; c.d_model = 16; c.n_head = 2; c.n_kv_head = 1; c.head_dim_override = 8; c.d_ff = 12;
     c.expert_ff = 8; c.shared_ff = 6; c.ssm_heads = 2; c.ssm_head_dim = 4; c.ssm_state = 4; c.max_seq = 16;
     c.moe_selection_bias = false;
@@ -294,7 +307,8 @@ static void gradCheckModel() {
     int checked = 0;
     for (auto& [name, p] : g.named_parameters()) {
         if (name.find("ssm") == std::string::npos && name.find("Wq") == std::string::npos &&
-            name.find("Wup") == std::string::npos && name.find("ln") == std::string::npos)
+            name.find("Wup") == std::string::npos && name.find("ln") == std::string::npos &&
+            name.find("moe_lat") == std::string::npos)
             continue;
         for (size_t i = 0; i < p->data.size(); i += std::max<size_t>(1, p->data.size() / 3)) {
             const float keep = p->data[i], h = 2e-3f;
@@ -307,8 +321,8 @@ static void gradCheckModel() {
             ++checked;
         }
     }
-    std::printf("hybrid GPT gradient: %d entries, worst rel err %.2e\n", checked, worst);
-    CHECK(worst < 5e-2, "hybrid GPT gradients match finite differences");
+    std::printf("hybrid GPT gradient (moe_latent %d): %d entries, worst rel err %.2e\n", latent, checked, worst);
+    CHECK(worst < 5e-2, "hybrid GPT gradients match finite differences (moe_latent " + std::to_string(latent) + ")");
 }
 
 static void trainSmoke() {
@@ -335,10 +349,11 @@ static void trainSmoke() {
 
 int main(int argc, char** argv) {
     const std::string root = argc > 1 ? argv[1] : "tests/data/hybrid_tiny";
-    for (const char* kind : {"nemotron_h", "mamba2"}) checkKind(root, kind);
+    for (const char* kind : {"nemotron_h", "nemotron_h_latent", "mamba2"}) checkKind(root, kind);
     invalidSchedules();
     gradCheckOps();
-    gradCheckModel();
+    gradCheckModel(0);
+    gradCheckModel(8);
     trainSmoke();
     if (g_fail) { std::printf("%d check(s) FAILED\n", g_fail); return 1; }
     std::printf("hybrid loader: all checks passed\n");

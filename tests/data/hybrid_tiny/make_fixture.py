@@ -12,6 +12,10 @@ with reference logits for a fixed token sequence:
   selection bias, renormalized and scaled gates, a shared expert). GGUF arch
   `nemotron_h_moe` (per-layer head_count_kv / feed_forward_length arrays mark the
   layer kinds; A stored as -exp(A_log); the gated norm as [groups, inner/groups]).
+* nemotron_h_latent — the same blocks with a latent MoE (Nemotron 3: the routed
+  experts run in a 16-wide space between fc1/fc2 latent projections; the router and
+  the shared expert read the full width). GGUF arch `nemotron_h_moe` with
+  moe_latent_size and ffn_latent_down / ffn_latent_up.
 * mamba2 — a pure Mamba-2 language model with tied embeddings. GGUF arch `mamba2`.
 
 The weights are randomized beyond the default initialization (norm gains, conv
@@ -33,8 +37,9 @@ IDS = [1, 45, 99, 17, 200, 3, 128, 64, 7, 250, 11, 90, 33, 160, 5, 42]
 
 
 def build(kind):
-    if kind == "nemotron_h":
-        cfg = NemotronHConfig(
+    if kind in ("nemotron_h", "nemotron_h_latent"):
+        latent = dict(moe_latent_size=16) if kind == "nemotron_h_latent" else {}
+        cfg = NemotronHConfig(**latent,
             vocab_size=256, hidden_size=32, layers_block_type=["mamba", "attention", "mlp", "mamba", "moe", "attention"],
             num_attention_heads=4, num_key_value_heads=2, head_dim=8, intermediate_size=48, mlp_hidden_act="relu2",
             ssm_state_size=8, mamba_num_heads=4, mamba_head_dim=8, n_groups=2, conv_kernel=4,
@@ -82,11 +87,12 @@ LAYER = {"norm.weight": "attn_norm.weight",
          "mixer.up_proj.weight": "ffn_up.weight", "mixer.down_proj.weight": "ffn_down.weight",
          "mixer.gate.weight": "ffn_gate_inp.weight", "mixer.gate.e_score_correction_bias": "exp_probs_b.bias",
          "mixer.shared_experts.up_proj.weight": "ffn_up_shexp.weight",
-         "mixer.shared_experts.down_proj.weight": "ffn_down_shexp.weight"}
+         "mixer.shared_experts.down_proj.weight": "ffn_down_shexp.weight",
+         "mixer.fc1_latent_proj.weight": "ffn_latent_down.weight", "mixer.fc2_latent_proj.weight": "ffn_latent_up.weight"}
 
 
 def write_gguf(path, kind, cfg, st_path):
-    if kind == "nemotron_h":
+    if kind in ("nemotron_h", "nemotron_h_latent"):
         types = cfg.layers_block_type
         L, G = len(types), cfg.n_groups
         inner = cfg.mamba_num_heads * cfg.mamba_head_dim
@@ -116,6 +122,8 @@ def write_gguf(path, kind, cfg, st_path):
         w.add_expert_weights_norm(cfg.norm_topk_prob)
         w.add_expert_weights_scale(cfg.routed_scaling_factor)
         w.add_expert_group_count(cfg.n_group)
+        if getattr(cfg, "moe_latent_size", None):
+            w.add_uint32("nemotron_h_moe.moe_latent_size", cfg.moe_latent_size)
     else:
         L, G = cfg.num_hidden_layers, cfg.n_groups
         inner = cfg.num_heads * cfg.head_dim
@@ -186,5 +194,5 @@ def make(kind):
 
 
 if __name__ == "__main__":
-    for k in sys.argv[1:] or ["nemotron_h", "mamba2"]:
+    for k in sys.argv[1:] or ["nemotron_h", "nemotron_h_latent", "mamba2"]:
         make(k)

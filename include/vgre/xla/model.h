@@ -99,6 +99,10 @@ struct Config {
     bool  moe_norm_topk = true;   // renormalize the k selected gates to sum to 1
     bool  moe_sigmoid = false;    // sigmoid expert scores instead of a softmax (DeepSeek-V3)
     float moe_route_scale = 1.0f; // routed gates × this (DeepSeek routed_scaling_factor)
+    int   moe_latent = 0;         // >0: routed experts run in a moe_latent-wide space —
+                                  // x·W_lat_in → experts → Σ gates·y → ·W_lat_out
+                                  // (Nemotron 3 latent MoE); the router and the shared
+                                  // expert still read the full-width input
     int   moe_n_group = 1;        // >1: group-limited routing over this many expert groups;
     int   moe_topk_group = 1;     //     the best moe_topk_group groups stay eligible (group
                                   //     score: best expert for softmax, top-2 sum for sigmoid)
@@ -172,6 +176,13 @@ struct Config {
     // then a per-head RMSNorm with one shared [ssm_head_dim] gain, × SiLU(z), then
     // out_proj.
     //
+    // ssm_kda turns the 'g' layers into Kimi Delta Attention (Kimi Linear): one key
+    // head per value head (ssm_groups = ssm_heads, ssm_state = ssm_head_dim), a decay
+    // per key channel instead of per head, and low-rank gate projections of rank
+    // R = ssm_head_dim. in_proj → [q k v | g_a (R) | b (H) | f_a (R)]; the decay
+    // input is f_a·ssm_x [R, inner] (+ dt_bias [inner]), the output gate
+    // σ(g_a·ssm_dt [R, inner]) replaces SiLU(z).
+    //
     // Mamba-1 mixer of the 's' layers (Jamba, Mamba, FalconMamba), in llama.cpp's
     // geometry: ssm_heads = the inner width I (one channel per head), ssm_head_dim
     // = 1, ssm_state = N, ssm_groups = 1. in_proj → [x | z]; a depthwise causal
@@ -187,6 +198,7 @@ struct Config {
     int   ssm_norm_groups = 1;
     bool  ssm_conv_bias = true;
     int   ssm_norm_mode = 0;      // Mamba-2 gated norm: 0 norm(y·SiLU z), 1 none, 2 norm(y)·SiLU z
+    bool  ssm_kda = false;        // 'g' layers are Kimi Delta Attention (see above)
     int   ssm_dt_rank = 0;        // Mamba-1: width of the low-rank dt projection
     int   ssm_bcdt_norm = 0;      // Mamba-1: RMSNorm on dt, B and C — 0 none, 1 with
                                   // learned gains (Jamba), 2 without (FalconMamba)
@@ -225,9 +237,11 @@ struct Config {
     int ssm_inner() const { return ssm_heads * ssm_head_dim; }
     // Convolved channels: xBC (Mamba-2), qkv (Gated DeltaNet), x (Mamba-1).
     int ssm_conv_dim() const { return mamba1() ? ssm_inner() : ssm_inner() + 2 * ssm_groups * ssm_state; }
-    // Mamba-2: [z | xBC | dt]; Gated DeltaNet: [qkv | z | b | a]; Mamba-1: [x | z].
+    // Mamba-2: [z | xBC | dt]; Gated DeltaNet: [qkv | z | b | a]; Kimi Delta
+    // Attention: [qkv | g_a | b | f_a]; Mamba-1: [x | z].
     int ssm_in_dim() const {
         if (mamba1()) return 2 * ssm_inner();
+        if (ssm_kda) return ssm_conv_dim() + 2 * ssm_head_dim + ssm_heads;
         return ssm_inner() + ssm_conv_dim() + (gdn() ? 2 : 1) * ssm_heads;
     }
     float ssm_bcdt_eps_value() const { return ssm_bcdt_eps > 0.0f ? ssm_bcdt_eps : norm_eps; }
@@ -492,6 +506,7 @@ private:
         // Mamba-1 has A_log [I, N], D [I], dt bias [I], no gated norm, and x_proj
         // [I, dt_rank + 2N], dt_proj [dt_rank, I] and the optional dt/B/C gains.
         Mat ssm_in, ssm_out, ssm_x, ssm_dt;
+        Mat moe_lat_in, moe_lat_out;   // latent MoE: [D, moe_latent] / [moe_latent, D]
         Var ssm_dt_norm_g, ssm_b_norm_g, ssm_c_norm_g;
         // Attention output gate [D, q_dim] (cfg.attn_out_gate).
         Mat attn_gate;
@@ -758,6 +773,15 @@ bool granite_config_from_gguf(const std::string& path, int max_seq, Config& cfg,
 bool load_falcon_h1_safetensors(GPT& model, const std::string& path);
 bool load_gguf_falcon_h1(GPT& model, const std::string& path);
 bool falcon_h1_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Kimi Linear (KimiLinearForCausalLM): Kimi Delta Attention layers ('g' with
+// Config::ssm_kda) and NoPE multi-head latent attention layers (kv_lora_rank > 0,
+// nope_interval = 1), a dense first layer and DeepSeek-V3-style sigmoid-routed MoE
+// with a shared expert. From Hugging Face safetensors or llama.cpp GGUF arch
+// kimi-linear (kimi_linear_config_from_gguf reads its Config; the lower-bounded
+// "safe" KDA gate is refused).
+bool load_kimi_linear_safetensors(GPT& model, const std::string& path);
+bool load_gguf_kimi_linear(GPT& model, const std::string& path);
+bool kimi_linear_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

@@ -171,6 +171,8 @@ Var mamba_scan(const Var& x, const Var& delta, const Var& A_log, const Var& B, c
 // dt_bias and A_log [H]. Per head, with α = exp(-e^{A_log}·softplus(a + dt_bias))
 // and β = σ(b): S ← α·S, S ← S + k̂ ⊗ β·(v − Sᵀk̂), y = Sᵀq̂/√N (S is N×P). Returns
 // y [T, H·P]; the backward recomputes states from checkpoints every 64 steps.
+// With a [T, H·N] and dt_bias [H·N] the decay is per key channel — α is a vector
+// over S's N key rows (Kimi Delta Attention).
 Var gated_delta_scan(const Var& q, const Var& k, const Var& v, const Var& a, const Var& b, const Var& dt_bias,
                      const Var& A_log, int heads, int groups);
 

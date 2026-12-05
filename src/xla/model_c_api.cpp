@@ -192,7 +192,9 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "ssm_conv")           c.ssm_conv = asInt();
                 else if (key == "ssm_norm_groups")    c.ssm_norm_groups = asInt();
                 else if (key == "ssm_conv_bias")      c.ssm_conv_bias = asBool();
+                else if (key == "ssm_kda")            c.ssm_kda = asBool();
                 else if (key == "ssm_norm_mode")      c.ssm_norm_mode = asInt();
+                else if (key == "moe_latent")         c.moe_latent = asInt();
                 else if (key == "attn_out_gate")      c.attn_out_gate = asBool();
                 else if (key == "ssm_dt_rank")        c.ssm_dt_rank = asInt();
                 else if (key == "embed_mult")         c.embed_mult = asFloat();

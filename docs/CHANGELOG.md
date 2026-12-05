@@ -4,6 +4,46 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Kimi Linear: Kimi Delta Attention + NoPE latent attention
+
+- New `Config::ssm_kda` turns the Gated DeltaNet ('g') layers into Kimi Delta Attention:
+  one key head per value head, a decay per key channel (α = exp(−e^{A_log}·softplus(f_a·f_b
+  + dt_bias)) with a per-channel bias), low-rank decay and output-gate projections, and a
+  per-head RMSNorm gated by σ(g_a·g_b). The autograd `gated_delta_scan` takes the decay per
+  head or per key channel (checkpointed backward for both); every decode path, speculative
+  rollback, `BatchDecoder` and the bf16/int8/ternary weight modes run it.
+- Multi-head latent attention now combines with layer schedules, and runs without RoPE on
+  NoPE layers (`nope_interval`), in training and in the absorbed decode paths.
+- Loaders: `load_kimi_linear_safetensors`, `load_gguf_kimi_linear` and
+  `kimi_linear_config_from_gguf` (llama.cpp arch `kimi-linear`; the separate q/k/v
+  convolutions are stacked into one depthwise conv, GGUF's −exp(A_log) and split k_b/v_b
+  are undone). The generic loaders, `hybrid_config_from_gguf`, `vgre_lm_open_hybrid_gguf`
+  and Python `from_pretrained` / `from_gguf` dispatch to them; Python maps model type
+  `kimi_linear` (dense first layers, `moe_layer_freq`, grouped sigmoid or softmax routing,
+  selection bias, renormalization, routed scale, shared experts) and refuses RoPE latent
+  attention, multi-token-prediction layers and grouped softmax routing.
+- New fixtures `tests/data/kimi_linear_tiny/{kimi_linear,kimi_linear_softmax}` generated
+  from Moonshot's own modeling code (fla kernels replaced by fla's PyTorch references;
+  the expert gate weights exclude the selection bias, as in vLLM and llama.cpp): logits
+  within 4e-5 of the reference from both formats, every decode path agrees with the forward
+  pass, the per-channel scan and a whole model match finite differences, and a Kimi Linear
+  model trains (`XlaKimiLinearLoader`, `PythonHybridModels`). This closes open item 2.7.
+
+## 2026-12 (continued) — Nemotron 3 latent mixture of experts
+
+- New `Config::moe_latent`: the routed experts of an MoE layer run in a
+  `moe_latent`-wide space — the input is projected down (`moe_lat_in`), every selected
+  expert reads and writes the latent width, the gated sum is projected back up
+  (`moe_lat_out`). The router and the shared expert still read the full-width input.
+  Training forward, cached decode, batched prefill, `BatchDecoder`, the bf16/int8/ternary
+  weight modes and `drop_fp32_weights` cover both projections.
+- Loaders map Nemotron-H `mixer.fc1_latent_proj` / `fc2_latent_proj` (safetensors) and
+  `ffn_latent_down` / `ffn_latent_up` + `nemotron_h_moe.moe_latent_size` (GGUF); Python
+  maps `moe_latent_size` instead of refusing it.
+- New fixture `tests/data/hybrid_tiny/nemotron_h_latent`: logits within 1.8e-6 of
+  transformers from both formats; gradients with `moe_latent` checked against finite
+  differences (`XlaHybridLoader`, `PythonHybridModels`).
+
 ## 2026-12 (continued) — Falcon-H1: parallel attention + Mamba-2 layers
 
 - New mixer kind 'h' in `Config::layer_mixers`: attention and a Mamba-2 mixer run

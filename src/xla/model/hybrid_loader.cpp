@@ -42,6 +42,7 @@ struct HybridNames {
     bool A_negexp = false;          // GGUF: A = -exp(A_log) instead of A_log
     std::string q, k, v, o, up, down;
     std::string router, router_bias, exp_up, exp_down, sh_up, sh_down;
+    std::string lat_in, lat_out;    // latent MoE projections (Nemotron 3)
     bool exps_stacked = false;      // GGUF: experts stacked [E, out, in]
 };
 
@@ -135,16 +136,23 @@ bool loadHybridCore(GPT& model, Reader& rd, const HybridNames& nm) {
             linear(p + nm.down, D, F, vp + "Wdown");
         } else {
             const int E = c.n_expert, FE = c.moe_ff();
+            const int ED = c.moe_latent > 0 ? c.moe_latent : D;      // the experts' width
             linear(p + nm.router, E, D, vp + "router");
+            if ((c.moe_latent > 0) != has(p + nm.lat_in))
+                fail("latent MoE projection presence does not match moe_latent");
+            else if (c.moe_latent > 0) {
+                linear(p + nm.lat_in, ED, D, vp + "moe_lat_in");
+                linear(p + nm.lat_out, D, ED, vp + "moe_lat_out");
+            }
             if (c.moe_selection_bias != has(p + nm.router_bias))
                 fail("router selection bias presence does not match moe_selection_bias");
             else if (c.moe_selection_bias) vec(p + nm.router_bias, E, vp + "router_bias");
             if (nm.exps_stacked) {
-                auto up = get(p + nm.exp_up, (int64_t)E * FE * D), dn = get(p + nm.exp_down, (int64_t)E * D * FE);
+                auto up = get(p + nm.exp_up, (int64_t)E * FE * ED), dn = get(p + nm.exp_down, (int64_t)E * ED * FE);
                 for (int e = 0; e < E && ok; ++e) {
                     const std::string ep = vp + "experts." + std::to_string(e) + ".";
-                    put(ep + "Wup", transposeRC(std::vector<float>(up.begin() + (long)e * FE * D, up.begin() + (long)(e + 1) * FE * D), FE, D));
-                    put(ep + "Wdown", transposeRC(std::vector<float>(dn.begin() + (long)e * D * FE, dn.begin() + (long)(e + 1) * D * FE), D, FE));
+                    put(ep + "Wup", transposeRC(std::vector<float>(up.begin() + (long)e * FE * ED, up.begin() + (long)(e + 1) * FE * ED), FE, ED));
+                    put(ep + "Wdown", transposeRC(std::vector<float>(dn.begin() + (long)e * ED * FE, dn.begin() + (long)(e + 1) * ED * FE), ED, FE));
                 }
             } else {
                 for (int e = 0; e < E && ok; ++e) {
@@ -154,8 +162,8 @@ bool loadHybridCore(GPT& model, Reader& rd, const HybridNames& nm) {
                         return p + s;
                     };
                     const std::string ep = vp + "experts." + std::to_string(e) + ".";
-                    linear(sub(nm.exp_up), FE, D, ep + "Wup");
-                    linear(sub(nm.exp_down), D, FE, ep + "Wdown");
+                    linear(sub(nm.exp_up), FE, ED, ep + "Wup");
+                    linear(sub(nm.exp_down), ED, FE, ep + "Wdown");
                 }
             }
             if ((c.shared_ff > 0) != has(p + nm.sh_up)) fail("shared expert presence does not match shared_ff");
@@ -183,6 +191,7 @@ HybridNames safetensorsNames(const std::string& pre) {
     nm.router = "mixer.gate.weight"; nm.router_bias = "mixer.gate.e_score_correction_bias";
     nm.exp_up = "mixer.experts.{e}.up_proj.weight"; nm.exp_down = "mixer.experts.{e}.down_proj.weight";
     nm.sh_up = "mixer.shared_experts.up_proj.weight"; nm.sh_down = "mixer.shared_experts.down_proj.weight";
+    nm.lat_in = "mixer.fc1_latent_proj.weight"; nm.lat_out = "mixer.fc2_latent_proj.weight";
     return nm;
 }
 
@@ -198,6 +207,7 @@ HybridNames ggufNames() {
     nm.router = "ffn_gate_inp.weight"; nm.router_bias = "exp_probs_b.bias";
     nm.exp_up = "ffn_up_exps.weight"; nm.exp_down = "ffn_down_exps.weight"; nm.exps_stacked = true;
     nm.sh_up = "ffn_up_shexp.weight"; nm.sh_down = "ffn_down_shexp.weight";
+    nm.lat_in = "ffn_latent_down.weight"; nm.lat_out = "ffn_latent_up.weight";
     return nm;
 }
 
@@ -290,6 +300,7 @@ bool is_hybrid_safetensors(const std::string& path) {
 bool load_hybrid_safetensors(GPT& model, const std::string& path) {
     if (model.config().mamba1()) return load_mamba1_safetensors(model, path);   // Mamba-1 / Jamba
     if (model.config().layer_mixers.find('h') != std::string::npos) return load_falcon_h1_safetensors(model, path);
+    if (model.config().ssm_kda) return load_kimi_linear_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("hybrid_loader", "cannot open " + path); return false; }
     const std::string pre = st->info("model.layers.0.norm.weight") ? "model." : "backbone.";
@@ -315,6 +326,10 @@ bool load_gguf_hybrid(GPT& model, const std::string& path) {
     if (arch == "falcon-h1") {                        // parallel attention + Mamba-2 layers
         g.reset();
         return load_gguf_falcon_h1(model, path);
+    }
+    if (arch == "kimi-linear") {                      // Kimi Delta Attention + latent attention
+        g.reset();
+        return load_gguf_kimi_linear(model, path);
     }
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe") {
         VGRE_LOG_ERROR("hybrid_loader", "GGUF architecture '" + arch + "' is not a Mamba-2 / Nemotron-H model");
@@ -350,9 +365,13 @@ bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
         g.reset();
         return falcon_h1_config_from_gguf(path, max_seq, cfg, err);
     }
+    if (arch == "kimi-linear") {
+        g.reset();
+        return kimi_linear_config_from_gguf(path, max_seq, cfg, err);
+    }
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe")
         return fail("GGUF architecture '" + arch + "' is not a Mamba / Mamba-2 / Jamba / Granite / Falcon-H1 / "
-                    "Nemotron-H / Qwen3-Next model");
+                    "Nemotron-H / Qwen3-Next / Kimi Linear model");
     const std::string a = arch + ".";
     auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
     auto posInt = [](std::optional<double> v, int& out) {
@@ -433,6 +452,8 @@ bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
         n.moe_route_scale = (float)num("expert_weights_scale").value_or(1.0);
         if (n.moe_route_scale <= 0.0f) n.moe_route_scale = 1.0f;
         n.moe_selection_bias = g->info("blk." + std::to_string(firstMoe) + ".exp_probs_b.bias") != nullptr;
+        n.moe_latent = (int)num("moe_latent_size").value_or(0.0);       // Nemotron 3 latent MoE
+        if (n.moe_latent < 0) return fail("bad moe_latent_size");
         const int groups = (int)num("expert_group_count").value_or(1.0);
         if (groups > 1) {
             n.moe_n_group = groups;

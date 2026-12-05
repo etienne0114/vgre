@@ -1039,6 +1039,9 @@ add_test(NAME XlaGraniteLoader COMMAND test_granite_loader ${CMAKE_SOURCE_DIR}/t
 add_executable(test_falcon_h1_loader xla/test_falcon_h1_loader.cpp)
 target_link_libraries(test_falcon_h1_loader PRIVATE vgre Threads::Threads)
 add_test(NAME XlaFalconH1Loader COMMAND test_falcon_h1_loader ${CMAKE_SOURCE_DIR}/tests/data/falcon_h1_tiny)
+add_executable(test_kimi_linear_loader xla/test_kimi_linear_loader.cpp)
+target_link_libraries(test_kimi_linear_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaKimiLinearLoader COMMAND test_kimi_linear_loader ${CMAKE_SOURCE_DIR}/tests/data/kimi_linear_tiny)
 
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
