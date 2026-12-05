@@ -109,15 +109,16 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             return sched.find_first_not_of(ok) != std::string::npos;
         };
         const bool hybrid = !cfg_.layer_mixers.empty() || !cfg_.layer_ffns.empty();
-        const int recurrentKinds = (cfg_.layer_mixers.find('m') != std::string::npos) + (int)cfg_.gdn() + (int)cfg_.mamba1();
-        if ((!cfg_.layer_mixers.empty() && ((int)cfg_.layer_mixers.size() != cfg_.n_layer || badChars(cfg_.layer_mixers, "amgs-") ||
+        const int recurrentKinds = (cfg_.layer_mixers.find_first_of("mh") != std::string::npos) + (int)cfg_.gdn() +
+                                   (int)cfg_.mamba1();
+        if ((!cfg_.layer_mixers.empty() && ((int)cfg_.layer_mixers.size() != cfg_.n_layer || badChars(cfg_.layer_mixers, "amgsh-") ||
                                             recurrentKinds > 1)) ||
             (!cfg_.layer_ffns.empty() && ((int)cfg_.layer_ffns.size() != cfg_.n_layer || badChars(cfg_.layer_ffns, "fe-") ||
                                           (cfg_.layer_ffns.find('e') != std::string::npos) != cfg_.moe() ||
                                           cfg_.moe_layer_start != 0 || cfg_.moe_layer_step != 1)) ||
             (hybrid && (cfg_.mla() || cfg_.kv_shared_layers > 0 || cfg_.sub_norm || cfg_.ple_dim > 0 || cfg_.moe_parallel_dense)))
-            throw std::invalid_argument("GPT: invalid layer schedule (layer_mixers: one of 'a', 'm', 'g', 's', '-' per "
-                                        "layer, one recurrent kind ('m', 'g' or 's') per model; "
+            throw std::invalid_argument("GPT: invalid layer schedule (layer_mixers: one of 'a', 'm', 'g', 's', 'h', '-' "
+                                        "per layer, one recurrent kind (Mamba-2 'm'/'h', 'g' or 's') per model; "
                                         "layer_ffns: one of 'f', 'e', '-' per layer, 'e' exactly when there are experts, "
                                         "no moe_layer_start/step; not combined with latent attention, KV sharing, SubLN, "
                                         "per-layer embeddings or the Gemma 4 MoE block)");
@@ -133,6 +134,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                                         "ssm_groups = 1, ssm_dt_rank > 0, ssm_bcdt_norm 0/1/2)");
         if (!cfg_.mamba1() && (cfg_.ssm_dt_rank != 0 || cfg_.ssm_bcdt_norm != 0))
             throw std::invalid_argument("GPT: ssm_dt_rank / ssm_bcdt_norm apply only to Mamba-1 ('s') layers");
+        if (cfg_.ssm_norm_mode < 0 || cfg_.ssm_norm_mode > 2 ||
+            (cfg_.ssm_norm_mode != 0 && cfg_.layer_mixers.find_first_of("mh") == std::string::npos))
+            throw std::invalid_argument("GPT: ssm_norm_mode is 0, 1 or 2 and applies only to Mamba-2 ('m'/'h') layers");
         if (cfg_.attn_out_gate && cfg_.mla())
             throw std::invalid_argument("GPT: the attention output gate is not combined with latent attention");
         if (cfg_.ffn_relu2 && (cfg_.gelu_ffn || cfg_.sub_norm || cfg_.moe_parallel_dense || cfg_.moe_gate_input))
@@ -232,7 +236,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         const float s_proj = 1.0f / std::sqrt((float)std::max(F, 1));
         const char mixer = cfg_.mixer_of(li);
         if (mixer != '-') L.ln1_g = initOnes(D, params_);
-        if (mixer == 'm' || mixer == 'g') { // Mamba-2 / Gated DeltaNet mixer
+        if (mixer == 'm' || mixer == 'g' || mixer == 'h') { // Mamba-2 / Gated DeltaNet mixer
             const int Hs = cfg_.ssm_heads, In = cfg_.ssm_inner(), Cd = cfg_.ssm_conv_dim();
             L.ssm_in.w = initParam({D, cfg_.ssm_in_dim()}, s_attn, rng, params_);
             L.ssm_conv_w = initParam({Cd, cfg_.ssm_conv}, 1.0f / std::sqrt((float)cfg_.ssm_conv), rng, params_);
@@ -250,9 +254,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             }
             L.ssm_dt_bias = make({Hs}, dtb, true); params_.push_back(L.ssm_dt_bias);
             L.ssm_A_log = make({Hs}, alog, true); params_.push_back(L.ssm_A_log);
-            if (mixer == 'm') {
+            if (mixer != 'g') {
                 L.ssm_D = initOnes(Hs, params_);
-                L.ssm_norm_g = initOnes(In, params_);
+                if (cfg_.ssm_norm_mode != 1) L.ssm_norm_g = initOnes(In, params_);
             } else {
                 L.ssm_norm_g = initOnes(cfg_.ssm_head_dim, params_);   // shared by every head
             }
@@ -285,7 +289,9 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             }
             L.ssm_out.w = initParam({In, D}, 1.0f / std::sqrt((float)In), rng, params_);
         } else if (mixer == '-') {
-        } else if (cfg_.mla()) {                   // DeepSeek multi-head latent attention
+        }
+        if (cfg_.attn_layer(li)) {
+        if (cfg_.mla()) {                          // DeepSeek multi-head latent attention
             const int H = cfg_.n_head, R = cfg_.kv_lora_rank;
             int qin = D;
             if (cfg_.q_lora_rank > 0) {
@@ -309,9 +315,10 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         L.Wo    = initParam({QD, D},  s_attn, rng, params_);
         if (cfg_.attn_out_gate) L.attn_gate.w = initParam({D, QD}, s_attn, rng, params_);
         }
+        }
         if (cfg_.layer_scalar)              // Gemma 4 per-layer output scale (loaded, not trained)
             L.layer_scalar = make({1}, std::vector<float>(1, 1.0f), false);
-        if (cfg_.attn_bias && mixer == 'a') {                  // Q/K/V biases (Qwen2), zero-init
+        if (cfg_.attn_bias && cfg_.attn_layer(li)) {                  // Q/K/V biases (Qwen2), zero-init
             L.bq = make({QD},  std::vector<float>((size_t)QD, 0.0f), true); params_.push_back(L.bq);
             L.bk = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bk);
             L.bv = make({KVD}, std::vector<float>((size_t)KVD, 0.0f), true); params_.push_back(L.bv);
@@ -321,7 +328,7 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
             L.post_attn_g = initOnes(D, params_);
             L.post_ffn_g  = initOnes(D, params_);
         }
-        if (cfg_.qk_norm && mixer == 'a') { // Gemma 3 / Qwen3 per-head q/k norm gains
+        if (cfg_.qk_norm && cfg_.attn_layer(li)) { // Gemma 3 / Qwen3 per-head q/k norm gains
             L.q_norm_g = initOnes(HD, params_);
             if (!cfg_.kv_shared(li)) L.k_norm_g = initOnes(HD, params_);
         }
@@ -548,14 +555,20 @@ Var GPT::forward(const std::vector<int>& ids) {
         const float mscale = cfg_.rope_mscale();
         const int window = cfg_.window_of((int)l);
         const char mixer = cfg_.mixer_of((int)l);
-        if (mixer == 'm') {                            // Mamba-2 mixer
+        // The mixers read the layer input; a Falcon-H1 layer ('h') runs Mamba-2 and
+        // attention on the same normalized input and adds both to the residual.
+        const Var xin = x;
+        if (mixer == 'm' || mixer == 'h') {            // Mamba-2 mixer
             const int Hs = cfg_.ssm_heads, In = cfg_.ssm_inner(), Cd = cfg_.ssm_conv_dim();
             const int GN = cfg_.ssm_groups * cfg_.ssm_state;
-            Var zxd = matmul(rms_norm(x, L.ln1_g, eps), L.ssm_in.w);          // [T, z | xBC | dt]
+            Var zxd = matmul(rms_norm(xin, L.ln1_g, eps), L.ssm_in.w);        // [T, z | xBC | dt]
             Var u = silu(causal_conv1d(slice_cols(zxd, In, Cd), L.ssm_conv_w, L.ssm_conv_b));
             Var y = ssd_scan(slice_cols(u, 0, In), slice_cols(zxd, In + Cd, Hs), L.ssm_dt_bias, L.ssm_A_log,
                              slice_cols(u, In, GN), slice_cols(u, In + GN, GN), L.ssm_D, Hs, cfg_.ssm_groups);
-            y = rms_norm_grouped(mul(y, silu(slice_cols(zxd, 0, In))), L.ssm_norm_g, cfg_.ssm_norm_groups, eps);
+            Var zg = silu(slice_cols(zxd, 0, In));
+            if (cfg_.ssm_norm_mode == 0) y = rms_norm_grouped(mul(y, zg), L.ssm_norm_g, cfg_.ssm_norm_groups, eps);
+            else if (cfg_.ssm_norm_mode == 1) y = mul(y, zg);
+            else y = mul(rms_norm_grouped(y, L.ssm_norm_g, cfg_.ssm_norm_groups, eps), zg);
             Var mo = matmul(y, L.ssm_out.w);
             if (L.post_attn_g) mo = rms_norm(mo, L.post_attn_g, eps);
             x = add(x, dropout(resid(mo), cfg_.dropout));
@@ -594,9 +607,9 @@ Var GPT::forward(const std::vector<int>& ids) {
             if (L.post_attn_g) mo = rms_norm(mo, L.post_attn_g, eps);
             x = add(x, dropout(resid(mo), cfg_.dropout));
         }
-        if (mixer == 'a') {
+        if (mixer == 'a' || mixer == 'h') {
         // Pre-norm attention with RoPE on Q,K.
-        Var h = rms_norm(x, L.ln1_g, eps);
+        Var h = rms_norm(xin, L.ln1_g, eps);
         Var q, k, v;
         if (cfg_.mla()) {
             // Multi-head latent attention: heads [rope | nope]. Keys = the shared
@@ -1498,11 +1511,14 @@ void GPT::ssmRows(const Layer& Ly, const float* Hn, int P, SsmState* const* st, 
         };
         if (par) pool.parallelFor(Hs, 1, head);
         else for (int h = 0; h < Hs; ++h) head(h);
-        // Gate with SiLU(z), then the grouped RMSNorm.
-        for (int i = 0; i < In; ++i) y[i] *= siluf(z[i]);
-        for (int g = 0; g < ng; ++g)
-            rmsNormVec(y + (size_t)g * gs, Ly.ssm_norm_g->data.data() + (size_t)g * gs, y + (size_t)g * gs, gs,
-                       cfg_.norm_eps);
+        // Gate with SiLU(z) and the grouped RMSNorm (after the gate, none, or before it).
+        const int nm = cfg_.ssm_norm_mode;
+        if (nm != 2) for (int i = 0; i < In; ++i) y[i] *= siluf(z[i]);
+        if (nm != 1)
+            for (int g = 0; g < ng; ++g)
+                rmsNormVec(y + (size_t)g * gs, Ly.ssm_norm_g->data.data() + (size_t)g * gs, y + (size_t)g * gs, gs,
+                           cfg_.norm_eps);
+        if (nm == 2) for (int i = 0; i < In; ++i) y[i] *= siluf(z[i]);
         if (trace) trace->push_back(s);
     }
     mm(Y.data(), P, wf(Ly.ssm_out.w), Ly.ssm_out.bf16.data(), &Ly.ssm_out.q8, out, In, D, &Ly.ssm_out.tern);
@@ -1588,6 +1604,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
     std::vector<float> rcos(Dh / 2), rsin(Dh / 2);
 
     std::vector<float> x(D), h(D), q(QD), k(KVD), v(KVD), attnOut(std::max(QD, OD)), proj(D);
+    std::vector<float> parHold;                        // Falcon-H1 ('h'): the SSM half's output
     std::vector<float> mlaScratch, latRows;
     auto mlaRef = [&](int l) {
         MlaCache c;
@@ -1714,13 +1731,17 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int cl = cfg_.kv_source(l);
             const bool ownKV = cl == l;
             const char mixer = cfg_.mixer_of(l);
-            if (mixer == 'm' || mixer == 'g' || mixer == 's') {          // recurrent mixer: advance the state
+            if (cfg_.ssm_layer(l)) {                                     // recurrent mixer: advance the state
                 rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
                 SsmState* sp = &ssmSt[(size_t)l];
                 ssmRows(Ly, h.data(), 1, &sp, proj.data(), mvB);
                 if (Ly.post_attn_g) rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
-                for (int i = 0; i < D; ++i) x[i] += rmul * proj[i];
-            } else if (mixer == 'a') {
+                // Falcon-H1: the attention half reads the same layer input, so the
+                // SSM output joins the residual after it.
+                if (mixer == 'h') parHold.assign(proj.begin(), proj.begin() + D);
+                else for (int i = 0; i < D; ++i) x[i] += rmul * proj[i];
+            }
+            if (cfg_.attn_layer(l)) {
             rmsNormVec(x.data(), Ly.ln1_g->data.data(), h.data(), D, cfg_.norm_eps);
             if (mla) {
                 latRows.resize((size_t)CW);
@@ -1818,6 +1839,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 rmsNormVec(proj.data(), Ly.post_attn_g->data.data(), proj.data(), D, cfg_.norm_eps);
             for (int i = 0; i < D; ++i) x[i] += rmul * proj[i];           // residual
             }
+            if (mixer == 'h') for (int i = 0; i < D; ++i) x[i] += rmul * parHold[(size_t)i];
             if (cfg_.ffn_of(l) != '-') {
             rmsNormVec(x.data(), Ly.ln2_g->data.data(), h2.data(), D, cfg_.norm_eps);
             if (cfg_.moe_layer(l)) moeRows(Ly, h2.data(), x.data(), 1, ff.data(), mvB);
@@ -1854,6 +1876,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         std::vector<float> Qb((size_t)P * QD), Kb((size_t)P * KVD), Vb((size_t)P * KVD);
         std::vector<float> Ao((size_t)P * std::max(QD, OD)), Pj((size_t)P * D);
         std::vector<float> Fb((size_t)P * D);
+        std::vector<float> parHold;                    // Falcon-H1 ('h'): the SSM half's output
         std::vector<float> sc2(cfg_.max_seq);
         for (int p = 0; p < P; ++p) {                        // embed (match decode)
             float* xr = &Xb[(size_t)p * D];
@@ -1881,7 +1904,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             const int cl = cfg_.kv_source(l);
             const bool ownKV = cl == l;
             const char mixer = cfg_.mixer_of(l);
-            if (mixer == 'm' || mixer == 'g' || mixer == 's') {              // recurrent mixer: the rows advance the state in order
+            if (cfg_.ssm_layer(l)) {                                         // recurrent mixer: the rows advance the state in order
                 for (int p = 0; p < P; ++p)
                     rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
                 std::vector<SsmState*> sp((size_t)P, &ssmSt[(size_t)l]);
@@ -1890,8 +1913,10 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                 if (Ly.post_attn_g)
                     for (int p = 0; p < P; ++p)
                         rmsNormVec(&Pj[(size_t)p * D], Ly.post_attn_g->data.data(), &Pj[(size_t)p * D], D, cfg_.norm_eps);
-                for (int i = 0; i < P * D; ++i) Xb[i] += rmul * Pj[i];
-            } else if (mixer == 'a') {
+                if (mixer == 'h') parHold.assign(Pj.begin(), Pj.begin() + (size_t)P * D);   // Falcon-H1: after attention
+                else for (int i = 0; i < P * D; ++i) Xb[i] += rmul * Pj[i];
+            }
+            if (cfg_.attn_layer(l)) {
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln1_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
             if (mla) {
@@ -1967,6 +1992,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
                     rmsNormVec(&Pj[(size_t)p * D], Ly.post_attn_g->data.data(), &Pj[(size_t)p * D], D, cfg_.norm_eps);
             for (int i = 0; i < P * D; ++i) Xb[i] += rmul * Pj[i];  // residual
             }
+            if (mixer == 'h') for (int i = 0; i < P * D; ++i) Xb[i] += rmul * parHold[(size_t)i];
             if (cfg_.ffn_of(l) != '-') {
             for (int p = 0; p < P; ++p)
                 rmsNormVec(&Xb[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
@@ -2630,6 +2656,7 @@ struct BatchDecoder::Impl {
         std::vector<float> X((size_t)B * D), Hn((size_t)B * D), Qb((size_t)B * QD), Kb((size_t)B * KVD),
             Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D),
             Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
+        std::vector<float> parHold;                    // Falcon-H1 ('h'): the SSM half's output
         for (int r = 0; r < B; ++r) {
             ensureKV(*rows[r].s, rows[r].pos + 1);
             embed(rows[r].token, &X[(size_t)r * D]);
@@ -2651,7 +2678,7 @@ struct BatchDecoder::Impl {
             const int nrot = (int)ropeTab[(size_t)l].size();
             const bool ownKV = !cfg.kv_shared(l);
             const char mixer = cfg.mixer_of(l);
-            if (mixer == 'm' || mixer == 'g' || mixer == 's') {            // recurrent mixer: each row advances its sequence's state
+            if (cfg.ssm_layer(l)) {                                        // recurrent mixer: each row advances its sequence's state
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
                 std::vector<GPT::SsmState*> sp((size_t)B);
@@ -2660,8 +2687,10 @@ struct BatchDecoder::Impl {
                 if (Ly.post_attn_g)
                     for (int r = 0; r < B; ++r)
                         rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
-                for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
-            } else if (mixer == 'a') {
+                if (mixer == 'h') parHold.assign(Pj.begin(), Pj.begin() + (long)X.size());   // Falcon-H1: after attention
+                else for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
+            }
+            if (cfg.attn_layer(l)) {
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
             if (mla) {
@@ -2729,6 +2758,7 @@ struct BatchDecoder::Impl {
                     rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
             for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
             }
+            if (mixer == 'h') for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * parHold[i];
             if (cfg.ffn_of(l) != '-') {
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);

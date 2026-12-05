@@ -146,12 +146,14 @@ struct Config {
     // layer) is added and the sum × 1/√2 gives each layer a ple_dim-wide input.
     // After its FFN residual, layer l adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input_l)).
     int   ple_dim = 0;
-    // ── Hybrid layer schedules (Nemotron-H, Mamba-2, Qwen3-Next, Jamba) ──
+    // ── Hybrid layer schedules (Nemotron-H, Mamba-2, Qwen3-Next, Jamba, Falcon-H1) ──
     // One character per layer (empty = the plain schedule). layer_mixers: 'a'
     // attention, 'm' Mamba-2 SSM, 'g' Gated DeltaNet, 's' Mamba-1 selective SSM,
-    // '-' none (one recurrent kind — 'm', 'g' or 's' — per model). layer_ffns: 'f'
-    // dense FFN, 'e' MoE (needs experts; replaces moe_layer_start/step), '-' none. A layer without a mixer has no ln1
-    // gain, one without an FFN no ln2 gain.
+    // 'h' attention and a Mamba-2 SSM side by side on the same normalized input,
+    // both added to the residual (Falcon-H1), '-' none (one recurrent kind — Mamba-2
+    // ('m'/'h'), 'g' or 's' — per model). layer_ffns: 'f' dense FFN, 'e' MoE (needs
+    // experts; replaces moe_layer_start/step), '-' none. A layer without a mixer has
+    // no ln1 gain, one without an FFN no ln2 gain.
     std::string layer_mixers;
     std::string layer_ffns;
     bool  ffn_relu2 = false;      // ungated FFNs (dense, experts, shared expert):
@@ -159,7 +161,9 @@ struct Config {
     // Mamba-2 mixer of the 'm' layers: in_proj → [z | x B C | dt], a depthwise
     // causal conv (ssm_conv taps) + SiLU on xBC, the SSD scan with ssm_heads heads of
     // ssm_head_dim channels and ssm_groups groups of ssm_state state channels, then
-    // y·SiLU(z) RMS-normalized in ssm_norm_groups groups, then out_proj.
+    // y·SiLU(z) RMS-normalized in ssm_norm_groups groups (ssm_norm_mode 0), then
+    // out_proj. ssm_norm_mode 1: y·SiLU(z) without a norm; 2: the grouped norm of y,
+    // then × SiLU(z) (Falcon-H1's mamba_rms_norm / mamba_norm_before_gate).
     //
     // Gated DeltaNet mixer of the 'g' layers (Qwen3-Next, Qwen3.5) reuses these
     // sizes: ssm_heads value heads of ssm_head_dim channels, ssm_groups key heads of
@@ -182,6 +186,7 @@ struct Config {
     int   ssm_conv = 4;
     int   ssm_norm_groups = 1;
     bool  ssm_conv_bias = true;
+    int   ssm_norm_mode = 0;      // Mamba-2 gated norm: 0 norm(y·SiLU z), 1 none, 2 norm(y)·SiLU z
     int   ssm_dt_rank = 0;        // Mamba-1: width of the low-rank dt projection
     int   ssm_bcdt_norm = 0;      // Mamba-1: RMSNorm on dt, B and C — 0 none, 1 with
                                   // learned gains (Jamba), 2 without (FalconMamba)
@@ -205,16 +210,16 @@ struct Config {
     }
     bool moe() const { return n_expert > 0; }
     // Layer l's mixer ('a' attention, 'm' Mamba-2, 'g' Gated DeltaNet, 's' Mamba-1,
-    // '-' none) and FFN ('f', 'e', '-').
+    // 'h' attention + Mamba-2 in parallel, '-' none) and FFN ('f', 'e', '-').
     char mixer_of(int l) const { return layer_mixers.empty() ? 'a' : layer_mixers[(size_t)l]; }
     char ffn_of(int l) const {
         if (!layer_ffns.empty()) return layer_ffns[(size_t)l];
         return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0) ? 'e' : 'f';
     }
-    bool attn_layer(int l) const { return mixer_of(l) == 'a'; }
-    // A recurrent (state-carrying) mixer: Mamba-2, Gated DeltaNet or Mamba-1.
-    bool ssm_layer(int l) const { const char m = mixer_of(l); return m == 'm' || m == 'g' || m == 's'; }
-    bool has_ssm() const { return layer_mixers.find_first_of("mgs") != std::string::npos; }
+    bool attn_layer(int l) const { const char m = mixer_of(l); return m == 'a' || m == 'h'; }
+    // A recurrent (state-carrying) mixer: Mamba-2 (also in 'h'), Gated DeltaNet or Mamba-1.
+    bool ssm_layer(int l) const { const char m = mixer_of(l); return m == 'm' || m == 'g' || m == 's' || m == 'h'; }
+    bool has_ssm() const { return layer_mixers.find_first_of("mgsh") != std::string::npos; }
     bool gdn() const { return layer_mixers.find('g') != std::string::npos; }   // the recurrent kind is DeltaNet
     bool mamba1() const { return layer_mixers.find('s') != std::string::npos; } // the recurrent kind is Mamba-1
     int ssm_inner() const { return ssm_heads * ssm_head_dim; }
@@ -742,6 +747,17 @@ bool mamba1_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
 bool load_granite_safetensors(GPT& model, const std::string& path);
 bool load_gguf_granite(GPT& model, const std::string& path);
 bool granite_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Falcon-H1 (FalconH1ForCausalLM): every layer runs attention and a Mamba-2 mixer
+// in parallel ('h' layers) followed by a dense SwiGLU FFN. Its µP multipliers
+// (attention in/out, key, SSM in/out, the z/x/B/C/dt multipliers, MLP gate/down)
+// are read from the config.json beside the safetensors and folded into the
+// weights, as llama.cpp's converter does; the embedding and lm_head multipliers
+// stay Config scalars (embed_mult, logits_scaling = 1 / lm_head_multiplier) and
+// must agree with config.json. GGUF arch falcon-h1 carries the folded weights;
+// falcon_h1_config_from_gguf (and hybrid_config_from_gguf) reads its Config.
+bool load_falcon_h1_safetensors(GPT& model, const std::string& path);
+bool load_gguf_falcon_h1(GPT& model, const std::string& path);
+bool falcon_h1_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

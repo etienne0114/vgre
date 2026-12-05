@@ -25,6 +25,7 @@
 #include "vgre/xla/gguf.h"
 #include "vgre/xla/hlo.h"
 #include "vgre/common/logger.h"
+#include "json_reader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -236,10 +237,11 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         rotDim = c.global_rope_dim > 0 && c.global_layer(l) ? hd : c.rotary_dim();
         const bool ownKV = !c.kv_shared(l);
         const char mixer = c.mixer_of(l);
-        const bool gdnL = mixer == 'g' || mixer == 'm';   // recurrent layer: no attention tensors
-        if (mixer != 'a' && !gdnL) {
-            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) + ": this loader maps attention, Mamba-2 and "
-                                           "Gated DeltaNet layers only");
+        const bool ssmL = mixer == 'g' || mixer == 'm' || mixer == 'h';   // recurrent mixer tensors
+        const bool gdnL = !c.attn_layer(l);                                // no attention tensors
+        if (!c.attn_layer(l) && !ssmL) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) + ": this loader maps attention, Mamba-2, "
+                                           "Falcon-H1 parallel and Gated DeltaNet layers only");
             ok = false;
             break;
         }
@@ -383,9 +385,10 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
                 }
             }
             if (ok) { put(vp(l, "W_uk"), uk); put(vp(l, "W_uv"), uv); }
-        } else if (gdnL) {
+        }
+        if (ssmL) {
             const int64_t W = c.ssm_in_dim(), Cd = c.ssm_conv_dim(), In = c.ssm_inner(), Hs = c.ssm_heads;
-            const bool mamba2 = mixer == 'm';
+            const bool mamba2 = mixer != 'g';
             if (nm.gdn_in.empty() || (mamba2 && nm.ssm_D.empty())) {
                 VGRE_LOG_ERROR("llama_loader", std::string("this checkpoint format has no ") +
                                                (mamba2 ? "Mamba-2" : "Gated DeltaNet") + " layers");
@@ -413,9 +416,18 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             { auto w = exact(nm.gdn_dt, Hs, 1); if (ok) put(vp(l, "ssm_dt_bias"), w); }
             { auto w = exact(nm.gdn_A_log, Hs, 1); if (ok) put(vp(l, "ssm_A_log"), w); }
             if (mamba2) { auto w = exact(nm.ssm_D, Hs, 1); if (ok) put(vp(l, "ssm_D"), w); }
-            { auto w = exact(nm.gdn_norm, mamba2 ? In : c.ssm_head_dim, 1); if (ok) put(vp(l, "ssm_norm_g"), w); }
+            const bool normL = !mamba2 || c.ssm_norm_mode != 1;
+            const bool ckptNorm = !nm.gdn_norm.empty() && rd.info(src(l, nm.gdn_norm)) != nullptr;
+            if (normL != ckptNorm) {
+                VGRE_LOG_ERROR("llama_loader", ckptNorm ? "the checkpoint has a gated SSM norm — set ssm_norm_mode 0 or 2"
+                                                        : "the checkpoint has no gated SSM norm — set ssm_norm_mode=1");
+                ok = false;
+                break;
+            }
+            if (normL) { auto w = exact(nm.gdn_norm, mamba2 ? In : c.ssm_head_dim, 1); if (ok) put(vp(l, "ssm_norm_g"), w); }
             { auto w = exact(nm.gdn_out, D, In); if (ok) put(vp(l, "ssm_out"), transpose(w, D, In)); }
-        } else {
+        }
+        if (c.attn_layer(l) && !c.mla()) {
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
         if (ownKV) {
             loadHeads(src(l, nm.k), vp(l, "Wk"), KVH, ropePermute);   // key:   KVH heads (RoPE)
@@ -1730,8 +1742,274 @@ bool granite_config_from_gguf(const std::string& path, int max_seq, Config& cfg,
     return true;
 }
 
+// ── Falcon-H1 ────────────────────────────────────────────────────────────────
+namespace {
+// Falcon-H1's µP multipliers (config.json). The per-layer ones are linear and are
+// folded into the weights on load, exactly as llama.cpp's converter folds them:
+// attention input × attention_in (q/k/v rows), keys × key_multiplier, attention
+// output × attention_out (o_proj), SSM input × ssm_in and the in_proj output's
+// z / x / B / C / dt segments × ssm_multipliers, SSM output × ssm_out (out_proj),
+// FFN gate × mlp_multipliers[0] (inside SiLU) and down × mlp_multipliers[1]. The
+// embedding and lm_head multipliers stay Config scalars (a tied head cannot carry
+// both in one tensor).
+struct FalconH1Mup {
+    double attn_in = 1, attn_out = 1, key = 1, ssm_in = 1, ssm_out = 1, gate = 1, down = 1, emb = 1, lm_head = 1;
+    double zxbcdt[5] = {1, 1, 1, 1, 1};
+    bool rms_norm = false, norm_before_gate = true;
+};
+
+std::string siblingConfigJson(const std::string& path) {
+    const size_t s = path.find_last_of("/\\");
+    return (s == std::string::npos ? std::string() : path.substr(0, s + 1)) + "config.json";
+}
+
+bool readFalconH1Config(const std::string& stPath, FalconH1Mup& m, std::string& err) {
+    const std::string cp = siblingConfigJson(stPath);
+    json::Value v;
+    std::string perr;
+    if (!json::parseFile(cp, v, &perr)) { err = "Falcon-H1 needs its config.json (" + perr + ")"; return false; }
+    if (v.kind != json::Value::Object) { err = cp + " is not a JSON object"; return false; }
+    if (const auto* mt = v.get("model_type"); mt && (mt->kind != json::Value::String || mt->str != "falcon_h1")) {
+        err = cp + ": model_type is not falcon_h1";
+        return false;
+    }
+    auto scalar = [&](const char* key, double& out) {
+        const auto* x = v.get(key);
+        if (!x || x->kind == json::Value::Null) return true;           // the transformers default (1)
+        if (!x->asNumber(out) || !std::isfinite(out)) { err = std::string("config.json: bad ") + key; return false; }
+        return true;
+    };
+    auto vec = [&](const char* key, double* out, size_t n) {
+        const auto* x = v.get(key);
+        if (!x || x->kind == json::Value::Null) return true;
+        if (x->kind != json::Value::Array || x->arr.size() != n) {
+            err = std::string("config.json: ") + key + " must have " + std::to_string(n) + " entries";
+            return false;
+        }
+        for (size_t i = 0; i < n; ++i)
+            if (!x->arr[i].asNumber(out[i]) || !std::isfinite(out[i])) { err = std::string("config.json: bad ") + key; return false; }
+        return true;
+    };
+    auto flag = [&](const char* key, bool& out) {
+        const auto* x = v.get(key);
+        if (!x || x->kind == json::Value::Null) return;
+        out = x->kind == json::Value::Bool ? x->b : (x->kind == json::Value::Number && x->num != 0.0);
+    };
+    double mlp[2] = {1, 1};
+    if (!scalar("attention_in_multiplier", m.attn_in) || !scalar("attention_out_multiplier", m.attn_out) ||
+        !scalar("key_multiplier", m.key) || !scalar("ssm_in_multiplier", m.ssm_in) ||
+        !scalar("ssm_out_multiplier", m.ssm_out) || !scalar("embedding_multiplier", m.emb) ||
+        !scalar("lm_head_multiplier", m.lm_head) || !vec("mlp_multipliers", mlp, 2) || !vec("ssm_multipliers", m.zxbcdt, 5))
+        return false;
+    m.gate = mlp[0];
+    m.down = mlp[1];
+    flag("mamba_rms_norm", m.rms_norm);
+    flag("mamba_norm_before_gate", m.norm_before_gate);
+    for (const char* b : {"attention_bias", "mlp_bias", "projectors_bias", "mamba_proj_bias"}) {
+        bool on = false;
+        flag(b, on);
+        if (on) { err = std::string("Falcon-H1 with ") + b + " is not supported"; return false; }
+    }
+    if (!(m.lm_head > 0.0)) { err = "config.json: lm_head_multiplier must be positive"; return false; }
+    return true;
+}
+
+// Register `name` (a 2-D [rows, cols] tensor of the reader) under `alias` with
+// row r multiplied by rowScale(r).
+template <class Reader>
+void addScaledRows(FusedView<Reader>& view, Reader& rd, const std::string& alias, const std::string& name,
+                   std::function<double(int64_t)> rowScale) {
+    const auto* t = rd.info(name);
+    if (!t) return;                                    // the core loader reports the missing tensor
+    std::vector<int64_t> shape = t->shape;
+    view.addDerived(alias, shape, [&rd, name, shape, rowScale](std::vector<float>& out) {
+        Literal lit;
+        if (!rd.load(name, lit)) { VGRE_LOG_ERROR("falcon_h1_loader", "cannot read " + name); return false; }
+        const int64_t rows = shape.empty() ? 1 : shape[0];
+        const int64_t cols = rows > 0 ? (int64_t)lit.data.size() / rows : 0;
+        for (int64_t r = 0; r < rows; ++r) {
+            const float f = (float)rowScale(r);
+            for (int64_t c = 0; c < cols; ++c) lit.data[(size_t)(r * cols + c)] *= f;
+        }
+        out = std::move(lit.data);
+        return true;
+    });
+}
+
+bool checkFalconH1Config(const Config& c, const char* who) {
+    for (int l = 0; l < c.n_layer; ++l)
+        if (c.mixer_of(l) != 'h') {
+            VGRE_LOG_ERROR(who, "Falcon-H1 layers run attention and Mamba-2 in parallel — set layer_mixers to 'h' "
+                                "for every layer");
+            return false;
+        }
+    return true;
+}
+}  // namespace
+
+bool load_falcon_h1_safetensors(GPT& model, const std::string& path) {
+    const Config& c = model.config();
+    if (!checkFalconH1Config(c, "falcon_h1_loader")) return false;
+    FalconH1Mup m;
+    std::string err;
+    if (!readFalconH1Config(path, m, err)) { VGRE_LOG_ERROR("falcon_h1_loader", err); return false; }
+    const int wantMode = !m.rms_norm ? 1 : (m.norm_before_gate ? 2 : 0);
+    if (c.ssm_norm_mode != wantMode) {
+        VGRE_LOG_ERROR("falcon_h1_loader", "ssm_norm_mode must be " + std::to_string(wantMode) +
+                                           " (config.json mamba_rms_norm / mamba_norm_before_gate)");
+        return false;
+    }
+    auto near = [](double a, double b) { return std::fabs(a - b) <= 1e-5 * std::max(1.0, std::fabs(b)); };
+    if (c.embed_scale || !near(c.embed_factor(), m.emb) ||
+        !near(c.logits_scaling > 0.0f ? 1.0 / c.logits_scaling : 1.0, m.lm_head) || c.residual_scale() != 1.0f) {
+        VGRE_LOG_ERROR("falcon_h1_loader", "embed_mult must equal embedding_multiplier and logits_scaling "
+                                           "1 / lm_head_multiplier (config.json), with no residual_mult");
+        return false;
+    }
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("falcon_h1_loader", "cannot open " + path); return false; }
+    FusedView<SafeTensors> view(*st);
+    const int64_t In = c.ssm_inner(), GN = (int64_t)c.ssm_groups * c.ssm_state, Cd = c.ssm_conv_dim(), K = c.ssm_conv;
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string p = "model.layers." + std::to_string(l) + ".";
+        const double ain = m.attn_in;
+        addScaledRows(view, *st, p + "fh.q", p + "self_attn.q_proj.weight", [ain](int64_t) { return ain; });
+        const double kin = m.attn_in * m.key;
+        addScaledRows(view, *st, p + "fh.k", p + "self_attn.k_proj.weight", [kin](int64_t) { return kin; });
+        addScaledRows(view, *st, p + "fh.v", p + "self_attn.v_proj.weight", [ain](int64_t) { return ain; });
+        const double aout = m.attn_out;
+        addScaledRows(view, *st, p + "fh.o", p + "self_attn.o_proj.weight", [aout](int64_t) { return aout; });
+        const double g = m.gate, d = m.down, so = m.ssm_out;
+        addScaledRows(view, *st, p + "fh.gate", p + "feed_forward.gate_proj.weight", [g](int64_t) { return g; });
+        addScaledRows(view, *st, p + "fh.down", p + "feed_forward.down_proj.weight", [d](int64_t) { return d; });
+        addScaledRows(view, *st, p + "fh.out", p + "mamba.out_proj.weight", [so](int64_t) { return so; });
+        const FalconH1Mup mm = m;
+        addScaledRows(view, *st, p + "fh.in", p + "mamba.in_proj.weight", [mm, In, GN](int64_t r) {
+            const int seg = r < In ? 0 : r < 2 * In ? 1 : r < 2 * In + GN ? 2 : r < 2 * In + 2 * GN ? 3 : 4;
+            return mm.ssm_in * mm.zxbcdt[seg];
+        });
+        const std::string conv = p + "mamba.conv1d.weight";            // [Cd, 1, K] → [Cd, K]
+        SafeTensors& rd = *st;
+        view.addDerived(p + "fh.conv", {Cd, K}, [&rd, conv, Cd, K](std::vector<float>& out) {
+            Literal lit;
+            if (!rd.info(conv) || !rd.load(conv, lit) || (int64_t)lit.data.size() != Cd * K) {
+                VGRE_LOG_ERROR("falcon_h1_loader", "missing or misshaped tensor " + conv);
+                return false;
+            }
+            out = std::move(lit.data);
+            return true;
+        });
+    }
+    LlamaNames nm{
+        "model.embed_tokens.weight", "model.final_layernorm.weight", "lm_head.weight", "model.layers.",
+        "input_layernorm.weight", "fh.q", "fh.k", "fh.v", "fh.o", "pre_ff_layernorm.weight",
+        "fh.gate", "feed_forward.up_proj.weight", "fh.down",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    nm.gdn_in = "fh.in"; nm.gdn_conv = "fh.conv"; nm.ssm_conv_b = "mamba.conv1d.bias";
+    nm.gdn_dt = "mamba.dt_bias"; nm.gdn_A_log = "mamba.A_log"; nm.ssm_D = "mamba.D";
+    nm.gdn_norm = "mamba.norm.weight"; nm.gdn_out = "fh.out";
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
+bool load_gguf_falcon_h1(GPT& model, const std::string& path) {
+    const Config& c = model.config();
+    if (!checkFalconH1Config(c, "falcon_h1_loader")) return false;
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("falcon_h1_loader", "cannot open " + path); return false; }
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "falcon-h1") {
+        VGRE_LOG_ERROR("falcon_h1_loader", "GGUF architecture '" + arch + "' is not falcon-h1");
+        return false;
+    }
+    if (c.embed_factor() != 1.0f || c.logits_scaling > 0.0f || c.residual_scale() != 1.0f) {
+        VGRE_LOG_ERROR("falcon_h1_loader", "a falcon-h1 GGUF has its multipliers folded into the weights — "
+                                           "leave embed_mult, logits_scaling and residual_mult unset");
+        return false;
+    }
+    if (!applyGgufRope(model, *g, arch, /*partialOk=*/false)) return false;
+    FusedView<GGUF> view(*g);
+    const int64_t Hs = c.ssm_heads;
+    GGUF& rd = *g;
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string n = "blk." + std::to_string(l) + ".ssm_a";      // A = -exp(A_log)
+        view.addDerived("blk." + std::to_string(l) + ".fh.A_log", {Hs}, [&rd, n, Hs](std::vector<float>& out) {
+            Literal lit;
+            if (!rd.info(n) || !rd.load(n, lit) || (int64_t)lit.data.size() != Hs) {
+                VGRE_LOG_ERROR("falcon_h1_loader", "missing or misshaped tensor " + n);
+                return false;
+            }
+            out = std::move(lit.data);
+            for (float& a : out) {
+                if (!(a < 0.0f)) { VGRE_LOG_ERROR("falcon_h1_loader", "ssm_a must be negative"); return false; }
+                a = std::log(-a);
+            }
+            return true;
+        });
+    }
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "ffn_norm", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    nm.gdn_in = "ssm_in.weight"; nm.gdn_conv = "ssm_conv1d.weight"; nm.ssm_conv_b = "ssm_conv1d.bias";
+    nm.gdn_dt = "ssm_dt.bias"; nm.gdn_A_log = "fh.A_log"; nm.ssm_D = "ssm_d";
+    nm.gdn_norm = "ssm_norm.weight"; nm.gdn_out = "ssm_out.weight";
+    // falcon-h1 uses NeoX RoPE: q/k stay in Hugging Face's rotate-half order.
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
+// Configuration of a llama.cpp falcon-h1 GGUF: every layer 'h' (attention and
+// Mamba-2 side by side) with a dense FFN; µP multipliers already in the weights;
+// the gated SSM norm present iff the file has ssm_norm tensors (llama.cpp gates
+// before normalizing, per group).
+bool falcon_h1_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "falcon-h1") return fail("GGUF architecture '" + arch + "' is not falcon-h1");
+    const std::string a = arch + ".";
+    auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
+    auto posInt = [](std::optional<double> v, int& out) {
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    Config n;
+    int inner = 0;
+    if (!posInt(num("block_count"), n.n_layer) || !posInt(num("embedding_length"), n.d_model) ||
+        !posInt(num("attention.head_count"), n.n_head) || !posInt(num("feed_forward_length"), n.d_ff) ||
+        !posInt(num("ssm.conv_kernel"), n.ssm_conv) || !posInt(num("ssm.inner_size"), inner) ||
+        !posInt(num("ssm.state_size"), n.ssm_state) || !posInt(num("ssm.time_step_rank"), n.ssm_heads))
+        return fail("falcon-h1 GGUF is missing block_count / embedding_length / head_count / feed_forward_length / "
+                    "ssm.* sizes");
+    if (!posInt(num("attention.head_count_kv"), n.n_kv_head)) n.n_kv_head = n.n_head;
+    if (auto kl = num("attention.key_length")) n.head_dim_override = (int)*kl;
+    else if (n.d_model % n.n_head != 0) return fail("embedding_length is not divisible by attention.head_count");
+    if (n.d_model % n.n_head == 0 && n.head_dim_override == n.d_model / n.n_head) n.head_dim_override = 0;
+    n.ssm_groups = (int)num("ssm.group_count").value_or(1.0);
+    if (n.ssm_groups < 1 || inner % n.ssm_heads != 0 || n.ssm_heads % n.ssm_groups != 0)
+        return fail("bad ssm.group_count / ssm.inner_size / ssm.time_step_rank");
+    n.ssm_head_dim = inner / n.ssm_heads;
+    n.ssm_norm_groups = n.ssm_groups;
+    n.ssm_conv_bias = g->info("blk.0.ssm_conv1d.bias") != nullptr;
+    n.ssm_norm_mode = g->info("blk.0.ssm_norm.weight") ? 0 : 1;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-5);
+    n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    n.layer_mixers.assign((size_t)n.n_layer, 'h');
+    n.layer_ffns.assign((size_t)n.n_layer, 'f');
+    const auto* emb = g->info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    const int ctx = (int)std::min(num("context_length").value_or(8192.0), 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : std::max(ctx, 1);
+    cfg = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
     if (model.config().mamba1()) return load_mamba1_safetensors(model, path);
+    if (model.config().layer_mixers.find('h') != std::string::npos) return load_falcon_h1_safetensors(model, path);
     if (model.config().gdn() || model.config().attn_out_gate) return load_qwen3next_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
@@ -1856,6 +2134,10 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     if (arch == "granite" || arch == "granitemoe" || arch == "granitehybrid") {
         g.reset();
         return load_gguf_granite(model, path);
+    }
+    if (arch == "falcon-h1") {
+        g.reset();
+        return load_gguf_falcon_h1(model, path);
     }
     if (arch == "mamba2" || arch == "nemotron_h" || arch == "nemotron_h_moe") {
         g.reset();

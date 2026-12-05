@@ -164,7 +164,8 @@ kernel.
   embeddings (E2B/E4B) and its MoE block (dense MLP and experts side by side);
   per-layer schedules of attention, Mamba-2 (causal conv + SSD scan), Gated DeltaNet
   (causal conv + gated delta rule) or Mamba-1 (causal conv + selective scan; Jamba, Mamba,
-  FalconMamba) mixers — recurrent state in every decode path with
+  FalconMamba) mixers, or attention and Mamba-2 side by side (Falcon-H1) — recurrent
+  state in every decode path with
   speculative rollback — and dense/MoE FFN layers, with relu² FFNs for Mamba-2 and
   Nemotron-H, output-gated attention for Qwen3-Next and Qwen3.5, and Granite's µP
   embedding/residual/logit scalars (Granite 3.x, Granite-4 hybrids, Bamba); BitNet b1.58 (SubLN), Mamba-1

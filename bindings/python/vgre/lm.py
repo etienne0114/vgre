@@ -668,6 +668,8 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  "ssm_groups", "ssm_conv", "ssm_norm_groups", "ssm_conv_bias", "attn_out_gate",
                  # the Mamba-1 mixer (Jamba, Mamba, FalconMamba)
                  "ssm_dt_rank", "ssm_bcdt_norm", "ssm_bcdt_eps",
+                 # Mamba-2 gated-norm placement (Falcon-H1: none, or before the gate)
+                 "ssm_norm_mode",
                  # Granite µP scalars: embedding / residual multipliers, logit divisor
                  "embed_mult", "residual_mult", "logits_scaling",
                  # multi-head latent attention (DeepSeek-V2/V3)
@@ -771,7 +773,7 @@ def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
     Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4,
     Mamba, FalconMamba, Mamba-2, Jamba, Nemotron-H, Granite 3.x dense/MoE, Granite-4
-    hybrid, Bamba) to :class:`LanguageModel` keyword
+    hybrid, Bamba, Falcon-H1) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3/4: the language model
@@ -784,6 +786,8 @@ def hf_config_options(cfg: dict) -> dict:
         return _mamba1_options(cfg, mt)
     if mt in _GRANITE_TYPES:
         return _granite_options(cfg, mt)
+    if mt == "falcon_h1":
+        return _falcon_h1_options(cfg)
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "gemma4_text": "gemma4",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
@@ -975,6 +979,54 @@ def _qwen3next_options(cfg: dict, opts: dict, mt: str) -> None:
 
 
 _NEMOTRON_PATTERN = {"M": "mamba", "*": "attention", "-": "mlp", "E": "moe"}
+
+
+def _falcon_h1_options(cfg: dict) -> dict:
+    """Falcon-H1: every layer runs attention and a Mamba-2 mixer side by side on the
+    same normalized input ('h' layers), then a dense SwiGLU FFN. The per-layer µP
+    multipliers are folded into the weights by the loader (from config.json); the
+    embedding and lm_head multipliers map to embed_mult / logits_scaling."""
+    def need(cond, what):
+        if not cond:
+            raise ValueError(f"falcon_h1: {what} is not supported")
+    def num(v):                                       # transformers v5 writes inf as {"__float__": "Infinity"}
+        return float(v["__float__"]) if isinstance(v, dict) else float(v)
+    need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    for b in ("attention_bias", "mlp_bias", "projectors_bias", "mamba_proj_bias"):
+        need(not cfg.get(b, False), f"{b}")
+    limit = cfg.get("time_step_limit") or [0.0, float("inf")]
+    need(num(limit[0]) <= 0.0 and num(limit[1]) == float("inf"), "a time_step_limit clamp")
+    d_model, n_layer, n_head = int(cfg["hidden_size"]), int(cfg["num_hidden_layers"]), int(cfg["num_attention_heads"])
+    head_dim = int(cfg.get("head_dim") or d_model // n_head)
+    inner = int(cfg.get("mamba_d_ssm") or int(cfg.get("mamba_expand", 2)) * d_model)
+    heads = int(cfg.get("mamba_n_heads", 128))
+    hd = cfg.get("mamba_d_head", "auto")
+    hd = inner // heads if hd in (None, "auto") else int(hd)
+    need(heads * hd == inner, "mamba_n_heads·mamba_d_head != mamba_d_ssm")
+    groups = int(cfg.get("mamba_n_groups", 1))
+    need(heads % groups == 0, "mamba_n_heads not divisible by mamba_n_groups")
+    lm_head = float(cfg.get("lm_head_multiplier", 1.0))
+    need(lm_head > 0.0, "a non-positive lm_head_multiplier")
+    rope = cfg.get("rope_parameters") or {}
+    if not rope and cfg.get("rope_scaling"):
+        rope = dict(cfg["rope_scaling"])
+    kind = rope.get("rope_type", rope.get("type", "default")) or "default"
+    need(kind == "default", f"RoPE scaling '{kind}'")
+    opts = dict(vocab=int(cfg["vocab_size"]), n_layer=n_layer, d_model=d_model, n_head=n_head,
+                n_kv_head=int(cfg.get("num_key_value_heads") or n_head), d_ff=int(cfg["intermediate_size"]),
+                max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
+                tie_embeddings=bool(cfg.get("tie_word_embeddings", False)),
+                norm_eps=float(cfg.get("rms_norm_eps", 1e-5)),
+                rope_theta=float(rope.get("rope_theta", cfg.get("rope_theta", 10000.0))),
+                layer_mixers="h" * n_layer, layer_ffns="f" * n_layer,
+                ssm_heads=heads, ssm_head_dim=hd, ssm_state=int(cfg.get("mamba_d_state", 256)), ssm_groups=groups,
+                ssm_norm_groups=groups, ssm_conv=int(cfg.get("mamba_d_conv", 4)),
+                ssm_conv_bias=bool(cfg.get("mamba_conv_bias", True)),
+                ssm_norm_mode=(2 if cfg.get("mamba_norm_before_gate", True) else 0) if cfg.get("mamba_rms_norm") else 1,
+                embed_mult=float(cfg.get("embedding_multiplier", 1.0)), logits_scaling=1.0 / lm_head)
+    if head_dim * n_head != d_model:
+        opts["head_dim"] = head_dim
+    return opts
 
 
 _GRANITE_TYPES = ("granite", "granitemoe", "granitemoeshared", "granitemoehybrid", "bamba")
@@ -1540,10 +1592,11 @@ class LanguageModel:
 
     @classmethod
     def open_hybrid_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
-        """Load a Mamba, Mamba-2, Jamba, Nemotron-H, Qwen3-Next or Qwen3.5 GGUF (arch
-        mamba, mamba2, jamba, nemotron_h, nemotron_h_moe, qwen3next, qwen35, qwen35moe):
-        the layer schedule, SSM / Gated DeltaNet geometry, attention and experts come
-        from the metadata."""
+        """Load a Mamba, Mamba-2, Jamba, Nemotron-H, Granite, Falcon-H1, Qwen3-Next or
+        Qwen3.5 GGUF (arch mamba, mamba2, jamba, nemotron_h, nemotron_h_moe, granite,
+        granitemoe, granitehybrid, falcon-h1, qwen3next, qwen35, qwen35moe): the layer
+        schedule, SSM / Gated DeltaNet geometry, attention, experts and µP scalars
+        come from the metadata."""
         _require()
         if not hasattr(_lib, "vgre_lm_open_hybrid_gguf"):
             raise RuntimeError("the loaded native library predates Mamba-2 support; reinstall vgre")

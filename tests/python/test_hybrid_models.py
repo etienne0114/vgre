@@ -4,7 +4,8 @@ MoE blocks; pure Mamba-2 with tied embeddings; tests/data/qwen3next_tiny/<kind>:
 Qwen3-Next, Qwen3.5 and Qwen3.5-MoE with Gated DeltaNet and gated attention layers;
 tests/data/mamba1_tiny/<kind>: Jamba, Mamba and FalconMamba with Mamba-1 layers;
 tests/data/granite_tiny/<kind>: Granite 3.x dense and MoE, Granite-4 hybrids and
-Bamba, with the Granite µP scalars; Bamba ships no GGUF):
+Bamba, with the Granite µP scalars; Bamba ships no GGUF; tests/data/falcon_h1_tiny/<kind>:
+Falcon-H1 with parallel attention + Mamba-2 layers, the GGUF only for falcon_h1):
 `LanguageModel.from_gguf` (layer schedule read from the GGUF metadata) and
 `LanguageModel.from_pretrained` (from the Hugging Face config.json) must both predict,
 at every prompt position, the same next token as transformers (reference logits
@@ -65,6 +66,15 @@ expected_opts.update({
 })
 home = {"nemotron_h": root, "mamba2": root, "jamba": os.path.join(data, "mamba1_tiny"),
         "mamba": os.path.join(data, "mamba1_tiny"), "falcon_mamba": os.path.join(data, "mamba1_tiny")}
+expected_opts.update({
+    "falcon_h1": dict(n_layer=3, layer_mixers="hhh", layer_ffns="fff", d_ff=48, n_kv_head=2, ssm_heads=4,
+                      ssm_head_dim=16, ssm_state=8, ssm_groups=1, ssm_norm_groups=1, ssm_norm_mode=1, embed_mult=2.0,
+                      logits_scaling=4.0, tie_embeddings=False),
+    "falcon_h1_norm": dict(n_layer=3, layer_mixers="hhh", head_dim=16, ssm_heads=4, ssm_head_dim=12, ssm_groups=2,
+                           ssm_norm_groups=2, ssm_norm_mode=2, embed_mult=2.0, logits_scaling=4.0,
+                           tie_embeddings=True),
+})
+home.update({k: os.path.join(data, "falcon_h1_tiny") for k in ("falcon_h1", "falcon_h1_norm")})
 home.update({k: os.path.join(data, "granite_tiny")
              for k in ("granite", "granite_moe", "granite_hybrid", "granite_hybrid_dense", "bamba")})
 for kind, want_opts in expected_opts.items():
@@ -79,7 +89,7 @@ for kind, want_opts in expected_opts.items():
         logits.frombytes(f.read())
     want = [max(range(VOCAB), key=lambda v, t=t: logits[(t - 1) * VOCAB + v]) for t in range(1, len(IDS))]
     loaders = [("safetensors", lambda: vgre.LanguageModel.from_pretrained(here))]
-    if kind != "bamba":                               # llama.cpp has no Bamba-only GGUF layout to mirror here
+    if kind not in ("bamba", "falcon_h1_norm"):       # safetensors-only fixtures (see make_fixture.py)
         loaders.insert(0, ("gguf", lambda: vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf"))))
     for how, make in loaders:
         lm = make()
@@ -129,6 +139,15 @@ for bad, needle in ((dict(mamba_proj_bias=True), "mamba_proj_bias"), (dict(hidde
         hf_config_options(dict(gh, **bad))
         failures += 1
         print(f"FAIL: Granite-4 config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+fh = json.load(open(os.path.join(data, "falcon_h1_tiny", "falcon_h1", "config.json")))
+for bad, needle in ((dict(projectors_bias=True), "projectors_bias"), (dict(hidden_act="gelu"), "activation"),
+                    (dict(time_step_limit=[0.0, 0.1]), "time_step_limit"), (dict(mamba_d_head=8), "mamba_d_head")):
+    try:
+        hf_config_options(dict(fh, **bad))
+        failures += 1
+        print(f"FAIL: Falcon-H1 config with {bad} accepted")
     except ValueError as e:
         assert needle in str(e), e
 ba = json.load(open(os.path.join(data, "granite_tiny", "bamba", "config.json")))

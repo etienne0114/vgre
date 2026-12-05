@@ -289,6 +289,7 @@ bool is_hybrid_safetensors(const std::string& path) {
 
 bool load_hybrid_safetensors(GPT& model, const std::string& path) {
     if (model.config().mamba1()) return load_mamba1_safetensors(model, path);   // Mamba-1 / Jamba
+    if (model.config().layer_mixers.find('h') != std::string::npos) return load_falcon_h1_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("hybrid_loader", "cannot open " + path); return false; }
     const std::string pre = st->info("model.layers.0.norm.weight") ? "model." : "backbone.";
@@ -310,6 +311,10 @@ bool load_gguf_hybrid(GPT& model, const std::string& path) {
     if (arch == "granite" || arch == "granitemoe" || arch == "granitehybrid") {
         g.reset();
         return load_gguf_granite(model, path);
+    }
+    if (arch == "falcon-h1") {                        // parallel attention + Mamba-2 layers
+        g.reset();
+        return load_gguf_falcon_h1(model, path);
     }
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe") {
         VGRE_LOG_ERROR("hybrid_loader", "GGUF architecture '" + arch + "' is not a Mamba-2 / Nemotron-H model");
@@ -341,9 +346,13 @@ bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
         g.reset();
         return granite_config_from_gguf(path, max_seq, cfg, err);
     }
+    if (arch == "falcon-h1") {
+        g.reset();
+        return falcon_h1_config_from_gguf(path, max_seq, cfg, err);
+    }
     if (arch != "mamba2" && arch != "nemotron_h" && arch != "nemotron_h_moe")
-        return fail("GGUF architecture '" + arch + "' is not a Mamba / Mamba-2 / Jamba / Granite / Nemotron-H / "
-                    "Qwen3-Next model");
+        return fail("GGUF architecture '" + arch + "' is not a Mamba / Mamba-2 / Jamba / Granite / Falcon-H1 / "
+                    "Nemotron-H / Qwen3-Next model");
     const std::string a = arch + ".";
     auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
     auto posInt = [](std::optional<double> v, int& out) {

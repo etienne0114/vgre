@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Falcon-H1: parallel attention + Mamba-2 layers
+
+- New mixer kind 'h' in `Config::layer_mixers`: attention and a Mamba-2 mixer run
+  side by side on the same normalized input and both outputs join the residual
+  (Falcon-H1). The layer keeps a KV cache and a recurrent state, so cached decode,
+  batched prefill, speculative rollback, `BatchDecoder`, the bf16/int8/ternary weight
+  modes and `drop_fp32_weights` all apply; 'h', 'm' and 'a' layers can be mixed.
+- New `Config::ssm_norm_mode` for the Mamba-2 gated norm: 0 norm(y·SiLU z) (as
+  before), 1 none (y·SiLU z), 2 norm(y)·SiLU z — Falcon-H1's `mamba_rms_norm` /
+  `mamba_norm_before_gate`. Gradients of all three checked against finite differences.
+- Loaders: `load_falcon_h1_safetensors` reads the µP multipliers (attention in/out,
+  key, SSM in/out, the five z/x/B/C/dt multipliers, MLP gate/down) from the
+  config.json beside the weights — through a new in-tree JSON reader — and folds them
+  into the weights as llama.cpp's converter does; embedding and lm_head multipliers
+  are `embed_mult` / `logits_scaling` and must match config.json.
+  `load_gguf_falcon_h1` / `falcon_h1_config_from_gguf` read llama.cpp GGUF arch
+  `falcon-h1` (multipliers already folded). The generic loaders, `hybrid_config_from_gguf`,
+  `vgre_lm_open_hybrid_gguf` and Python `from_pretrained` / `from_gguf` dispatch to
+  them; Python maps model type `falcon_h1` and refuses biases, non-SiLU activations and
+  `time_step_limit` clamps.
+- New fixtures `tests/data/falcon_h1_tiny/{falcon_h1,falcon_h1_norm}`: logits within
+  1e-6 of transformers from both formats; every decode path agrees with the forward
+  pass and a Falcon-H1 model trains (`XlaFalconH1Loader`, `PythonHybridModels`).
+
 ## 2026-12 (continued) — Granite family: µP scalars, Granite-4 hybrids, Bamba
 
 - New `Config` scalars for IBM Granite's µP parametrization: `embed_mult` (embeddings),

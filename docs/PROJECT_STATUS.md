@@ -36,7 +36,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 |---|---|
 | LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`) | 442 / 442 passed |
+| Full build with LLVM 18 + OpenMP (`build`) | 443 / 443 passed |
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).
@@ -96,7 +96,8 @@ experts, NoPE layers and chunked attention, the hybrid Mamba-2 / attention / MoE
 of Mamba-2 and Nemotron-H, the Gated DeltaNet / gated-attention hybrids Qwen3-Next,
 Qwen3.5 and Qwen3.5-MoE, the Mamba-1 models Jamba (with attention and MoE layers), Mamba
 and FalconMamba, and IBM Granite 3.x dense/MoE, Granite-4 hybrids and Bamba (with the µP
-embedding/residual/attention/logit scalars) — checked logit-for-logit against transformers on
+embedding/residual/attention/logit scalars), and Falcon-H1 (attention and Mamba-2 in parallel in
+every layer, µP multipliers folded on load) — checked logit-for-logit against transformers on
 tiny fixtures), BitNet b1.58, Mamba-1/3, CPU MoE grouped SwiGLU experts with softmax/sigmoid
 routing, selection bias and an optional (gated) shared expert, trainable and served by every
 decode path,
