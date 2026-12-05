@@ -214,6 +214,18 @@ struct Config {
     int   qk_nope_dim = 0;
     int   qk_rope_dim = 0;
     int   v_head_dim = 0;
+    // ── Multi-token prediction (DeepSeek-V3, GLM-4.5, Qwen3-Next / Qwen3.5 "MTP") ──
+    // mtp_layers > 0 adds that many prediction modules after the trunk. Module j at
+    // position p reads the token t[p+1] and a hidden state — the trunk's final
+    // (normalized) output at p for j = 0, module j-1's normalized output at p-1
+    // otherwise — and predicts t[p+2]:
+    //   x = [RMSNorm_e(emb(t[p+1])) | RMSNorm_h(hidden)] · W_eh   ([2·d_model, d_model])
+    //   y = block(x)                     (a decoder layer shaped like mtp_ref_layer())
+    //   out = RMSNorm_head(y),  logits = out · head   (the trunk's embedding and head)
+    // Training adds mtp_loss_weight × the modules' mean cross-entropy (lm_loss);
+    // greedy decoding can draft with them (SampleConfig::mtp_draft).
+    int   mtp_layers = 0;
+    float mtp_loss_weight = 0.3f;
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     float residual_scale() const { return residual_mult > 0.0f ? residual_mult : 1.0f; }
@@ -316,6 +328,12 @@ struct Config {
     float attn_scale_value() const { return attn_scale > 0.0f ? attn_scale : 1.0f / std::sqrt((float)head_dim()); }
     int kv_heads() const { return n_kv_head > 0 ? n_kv_head : n_head; }  // KV heads (== n_head for MHA)
     int kv_dim() const { return kv_heads() * head_dim(); }              // K/V projection width
+    // The trunk layer whose kind the MTP blocks copy: the last attention ('a')
+    // layer (-1 when there is none).
+    int mtp_ref_layer() const {
+        for (int l = n_layer - 1; l >= 0; --l) if (mixer_of(l) == 'a') return l;
+        return -1;
+    }
 };
 
 // Fill `cfg`'s RoPE scaling fields (rope_linear_factor, rope_freq_factors,
@@ -331,6 +349,20 @@ public:
 
     // Forward a single sequence of token ids → logits [T, vocab].
     Var forward(const std::vector<int>& ids);
+    // Training forward with the multi-token-prediction modules: element 0 is the
+    // trunk's logits [T, vocab] (as forward(ids)); element 1+j is module j's logits
+    // [T-1-j, vocab], row r predicting next[j+r+1] from next[j+r] (`next` is the
+    // next-token target sequence, next[p] = the token after ids[p]). Needs
+    // mtp_layers > 0 and T > mtp_layers.
+    std::vector<Var> forward_mtp(const std::vector<int>& ids, const std::vector<int>& next);
+    // Greedy multi-token-prediction drafts from `tokens`, whose last token is the
+    // newest sampled token and has not yet been run through the trunk. The trunk
+    // processes all earlier tokens; returns up to `k` drafts, each the argmax of
+    // an MTP module's logits, appended to `logits` ([drafts.size(), vocab]).
+    std::vector<int> mtp_draft(const std::vector<int>& tokens, int k, std::vector<float>* logits = nullptr);
+    // Draft statistics of the last generate_cached call that used mtp_draft.
+    struct SpecStats { long long drafted = 0, accepted = 0, verify_steps = 0; };
+    SpecStats last_spec_stats() const { return spec_stats_; }
 
     // Sampling controls for generation. Defaults reproduce plain greedy decoding.
     struct SampleConfig {
@@ -343,6 +375,11 @@ public:
                                        // self-speculative decoding — draft with the
                                        // first `early_exit_draft` layers, verify with
                                        // the full model (lossless). Needs specDraftK>0.
+        int      mtp_draft = 0;    // >0 (greedy, model with mtp_layers): draft this many
+                                   // tokens per step with the multi-token-prediction
+                                   // modules and verify them in one batched forward
+                                   // (lossless: the output equals plain greedy decoding).
+                                   // With more than one module it is at most mtp_layers.
         // Called with each generated token as soon as it is final (streaming).
         // Returning false stops generation after that token (e.g. at an
         // end-of-turn token). Empty → generate n_new tokens.
@@ -568,6 +605,23 @@ private:
     std::vector<Layer> layers_;
     Var               final_g_;     // [D]
     Var               lm_head_;     // [D, V]
+    // Multi-token-prediction modules (cfg.mtp_layers): the embedding and hidden
+    // norms, the [2D, D] input projection, the decoder block (built like layer
+    // cfg.mtp_ref_layer()) and the norm before the shared output head.
+    struct MtpModule { Var enorm_g, hnorm_g, head_norm_g; Mat eh; Layer block; };
+    std::vector<MtpModule> mtp_;
+    SpecStats              spec_stats_;
+    // Every decoder block, trunk then MTP (weight-cache builders iterate these).
+    std::vector<Layer*> allLayers();
+    void initLayer(Layer& L, int li, std::mt19937& rng);
+    // One decoder block of the training forward: layer `L` built like trunk layer
+    // `l`, on rows `x` [T, D] (positions 0..T-1). `pli` and the per-layer K/V
+    // lists serve per-layer embeddings and KV sharing (trunk layers only).
+    Var blockForward(const Layer& L, int l, const Var& x, const Var& pli,
+                     std::vector<Var>* layerK, std::vector<Var>* layerV);
+    // The trunk's final hidden rows (before the final norm) and logits.
+    Var trunkHidden(const std::vector<int>& ids);
+    Var headLogits(const Var& xn);
     // Per-layer embeddings (cfg.ple_dim > 0): the table [V, n_layer·ple_dim]
     // (its q8 cache is per row, like tok_emb), the projection [D, n_layer·ple_dim]
     // and the per-layer RMSNorm gain [ple_dim].
@@ -628,8 +682,11 @@ public:
     void cancel(int id);
     // Sequences added and not yet finished or cancelled.
     int active() const;
+    // Speculative draft/accept counts accumulated by this decoder.
+    GPT::SpecStats spec_stats() const;
 
 private:
+    friend class GPT;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -639,6 +696,11 @@ private:
 // generated ids (capped at cfg.max_seq).
 std::vector<int> generate(GPT& model, std::vector<int> prompt, int n_new,
                           float temperature = 0.0f, uint32_t seed = 0);
+
+// Training loss of one sequence: the trunk's mean next-token cross-entropy, plus
+// (with mtp_layers > 0) mtp_loss_weight × the mean of the modules' cross-entropies
+// on the tokens further ahead. `next` is the target sequence (next[p] follows ids[p]).
+Var lm_loss(GPT& model, const std::vector<int>& ids, const std::vector<int>& next);
 
 // ── Checkpoint I/O (safetensors F32) ─────────────────────────────────────────
 // Writes the model's named parameters as a standard safetensors file (the Config

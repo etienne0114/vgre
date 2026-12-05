@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <vector>
 
 #include "vgre/advanced/software_rdma.h"
@@ -33,6 +34,8 @@ std::vector<std::vector<float>> rdmaGather(std::vector<std::vector<float>>& part
     std::vector<uint32_t> region(R);
     for (int r = 0; r < R; ++r) {
         eps[r] = SoftwareRDMA::listen(0);
+        if (!eps[r])
+            throw std::runtime_error("SoftwareRDMA could not open a TCP listener for rank " + std::to_string(r));
         region[r] = eps[r]->registerRegion(parts[r].data(), parts[r].size() * sizeof(float));
     }
     SoftwareRDMA& hub = *eps[0];
@@ -40,8 +43,12 @@ std::vector<std::vector<float>> rdmaGather(std::vector<std::vector<float>>& part
     for (int p = 0; p < R; ++p) {
         out[p].resize(parts[p].size());
         uint64_t conn = hub.connect("127.0.0.1", eps[p]->port());
-        hub.read(conn, out[p].data(), region[p], 0, parts[p].size() * sizeof(float));
+        if (!conn)
+            throw std::runtime_error("SoftwareRDMA could not connect to rank " + std::to_string(p));
+        const bool read = hub.read(conn, out[p].data(), region[p], 0, parts[p].size() * sizeof(float));
         hub.disconnect(conn);
+        if (!read)
+            throw std::runtime_error("SoftwareRDMA could not read rank " + std::to_string(p) + "'s registered region");
     }
     // Total bytes served across all endpoints' daemons = total moved over RDMA
     // (each endpoint counts the read of its own region in bytes_read_).

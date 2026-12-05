@@ -130,6 +130,60 @@ struct LlamaNames {
     // [q k v | g_a | b | f_a], gdn_dt the per-channel bias [inner]; plus the decay
     // and output-gate up-projections f_b / g_b [inner, R] ([out, in]).
     std::string kda_fb = {}, kda_gb = {};
+    // DeepSeek NextN/MTP tensors. Safetensors store these beside the appended
+    // decoder block; Qwen3-Next stores shared auxiliary tensors below `mtp.`
+    // with decoder blocks under `mtp.layers.`, while GGUF stores `nextn.` on
+    // each appended block.
+    std::string mtp_enorm = {}, mtp_hnorm = {}, mtp_eh_proj = {}, mtp_head_norm = {};
+    std::string mtp_embed = {}, mtp_head = {};
+    std::string mtp_block_prefix = {}, mtp_aux_prefix = {};
+    int source_layer_offset = 0;
+};
+
+// DeepSeek HF checkpoints store dense matrices as E4M3 with a 128x128
+// weight_scale_inv grid. Present those tensors to the common mapper as their
+// exactly dequantized f32 values; non-FP8 tensors pass through unchanged.
+class DeepseekSafeTensorsView {
+public:
+    struct Info { std::vector<int64_t> shape; };
+    explicit DeepseekSafeTensorsView(SafeTensors& reader) : reader_(reader) {}
+
+    const Info* info(const std::string& name) {
+        const auto* source = reader_.info(name);
+        if (!source) return nullptr;
+        auto& cached = info_[name];
+        cached.shape = source->shape;
+        return &cached;
+    }
+
+    bool load(const std::string& name, Literal& out, bool keepNative = false) {
+        const auto* source = reader_.info(name);
+        if (!source || !reader_.load(name, out, keepNative)) return false;
+        if (source->dtype != SafeTensors::DType::F8_E4M3) return true;
+        if (keepNative || source->shape.size() != 2 || name.size() < 7 || name.substr(name.size() - 7) != ".weight")
+            return false;
+
+        const std::string scaleName = name.substr(0, name.size() - 7) + ".weight_scale_inv";
+        const auto* scaleInfo = reader_.info(scaleName);
+        if (!scaleInfo || scaleInfo->shape.size() != 2) return false;
+        const int64_t rows = source->shape[0], cols = source->shape[1];
+        const int64_t scaleRows = (rows + 127) / 128, scaleCols = (cols + 127) / 128;
+        if (scaleInfo->shape != std::vector<int64_t>{scaleRows, scaleCols}) return false;
+        Literal scales;
+        if (!reader_.load(scaleName, scales) || (int64_t)scales.data.size() != scaleRows * scaleCols) return false;
+        for (int64_t r = 0; r < rows; ++r) {
+            for (int64_t c = 0; c < cols; ++c) {
+                const float scale = scales.data[(size_t)(r / 128) * scaleCols + (size_t)(c / 128)];
+                if (!std::isfinite(scale) || scale <= 0.0f) return false;
+                out.data[(size_t)r * cols + (size_t)c] *= scale;
+            }
+        }
+        return true;
+    }
+
+private:
+    SafeTensors& reader_;
+    std::unordered_map<std::string, Info> info_;
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -162,7 +216,9 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         if ((int64_t)data.size() != it->second->size()) { VGRE_LOG_ERROR("llama_loader", "size mismatch for " + name); ok = false; return; }
         it->second->data = data;
     };
-    auto src = [&](int i, const std::string& suf) { return nm.prefix + std::to_string(i) + "." + suf; };
+    auto src = [&](int i, const std::string& suf) {
+        return nm.prefix + std::to_string(i + nm.source_layer_offset) + "." + suf;
+    };
     auto vp  = [&](int i, const std::string& suf) { return "layers." + std::to_string(i) + "." + suf; };
     int KVH = c.kv_heads();         // target K/V heads: == H for MHA, < H for GQA
     // Load a q/k weight [n_ckpt*hd, D] into `targetHeads` heads: expand KV heads
@@ -640,7 +696,141 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         { auto w = loadMat(src(l, nm.up),   R, C); if (ok) put(vp(l, "Wup"),   transpose(w, R, C)); }
         { auto w = loadMat(src(l, nm.down), R, C); if (ok) put(vp(l, "Wdown"), transpose(w, R, C)); }
     }
-    return ok;
+    if (!ok) return false;
+
+    if (c.mtp_layers > 0) {
+        if (nm.mtp_enorm.empty() || nm.mtp_hnorm.empty() || nm.mtp_eh_proj.empty() ||
+            nm.mtp_head_norm.empty() || c.mtp_ref_layer() < 0 || c.mixer_of(c.mtp_ref_layer()) != 'a') {
+            VGRE_LOG_ERROR("llama_loader", "native MTP needs mapped auxiliary tensors and a full-attention reference block");
+            return false;
+        }
+
+        // MTP blocks use the same decoder parameter layout as their source
+        // architecture. Load each through the ordinary shape-checked mapper,
+        // then transfer every decoder parameter into the corresponding module.
+        Config mc = c;
+        mc.n_layer = 1;
+        mc.mtp_layers = 0;
+        mc.layer_mixers = "a";
+        const bool mtpMoe = c.moe_layer(c.mtp_ref_layer());
+        mc.layer_ffns = mtpMoe ? "e" : "f";
+        if (!mtpMoe && mc.moe()) {
+            mc.n_expert = 0; mc.n_expert_used = 0; mc.expert_ff = 0;
+            mc.shared_ff = 0; mc.shared_expert_gate = false;
+            mc.moe_sigmoid = false; mc.moe_selection_bias = false;
+            mc.moe_norm_topk = false; mc.moe_gate_input = false;
+        }
+        // The copied block is explicitly marked 'e' or 'f' in layer_ffns,
+        // so its local one-layer schedule starts at layer zero regardless of
+        // where the source architecture begins routing experts.
+        mc.moe_layer_start = 0;
+        mc.moe_layer_step = 1;
+        mc.kv_shared_layers = 0;
+        mc.global_head_dim = 0;
+        mc.global_kv_heads = 0;
+        mc.global_k_eq_v = false;
+        mc.global_rope_dim = 0;
+
+        for (int j = 0; j < c.mtp_layers; ++j) {
+            const int layer = Ln + j;
+            const std::string sourceLayerPrefix = nm.mtp_block_prefix.empty()
+                ? nm.prefix + std::to_string(layer) + "."
+                : nm.mtp_block_prefix + std::to_string(j) + ".";
+            const std::string auxPrefix = nm.mtp_aux_prefix.empty()
+                ? sourceLayerPrefix : nm.mtp_aux_prefix;
+            const std::string en = auxPrefix + nm.mtp_enorm;
+            const std::string hn = auxPrefix + nm.mtp_hnorm;
+            const std::string eh = auxPrefix + nm.mtp_eh_proj;
+            const std::string headNorm = auxPrefix + nm.mtp_head_norm;
+            if (!rd.info(en) || !rd.info(hn) || !rd.info(eh) || !rd.info(headNorm)) {
+                VGRE_LOG_ERROR("llama_loader", "MTP module " + std::to_string(j) +
+                                                   " is missing enorm, hnorm, eh_proj, or shared-head norm");
+                return false;
+            }
+
+            LlamaNames mtpNames = nm;
+            if (!nm.mtp_block_prefix.empty()) {
+                mtpNames.prefix = nm.mtp_block_prefix;
+                mtpNames.source_layer_offset = j;
+            } else {
+                mtpNames.source_layer_offset = layer;
+            }
+            GPT block(mc);
+            if (!loadLlamaCore(block, rd, mtpNames, ropePermute)) return false;
+
+            std::unordered_map<std::string, Var> blockParams;
+            for (auto& [name, p] : block.named_parameters()) blockParams.emplace(name, p);
+            std::unordered_map<std::string, Var> modelParams;
+            for (auto& [name, p] : model.named_parameters()) modelParams.emplace(name, p);
+            const std::string dstPrefix = "mtp." + std::to_string(j) + ".";
+            for (const auto& [name, source] : blockParams) {
+                if (name.rfind("layers.0.", 0) != 0) continue;
+                const std::string destination = dstPrefix + "block." + name.substr(9);
+                const auto it = modelParams.find(destination);
+                if (it == modelParams.end() || it->second->size() != source->size()) {
+                    VGRE_LOG_ERROR("llama_loader", "MTP decoder parameter shape/name mismatch for " + destination);
+                    return false;
+                }
+                it->second->data = source->data;
+            }
+
+            auto loadAux = [&](const std::string& name, const std::string& destination, int64_t rows, int64_t cols,
+                               bool transposeMatrix) {
+                const auto* ti = rd.info(name);
+                Literal value;
+                if (!ti || !rd.load(name, value)) {
+                    VGRE_LOG_ERROR("llama_loader", "missing/bad MTP tensor " + name);
+                    return false;
+                }
+                int64_t R = 1, C = 1;
+                if (ti->shape.size() == 1) { R = ti->shape[0]; C = 1; }
+                else if (ti->shape.size() == 2) { R = ti->shape[0]; C = ti->shape[1]; }
+                else {
+                    VGRE_LOG_ERROR("llama_loader", "unexpected rank for MTP tensor " + name);
+                    return false;
+                }
+                if (R != rows || C != cols) {
+                    VGRE_LOG_ERROR("llama_loader", "shape mismatch for MTP tensor " + name);
+                    return false;
+                }
+                auto it = modelParams.find(destination);
+                if (it == modelParams.end()) {
+                    VGRE_LOG_ERROR("llama_loader", "no VGRE MTP parameter " + destination);
+                    return false;
+                }
+                auto data = transposeMatrix ? transpose(value.data, R, C) : std::move(value.data);
+                if (nm.norm_plus_one && destination.size() >= 2 && destination.compare(destination.size() - 2, 2, "_g") == 0)
+                    for (float& gain : data) gain += 1.0f;
+                if ((int64_t)data.size() != it->second->size()) {
+                    VGRE_LOG_ERROR("llama_loader", "MTP destination size mismatch for " + destination);
+                    return false;
+                }
+                it->second->data = data;
+                return true;
+            };
+
+            if (!loadAux(en, dstPrefix + "enorm_g", D, 1, false) ||
+                !loadAux(hn, dstPrefix + "hnorm_g", D, 1, false) ||
+                !loadAux(eh, dstPrefix + "eh_proj", D, 2LL * D, true) ||
+                !loadAux(headNorm, dstPrefix + "head_norm_g", D, 1, false))
+                return false;
+
+            // Some GGUF converters preserve separate MTP embedding/head tensors.
+            // VGRE shares those with the trunk, so accept only exact copies.
+            for (const auto& optional : {std::pair<std::string, std::string>{nm.mtp_embed, nm.embed},
+                                          std::pair<std::string, std::string>{nm.mtp_head, nm.lmhead}}) {
+                if (optional.first.empty()) continue;
+                const std::string name = auxPrefix + optional.first;
+                if (!rd.info(name)) continue;
+                Literal copy, shared;
+                if (!rd.load(name, copy) || !rd.load(optional.second, shared) || copy.data != shared.data) {
+                    VGRE_LOG_ERROR("llama_loader", "MTP embedding/output copy differs from the shared trunk tensor: " + name);
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 // A reader view that also exposes row slices of fused tensors under their own
@@ -745,7 +935,8 @@ enum class QwenNextFmt { HfNext, HfQwen35, GgufNext, GgufQwen35 };
 // Hugging Face head kh·r + j, r = value heads per key head) — undone here — and
 // may merge attn_qkv|attn_gate and ssm_beta|ssm_alpha. GGUF stores A as -exp(A_log).
 template <class Reader>
-bool addQwenNextViews(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& pre, QwenNextFmt fmt) {
+bool addQwenNextViews(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& pre,
+                      QwenNextFmt fmt, int sourceLayerOffset = 0) {
     const int64_t D = c.d_model, H = c.n_head, hd = c.head_dim();
     const int64_t Hv = c.ssm_heads, dv = c.ssm_head_dim, Hk = c.ssm_groups, dk = c.ssm_state;
     const int64_t r = Hk > 0 ? Hv / Hk : 1, Kd = Hk * dk, Vd = Hv * dv, Cd = 2 * Kd + Vd, K = c.ssm_conv;
@@ -770,7 +961,7 @@ bool addQwenNextViews(FusedView<Reader>& view, Reader& rd, const Config& c, cons
                 std::memcpy(out + (kh * r + j) * blk, in + (j * Hk + kh) * blk, sizeof(float) * (size_t)blk);
     };
     for (int l = 0; l < c.n_layer; ++l) {
-        const std::string b = pre + std::to_string(l) + ".";
+        const std::string b = pre + std::to_string(l + sourceLayerOffset) + ".";
         const char mixer = c.mixer_of(l);
         if (mixer == 'a') {
             const std::string qn = b + (gguf ? "attn_q.weight" : "self_attn.q_proj.weight");
@@ -915,7 +1106,7 @@ bool addQwenNextViews(FusedView<Reader>& view, Reader& rd, const Config& c, cons
 }
 
 // Point the Llama names at the Qwen3-Next views and the Qwen MoE / dense FFN tensors.
-void setQwenNextNames(LlamaNames& nm, bool gguf) {
+void setQwenNextNames(LlamaNames& nm, bool gguf, const std::string& hfMtpRoot = {}) {
     nm.q = "split.q";
     nm.attn_gate = "split.gate";
     nm.gdn_in = "gdn.in"; nm.gdn_conv = "gdn.conv"; nm.gdn_dt = "gdn.dt"; nm.gdn_A_log = "gdn.A_log";
@@ -937,6 +1128,24 @@ void setQwenNextNames(LlamaNames& nm, bool gguf) {
         nm.sh_down = "mlp.shared_expert.down_proj.weight";
         nm.shexp_gate = "mlp.shared_expert_gate.weight";
         nm.norm_plus_one = true;                     // Qwen3-Next RMSNorm: x̂·(1 + g)
+        const std::string root = hfMtpRoot.empty()
+            ? nm.prefix.substr(0, nm.prefix.size() - std::string("layers.").size()) + "mtp."
+            : hfMtpRoot;
+        nm.mtp_block_prefix = root + "layers.";
+        nm.mtp_aux_prefix = root;
+        nm.mtp_enorm = "pre_fc_norm_embedding.weight";
+        nm.mtp_hnorm = "pre_fc_norm_hidden.weight";
+        nm.mtp_eh_proj = "fc.weight";
+        nm.mtp_head_norm = "norm.weight";
+        nm.mtp_embed = "embed_tokens.weight";
+    }
+    if (gguf) {
+        nm.mtp_enorm = "nextn.enorm.weight";
+        nm.mtp_hnorm = "nextn.hnorm.weight";
+        nm.mtp_eh_proj = "nextn.eh_proj.weight";
+        nm.mtp_head_norm = "nextn.shared_head_norm.weight";
+        nm.mtp_embed = "nextn.embed_tokens.weight";
+        nm.mtp_head = "nextn.shared_head_head.weight";
     }
 }
 
@@ -1354,6 +1563,9 @@ bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& c, 
     const std::string arch = g->metadataString("general.architecture");
     if (arch != "deepseek2") return fail("not a DeepSeek-V2/V3 GGUF (architecture '" + arch + "')");
     auto num = [&](const std::string& key) { return g->metadataNumber(arch + "." + key); };
+    const double mtpCount = num("nextn_predict_layers").value_or(0.0);
+    if (mtpCount < 0.0 || mtpCount != std::floor(mtpCount))
+        return fail("DeepSeek GGUF has an invalid nextn_predict_layers value");
     auto need = [&](const std::string& key, int& out) {
         auto v = num(key);
         if (!v || *v <= 0 || *v != (double)(int)*v) return false;
@@ -1369,6 +1581,10 @@ bool deepseek_config_from_gguf(const std::string& path, int max_seq, Config& c, 
         !need("attention.kv_lora_rank", n.kv_lora_rank) || !need("rope.dimension_count", n.qk_rope_dim))
         return fail("DeepSeek GGUF is missing block_count/embedding_length/head_count/feed_forward_length/"
                     "kv_lora_rank/rope.dimension_count");
+    if (mtpCount >= n.n_layer)
+        return fail("DeepSeek GGUF nextn_predict_layers must be smaller than block_count");
+    n.mtp_layers = (int)mtpCount;
+    n.n_layer -= n.mtp_layers;  // block_count includes the appended decoder blocks
     if (num("attention.q_lora_rank") && !need("attention.q_lora_rank", n.q_lora_rank))
         return fail("bad attention.q_lora_rank");
     // Head widths: key_length_mla / value_length_mla in current conversions; older
@@ -1503,7 +1719,25 @@ bool load_qwen3next_safetensors(GPT& model, const std::string& path) {
         "self_attn.v_proj.weight", "self_attn.o_proj.weight", "post_attention_layernorm.weight",
         "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight",
         "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
-    setQwenNextNames(nm, /*gguf=*/false);
+    std::string mtpRoot = mp + "mtp.";
+    if (st->info("mtp.layers.0.input_layernorm.weight")) mtpRoot = "mtp.";
+    setQwenNextNames(nm, /*gguf=*/false, mtpRoot);
+    if (c.mtp_layers > 0) {
+        Config mtpConfig = c;
+        mtpConfig.n_layer = 1;
+        mtpConfig.mtp_layers = 0;
+        mtpConfig.layer_mixers = "a";
+        const bool mtpMoe = c.mtp_ref_layer() >= 0 && c.moe_layer(c.mtp_ref_layer());
+        mtpConfig.layer_ffns = mtpMoe ? "e" : "f";
+        if (!mtpMoe && mtpConfig.moe()) {
+            mtpConfig.n_expert = 0; mtpConfig.n_expert_used = 0; mtpConfig.expert_ff = 0;
+            mtpConfig.shared_ff = 0; mtpConfig.shared_expert_gate = false;
+            mtpConfig.moe_sigmoid = false; mtpConfig.moe_selection_bias = false;
+            mtpConfig.moe_norm_topk = false; mtpConfig.moe_gate_input = false;
+            mtpConfig.moe_layer_start = 0;
+        }
+        if (!addQwenNextViews(view, *st, mtpConfig, mtpRoot + "layers.", fmt)) return false;
+    }
     return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
 }
 
@@ -1516,6 +1750,13 @@ bool load_gguf_qwen3next(GPT& model, const std::string& path) {
         return false;
     }
     const Config& c = model.config();
+    const double declaredMtp = g->metadataNumber(arch + ".nextn_predict_layers").value_or(0.0);
+    const double totalBlocks = g->metadataNumber(arch + ".block_count").value_or(0.0);
+    if (declaredMtp < 0.0 || declaredMtp != std::floor(declaredMtp) || declaredMtp != c.mtp_layers ||
+        totalBlocks != c.n_layer + declaredMtp) {
+        VGRE_LOG_ERROR("qwen3next_loader", "GGUF block_count/nextn_predict_layers do not match the model config");
+        return false;
+    }
     if (c.moe()) {
         auto used = g->metadataNumber(arch + ".expert_used_count");
         if (!used || (int)*used != c.n_expert_used) {
@@ -1527,8 +1768,27 @@ bool load_gguf_qwen3next(GPT& model, const std::string& path) {
     // it for text, where the three position streams are equal): q/k get the permute.
     if (!applyGgufRope(model, *g, arch, /*partialOk=*/true)) return false;
     FusedView<GGUF> view(*g);
-    if (!addQwenNextViews(view, *g, c, "blk.", arch == "qwen3next" ? QwenNextFmt::GgufNext : QwenNextFmt::GgufQwen35))
+    const QwenNextFmt format = arch == "qwen3next" ? QwenNextFmt::GgufNext : QwenNextFmt::GgufQwen35;
+    if (!addQwenNextViews(view, *g, c, "blk.", format))
         return false;
+    if (c.mtp_layers > 0) {
+        Config mtpConfig = c;
+        mtpConfig.n_layer = 1;
+        mtpConfig.mtp_layers = 0;
+        mtpConfig.layer_mixers = "a";
+        const bool mtpMoe = c.mtp_ref_layer() >= 0 && c.moe_layer(c.mtp_ref_layer());
+        mtpConfig.layer_ffns = mtpMoe ? "e" : "f";
+        if (!mtpMoe && mtpConfig.moe()) {
+            mtpConfig.n_expert = 0; mtpConfig.n_expert_used = 0; mtpConfig.expert_ff = 0;
+            mtpConfig.shared_ff = 0; mtpConfig.shared_expert_gate = false;
+            mtpConfig.moe_sigmoid = false; mtpConfig.moe_selection_bias = false;
+            mtpConfig.moe_norm_topk = false; mtpConfig.moe_gate_input = false;
+            mtpConfig.moe_layer_start = 0;
+        }
+        for (int j = 0; j < c.mtp_layers; ++j) {
+            if (!addQwenNextViews(view, *g, mtpConfig, "blk.", format, c.n_layer + j)) return false;
+        }
+    }
     LlamaNames nm{
         "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
         "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
@@ -2360,6 +2620,12 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         nm.kv_a_mqa = "self_attn.kv_a_proj_with_mqa.weight";
         nm.kv_a_norm = "self_attn.kv_a_layernorm.weight";
         nm.kv_b = "self_attn.kv_b_proj.weight";
+        nm.mtp_enorm = "enorm.weight";
+        nm.mtp_hnorm = "hnorm.weight";
+        nm.mtp_eh_proj = "eh_proj.weight";
+        nm.mtp_head_norm = "shared_head.norm.weight";
+        nm.mtp_embed = "embed_tokens.weight";
+        nm.mtp_head = "shared_head.head.weight";
     }
     const bool hasQNorm = st->info("model.layers.0.self_attn.q_norm.weight") != nullptr;
     const bool hasKNorm = st->info("model.layers.0.self_attn.k_norm.weight") != nullptr;
@@ -2370,6 +2636,10 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
     if (hasQNorm) {
         nm.q_norm = "self_attn.q_norm.weight";
         nm.k_norm = "self_attn.k_norm.weight";
+    }
+    if (!nm.mtp_enorm.empty()) {
+        DeepseekSafeTensorsView view(*st);
+        return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
     }
     return loadLlamaCore(model, *st, nm, /*ropePermute=*/true);
 }
@@ -2421,6 +2691,15 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         VGRE_LOG_ERROR("llama_loader", "GGUF architecture '" + arch + "' is not supported by this loader");
         return false;
     }
+    if (deepseek) {
+        const double declared = g->metadataNumber(arch + ".nextn_predict_layers").value_or(0.0);
+        const double totalBlocks = g->metadataNumber(arch + ".block_count").value_or(0.0);
+        if (declared < 0.0 || declared != std::floor(declared) || declared != model.config().mtp_layers ||
+            totalBlocks != model.config().n_layer + declared) {
+            VGRE_LOG_ERROR("llama_loader", "DeepSeek GGUF block_count/nextn_predict_layers do not match the model config");
+            return false;
+        }
+    }
     if (!applyGgufRope(model, *g, arch, /*partialOk=*/neox || deepseek)) return false;
     LlamaNames nm{
         "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
@@ -2444,6 +2723,12 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
         nm.k_b = "attn_k_b.weight";
         nm.v_b = "attn_v_b.weight";
         nm.router_bias = "exp_probs_b.bias";
+        nm.mtp_enorm = "nextn.enorm.weight";
+        nm.mtp_hnorm = "nextn.hnorm.weight";
+        nm.mtp_eh_proj = "nextn.eh_proj.weight";
+        nm.mtp_head_norm = "nextn.shared_head_norm.weight";
+        nm.mtp_embed = "nextn.embed_tokens.weight";
+        nm.mtp_head = "nextn.shared_head_head.weight";
     }
     const int firstMoe = model.config().first_moe_layer();
     if (g->info("blk." + std::to_string(firstMoe) + ".ffn_gate_inp.weight")) {

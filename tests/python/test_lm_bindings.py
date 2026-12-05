@@ -58,6 +58,29 @@ try:
 finally:
     qwen3_model.close()
 
+# Native MTP config must reach the C++ training objective and greedy
+# draft/verify generation path exposed by LanguageModel.generate.
+mtp_model = vgre.LanguageModel(vocab=32, n_layer=2, d_model=16, n_head=4,
+                               d_ff=32, max_seq=24, seed=29,
+                               mtp_layers=2, mtp_loss_weight=0.5)
+try:
+    mtp_ids = [1, 7, 3, 11, 5, 2, 9, 4]
+    mtp_targets = [7, 3, 11, 5, 2, 9, 4, 8]
+    assert mtp_model.loss(mtp_ids, mtp_targets) > 0.0
+    assert mtp_model.train_step(mtp_ids, mtp_targets) > 0.0
+    mtp_prompt = [1, 7, 3, 11]
+    mtp_plain = mtp_model.generate(mtp_prompt, n_new=12)
+    mtp_drafted = mtp_model.generate(mtp_prompt, n_new=12, mtp_draft=2)
+    assert mtp_drafted == mtp_plain
+    try:
+        mtp_model.generate(mtp_prompt, n_new=2, temperature=0.8, mtp_draft=1)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("MTP drafting must reject sampling modes it cannot verify")
+finally:
+    mtp_model.close()
+
 
 def main() -> int:
     text = ("Shall I compare thee to a summer's day? "

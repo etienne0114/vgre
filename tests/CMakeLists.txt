@@ -1068,7 +1068,7 @@ target_link_libraries(test_lm_pipeline PRIVATE vgre Threads::Threads)
 add_test(NAME XlaLmPipeline COMMAND test_lm_pipeline)
 set_tests_properties(XlaLmPipeline PROPERTIES TIMEOUT 240)
 
-# Memory-mapped safetensors checkpoint loader (F32/F16/BF16/int dtypes) — L1.
+# Memory-mapped safetensors checkpoint loader (F32/F16/BF16/E4M3 FP8/int dtypes) — L1.
 add_executable(test_safetensors xla/test_safetensors.cpp)
 target_link_libraries(test_safetensors PRIVATE vgre)
 add_test(NAME XlaSafetensors COMMAND test_safetensors)

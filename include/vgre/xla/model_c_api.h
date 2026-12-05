@@ -83,12 +83,14 @@ VGRE_PUBLIC_API void      vgre_lm_set_batched_prefill(vgre_lm* m, int on); // ba
 VGRE_PUBLIC_API void      vgre_lm_drop_fp32_weights(vgre_lm* m);
 
 // One AdamW training step on a single sequence (ids/tgt length T, tgt = next
-// tokens). Applies grad-norm clipping at 1.0. Returns the scalar loss (or -1).
+// tokens). Includes configured MTP auxiliary losses, applies grad-norm clipping
+// at 1.0 and returns the scalar objective (or -1).
 VGRE_PUBLIC_API float vgre_lm_train_step(vgre_lm* m, const int* ids,
                                          const int* tgt, int T, float lr);
 
-// Forward-only cross-entropy loss for a sequence — no backward, no optimizer
-// update (use for validation). Returns the scalar loss (or -1).
+// Forward-only language-model objective for a sequence — next-token cross entropy
+// plus configured MTP auxiliary losses; no backward or optimizer update.
+// Returns the scalar loss (or -1).
 VGRE_PUBLIC_API float vgre_lm_loss(vgre_lm* m, const int* ids, const int* tgt, int T);
 
 // Gradient accumulation: forward + backward for one sequence, scaling its
@@ -116,6 +118,12 @@ VGRE_PUBLIC_API int vgre_lm_generate(vgre_lm* m, const int* prompt, int prompt_l
                                      int n_new, float temperature, int top_k,
                                      float top_p, float repetition_penalty,
                                      unsigned seed, int* out, int max_out);
+
+// Greedy generation using configured native MTP modules as a draft source and
+// trunk logits to verify every candidate. Requires mtp_layers > 0.
+VGRE_PUBLIC_API int vgre_lm_generate_mtp(vgre_lm* m, const int* prompt, int prompt_len,
+                                         int n_new, int mtp_draft, unsigned seed,
+                                         int* out, int max_out);
 
 // Lossless greedy speculative decoding: a prompt-lookup drafter proposes up to
 // `spec_draft_k` tokens and one batched forward verifies them, so a run of

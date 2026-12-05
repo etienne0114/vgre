@@ -5,15 +5,17 @@
 // data_offsets:[begin,end]}, then one contiguous row-major data blob. This
 // loader mmaps the file once (no copy of the — potentially many-GB — weights)
 // and materializes a requested tensor into the engine's f32 Literal on demand,
-// dequantizing F16/BF16 (and widening F64/int dtypes) as it goes. This is the
+// decoding F16/BF16/E4M3 FP8 (and widening F64/int dtypes) as it goes. This is the
 // L1 "weight loading at scale" path: feed real checkpoint weights to the engine
 // as parameters instead of baking them into the program as constants.
 #ifndef VGRE_XLA_SAFETENSORS_H
 #define VGRE_XLA_SAFETENSORS_H
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vgre/xla/hlo.h"
@@ -23,7 +25,7 @@ namespace xla {
 
 class SafeTensors {
 public:
-    enum class DType { F64, F32, F16, BF16, I64, I32, I16, I8, U8, BOOL, Unknown };
+    enum class DType { F64, F32, F16, BF16, F8_E4M3, I64, I32, I16, I8, U8, BOOL, Unknown };
 
     struct TensorInfo {
         DType dtype = DType::Unknown;
@@ -32,13 +34,19 @@ public:
         uint64_t end = 0;     // byte offset into the data blob (exclusive)
         int64_t numel() const {
             int64_t n = 1;
-            for (int64_t d : shape) n *= d;
+            for (int64_t d : shape) {
+                if (d < 0 || (d != 0 && n > std::numeric_limits<int64_t>::max() / d)) return -1;
+                n *= d;
+            }
             return shape.empty() ? 1 : n;
         }
     };
 
-    // mmap and parse `path`. Returns nullptr on any error (missing file, bad
-    // magic/header, offsets out of range). Never throws.
+    // mmap and parse `path`. If `path` names a Hugging Face sharded checkpoint
+    // (`model.safetensors`, its `.index.json`, or the containing directory),
+    // opens the indexed shards as one read-only tensor set. Returns nullptr on
+    // any error (missing file, malformed index/header, or invalid shard map).
+    // Never throws.
     static std::unique_ptr<SafeTensors> open(const std::string& path);
     ~SafeTensors();
 
@@ -71,11 +79,17 @@ private:
     SafeTensors() = default;
 
     struct Entry { std::string name; TensorInfo info; };
+    static std::unique_ptr<SafeTensors> openSingleFile(const std::string& path);
+    static std::unique_ptr<SafeTensors> openIndexed(const std::string& indexPath);
 
     const uint8_t* base_ = nullptr;   // start of the mmap
     uint64_t map_len_ = 0;
     uint64_t blob_off_ = 0;           // byte offset of the data blob within the map
     std::vector<Entry> tensors_;      // header order
+    std::unordered_map<std::string, size_t> tensor_lookup_;
+    std::vector<std::unique_ptr<SafeTensors>> shard_readers_;
+    std::unordered_map<std::string, SafeTensors*> shard_tensor_owner_;
+    std::vector<std::string> aggregate_names_;
 
     // platform handle(s) for unmap
     void* os_handle_ = nullptr;       // Windows: file mapping handle; POSIX: unused

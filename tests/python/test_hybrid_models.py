@@ -15,7 +15,9 @@ recorded by make_fixture.py)."""
 import array
 import json
 import os
+import struct
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bindings", "python"))
 
@@ -193,6 +195,70 @@ pattern = hf_config_options(dict({k: v for k, v in nh.items() if k not in ("laye
 if pattern["layer_mixers"] != "ma-m-a" or pattern["layer_ffns"] != "--f-e-":
     failures += 1
     print("FAIL: hybrid_override_pattern not mapped")
+
+# Build a small Qwen3-Next checkpoint with the real MTP tensor names and a
+# copied full-attention/MoE decoder block. The reader must discover its count
+# from tensor names when config.json omits the optional count field.
+qwen_dir = os.path.join(data, "qwen3next_tiny", "qwen3_next")
+with open(os.path.join(qwen_dir, "model.safetensors"), "rb") as source:
+    header_size = struct.unpack("<Q", source.read(8))[0]
+    source_header = json.loads(source.read(header_size))
+    source_blob = source.read()
+source_tensors = {}
+mtp_source_prefix = "model.layers.2."
+for name, meta in source_header.items():
+    if name == "__metadata__":
+        continue
+    begin, end = meta["data_offsets"]
+    source_tensors[name] = (meta["dtype"], meta["shape"], source_blob[begin:end])
+for name, tensor in list(source_tensors.items()):
+    if name.startswith(mtp_source_prefix):
+        suffix = name[len(mtp_source_prefix):]
+        source_tensors["model.mtp.layers.0." + suffix] = tensor
+vocab = source_tensors["model.embed_tokens.weight"][1][0]
+width = source_tensors["model.embed_tokens.weight"][1][1]
+source_tensors["model.mtp.pre_fc_norm_embedding.weight"] = ("F32", [width], bytes(4 * width))
+source_tensors["model.mtp.pre_fc_norm_hidden.weight"] = ("F32", [width], bytes(4 * width))
+source_tensors["model.mtp.fc.weight"] = ("F32", [width, 2 * width], bytes(4 * width * 2 * width))
+source_tensors["model.mtp.norm.weight"] = ("F32", [width], bytes(4 * width))
+source_tensors["model.mtp.embed_tokens.weight"] = source_tensors["model.embed_tokens.weight"]
+mtp_header = {}
+mtp_blob = bytearray()
+for name, (dtype, shape, tensor_bytes) in source_tensors.items():
+    begin = len(mtp_blob)
+    mtp_blob.extend(tensor_bytes)
+    mtp_header[name] = {"dtype": dtype, "shape": shape, "data_offsets": [begin, len(mtp_blob)]}
+if "__metadata__" in source_header:
+    mtp_header["__metadata__"] = source_header["__metadata__"]
+with tempfile.TemporaryDirectory() as mtp_dir:
+    qwen_cfg = dict(json.load(open(os.path.join(qwen_dir, "config.json"), encoding="utf-8")))
+    # Qwen3-Next config files commonly omit this count; it is recovered from the
+    # actual indexed block names in the checkpoint header.
+    with open(os.path.join(mtp_dir, "config.json"), "w", encoding="utf-8") as out:
+        json.dump(qwen_cfg, out)
+    encoded = json.dumps(mtp_header, separators=(",", ":")).encode("utf-8")
+    encoded += b" " * (-len(encoded) % 8)
+    with open(os.path.join(mtp_dir, "model.safetensors"), "wb") as out:
+        out.write(struct.pack("<Q", len(encoded)))
+        out.write(encoded)
+        out.write(mtp_blob)
+    plain = vgre.LanguageModel.from_pretrained(qwen_dir)
+    mtp = vgre.LanguageModel.from_pretrained(mtp_dir)
+    gguf_mtp = vgre.LanguageModel.from_gguf(os.path.join(qwen_dir, "model_mtp.gguf"))
+    mtp_prompt = IDS[:9]
+    plain_tokens = plain.generate(mtp_prompt, n_new=6, temperature=0.0)
+    for format_name, model in (("safetensors", mtp), ("GGUF", gguf_mtp)):
+        drafted_tokens = model.generate(mtp_prompt, n_new=6, temperature=0.0, mtp_draft=1)
+        if drafted_tokens != plain_tokens:
+            failures += 1
+            print(f"FAIL: Qwen3-Next {format_name} MTP verified drafting differs from trunk greedy output: "
+                  f"{drafted_tokens} != {plain_tokens}")
+        else:
+            print(f"Qwen3-Next {format_name} MTP load and verified drafting passed")
+    plain.close()
+    mtp.close()
+    gguf_mtp.close()
+
 try:
     vgre.LanguageModel(vocab=16, n_layer=2, d_model=16, n_head=2, layer_mixers="mx", layer_ffns="--")
     failures += 1

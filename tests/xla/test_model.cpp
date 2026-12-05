@@ -24,6 +24,49 @@ using vgre::xla::optim::clip_grad_norm;
 static int g_fail = 0;
 
 int main() {
+    // Native MTP contributes differentiable auxiliary losses to training.
+    {
+        Config mc; mc.vocab = 24; mc.n_layer = 2; mc.d_model = 16; mc.n_head = 4;
+        mc.d_ff = 32; mc.max_seq = 16; mc.mtp_layers = 2; mc.mtp_loss_weight = 0.5f;
+        GPT mg(mc, 13);
+        const std::vector<int> mi = {1, 4, 7, 2, 9, 3, 5, 8};
+        const std::vector<int> mt = {4, 7, 2, 9, 3, 5, 8, 6};
+        autograd::Var ml = model::lm_loss(mg, mi, mt);
+        if (!std::isfinite(ml->data[0])) { std::printf("[FAIL] native MTP loss is finite\n"); ++g_fail; }
+        autograd::backward(ml);
+        bool mtpGrad = false;
+        autograd::Var ehProj;
+        size_t ehIndex = 0;
+        float ehMagnitude = 0.0f;
+        for (const auto& named : mg.named_parameters()) {
+            if (named.first.rfind("mtp.", 0) != 0) continue;
+            for (float grad : named.second->grad) mtpGrad |= std::abs(grad) > 0.0f;
+            if (named.first == "mtp.0.eh_proj") {
+                ehProj = named.second;
+                for (size_t i = 0; i < ehProj->grad.size(); ++i) {
+                    const float magnitude = std::abs(ehProj->grad[i]);
+                    if (magnitude > ehMagnitude) { ehMagnitude = magnitude; ehIndex = i; }
+                }
+            }
+        }
+        if (mtpGrad) std::printf("[PASS] native MTP modules receive training gradients\n");
+        else { std::printf("[FAIL] native MTP modules receive training gradients\n"); ++g_fail; }
+        if (ehProj && ehMagnitude > 0.0f) {
+            const float original = ehProj->data[ehIndex], delta = 1e-3f;
+            ehProj->data[ehIndex] = original + delta;
+            const float plus = model::lm_loss(mg, mi, mt)->data[0];
+            ehProj->data[ehIndex] = original - delta;
+            const float minus = model::lm_loss(mg, mi, mt)->data[0];
+            ehProj->data[ehIndex] = original;
+            const float numeric = (plus - minus) / (2.0f * delta);
+            const float analytic = ehProj->grad[ehIndex];
+            const float tolerance = 2e-3f + 2e-2f * std::max(std::abs(numeric), std::abs(analytic));
+            if (std::abs(numeric - analytic) <= tolerance)
+                std::printf("[PASS] native MTP projection gradient matches finite differences\n");
+            else { std::printf("[FAIL] native MTP projection finite difference (%.6g vs %.6g)\n", analytic, numeric); ++g_fail; }
+        } else { std::printf("[FAIL] native MTP projection gradient is nonzero\n"); ++g_fail; }
+    }
+
     // ── Small model: memorize then regenerate a fixed sequence ───────────────
     Config cfg;
     cfg.vocab = 24; cfg.n_layer = 2; cfg.d_model = 64; cfg.n_head = 4;

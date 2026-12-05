@@ -146,6 +146,48 @@ int main() {
         CHECK(gotB == reference(g, rb), "the remaining sequence is unaffected by the cancellation");
     }
 
+    {   // native MTP drafts are verified against the trunk and remain greedy-lossless
+        Config c; c.vocab = 32; c.n_layer = 2; c.d_model = 16; c.n_head = 4;
+        c.d_ff = 32; c.max_seq = 24; c.mtp_layers = 2;
+        GPT g(c, 29);
+        const std::vector<int> p = {1, 7, 3, 11};
+        const std::vector<int> want = vgre::xla::model::generate(g, p, 12, 0.0f);
+        const std::vector<int> ordinary = g.generate_cached(p, 12);
+        GPT::SampleConfig mtp; mtp.mtp_draft = 2;
+        std::vector<float> draftLogits;
+        const std::vector<int> rawDraft = g.mtp_draft(p, 2, &draftLogits);
+        CHECK(rawDraft.size() == 2 && draftLogits.size() == rawDraft.size() * (size_t)c.vocab,
+              "public GPT::mtp_draft returns every draft's vocabulary logits");
+        for (size_t i = 0; i < rawDraft.size(); ++i) {
+            size_t best = 0;
+            for (size_t v = 1; v < (size_t)c.vocab; ++v)
+                if (draftLogits[i * (size_t)c.vocab + v] > draftLogits[i * (size_t)c.vocab + best]) best = v;
+            CHECK(rawDraft[i] == (int)best, "GPT::mtp_draft token is the argmax of its returned logits");
+        }
+        const std::vector<int> drafted = g.generate_cached(p, 12, mtp);
+        CHECK(ordinary == want, "ordinary cached greedy generation matches full-forward generation");
+        CHECK(drafted == want, "MTP draft-and-verify is token-identical to greedy generation");
+        const GPT::SpecStats stats = g.last_spec_stats();
+        CHECK(stats.drafted > 0 && stats.verify_steps > 0,
+              "MTP generation actually drafts and verifies candidates");
+
+        BatchDecoder bd(g, 32);
+        const int id = bd.add(p, 12, mtp);
+        std::vector<int> batched;
+        for (int step = 0; step < 100 && bd.active(); ++step)
+            for (const auto& e : bd.step()) if (e.id == id && e.token >= 0) batched.push_back(e.token);
+        CHECK(batched == std::vector<int>(want.begin() + (long)p.size(), want.end()),
+              "BatchDecoder MTP output matches full-forward greedy generation");
+        CHECK(bd.spec_stats().drafted > 0 && bd.spec_stats().verify_steps > 0,
+              "BatchDecoder MTP path actually drafts and verifies candidates");
+
+        Config oneMtp = c; oneMtp.mtp_layers = 1;
+        GPT g1(oneMtp, 31);
+        GPT::SampleConfig repeated; repeated.mtp_draft = 4;  // reuse the one native MTP module
+        CHECK(g1.generate_cached(p, 12, repeated) == vgre::xla::model::generate(g1, p, 12, 0.0f),
+              "a single MTP module can draft multiple tokens with exact greedy verification");
+    }
+
     if (g_fail == 0) std::printf("PASS: continuous batching == per-request generation\n");
     return g_fail == 0 ? 0 : 1;
 }

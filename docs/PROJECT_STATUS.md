@@ -102,8 +102,10 @@ per-channel decay between NoPE latent-attention layers, DeepSeek-style MoE) — 
 tiny fixtures), BitNet b1.58, Mamba-1/3, CPU MoE grouped SwiGLU experts with softmax/sigmoid
 routing, selection bias and an optional (gated) shared expert, trainable and served by every
 decode path,
-speculative decoding, int8/int4 KV cache, continuous-batching scheduler,
-safetensors/GGUF/GPTQ loaders and a Hugging Face–compatible BPE tokenizer. Verified end to end
+speculative decoding, native MTP auxiliary training loss and greedy verified drafting
+(DeepSeek-V2/V3 and Qwen3-Next checkpoint loaders), int8/int4 KV cache, continuous-batching scheduler,
+single-file and indexed-shard safetensors, GGUF and GPTQ loaders and a Hugging Face–compatible
+BPE tokenizer. Verified end to end
 against real checkpoints: GPT-2 124M (matches Hugging Face), SmolLM2-135M (GGUF Q8_0/Q4_K),
 Mamba-130M (cosine similarity 1.0 vs a NumPy reference), BitNet b1.58 2B (I2_S).
 

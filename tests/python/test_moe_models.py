@@ -10,6 +10,7 @@ import array
 import json
 import math
 import os
+import shutil
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "bindings", "python"))
@@ -77,6 +78,25 @@ for kind in ("mixtral", "qwen2moe", "qwen3moe", "deepseek_v2", "deepseek_v3", "l
         print(f"{kind:9s} {how:12s} {len(want) - bad}/{len(want)} next tokens match Hugging Face")
         failures += bad
 
+mtp_dir = os.path.join(root, "deepseek_v3_mtp")
+if os.path.isdir(mtp_dir):
+    mtp_ids = [1, 45, 99, 17, 200, 3, 128, 64]
+    plain = vgre.LanguageModel.from_pretrained(os.path.join(root, "deepseek_v3"))
+    expected = plain.generate(mtp_ids, n_new=6, temperature=0.0)
+    plain.close()
+    mtp_runs = [
+        ("safetensors", vgre.LanguageModel.from_pretrained(mtp_dir)),
+        ("GGUF", vgre.LanguageModel.from_gguf(os.path.join(mtp_dir, "model.gguf"))),
+    ]
+    for fmt, model in mtp_runs:
+        got = model.generate(mtp_ids, n_new=6, temperature=0.0, mtp_draft=1)
+        if got != expected:
+            failures += 1
+            print(f"FAIL: DeepSeek-V3 MTP {fmt} generation differs from trunk greedy decode")
+        else:
+            print(f"DeepSeek-V3 MTP {fmt} draft-and-verify matches trunk greedy decode")
+        model.close()
+
 # Variants the engine does not implement are rejected, not built wrong.
 try:
     hf_config_options(dict(json.load(open(os.path.join(root, "qwen2moe", "config.json"))), decoder_sparse_step=2))
@@ -91,6 +111,8 @@ try:
 except ValueError as e:
     assert "expert" in str(e), e
 l4 = json.load(open(os.path.join(root, "llama4", "config.json")))
+ds3 = json.load(open(os.path.join(root, "deepseek_v3", "config.json")))
+assert hf_config_options(dict(ds3, num_nextn_predict_layers=1))["mtp_layers"] == 1
 for bad, needle in ((dict(moe_layers=[1, 2]), "MoE layer"), (dict(no_rope_layers=[1, 0, 0, 1]), "NoPE layer")):
     try:
         hf_config_options(dict(l4, **bad))
@@ -160,6 +182,58 @@ mm = hf_config_options({"model_type": "gemma4", "text_config": {k: v for k, v in
 if mm.get("global_k_eq_v") is not True or mm.get("kv_shared_layers") != 2:
     failures += 1
     print("FAIL: multimodal Gemma 4 config.json not mapped through text_config")
+
+# Standard Hugging Face repositories can index tensors across several files.
+# Split a real tiny DeepSeek checkpoint by tensor, then load it through the same
+# public factory used for a downloaded model directory.
+import struct  # noqa: E402
+import tempfile  # noqa: E402
+sharded_source = os.path.join(root, "deepseek_v3")
+with tempfile.TemporaryDirectory() as tmp:
+    shutil.copyfile(os.path.join(sharded_source, "config.json"), os.path.join(tmp, "config.json"))
+    with open(os.path.join(sharded_source, "model.safetensors"), "rb") as source:
+        header_size = struct.unpack("<Q", source.read(8))[0]
+        source_header = json.loads(source.read(header_size))
+        source_data = source.read()
+    tensors = [(name, meta) for name, meta in source_header.items() if name != "__metadata__"]
+    shard_tensors = [{}, {}]
+    shard_blobs = [bytearray(), bytearray()]
+    weight_map = {}
+    shard_names = ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"]
+    for index, (name, meta) in enumerate(tensors):
+        shard_id = index % 2
+        begin, end = meta["data_offsets"]
+        blob = shard_blobs[shard_id]
+        new_meta = dict(meta)
+        new_meta["data_offsets"] = [len(blob), len(blob) + end - begin]
+        blob.extend(source_data[begin:end])
+        shard_tensors[shard_id][name] = new_meta
+        weight_map[name] = shard_names[shard_id]
+    for shard_id, filename in enumerate(shard_names):
+        shard_header = dict(shard_tensors[shard_id])
+        if "__metadata__" in source_header:
+            shard_header["__metadata__"] = source_header["__metadata__"]
+        encoded_header = json.dumps(shard_header, separators=(",", ":")).encode("utf-8")
+        encoded_header += b" " * (-len(encoded_header) % 8)
+        with open(os.path.join(tmp, filename), "wb") as output:
+            output.write(struct.pack("<Q", len(encoded_header)))
+            output.write(encoded_header)
+            output.write(shard_blobs[shard_id])
+    with open(os.path.join(tmp, "model.safetensors.index.json"), "w", encoding="utf-8") as output:
+        json.dump({"metadata": {}, "weight_map": weight_map}, output)
+
+    dense_model = vgre.LanguageModel.from_pretrained(sharded_source)
+    sharded_model = vgre.LanguageModel.from_pretrained(tmp)
+    sharded_ids = json.load(open(os.path.join(sharded_source, "ref.json"), encoding="utf-8"))["ids"]
+    dense_tokens = dense_model.generate(sharded_ids[:8], n_new=4, temperature=0.0)
+    sharded_tokens = sharded_model.generate(sharded_ids[:8], n_new=4, temperature=0.0)
+    if sharded_tokens != dense_tokens:
+        failures += 1
+        print("FAIL: indexed safetensors shards differ from the single-file checkpoint")
+    else:
+        print("DeepSeek-V3 indexed safetensors shards match the single-file checkpoint")
+    dense_model.close()
+    sharded_model.close()
 
 if failures:
     print(f"FAIL: {failures} mismatches")

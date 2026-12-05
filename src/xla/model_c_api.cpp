@@ -207,6 +207,8 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "qk_nope_dim")        c.qk_nope_dim = asInt();
                 else if (key == "qk_rope_dim")        c.qk_rope_dim = asInt();
                 else if (key == "v_head_dim")         c.v_head_dim = asInt();
+                else if (key == "mtp_layers")         c.mtp_layers = asInt();
+                else if (key == "mtp_loss_weight")    c.mtp_loss_weight = asFloat();
                 else if (key == "rope_type")          rs.type = val;
                 else if (key == "rope_factor")        rs.factor = asFloat();
                 else if (key == "rope_low_freq_factor")  rs.low_freq_factor = asFloat();
@@ -342,7 +344,7 @@ float vgre_lm_train_step(vgre_lm* m, const int* ids, const int* tgt, int T, floa
         std::vector<int> v_ids(ids, ids + T), v_tgt(tgt, tgt + T);
         m->opt->set_lr(lr);
         m->opt->zero_grad();
-        autograd::Var loss = autograd::softmax_cross_entropy(m->gpt->forward(v_ids), v_tgt);
+        autograd::Var loss = model::lm_loss(*m->gpt, v_ids, v_tgt);
         autograd::backward(loss);
         all_reduce_lm_grads(*m->gpt);                 // cluster grad sync (no-op single-node)
         optim::clip_grad_norm(m->gpt->parameters(), 1.0f);
@@ -355,7 +357,7 @@ float vgre_lm_accumulate(vgre_lm* m, const int* ids, const int* tgt, int T, floa
     if (!m || !ids || !tgt || T <= 0) return -1.0f;
     try {
         std::vector<int> v_ids(ids, ids + T), v_tgt(tgt, tgt + T);
-        autograd::Var loss = autograd::softmax_cross_entropy(m->gpt->forward(v_ids), v_tgt);
+        autograd::Var loss = model::lm_loss(*m->gpt, v_ids, v_tgt);
         // Scale the loss so a mini-batch of N sequences averages (pass 1/N).
         autograd::Var seed = (loss_scale == 1.0f) ? loss : autograd::scale(loss, loss_scale);
         autograd::backward(seed);   // grads accumulate (+=) into the leaf params
@@ -384,7 +386,7 @@ float vgre_lm_loss(vgre_lm* m, const int* ids, const int* tgt, int T) {
     try {
         std::vector<int> v_ids(ids, ids + T), v_tgt(tgt, tgt + T);
         // Forward only — no backward(), no optimizer step.
-        autograd::Var loss = autograd::softmax_cross_entropy(m->gpt->forward(v_ids), v_tgt);
+        autograd::Var loss = model::lm_loss(*m->gpt, v_ids, v_tgt);
         return loss->data[0];
     } LM_CATCH(return -1.0f)
 }
@@ -399,6 +401,21 @@ int vgre_lm_generate(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
         sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
         sc.repetition_penalty = repetition_penalty; sc.seed = seed;
         // KV-cached path: O(T) per token.
+        std::vector<int> g = m->gpt->generate_cached(p, n_new, sc);
+        const int n = (int)std::min<size_t>(g.size(), (size_t)max_out);
+        std::memcpy(out, g.data(), sizeof(int) * (size_t)n);
+        return n;
+    } LM_CATCH(return -1)
+}
+
+int vgre_lm_generate_mtp(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
+                         int mtp_draft, unsigned seed, int* out, int max_out) {
+    if (!m || !prompt || prompt_len <= 0 || !out || max_out <= 0) return -1;
+    try {
+        std::vector<int> p(prompt, prompt + prompt_len);
+        model::GPT::SampleConfig sc;  // MTP draft-and-verify is greedy-only.
+        sc.seed = seed;
+        sc.mtp_draft = mtp_draft;
         std::vector<int> g = m->gpt->generate_cached(p, n_new, sc);
         const int n = (int)std::min<size_t>(g.size(), (size_t)max_out);
         std::memcpy(out, g.data(), sizeof(int) * (size_t)n);

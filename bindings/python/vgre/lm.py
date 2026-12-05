@@ -92,6 +92,10 @@ def _bind() -> None:
                                       c.c_float, c.c_int, c.c_float, c.c_float,
                                       c.c_uint, P(c.c_int), c.c_int]
     _lib.vgre_lm_generate.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_generate_mtp"):
+        _lib.vgre_lm_generate_mtp.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int,
+                                              c.c_int, c.c_uint, P(c.c_int), c.c_int]
+        _lib.vgre_lm_generate_mtp.restype = c.c_int
     _lib.vgre_lm_generate_speculative.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int,
                                                   c.c_int, c.c_uint, P(c.c_int), c.c_int]
     _lib.vgre_lm_generate_speculative.restype = c.c_int
@@ -677,7 +681,9 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # Granite µP scalars: embedding / residual multipliers, logit divisor
                  "embed_mult", "residual_mult", "logits_scaling",
                  # multi-head latent attention (DeepSeek-V2/V3)
-                 "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
+                 "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim",
+                 # native MTP modules for from-scratch training and greedy verified decoding
+                 "mtp_layers", "mtp_loss_weight")
 
 
 def _yarn_mscale(factor: float, mscale: float) -> float:
@@ -732,6 +738,10 @@ def _llama4_options(cfg: dict, opts: dict) -> None:
 
 def _deepseek_options(cfg: dict, opts: dict) -> None:
     """DeepSeek-V2/V3: multi-head latent attention plus routed/shared experts."""
+    mtp_layers = int(cfg.get("num_nextn_predict_layers") or 0)
+    if mtp_layers < 0:
+        raise ValueError("DeepSeek num_nextn_predict_layers must be non-negative")
+    opts["mtp_layers"] = mtp_layers
     if cfg.get("rope_interleave") is False:
         raise ValueError("DeepSeek checkpoints with rope_interleave = false are not supported")
     if int(cfg.get("moe_layer_freq", 1)) != 1:
@@ -964,6 +974,14 @@ def _qwen3next_options(cfg: dict, opts: dict, mt: str) -> None:
         types = ["full_attention" if (l + 1) % interval == 0 else "linear_attention" for l in range(n_layer)]
     need(len(types) == n_layer and set(types) <= {"full_attention", "linear_attention"}, f"layer types {sorted(set(types))}")
     need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    mtp_count = cfg.get("num_nextn_predict_layers", cfg.get("mtp_num_hidden_layers", 0)) or 0
+    try:
+        mtp_count = int(mtp_count)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{mt}: num_nextn_predict_layers must be a non-negative integer") from exc
+    if mtp_count < 0:
+        raise ValueError(f"{mt}: num_nextn_predict_layers must be a non-negative integer")
+    opts["mtp_layers"] = mtp_count
     opts.update(qk_norm=True, attn_out_gate=True,
                 layer_mixers="".join("a" if t == "full_attention" else "g" for t in types),
                 ssm_heads=int(cfg["linear_num_value_heads"]), ssm_head_dim=int(cfg["linear_value_head_dim"]),
@@ -982,6 +1000,46 @@ def _qwen3next_options(cfg: dict, opts: dict, mt: str) -> None:
             opts.update(shared_ff=shared, shared_expert_gate=True)
     else:
         opts["layer_ffns"] = "f" * n_layer
+
+
+def _safetensors_mtp_layers(model_dir: str) -> int:
+    """Count indexed MTP decoder blocks from safetensors tensor names."""
+    import json
+    import struct
+
+    index_path = os.path.join(model_dir, "model.safetensors.index.json")
+    if os.path.isfile(index_path):
+        with open(index_path, encoding="utf-8") as f:
+            index = json.load(f)
+        weight_map = index.get("weight_map")
+        if not isinstance(weight_map, dict):
+            raise ValueError("safetensors index has no object-valued weight_map")
+        names = weight_map.keys()
+    else:
+        tensor_path = os.path.join(model_dir, "model.safetensors")
+        with open(tensor_path, "rb") as f:
+            raw_length = f.read(8)
+            if len(raw_length) != 8:
+                raise ValueError("truncated model.safetensors header")
+            header_length = struct.unpack("<Q", raw_length)[0]
+            if header_length <= 0 or header_length > 256 * 1024 * 1024:
+                raise ValueError("invalid model.safetensors header length")
+            header = json.loads(f.read(header_length))
+        names = header.keys()
+
+    indices = set()
+    for name in names:
+        parts = name.split(".")
+        for i in range(len(parts) - 2):
+            if parts[i] == "mtp" and parts[i + 1] == "layers" and parts[i + 2].isdigit():
+                indices.add(int(parts[i + 2]))
+                break
+    if not indices:
+        return 0
+    count = max(indices) + 1
+    if indices != set(range(count)):
+        raise ValueError("safetensors MTP layer indices are not contiguous from zero")
+    return count
 
 
 _NEMOTRON_PATTERN = {"M": "mamba", "*": "attention", "-": "mlp", "E": "moe"}
@@ -1349,7 +1407,8 @@ class LanguageModel:
     SwiGLU), Qwen3 per-head QK-norm, and Gemma 1/2/3/4 options (``head_dim``, ``gelu_ffn``,
     ``embed_scale``, ``sandwich_norm``, ``qk_norm``, ``attn_scale``,
     ``attn_softcap``, ``final_softcap``, ``sliding_window``, ``sliding_pattern``,
-    ``rope_local_base``, ``rope_linear_factor``) as keyword arguments."""
+    ``rope_local_base``, ``rope_linear_factor``), and native MTP options
+    (``mtp_layers``, ``mtp_loss_weight``) as keyword arguments."""
 
     def __init__(self, vocab: int, n_layer: int = 4, d_model: int = 256,
                  n_head: int = 8, d_ff: int = 0, max_seq: int = 256,
@@ -1494,7 +1553,8 @@ class LanguageModel:
         return total * inv
 
     def loss(self, ids: List[int], targets: List[int]) -> float:
-        """Forward-only cross-entropy loss (no gradient step) — for validation."""
+        """Forward-only language-model objective, including configured MTP
+        auxiliary losses (no gradient step) — for validation."""
         if len(ids) != len(targets):
             raise ValueError("ids and targets must be the same length")
         T = len(ids)
@@ -1507,19 +1567,33 @@ class LanguageModel:
 
     def generate(self, prompt: List[int], n_new: int = 32, temperature: float = 0.0,
                  top_k: int = 0, top_p: float = 1.0, repetition_penalty: float = 1.0,
-                 seed: int = 0) -> List[int]:
+                 seed: int = 0, mtp_draft: int = 0) -> List[int]:
         """KV-cached autoregressive generation.
 
         temperature<=0 → greedy; top_k>0 keeps the top-k logits; top_p<1 applies
         nucleus (cumulative-probability) sampling; repetition_penalty>1 discourages
-        repeating already-emitted tokens.
+        repeating already-emitted tokens. ``mtp_draft`` enables greedy native MTP
+        drafting and trunk verification; it requires a model with ``mtp_layers``.
         """
+        if mtp_draft < 0:
+            raise ValueError("mtp_draft cannot be negative")
+        if mtp_draft and (
+            not math.isfinite(temperature) or temperature > 0.0 or top_k != 0 or
+            top_p != 1.0 or repetition_penalty != 1.0
+        ):
+            raise ValueError("native MTP drafting requires greedy sampling with default filters")
         cap = len(prompt) + n_new + 8
         p = (ctypes.c_int * len(prompt))(*prompt)
         out = (ctypes.c_int * cap)()
-        n = _lib.vgre_lm_generate(self._h, p, len(prompt), int(n_new),
-                                  float(temperature), int(top_k), float(top_p),
-                                  float(repetition_penalty), int(seed) & 0xFFFFFFFF, out, cap)
+        if mtp_draft:
+            if not hasattr(_lib, "vgre_lm_generate_mtp"):
+                raise RuntimeError("the loaded native library predates native MTP generation; reinstall vgre")
+            n = _lib.vgre_lm_generate_mtp(self._h, p, len(prompt), int(n_new), int(mtp_draft),
+                                          int(seed) & 0xFFFFFFFF, out, cap)
+        else:
+            n = _lib.vgre_lm_generate(self._h, p, len(prompt), int(n_new),
+                                      float(temperature), int(top_k), float(top_p),
+                                      float(repetition_penalty), int(seed) & 0xFFFFFFFF, out, cap)
         if n < 0:
             raise RuntimeError("generate failed")
         return list(out[:n])
@@ -1695,12 +1769,28 @@ class LanguageModel:
     @classmethod
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
-        ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
+        ``model.safetensors`` or an indexed ``model-xxxxx-of-xxxxx.safetensors``
+        shard set) of a supported family: Llama, Mistral, Mixtral,
         Qwen2/3, Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3,
         Gemma 1/2/3/4, Mamba, FalconMamba, Mamba-2, Jamba or Nemotron-H."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
-            opts = hf_config_options(json.load(f))
+            model_config = json.load(f)
+        opts = hf_config_options(model_config)
+        text_config = model_config.get("text_config", model_config)
+        model_type = text_config.get("model_type")
+        if model_type in ("qwen3_next", "qwen3_5_text", "qwen3_5_moe_text"):
+            detected_mtp = _safetensors_mtp_layers(model_dir)
+            declared_mtp = text_config.get("num_nextn_predict_layers", text_config.get("mtp_num_hidden_layers"))
+            if declared_mtp is None:
+                opts["mtp_layers"] = detected_mtp
+            else:
+                try:
+                    declared_mtp = int(declared_mtp)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError("Qwen MTP layer count in config.json must be a non-negative integer") from exc
+                if declared_mtp != detected_mtp:
+                    raise ValueError(f"Qwen config declares {declared_mtp} MTP layers but safetensors contains {detected_mtp}")
         if max_seq:
             opts["max_seq"] = int(max_seq)
         lm = cls(**opts)

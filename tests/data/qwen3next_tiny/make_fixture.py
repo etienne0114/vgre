@@ -17,6 +17,10 @@ reference logits for a fixed token sequence:
 * qwen3_5_moe — Qwen3.5-MoE text model. GGUF arch `qwen35moe` with separate
   attn_qkv / attn_gate / ssm_beta / ssm_alpha tensors.
 
+The Qwen3-Next directory also contains `model_mtp.gguf`: one appended clone of
+its full-attention/MoE block plus the native `nextn.*` auxiliary tensors, for
+end-to-end testing of GGUF MTP metadata and weight loading.
+
 The weights are randomized beyond the default initialization (norm gains, dt bias,
 A) so every parameter matters.
 """
@@ -86,7 +90,7 @@ def reorder_v(t, dim, hk, r, hd):
     return t.reshape(*shape)
 
 
-def write_gguf(path, kind, cfg, st_path):
+def write_gguf(path, kind, cfg, st_path, mtp=False):
     arch = {"qwen3_next": "qwen3next", "qwen3_5": "qwen35", "qwen3_5_moe": "qwen35moe"}[kind]
     L, H, KV, hd = cfg.num_hidden_layers, cfg.num_attention_heads, cfg.num_key_value_heads, cfg.head_dim
     hk, hv = cfg.linear_num_key_heads, cfg.linear_num_value_heads
@@ -95,7 +99,12 @@ def write_gguf(path, kind, cfg, st_path):
     w = gguf.GGUFWriter(path, arch)
     w.add_context_length(cfg.max_position_embeddings)
     w.add_embedding_length(cfg.hidden_size)
-    w.add_block_count(L)
+    mtp_ref = next((i for i in range(L - 1, -1, -1) if cfg.layer_types[i] == "full_attention"), -1)
+    if mtp and (kind != "qwen3_next" or mtp_ref < 0):
+        raise ValueError("the Qwen MTP fixture requires a Qwen3-Next full-attention reference block")
+    w.add_block_count(L + int(mtp))
+    if mtp:
+        w.add_nextn_predict_layers(1)
     if not moe or kind == "qwen3_next":
         w.add_feed_forward_length(cfg.intermediate_size)
     w.add_head_count(H)
@@ -125,6 +134,12 @@ def write_gguf(path, kind, cfg, st_path):
     w.add_token_list([f"<t{i}>".encode() for i in range(cfg.vocab_size)])
     with safe_open(st_path, "pt") as f:
         state = {k: f.get_tensor(k).float() for k in f.keys()}
+
+    def add_layer_tensor(bid, name, tensor):
+        w.add_tensor(f"blk.{bid}.{name}", tensor)
+        if mtp and bid == mtp_ref:
+            w.add_tensor(f"blk.{L}.{name}", tensor)
+
     top = {"model.embed_tokens.weight": "token_embd.weight", "model.norm.weight": "output_norm.weight",
            "lm_head.weight": "output.weight"}
     layer = {"input_layernorm.weight": "attn_norm.weight", "post_attention_layernorm.weight": "post_attention_norm.weight",
@@ -180,17 +195,17 @@ def write_gguf(path, kind, cfg, st_path):
             blk = v.reshape(hk, 2 * dk + 2 * r * dv, -1)
             q, kk, vv, z = torch.split(blk, [dk, dk, r * dv, r * dv], dim=1)
             qkv = torch.cat([q.reshape(hk * dk, -1), kk.reshape(hk * dk, -1), vv.reshape(hv * dv, -1)], 0)
-            w.add_tensor(f"blk.{bid}.attn_qkv.weight", qkv.numpy())
-            w.add_tensor(f"blk.{bid}.attn_gate.weight", z.reshape(hv * dv, -1).numpy())
+            add_layer_tensor(bid, "attn_qkv.weight", qkv.numpy())
+            add_layer_tensor(bid, "attn_gate.weight", z.reshape(hv * dv, -1).numpy())
             continue
         name = layer[suffix]
         if kind == "qwen3_5" and name in ("attn_qkv.weight", "attn_gate.weight", "ssm_beta.weight", "ssm_alpha.weight"):
             merged.setdefault(bid, {})[name] = v
             continue
-        w.add_tensor(f"blk.{bid}.{name}", v.numpy())
+        add_layer_tensor(bid, name, v.numpy())
     for bid, m in sorted(merged.items()):
-        w.add_tensor(f"blk.{bid}.attn_qkv_gate.weight", torch.cat([m["attn_qkv.weight"], m["attn_gate.weight"]], 0).numpy())
-        w.add_tensor(f"blk.{bid}.ssm_beta_alpha.weight", torch.cat([m["ssm_beta.weight"], m["ssm_alpha.weight"]], 0).numpy())
+        add_layer_tensor(bid, "attn_qkv_gate.weight", torch.cat([m["attn_qkv.weight"], m["attn_gate.weight"]], 0).numpy())
+        add_layer_tensor(bid, "ssm_beta_alpha.weight", torch.cat([m["ssm_beta.weight"], m["ssm_alpha.weight"]], 0).numpy())
     for bid, ex in sorted(experts.items()):
         n, F = cfg.num_experts, cfg.moe_intermediate_size
         if "gate_up_proj" in ex:                             # fused [E, 2F, D]
@@ -199,9 +214,17 @@ def write_gguf(path, kind, cfg, st_path):
             gate = torch.stack([ex[f"{e}.gate_proj.weight"] for e in range(n)], 0)
             up = torch.stack([ex[f"{e}.up_proj.weight"] for e in range(n)], 0)
             down = torch.stack([ex[f"{e}.down_proj.weight"] for e in range(n)], 0)
-        w.add_tensor(f"blk.{bid}.ffn_gate_exps.weight", gate.contiguous().numpy())
-        w.add_tensor(f"blk.{bid}.ffn_up_exps.weight", up.contiguous().numpy())
-        w.add_tensor(f"blk.{bid}.ffn_down_exps.weight", down.contiguous().numpy())
+        add_layer_tensor(bid, "ffn_gate_exps.weight", gate.contiguous().numpy())
+        add_layer_tensor(bid, "ffn_up_exps.weight", up.contiguous().numpy())
+        add_layer_tensor(bid, "ffn_down_exps.weight", down.contiguous().numpy())
+    if mtp:
+        D = cfg.hidden_size
+        w.add_tensor(f"blk.{L}.nextn.enorm.weight", np.ones(D, dtype=np.float32))
+        w.add_tensor(f"blk.{L}.nextn.hnorm.weight", np.ones(D, dtype=np.float32))
+        w.add_tensor(f"blk.{L}.nextn.eh_proj.weight", np.zeros((D, 2 * D), dtype=np.float32))
+        w.add_tensor(f"blk.{L}.nextn.shared_head_norm.weight", np.ones(D, dtype=np.float32))
+        w.add_tensor(f"blk.{L}.nextn.embed_tokens.weight", state["model.embed_tokens.weight"].numpy())
+        w.add_tensor(f"blk.{L}.nextn.shared_head_head.weight", state["lm_head.weight"].numpy())
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.write_tensors_to_file()
@@ -223,6 +246,8 @@ def make(kind):
         logits = model(torch.tensor([IDS])).logits[0].float().numpy()
     logits.astype(np.float32).tofile(os.path.join(out, "ref_logits.f32"))
     write_gguf(os.path.join(out, "model.gguf"), kind, cfg, os.path.join(out, "model.safetensors"))
+    if kind == "qwen3_next":
+        write_gguf(os.path.join(out, "model_mtp.gguf"), kind, cfg, os.path.join(out, "model.safetensors"), mtp=True)
     print(kind, "ok", logits.shape, "argmax", logits.argmax(-1)[:6])
 
 

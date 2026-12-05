@@ -35,6 +35,7 @@
 #undef NDEBUG
 #include "vgre/xla/model.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -623,6 +624,64 @@ int main(int argc, char** argv) {
     gradCheckGemma4(false, 3);
     gradCheckGemma4(false, 0, true);
     trainSmoke();
+    auto checkMtpWeights = [&](GPT& g, const std::string& format) {
+        std::map<std::string, vgre::xla::autograd::Var> params;
+        for (auto& [name, value] : g.named_parameters()) params[name] = value;
+        int checked = 0;
+        for (const auto& [name, value] : params) {
+            const std::string prefix = "mtp.0.block.";
+            if (name.rfind(prefix, 0) != 0) continue;
+            const std::string trunk = "layers.2." + name.substr(prefix.size());
+            auto it = params.find(trunk);
+            CHECK(it != params.end() && it->second->data == value->data,
+                  format + " MTP decoder tensor maps to the appended block");
+            ++checked;
+        }
+        CHECK(checked > 0, format + " MTP decoder tensors were loaded");
+        CHECK(std::all_of(params["mtp.0.enorm_g"]->data.begin(), params["mtp.0.enorm_g"]->data.end(),
+                          [](float x) { return x == 1.25f; }), format + " MTP embedding norm");
+        CHECK(std::all_of(params["mtp.0.hnorm_g"]->data.begin(), params["mtp.0.hnorm_g"]->data.end(),
+                          [](float x) { return x == 0.75f; }), format + " MTP hidden norm");
+        CHECK(std::all_of(params["mtp.0.head_norm_g"]->data.begin(), params["mtp.0.head_norm_g"]->data.end(),
+                          [](float x) { return x == 1.5f; }), format + " MTP output norm");
+        CHECK(std::all_of(params["mtp.0.eh_proj"]->data.begin(), params["mtp.0.eh_proj"]->data.end(),
+                          [](float x) { return x == 0.25f; }), format + " FP8 MTP projection and block scale");
+        std::vector<float> logits;
+        const auto drafts = g.mtp_draft(std::vector<int>(kIds.begin(), kIds.begin() + 8), 1, &logits);
+        CHECK(drafts.size() == 1 && logits.size() == 256 &&
+              std::all_of(logits.begin(), logits.end(), [](float x) { return std::isfinite(x); }),
+              format + " loaded MTP can produce a draft and logits");
+    };
+    {   // Check the no-MTP checkpoint is refused when the model requires MTP weights.
+        Config c = deepseekConfig("deepseek_v3"); c.mtp_layers = 1;
+        GPT g(c, 1);
+        RopeScaling rs; rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 32; rs.attn_factor = 1.0f;
+        g.set_rope_scaling(0, rs);
+        CHECK(!load_llama_safetensors(g, root + "/deepseek_v3/model.safetensors"),
+              "safetensors loader refuses a missing native MTP block");
+    }
+    {
+        Config c = deepseekConfig("deepseek_v3"); c.mtp_layers = 1;
+        GPT g(c, 1);
+        RopeScaling rs; rs.type = "yarn"; rs.factor = 4.0f; rs.original_ctx = 32; rs.attn_factor = 1.0f;
+        g.set_rope_scaling(0, rs);
+        CHECK(load_llama_safetensors(g, root + "/deepseek_v3_mtp/model.safetensors"),
+              "DeepSeek-V3 safetensors loads its MTP block and FP8 tensors");
+        checkMtpWeights(g, "DeepSeek safetensors");
+    }
+    {
+        Config c;
+        std::string err;
+        const std::string path = root + "/deepseek_v3_mtp/model.gguf";
+        const bool configured = deepseek_config_from_gguf(path, 128, c, &err);
+        CHECK(configured && c.mtp_layers == 1 && c.n_layer == 3,
+              "DeepSeek GGUF metadata separates trunk and MTP blocks: " + err);
+        if (configured) {
+            GPT g(c, 1);
+            CHECK(load_gguf_llama(g, path), "DeepSeek-V3 GGUF loads its MTP block");
+            checkMtpWeights(g, "DeepSeek GGUF");
+        }
+    }
     {   // Invalid configurations are refused.
         auto refused = [](Config c) {
             try { GPT g(c, 1); } catch (const std::invalid_argument&) { return true; }

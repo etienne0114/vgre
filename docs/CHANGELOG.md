@@ -4,6 +4,34 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-05 — Native MTP training and verified decoding
+
+- `Config::mtp_layers` creates trainable MTP blocks; `lm_loss` adds their weighted
+  auxiliary next-token losses. The C and Python training APIs use that objective,
+  and Python `LanguageModel` accepts `mtp_layers` / `mtp_loss_weight`.
+- Greedy `GPT::generate_cached`, `BatchDecoder`, the C API and Python
+  `LanguageModel.generate(mtp_draft=...)` can draft with MTP blocks and verify
+  candidates against the trunk. Regression tests compare output with full-forward
+  greedy decoding and check that MTP parameters receive training gradients.
+- DeepSeek MLA checkpoints with appended MTP blocks now load from safetensors and
+  `deepseek2` GGUF: auxiliary norms/projection, the appended MLA/MoE decoder,
+  and the MTP output norm are mapped; explicit embedding/head copies must match
+  the shared trunk tensors. Safetensors E4M3 matrices with 128×128
+  `weight_scale_inv` grids are dequantized during load. `deepseek2` GGUF metadata
+  configures the trunk and MTP block counts. Tests cover both loaders, FP8 scaling,
+  and greedy MTP draft-and-verify equivalence.
+- Qwen3-Next full-attention/MoE MTP blocks now load from Hugging Face safetensors
+  (including count inference when config omits it) and Qwen3-Next GGUF
+  (`nextn_predict_layers`). Loader fixtures exercise both formats and verify
+  greedy output equivalence. Hybrid MTP verification now restores recurrent
+  SSM state through the committed sampled token when a draft is rejected.
+- Other native MTP layouts and recursive depth remain open; see
+  `missingFeatures.md` 2.8.
+- Hugging Face's indexed sharded safetensors checkpoints now load through the
+  same `SafeTensors` API as a single file. The reader validates the complete
+  `weight_map`, keeps each shard memory-mapped, and routes tensor reads without
+  merging large checkpoint files; `LanguageModel.from_pretrained` uses this path.
+
 ## 2026-12 (continued) — Kimi Linear: Kimi Delta Attention + NoPE latent attention
 
 - New `Config::ssm_kda` turns the Gated DeltaNet ('g') layers into Kimi Delta Attention:

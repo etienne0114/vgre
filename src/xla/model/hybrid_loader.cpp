@@ -233,10 +233,12 @@ bool qwenNextConfig(const GGUF& g, const std::string& arch, int max_seq, Config&
         return fail("GGUF is missing block_count/embedding_length/attention sizes or the ssm.* sizes");
     if (inner % n.ssm_heads != 0 || n.ssm_heads % n.ssm_groups != 0) return fail("bad ssm.inner_size / group_count");
     if (auto vl = num("attention.value_length"); vl && (int)*vl != hd) return fail("value_length != key_length");
-    // llama.cpp's trunk is the first block_count - nextn_predict_layers blocks (the
-    // rest are multi-token-prediction blocks, not loaded here).
-    n.n_layer -= (int)num("nextn_predict_layers").value_or(0.0);
-    if (n.n_layer <= 0) return fail("bad nextn_predict_layers");
+    // llama.cpp's block_count includes appended native MTP decoder blocks.
+    const double mtpCount = num("nextn_predict_layers").value_or(0.0);
+    if (mtpCount < 0.0 || mtpCount != std::floor(mtpCount) || mtpCount >= n.n_layer)
+        return fail("nextn_predict_layers must be a non-negative integer smaller than block_count");
+    n.mtp_layers = (int)mtpCount;
+    n.n_layer -= n.mtp_layers;
     n.ssm_head_dim = inner / n.ssm_heads;
     n.ssm_conv_bias = false;
     n.head_dim_override = hd;

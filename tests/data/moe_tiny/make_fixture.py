@@ -30,6 +30,7 @@ import numpy as np
 import torch
 import gguf
 from safetensors import safe_open
+from safetensors.torch import save_file
 from transformers import (MixtralConfig, MixtralForCausalLM, Qwen2MoeConfig, Qwen2MoeForCausalLM,
                           Qwen3MoeConfig, Qwen3MoeForCausalLM)
 
@@ -191,13 +192,13 @@ def build_deepseek(kind):
     return cfg, DeepseekV3ForCausalLM
 
 
-def write_deepseek_gguf(path, kind, cfg, st_path):
+def write_deepseek_gguf(path, kind, cfg, st_path, mtp_layers=0):
     import math
     w = gguf.GGUFWriter(path, "deepseek2")
     w.add_context_length(cfg.max_position_embeddings)
     w.add_embedding_length(cfg.hidden_size)
     w.add_feed_forward_length(cfg.intermediate_size)
-    w.add_block_count(cfg.num_hidden_layers)
+    w.add_block_count(cfg.num_hidden_layers + mtp_layers)
     w.add_head_count(cfg.num_attention_heads)
     w.add_head_count_kv(1)
     w.add_layer_norm_rms_eps(cfg.rms_norm_eps)
@@ -222,6 +223,8 @@ def write_deepseek_gguf(path, kind, cfg, st_path):
                              else gguf.ExpertGatingFuncType.SOFTMAX)
     w.add_expert_group_count(cfg.n_group)
     w.add_expert_group_used_count(cfg.topk_group)
+    if mtp_layers:
+        w.add_nextn_predict_layers(mtp_layers)
     rp = cfg.rope_parameters
     if rp.get("rope_type") == "yarn":
         w.add_rope_scaling_type(gguf.RopeScalingType.YARN)
@@ -235,12 +238,38 @@ def write_deepseek_gguf(path, kind, cfg, st_path):
         state = {k: f.get_tensor(k) for k in f.keys()}
     stacks = {}
     for k, v in sorted(state.items()):
+        if k.endswith(".weight_scale_inv"):
+            continue
+        if v.dtype == getattr(torch, "float8_e4m3fn", None):
+            scale = state.get(k[:-len(".weight")] + ".weight_scale_inv")
+            if scale is None:
+                raise ValueError(f"FP8 tensor {k} has no weight_scale_inv")
+            scale = scale.float().repeat_interleave(128, 0).repeat_interleave(128, 1)
+            v = v.float() * scale[:v.shape[0], :v.shape[1]]
         v = v.float()
         if k in TOP:
             w.add_tensor(TOP[k], v.numpy())
             continue
         parts = k.split(".")
         layer, rest = parts[2], ".".join(parts[3:])
+        if rest == "enorm.weight":
+            w.add_tensor(f"blk.{layer}.nextn.enorm.weight", v.numpy())
+            continue
+        if rest == "hnorm.weight":
+            w.add_tensor(f"blk.{layer}.nextn.hnorm.weight", v.numpy())
+            continue
+        if rest == "eh_proj.weight":
+            w.add_tensor(f"blk.{layer}.nextn.eh_proj.weight", v.numpy())
+            continue
+        if rest == "shared_head.norm.weight":
+            w.add_tensor(f"blk.{layer}.nextn.shared_head_norm.weight", v.numpy())
+            continue
+        if rest == "embed_tokens.weight":
+            w.add_tensor(f"blk.{layer}.nextn.embed_tokens.weight", v.numpy())
+            continue
+        if rest == "shared_head.head.weight":
+            w.add_tensor(f"blk.{layer}.nextn.shared_head_head.weight", v.numpy())
+            continue
         if ".experts." in rest:
             e = int(rest.split(".experts.")[1].split(".")[0])
             stacks.setdefault((layer, EXPERT[rest.split(".")[-2]]), {})[e] = v.numpy()
@@ -286,6 +315,37 @@ for kind in [k for k in ("deepseek_v2", "deepseek_v3") if not ONLY or k in ONLY]
     logits.astype("<f4").tofile(os.path.join(out, "ref_logits.f32"))
     json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(out, "ref.json"), "w"))
     write_deepseek_gguf(os.path.join(out, "model.gguf"), kind, cfg, os.path.join(out, "model.safetensors"))
+    if kind == "deepseek_v3":
+        # Make an HF-layout NextN fixture from a small valid decoder block. The
+        # auxiliary norms/projection are distinct; the input/output tensors are
+        # explicit tied copies as found in DeepSeek-V3 MTP checkpoints.
+        mtp_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        source_prefix = f"model.layers.{cfg.num_hidden_layers - 1}."
+        target_prefix = f"model.layers.{cfg.num_hidden_layers}."
+        for key, value in list(mtp_state.items()):
+            if key.startswith(source_prefix):
+                mtp_state[target_prefix + key[len(source_prefix):]] = value.clone()
+        mtp_state[target_prefix + "enorm.weight"] = torch.full((cfg.hidden_size,), 1.25)
+        mtp_state[target_prefix + "hnorm.weight"] = torch.full((cfg.hidden_size,), 0.75)
+        mtp_state[target_prefix + "eh_proj.weight"] = torch.ones((cfg.hidden_size, 2 * cfg.hidden_size),
+                                                                  dtype=torch.float8_e4m3fn)
+        mtp_state[target_prefix + "eh_proj.weight_scale_inv"] = torch.full((1, 1), 0.25)
+        mtp_state[target_prefix + "embed_tokens.weight"] = mtp_state["model.embed_tokens.weight"].clone()
+        mtp_state[target_prefix + "shared_head.head.weight"] = mtp_state["lm_head.weight"].clone()
+        mtp_state[target_prefix + "shared_head.norm.weight"] = torch.full((cfg.hidden_size,), 1.5)
+        mtp_dir = os.path.join(HERE, "deepseek_v3_mtp")
+        os.makedirs(mtp_dir, exist_ok=True)
+        save_file(mtp_state, os.path.join(mtp_dir, "model.safetensors"))
+        mtp_config = json.load(open(os.path.join(out, "config.json")))
+        mtp_config["num_nextn_predict_layers"] = 1
+        json.dump(mtp_config, open(os.path.join(mtp_dir, "config.json"), "w"))
+        json.dump({"ids": IDS, "vocab": cfg.vocab_size}, open(os.path.join(mtp_dir, "ref.json"), "w"))
+        with open(os.path.join(out, "ref_logits.f32"), "rb") as source, \
+                open(os.path.join(mtp_dir, "ref_logits.f32"), "wb") as target:
+            target.write(source.read())
+        write_deepseek_gguf(os.path.join(mtp_dir, "model.gguf"), kind, cfg,
+                            os.path.join(mtp_dir, "model.safetensors"), mtp_layers=1)
+        print("deepseek_v3_mtp written:", sorted(os.listdir(mtp_dir)))
     print(kind, "written:", sorted(os.listdir(out)))
 
 
