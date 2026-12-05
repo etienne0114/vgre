@@ -92,6 +92,13 @@ def _bind() -> None:
                                       c.c_float, c.c_int, c.c_float, c.c_float,
                                       c.c_uint, P(c.c_int), c.c_int]
     _lib.vgre_lm_generate.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_set_recur_depth"):
+        _lib.vgre_lm_set_recur_depth.argtypes = [c.c_void_p, c.c_int, c.c_float]
+        _lib.vgre_lm_set_recur_depth.restype = c.c_int
+        _lib.vgre_lm_set_train_recur_steps.argtypes = [c.c_void_p, c.c_int]
+        _lib.vgre_lm_set_train_recur_steps.restype = c.c_int
+        _lib.vgre_lm_depth_stats.argtypes = [c.c_void_p, P(c.c_longlong), P(c.c_longlong)]
+        _lib.vgre_lm_depth_stats.restype = c.c_int
     if hasattr(_lib, "vgre_lm_generate_mtp"):
         _lib.vgre_lm_generate_mtp.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int,
                                               c.c_int, c.c_uint, P(c.c_int), c.c_int]
@@ -683,7 +690,9 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim",
                  # native MTP modules for from-scratch training and greedy verified decoding
-                 "mtp_layers", "mtp_loss_weight")
+                 "mtp_layers", "mtp_loss_weight",
+                 # shared-weight recurrent block: layers [recur_start, +recur_layers) × recur_steps
+                 "recur_start", "recur_layers", "recur_steps")
 
 
 def _yarn_mscale(factor: float, mscale: float) -> float:
@@ -1597,6 +1606,28 @@ class LanguageModel:
         if n < 0:
             raise RuntimeError("generate failed")
         return list(out[:n])
+
+    def set_recur_depth(self, steps: int = 0, exit_tol: float = 0.0) -> None:
+        """Decode-time depth of a recurrent-block model (``recur_layers``): run the
+        shared block ``steps`` times per token (0 = the model's ``recur_steps``) and,
+        with ``exit_tol > 0``, stop a token's passes once one changes its hidden state
+        by less than that relative L2 amount. Applies to ``generate`` and batches."""
+        if not hasattr(_lib, "vgre_lm_set_recur_depth"):
+            raise RuntimeError("the loaded native library predates recurrent depth; reinstall vgre")
+        if not _lib.vgre_lm_set_recur_depth(self._h, int(steps), float(exit_tol)):
+            raise ValueError("invalid recurrent depth (needs a model with recur_layers, steps >= 0, exit_tol >= 0)")
+
+    def set_train_recur_steps(self, steps: int) -> None:
+        """Passes of the recurrent block used by training (e.g. sampled per batch)."""
+        if not _lib.vgre_lm_set_train_recur_steps(self._h, int(steps)):
+            raise ValueError("set_train_recur_steps needs a model with recur_layers and steps >= 1")
+
+    def depth_stats(self) -> tuple:
+        """(rows, passes) of the last ``generate``: positions run through the
+        recurrent block and the block passes spent on them."""
+        rows, passes = ctypes.c_longlong(), ctypes.c_longlong()
+        _lib.vgre_lm_depth_stats(self._h, ctypes.byref(rows), ctypes.byref(passes))
+        return rows.value, passes.value
 
     def generate_speculative(self, prompt: List[int], n_new: int = 32,
                              draft_k: int = 8, seed: int = 0) -> List[int]:

@@ -170,12 +170,17 @@ kernel.
   speculative rollback — and dense/MoE FFN layers, with relu² FFNs for Mamba-2 and
   Nemotron-H, output-gated attention for Qwen3-Next and Qwen3.5, and Granite's µP
   embedding/residual/logit scalars (Granite 3.x, Granite-4 hybrids, Bamba); BitNet b1.58 (SubLN), Mamba-1
-  and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
+  and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit);
+  native multi-token-prediction modules (trained as an auxiliary loss, drafting for lossless
+  greedy verification; DeepSeek and Qwen3-Next checkpoints) and a shared-weight recurrent
+  block run a chosen number of passes per token, with per-token early exit at decode time
+  (one KV cache per pass; a position that stopped early lends its last pass to later ones).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
   byte-level BPE tokenizer compatible with Hugging Face `tokenizer.json`.
 - **Serving:** `BatchDecoder` continuous batching (one forward per step over every active
   request's next token plus chunked prompt prefill, per-request KV caches in fp32/int8/int4,
-  tokens identical to single-request generation) behind `vgre serve`; also a paged KV cache
+  tokens identical to single-request generation; also the path for MTP draft-and-verify and
+  recurrent-depth models) behind `vgre serve`; also a paged KV cache
   and a continuous-batching scheduler with capacity-indexed admission and cancellation.
 - **Frameworks:** a StableHLO interpreter runs JAX/TensorFlow programs; PyTorch runs through the
   CUDA interception layer.

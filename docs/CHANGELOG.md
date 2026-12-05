@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-05 — Shared-weight recurrent depth and test-time depth
+
+- `Config::recur_start / recur_layers / recur_steps`: a block of trunk layers runs
+  `recur_steps` times with the same weights. Training unrolls the passes (the shared
+  weights get the sum of every pass's gradient); `GPT::set_recur_steps` changes the
+  pass count, e.g. sampled per batch for depth-robust training.
+- Decoding chooses the depth per token: `SampleConfig::recur_steps` (more or fewer
+  passes than in training) and `recur_exit_tol` (stop once a pass moves the hidden
+  state by less than this relative L2 amount). Each pass has its own KV cache (fp32,
+  int8, int4, latent); a position that stopped early copies its last pass's K/V into
+  its later passes' slots, so later positions running deeper attend to it. Runs in
+  `BatchDecoder` (and `generate_cached` through it), with MTP draft-and-verify.
+- C API `vgre_lm_set_recur_depth`, `vgre_lm_set_train_recur_steps`,
+  `vgre_lm_depth_stats` and spec keys `recur_start/recur_layers/recur_steps`; Python
+  `LanguageModel(recur_*=...)`, `set_recur_depth`, `set_train_recur_steps`,
+  `depth_stats`.
+- `test_recurrent_depth`: training forward and decoding equal the unrolled model (plain,
+  GQA with biases and QK-norm, latent attention); gradient vs finite differences;
+  early exit with mixed per-token depths gives the same tokens across token-by-token
+  prefill, concurrent batching, MTP verification, int8/int4 KV and bf16 weights, and
+  spends fewer passes than the fixed depth. Item 2.8 is closed.
+
 ## 2026-12-05 — Native MTP training and verified decoding
 
 - `Config::mtp_layers` creates trainable MTP blocks; `lm_loss` adds their weighted
@@ -25,8 +47,6 @@ Chronological record of notable changes. The current state of the project is in
   (`nextn_predict_layers`). Loader fixtures exercise both formats and verify
   greedy output equivalence. Hybrid MTP verification now restores recurrent
   SSM state through the committed sampled token when a draft is rejected.
-- Other native MTP layouts and recursive depth remain open; see
-  `missingFeatures.md` 2.8.
 - Hugging Face's indexed sharded safetensors checkpoints now load through the
   same `SafeTensors` API as a single file. The reader validates the complete
   `weight_map`, keeps each shard memory-mapped, and routes tensor reads without

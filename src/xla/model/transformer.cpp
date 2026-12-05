@@ -399,6 +399,18 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
                                         "attention or NoPE temperature scaling on that layer");
     }
 
+    if (cfg_.recur_layers < 0 || cfg_.recur_steps < 1 ||
+        (cfg_.recur_layers > 0 && (cfg_.recur_start < 0 || cfg_.recur_start + cfg_.recur_layers > cfg_.n_layer)))
+        throw std::invalid_argument("GPT: invalid recurrent block (recur_layers >= 0 within the layers, recur_steps >= 1)");
+    if (cfg_.recur_layers > 0) {
+        if (cfg_.kv_shared_layers > 0 || cfg_.ple_dim > 0)
+            throw std::invalid_argument("GPT: a recurrent block is not combined with KV sharing or per-layer embeddings");
+        for (int l = cfg_.recur_start; l < cfg_.recur_start + cfg_.recur_layers; ++l)
+            if (cfg_.ssm_layer(l))
+                throw std::invalid_argument("GPT: recurrent-block layers are attention or FFN-only layers (layer " +
+                                            std::to_string(l) + " carries a recurrent state)");
+    }
+
     std::mt19937 rng(seed);
     const int D = cfg_.d_model, V = cfg_.vocab;
     const float s_ff   = 1.0f / std::sqrt((float)D);
@@ -428,6 +440,12 @@ GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
         initLayer(M.block, cfg_.mtp_ref_layer(), rng);
         M.head_norm_g = initOnes(D, params_);
     }
+}
+
+void GPT::set_recur_steps(int steps) {
+    if (!cfg_.recurrent_depth() || steps < 1)
+        throw std::invalid_argument("set_recur_steps needs a recurrent block and steps >= 1");
+    cfg_.recur_steps = steps;
 }
 
 std::vector<GPT::Layer*> GPT::allLayers() {
@@ -589,7 +607,16 @@ Var GPT::trunkHidden(const std::vector<int>& ids) {
         pli = reshape(scale(add(proj, tokp), 0.70710678118654752f), {T * Lc, (int64_t)Pl});
     }
     std::vector<Var> layerK(layers_.size()), layerV(layers_.size());   // per-layer K/V (KV sharing)
-    for (size_t l = 0; l < layers_.size(); ++l) x = blockForward(layers_[l], (int)l, x, pli, &layerK, &layerV);
+    for (int l = 0; l < (int)layers_.size(); ++l) {
+        if (cfg_.in_recur_block(l)) {                 // the shared block, recur_steps passes
+            for (int pass = 0; pass < cfg_.recur_steps; ++pass)
+                for (int b = l; b < l + cfg_.recur_layers; ++b)
+                    x = blockForward(layers_[(size_t)b], b, x, pli, &layerK, &layerV);
+            l += cfg_.recur_layers - 1;
+            continue;
+        }
+        x = blockForward(layers_[(size_t)l], l, x, pli, &layerK, &layerV);
+    }
     return x;
 }
 
@@ -1197,6 +1224,12 @@ void validateGenerationInputs(const Config& cfg, const std::vector<int>& prompt,
         throw std::invalid_argument("early-exit draft layers must be zero or less than n_layer");
     if (sampling.early_exit_draft > 0 && spec_draft_k == 0)
         throw std::invalid_argument("early-exit drafting requires a positive speculative draft size");
+    if (sampling.recur_steps < 0 || !std::isfinite(sampling.recur_exit_tol) || sampling.recur_exit_tol < 0.0f)
+        throw std::invalid_argument("recur_steps and recur_exit_tol must be >= 0");
+    if ((sampling.recur_steps > 0 || sampling.recur_exit_tol > 0.0f) && !cfg.recurrent_depth())
+        throw std::invalid_argument("recur_steps / recur_exit_tol need a model with a recurrent block (recur_layers)");
+    if (cfg.recurrent_depth() && (spec_draft_k > 0 || sampling.early_exit_draft > 0))
+        throw std::invalid_argument("a recurrent-depth model drafts with multi-token prediction only");
     if (sampling.mtp_draft < 0)
         throw std::invalid_argument("the multi-token-prediction draft size cannot be negative");
     if (sampling.mtp_draft > 0) {
@@ -1732,7 +1765,9 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         prompt.size() == static_cast<size_t>(cfg_.max_seq))
         return prompt;
 
-    if (sc.mtp_draft > 0) {
+    // Multi-token prediction and the recurrent block's per-pass caches and early
+    // exit run on BatchDecoder (token-identical to the paths below).
+    if (sc.mtp_draft > 0 || cfg_.recurrent_depth()) {
         BatchDecoder decoder(*this);
         const auto onToken = sc.on_token;
         const int request = decoder.add(prompt, n_new, sc);
@@ -1748,6 +1783,7 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
             }
         }
         spec_stats_ = decoder.spec_stats();
+        depth_stats_ = decoder.depth_stats();
         return prompt;
     }
 
@@ -2702,6 +2738,8 @@ struct BatchDecoder::Impl {
         int hmStart = 0;
         std::vector<std::vector<float>> mtpOut;
         int verify = 0;                  // rows of `pending` under verification (token + drafts)
+        int recurSteps = 1;              // recurrent block: passes per token, early-exit tolerance
+        float recurTol = 0.0f;
     };
     struct Row { Seq* s; int token; int pos; };
 
@@ -2720,6 +2758,7 @@ struct BatchDecoder::Impl {
     std::vector<float> i8accB;
     int M = 0, refL = -1;                      // MTP modules and the trunk layer they copy
     GPT::SpecStats stats;
+    GPT::DepthStats depth;
 
     Impl(GPT& model, int maxPrefillRows)
         : m(model), cfg(model.cfg_), maxPrefill(std::max(1, maxPrefillRows)) {
@@ -2746,11 +2785,14 @@ struct BatchDecoder::Impl {
         cap = std::min(cap, cfg.max_seq);
         // `width(l)` = floats (or codes / scales) per position of layer l; KV-sharing
         // layers (Gemma 4) keep no cache of their own.
-        // Caches L.. are the MTP blocks' (built like layer refL).
+        // Caches L..L+M-1 are the MTP blocks' (built like layer refL; allocated for the
+        // modules this sequence uses), then the recurrent block's passes 1.. (see recurCache).
+        const int R = cfg.recur_layers;
         auto grow = [&](auto& per, auto width) {
-            per.resize((size_t)(L + s.mtpMods));
-            for (int l = 0; l < L + s.mtpMods; ++l) {
-                const int lc = l < L ? l : refL;
+            per.resize((size_t)(L + M + std::max(0, s.recurSteps - 1) * R));
+            for (int l = 0; l < (int)per.size(); ++l) {
+                if (l >= L && l < L + M && l - L >= s.mtpMods) continue;
+                const int lc = l < L ? l : l < L + M ? refL : cfg.recur_start + (l - L - M) % R;
                 if (cfg.attn_layer(lc) && (mla || !cfg.kv_shared(lc))) per[(size_t)l].resize((size_t)cap * (size_t)width(lc));
             }
         };
@@ -2942,10 +2984,7 @@ struct BatchDecoder::Impl {
     std::vector<float> forward(const std::vector<Row>& rows, const float* Xin = nullptr, int mtp = -1,
                                std::vector<std::vector<GPT::SsmState>>* trace = nullptr) {
         const int B = (int)rows.size();
-        std::vector<float> X((size_t)B * D), Hn((size_t)B * D), Qb((size_t)B * QD), Kb((size_t)B * KVD),
-            Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D),
-            Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
-        std::vector<float> parHold;                    // Falcon-H1 ('h'): the SSM half's output
+        std::vector<float> X((size_t)B * D);
         for (int r = 0; r < B; ++r) {
             ensureKV(*rows[r].s, rows[r].pos + 1);
             if (mtp < 0) embed(rows[r].token, &X[(size_t)r * D]);
@@ -2958,114 +2997,202 @@ struct BatchDecoder::Impl {
             pli.resize((size_t)B * L * cfg.ple_dim);
             m.pleInputs(toks.data(), X.data(), B, pli.data(), mmFn());
         }
-        auto& pool = vgre::xla::ThreadPool::global();
-        for (int it = 0; it < (mtp < 0 ? L : 1); ++it) {
-            const int l = mtp < 0 ? it : refL;                // configuration index
-            const int ci = mtp < 0 ? -1 : L + mtp;            // cache index override (MTP block)
-            const Layer& Ly = mtp < 0 ? m.layers_[(size_t)it] : m.mtp_[(size_t)mtp].block;
-            const size_t cl = ci >= 0 ? (size_t)ci : (size_t)l;   // this layer's own cache
-            // This layer's geometry (Gemma 4 global layers differ); a KV-sharing
-            // layer projects only its query.
-            const int Dh = cfg.head_dim_of(l), KVH = cfg.kv_heads_of(l), KVD = cfg.kv_dim_of(l);
-            const int QD = cfg.q_dim_of(l), OD = cfg.o_dim_of(l), F = cfg.layer_ff(l);
-            const int nrot = (int)ropeTab[(size_t)l].size();
-            const bool ownKV = !cfg.kv_shared(l);
-            const char mixer = cfg.mixer_of(l);
-            if (cfg.ssm_layer(l)) {                                        // recurrent mixer: each row advances its sequence's state
-                for (int r = 0; r < B; ++r)
-                    rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
-                std::vector<GPT::SsmState*> sp((size_t)B);
-                for (int r = 0; r < B; ++r) sp[(size_t)r] = &rows[(size_t)r].s->ssm[(size_t)l];
-                m.ssmRows(Ly, Hn.data(), B, sp.data(), Pj.data(), mmFn(), trace ? &(*trace)[(size_t)l] : nullptr);
-                if (Ly.post_attn_g)
-                    for (int r = 0; r < B; ++r)
-                        rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
-                if (mixer == 'h') parHold.assign(Pj.begin(), Pj.begin() + (long)X.size());   // Falcon-H1: after attention
-                else for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
+        if (mtp >= 0) {
+            layerRows(rows, X, refL, L + mtp, m.mtp_[(size_t)mtp].block, nullptr, nullptr);
+            return X;
+        }
+        const std::vector<float>* pl = cfg.ple_dim > 0 ? &pli : nullptr;
+        for (int l = 0; l < L; ++l) {
+            if (cfg.in_recur_block(l)) {
+                recurBlock(rows, X);
+                l += cfg.recur_layers - 1;
+                continue;
             }
-            if (cfg.attn_layer(l)) {
+            layerRows(rows, X, l, -1, m.layers_[(size_t)l], pl, trace);
+        }
+        return X;
+    }
+
+    // Cache of recurrent-block layer `b` (offset in the block) for pass `pass` >= 1.
+    int recurCache(int pass, int b) const { return L + M + (pass - 1) * cfg.recur_layers + b; }
+
+    // Copy layer l's cached K/V (or MLA latent) at `pos` from cache `from` to cache `to`.
+    void copyKV(Seq& s, int l, int from, int to, int pos) {
+        auto cp = [&](auto& per, size_t w) {
+            if (per.empty() || per[(size_t)from].empty()) return;
+            std::memcpy(&per[(size_t)to][(size_t)pos * w], &per[(size_t)from][(size_t)pos * w], sizeof(per[0][0]) * w);
+        };
+        if (mla) {
+            const size_t cw = (size_t)cfg.mla_cache_dim();
+            if (kv4) { cp(s.Kp4, cw / 2); cp(s.Ks, 2); }
+            else if (kv8) { cp(s.Kq, cw); cp(s.Ks, 2); }
+            else cp(s.Kc, cw);
+            return;
+        }
+        const size_t kvd = (size_t)cfg.kv_dim_of(l), kvh = (size_t)cfg.kv_heads_of(l);
+        if (kv4) { cp(s.Kp4, kvd / 2); cp(s.Vp4, kvd / 2); cp(s.Ks, kvh); cp(s.Vs, kvh); }
+        else if (kv8) { cp(s.Kq, kvd); cp(s.Vq, kvd); cp(s.Ks, kvh); cp(s.Vs, kvh); }
+        else { cp(s.Kc, kvd); cp(s.Vc, kvd); }
+    }
+
+    // The recurrent block on rows `X` [B, D]: each row runs its sequence's
+    // recurSteps passes, or stops after a pass that moves it by less than recurTol
+    // (relative L2); a stopped row's last-pass K/V fills its later passes' caches so
+    // later positions running more passes attend to it.
+    void recurBlock(const std::vector<Row>& rows, std::vector<float>& X) {
+        const int B = (int)rows.size(), R = cfg.recur_layers, s0 = cfg.recur_start;
+        std::vector<char> stopped((size_t)B, 0);
+        int maxSteps = 0;
+        for (const Row& r : rows) maxSteps = std::max(maxSteps, r.s->recurSteps);
+        for (int pass = 0; pass < maxSteps; ++pass) {
+            std::vector<int> act;
+            for (int r = 0; r < B; ++r)
+                if (!stopped[(size_t)r] && pass < rows[(size_t)r].s->recurSteps) act.push_back(r);
+            if (act.empty()) break;
+            std::vector<Row> sub;
+            std::vector<float> Xs((size_t)act.size() * D);
+            for (size_t i = 0; i < act.size(); ++i) {
+                sub.push_back(rows[(size_t)act[i]]);
+                std::memcpy(&Xs[i * D], &X[(size_t)act[i] * D], sizeof(float) * D);
+            }
+            const std::vector<float> prev = Xs;
+            for (int b = 0; b < R; ++b)
+                layerRows(sub, Xs, s0 + b, pass == 0 ? -1 : recurCache(pass, b), m.layers_[(size_t)(s0 + b)], nullptr, nullptr);
+            depth.passes += (long long)act.size();
+            for (size_t i = 0; i < act.size(); ++i) {
+                const int r = act[i];
+                std::memcpy(&X[(size_t)r * D], &Xs[i * D], sizeof(float) * D);
+                Seq& sq = *rows[(size_t)r].s;
+                bool stop = pass + 1 >= sq.recurSteps;
+                if (!stop && sq.recurTol > 0.0f) {
+                    double dn = 0.0, xn = 0.0;
+                    for (int d = 0; d < D; ++d) {
+                        const double a = Xs[i * D + d], c = a - prev[i * D + d];
+                        dn += c * c; xn += a * a;
+                    }
+                    stop = std::sqrt(dn) < (double)sq.recurTol * std::max(std::sqrt(xn), 1e-30);
+                }
+                if (!stop) continue;
+                stopped[(size_t)r] = 1;
+                for (int later = pass + 1; later < sq.recurSteps; ++later)
+                    for (int b = 0; b < R; ++b)
+                        if (cfg.attn_layer(s0 + b))
+                            copyKV(sq, s0 + b, pass == 0 ? s0 + b : recurCache(pass, b), recurCache(later, b),
+                                   rows[(size_t)r].pos);
+            }
+        }
+        depth.rows += B;
+    }
+
+    // Layer `Ly` (built like trunk layer l) on rows `X` [B, D] in place. `ci` >= 0
+    // overrides the cache this layer writes and reads (MTP blocks, recurrent passes).
+    void layerRows(const std::vector<Row>& rows, std::vector<float>& X, int l, int ci, const Layer& Ly,
+                   const std::vector<float>* pli, std::vector<std::vector<GPT::SsmState>>* trace) {
+        const int B = (int)rows.size();
+        std::vector<float> Hn((size_t)B * D), Qb((size_t)B * QD), Kb((size_t)B * KVD),
+            Vb((size_t)B * KVD), Ao((size_t)B * std::max(QD, OD)), Pj((size_t)B * D),
+            Fb((size_t)B * D), rc(Dh / 2), rs(Dh / 2);
+        std::vector<float> parHold;                    // Falcon-H1 ('h'): the SSM half's output
+        auto& pool = vgre::xla::ThreadPool::global();
+        const size_t cl = ci >= 0 ? (size_t)ci : (size_t)l;   // this layer's own cache
+        const int Dh = cfg.head_dim_of(l), KVH = cfg.kv_heads_of(l), KVD = cfg.kv_dim_of(l);
+        const int QD = cfg.q_dim_of(l), OD = cfg.o_dim_of(l), F = cfg.layer_ff(l);
+        const int nrot = (int)ropeTab[(size_t)l].size();
+        const bool ownKV = !cfg.kv_shared(l);
+        const char mixer = cfg.mixer_of(l);
+        if (cfg.ssm_layer(l)) {                                        // recurrent mixer: each row advances its sequence's state
             for (int r = 0; r < B; ++r)
                 rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
-            if (mla) {
-                const int CW = cfg.mla_cache_dim();
-                std::vector<int> ps((size_t)B);
-                for (int r = 0; r < B; ++r) ps[(size_t)r] = rows[(size_t)r].pos;
-                std::vector<float> lat((size_t)B * CW);
-                m.mlaProject(Ly, Hn.data(), B, ps.data(), cfg.rope_layer(l) ? ropeTab[(size_t)l].data() : nullptr, Qb.data(), lat.data(), mmFn());
-                const int R = cfg.kv_lora_rank, Rd = cfg.qk_rope_dim;
-                for (int r = 0; r < B; ++r) {
-                    Seq& sq = *rows[(size_t)r].s;
-                    const size_t p = (size_t)ps[(size_t)r];
-                    mlaStoreRow(&lat[(size_t)r * CW], R, Rd, kv4 || kv8 ? nullptr : &sq.Kc[cl][p * CW],
-                                kv8 ? &sq.Kq[cl][p * CW] : nullptr, kv4 ? &sq.Kp4[cl][p * (CW / 2)] : nullptr,
-                                kv4 || kv8 ? &sq.Ks[cl][p * 2] : nullptr);
-                }
-                auto attendMla = [&](int64_t r) {
-                    std::vector<float> scr;
-                    const int pos = ps[(size_t)r];
-                    Seq& sq = *rows[(size_t)r].s;
-                    GPT::MlaCache ref;
-                    if (kv4) { ref.q4 = sq.Kp4[cl].data(); ref.scale = sq.Ks[cl].data(); }
-                    else if (kv8) { ref.q8 = sq.Kq[cl].data(); ref.scale = sq.Ks[cl].data(); }
-                    else ref.f = sq.Kc[cl].data();
-                    m.mlaAttend(Ly, &Qb[(size_t)r * QD], ref, cfg.attn_lo(l, pos), pos, &Ao[(size_t)r * OD], scr);
-                };
-                if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendMla);
-                else for (int r = 0; r < B; ++r) attendMla(r);
-            } else {
-            mvB(Hn.data(), B, Ly.Wq ? Ly.Wq->data.data() : nullptr, Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
-            if (ownKV) {
-                mvB(Hn.data(), B, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
-                if (Ly.Wv) mvB(Hn.data(), B, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
-                else       std::memcpy(Vb.data(), Kb.data(), sizeof(float) * (size_t)B * KVD);   // k_eq_v
-                if (cfg.v_norm)
-                    for (int r = 0; r < B; ++r) headNormPlain(&Vb[(size_t)r * KVD], KVH, Dh, cfg.norm_eps);
-            }
-            for (int r = 0; r < B; ++r) {
-                float* q = &Qb[(size_t)r * QD];
-                float* k = &Kb[(size_t)r * KVD];
-                float* v = &Vb[(size_t)r * KVD];
-                if (Ly.bq) {
-                    for (int i = 0; i < QD; ++i) q[i] += Ly.bq->data[i];
-                    for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
-                }
-                qkPrep(cfg, l, Ly.q_norm_g ? Ly.q_norm_g->data.data() : nullptr,
-                       Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q, ownKV ? k : nullptr, H, KVH, Dh,
-                       rows[r].pos, ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
-                if (ownKV) writeKV(*rows[r].s, l, rows[r].pos, k, v, ci);
-            }
-            auto attendRow = [&](int64_t r) {
-                std::vector<float> scores((size_t)rows[(size_t)r].pos + 1);
-                attend(*rows[(size_t)r].s, l, rows[(size_t)r].pos, &Qb[(size_t)r * QD], &Ao[(size_t)r * QD], scores, ci);
-            };
-            if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendRow);
-            else for (int r = 0; r < B; ++r) attendRow(r);
-            }
-            if (cfg.attn_out_gate) m.attnGateRows(Ly, Hn.data(), B, Ao.data(), mmFn());
-            if (Ly.attn_sub_g)
-                for (int r = 0; r < B; ++r)
-                    rmsNormVec(&Ao[(size_t)r * QD], Ly.attn_sub_g->data.data(), &Ao[(size_t)r * QD], QD, cfg.norm_eps);
-            mvB(Ao.data(), B, Ly.Wo ? Ly.Wo->data.data() : nullptr, Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), OD, D, &Ly.Wo_tern);
+            std::vector<GPT::SsmState*> sp((size_t)B);
+            for (int r = 0; r < B; ++r) sp[(size_t)r] = &rows[(size_t)r].s->ssm[(size_t)l];
+            m.ssmRows(Ly, Hn.data(), B, sp.data(), Pj.data(), mmFn(), trace ? &(*trace)[(size_t)l] : nullptr);
             if (Ly.post_attn_g)
                 for (int r = 0; r < B; ++r)
                     rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
-            for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
-            }
-            if (mixer == 'h') for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * parHold[i];
-            if (cfg.ffn_of(l) != '-') {
-            for (int r = 0; r < B; ++r)
-                rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
-            if (cfg.moe_layer(l)) m.moeRows(Ly, Hn.data(), X.data(), B, Fb.data(), mmFn());
-            else                  m.ffnRows(Ly, Hn.data(), B, F, Fb.data(), mmFn());
-            if (Ly.post_ffn_g)
-                for (int r = 0; r < B; ++r)
-                    rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);
-            for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Fb[i];
-            }
-            if (cfg.ple_dim > 0 && mtp < 0) m.pleLayer(Ly, l, X.data(), pli.data(), B, mmFn());
-            if (Ly.layer_scalar) for (float& xv : X) xv *= Ly.layer_scalar->data[0];   // Gemma 4
+            if (mixer == 'h') parHold.assign(Pj.begin(), Pj.begin() + (long)X.size());   // Falcon-H1: after attention
+            else for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
         }
-        return X;
+        if (cfg.attn_layer(l)) {
+        for (int r = 0; r < B; ++r)
+            rmsNormVec(&X[(size_t)r * D], Ly.ln1_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+        if (mla) {
+            const int CW = cfg.mla_cache_dim();
+            std::vector<int> ps((size_t)B);
+            for (int r = 0; r < B; ++r) ps[(size_t)r] = rows[(size_t)r].pos;
+            std::vector<float> lat((size_t)B * CW);
+            m.mlaProject(Ly, Hn.data(), B, ps.data(), cfg.rope_layer(l) ? ropeTab[(size_t)l].data() : nullptr, Qb.data(), lat.data(), mmFn());
+            const int R = cfg.kv_lora_rank, Rd = cfg.qk_rope_dim;
+            for (int r = 0; r < B; ++r) {
+                Seq& sq = *rows[(size_t)r].s;
+                const size_t p = (size_t)ps[(size_t)r];
+                mlaStoreRow(&lat[(size_t)r * CW], R, Rd, kv4 || kv8 ? nullptr : &sq.Kc[cl][p * CW],
+                            kv8 ? &sq.Kq[cl][p * CW] : nullptr, kv4 ? &sq.Kp4[cl][p * (CW / 2)] : nullptr,
+                            kv4 || kv8 ? &sq.Ks[cl][p * 2] : nullptr);
+            }
+            auto attendMla = [&](int64_t r) {
+                std::vector<float> scr;
+                const int pos = ps[(size_t)r];
+                Seq& sq = *rows[(size_t)r].s;
+                GPT::MlaCache ref;
+                if (kv4) { ref.q4 = sq.Kp4[cl].data(); ref.scale = sq.Ks[cl].data(); }
+                else if (kv8) { ref.q8 = sq.Kq[cl].data(); ref.scale = sq.Ks[cl].data(); }
+                else ref.f = sq.Kc[cl].data();
+                m.mlaAttend(Ly, &Qb[(size_t)r * QD], ref, cfg.attn_lo(l, pos), pos, &Ao[(size_t)r * OD], scr);
+            };
+            if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendMla);
+            else for (int r = 0; r < B; ++r) attendMla(r);
+        } else {
+        mvB(Hn.data(), B, Ly.Wq ? Ly.Wq->data.data() : nullptr, Ly.Wq_bf16.data(), &Ly.Wq_q8, Qb.data(), D, QD, &Ly.Wq_tern);
+        if (ownKV) {
+            mvB(Hn.data(), B, Ly.Wk->data.data(), Ly.Wk_bf16.data(), &Ly.Wk_q8, Kb.data(), D, KVD, &Ly.Wk_tern);
+            if (Ly.Wv) mvB(Hn.data(), B, Ly.Wv->data.data(), Ly.Wv_bf16.data(), &Ly.Wv_q8, Vb.data(), D, KVD, &Ly.Wv_tern);
+            else       std::memcpy(Vb.data(), Kb.data(), sizeof(float) * (size_t)B * KVD);   // k_eq_v
+            if (cfg.v_norm)
+                for (int r = 0; r < B; ++r) headNormPlain(&Vb[(size_t)r * KVD], KVH, Dh, cfg.norm_eps);
+        }
+        for (int r = 0; r < B; ++r) {
+            float* q = &Qb[(size_t)r * QD];
+            float* k = &Kb[(size_t)r * KVD];
+            float* v = &Vb[(size_t)r * KVD];
+            if (Ly.bq) {
+                for (int i = 0; i < QD; ++i) q[i] += Ly.bq->data[i];
+                for (int i = 0; i < KVD; ++i) { k[i] += Ly.bk->data[i]; v[i] += Ly.bv->data[i]; }
+            }
+            qkPrep(cfg, l, Ly.q_norm_g ? Ly.q_norm_g->data.data() : nullptr,
+                   Ly.k_norm_g ? Ly.k_norm_g->data.data() : nullptr, q, ownKV ? k : nullptr, H, KVH, Dh,
+                   rows[r].pos, ropeTab[(size_t)l].data(), nrot, mscale, rc.data(), rs.data());
+            if (ownKV) writeKV(*rows[r].s, l, rows[r].pos, k, v, ci);
+        }
+        auto attendRow = [&](int64_t r) {
+            std::vector<float> scores((size_t)rows[(size_t)r].pos + 1);
+            attend(*rows[(size_t)r].s, l, rows[(size_t)r].pos, &Qb[(size_t)r * QD], &Ao[(size_t)r * QD], scores, ci);
+        };
+        if (B > 1 && pool.concurrency() > 1) pool.parallelFor(B, 1, attendRow);
+        else for (int r = 0; r < B; ++r) attendRow(r);
+        }
+        if (cfg.attn_out_gate) m.attnGateRows(Ly, Hn.data(), B, Ao.data(), mmFn());
+        if (Ly.attn_sub_g)
+            for (int r = 0; r < B; ++r)
+                rmsNormVec(&Ao[(size_t)r * QD], Ly.attn_sub_g->data.data(), &Ao[(size_t)r * QD], QD, cfg.norm_eps);
+        mvB(Ao.data(), B, Ly.Wo ? Ly.Wo->data.data() : nullptr, Ly.Wo_bf16.data(), &Ly.Wo_q8, Pj.data(), OD, D, &Ly.Wo_tern);
+        if (Ly.post_attn_g)
+            for (int r = 0; r < B; ++r)
+                rmsNormVec(&Pj[(size_t)r * D], Ly.post_attn_g->data.data(), &Pj[(size_t)r * D], D, cfg.norm_eps);
+        for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Pj[i];
+        }
+        if (mixer == 'h') for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * parHold[i];
+        if (cfg.ffn_of(l) != '-') {
+        for (int r = 0; r < B; ++r)
+            rmsNormVec(&X[(size_t)r * D], Ly.ln2_g->data.data(), &Hn[(size_t)r * D], D, cfg.norm_eps);
+        if (cfg.moe_layer(l)) m.moeRows(Ly, Hn.data(), X.data(), B, Fb.data(), mmFn());
+        else                  m.ffnRows(Ly, Hn.data(), B, F, Fb.data(), mmFn());
+        if (Ly.post_ffn_g)
+            for (int r = 0; r < B; ++r)
+                rmsNormVec(&Fb[(size_t)r * D], Ly.post_ffn_g->data.data(), &Fb[(size_t)r * D], D, cfg.norm_eps);
+        for (size_t i = 0; i < X.size(); ++i) X[i] += rmul * Fb[i];
+        }
+        if (pli) m.pleLayer(Ly, l, X.data(), pli->data(), B, mmFn());
+        if (Ly.layer_scalar) for (float& xv : X) xv *= Ly.layer_scalar->data[0];   // Gemma 4
     }
 
     static int argmaxRow(const float* p, int n) {
@@ -3192,6 +3319,7 @@ std::vector<int> GPT::mtp_draft(const std::vector<int>& tokens, int k, std::vect
     s.tokens = tokens;
     s.pos = 0;
     s.mtpK = k;
+    s.recurSteps = cfg_.recurrent_depth() ? cfg_.recur_steps : 1;
     s.mtpMods = cfg_.mtp_layers;
     s.mtpLen.assign((size_t)s.mtpMods, 0);
     s.mtpOut.resize((size_t)std::max(0, s.mtpMods - 1));
@@ -3224,6 +3352,8 @@ int BatchDecoder::add(std::vector<int> prompt, int n_new, const GPT::SampleConfi
     s->sc.on_token = nullptr;
     s->rng.seed(sc.seed);
     s->stop = std::move(stopIds);
+    s->recurSteps = I.cfg.recurrent_depth() ? (sc.recur_steps > 0 ? sc.recur_steps : I.cfg.recur_steps) : 1;
+    s->recurTol = sc.recur_exit_tol;
     s->mtpK = sc.mtp_draft;
     s->mtpMods = s->mtpK > 0 ? I.cfg.mtp_layers : 0;
     if (s->mtpMods > 0) {
@@ -3250,6 +3380,7 @@ void BatchDecoder::cancel(int id) {
 
 int BatchDecoder::active() const { return (int)impl_->seqs.size(); }
 GPT::SpecStats BatchDecoder::spec_stats() const { return impl_->stats; }
+GPT::DepthStats BatchDecoder::depth_stats() const { return impl_->depth; }
 
 std::vector<BatchDecoder::Event> BatchDecoder::step() {
     Impl& I = *impl_;

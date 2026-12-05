@@ -125,6 +125,16 @@ VGRE_PUBLIC_API int vgre_lm_generate_mtp(vgre_lm* m, const int* prompt, int prom
                                          int n_new, int mtp_draft, unsigned seed,
                                          int* out, int max_out);
 
+// Recurrent-depth models (spec keys recur_start / recur_layers / recur_steps):
+// decode-time passes per token (0 = the model's recur_steps) and early-exit
+// tolerance (relative L2 change of a pass; 0 = off), used by every generate call
+// and by batches created from this model. Returns 1, or 0 on invalid input.
+VGRE_PUBLIC_API int vgre_lm_set_recur_depth(vgre_lm* m, int steps, float exit_tol);
+// Passes of the recurrent block during training (and the model's default depth).
+VGRE_PUBLIC_API int vgre_lm_set_train_recur_steps(vgre_lm* m, int steps);
+// Rows decoded and block passes spent in the last generate call. Returns 1 / 0.
+VGRE_PUBLIC_API int vgre_lm_depth_stats(const vgre_lm* m, long long* rows, long long* passes);
+
 // Lossless greedy speculative decoding: a prompt-lookup drafter proposes up to
 // `spec_draft_k` tokens and one batched forward verifies them, so a run of
 // correct guesses costs a single forward pass. The output is identical to

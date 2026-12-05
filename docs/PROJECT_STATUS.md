@@ -36,7 +36,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 |---|---|
 | LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`) | 444 / 444 passed |
+| Full build with LLVM 18 + OpenMP (`build`) | 445 / 445 passed |
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).
@@ -102,7 +102,7 @@ per-channel decay between NoPE latent-attention layers, DeepSeek-style MoE) — 
 tiny fixtures), BitNet b1.58, Mamba-1/3, CPU MoE grouped SwiGLU experts with softmax/sigmoid
 routing, selection bias and an optional (gated) shared expert, trainable and served by every
 decode path,
-speculative decoding, native MTP auxiliary training loss and greedy verified drafting
+speculative decoding, native MTP auxiliary training loss and greedy verified drafting, a shared-weight recurrent block with per-token test-time depth and early exit
 (DeepSeek-V2/V3 and Qwen3-Next checkpoint loaders), int8/int4 KV cache, continuous-batching scheduler,
 single-file and indexed-shard safetensors, GGUF and GPTQ loaders and a Hugging Face–compatible
 BPE tokenizer. Verified end to end

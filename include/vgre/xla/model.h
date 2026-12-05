@@ -226,6 +226,18 @@ struct Config {
     // greedy decoding can draft with them (SampleConfig::mtp_draft).
     int   mtp_layers = 0;
     float mtp_loss_weight = 0.3f;
+    // ── Shared-weight recurrent depth ("looped" layers) ──
+    // recur_layers > 0: trunk layers [recur_start, recur_start + recur_layers) form a
+    // block that runs recur_steps times with the same weights (each pass reads the
+    // previous pass's output). Training unrolls recur_steps passes; decoding may run
+    // a different number per token (SampleConfig::recur_steps) and stop early once a
+    // pass changes the hidden state by less than SampleConfig::recur_exit_tol
+    // (relative L2). Each pass has its own KV cache; a position that stopped early
+    // lends its last pass's K/V to the later passes of later positions. The block's
+    // layers are attention ('a') or FFN-only ('-') layers.
+    int   recur_start = 0;
+    int   recur_layers = 0;
+    int   recur_steps = 1;
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
     float residual_scale() const { return residual_mult > 0.0f ? residual_mult : 1.0f; }
@@ -328,6 +340,8 @@ struct Config {
     float attn_scale_value() const { return attn_scale > 0.0f ? attn_scale : 1.0f / std::sqrt((float)head_dim()); }
     int kv_heads() const { return n_kv_head > 0 ? n_kv_head : n_head; }  // KV heads (== n_head for MHA)
     int kv_dim() const { return kv_heads() * head_dim(); }              // K/V projection width
+    bool recurrent_depth() const { return recur_layers > 0; }
+    bool in_recur_block(int l) const { return recur_layers > 0 && l >= recur_start && l < recur_start + recur_layers; }
     // The trunk layer whose kind the MTP blocks copy: the last attention ('a')
     // layer (-1 when there is none).
     int mtp_ref_layer() const {
@@ -363,6 +377,13 @@ public:
     // Draft statistics of the last generate_cached call that used mtp_draft.
     struct SpecStats { long long drafted = 0, accepted = 0, verify_steps = 0; };
     SpecStats last_spec_stats() const { return spec_stats_; }
+    // Recurrent-depth statistics of the last generate_cached call on a model with
+    // recur_layers: rows (token positions) run and block passes spent on them.
+    struct DepthStats { long long rows = 0, passes = 0; };
+    DepthStats last_depth_stats() const { return depth_stats_; }
+    // Passes of the recurrent block in training forward and the default decode
+    // depth (Config::recur_steps), e.g. sampled per batch for depth-robust training.
+    void set_recur_steps(int steps);
 
     // Sampling controls for generation. Defaults reproduce plain greedy decoding.
     struct SampleConfig {
@@ -380,6 +401,10 @@ public:
                                    // modules and verify them in one batched forward
                                    // (lossless: the output equals plain greedy decoding).
                                    // With more than one module it is at most mtp_layers.
+        int      recur_steps = 0;      // >0: passes of the recurrent block per token at
+                                       // decode time (0 → Config::recur_steps)
+        float    recur_exit_tol = 0.0f; // >0: stop a token's passes once one changes its
+                                       // hidden state by less than this (relative L2)
         // Called with each generated token as soon as it is final (streaming).
         // Returning false stops generation after that token (e.g. at an
         // end-of-turn token). Empty → generate n_new tokens.
@@ -611,6 +636,7 @@ private:
     struct MtpModule { Var enorm_g, hnorm_g, head_norm_g; Mat eh; Layer block; };
     std::vector<MtpModule> mtp_;
     SpecStats              spec_stats_;
+    DepthStats             depth_stats_;
     // Every decoder block, trunk then MTP (weight-cache builders iterate these).
     std::vector<Layer*> allLayers();
     void initLayer(Layer& L, int li, std::mt19937& rng);
@@ -684,6 +710,8 @@ public:
     int active() const;
     // Speculative draft/accept counts accumulated by this decoder.
     GPT::SpecStats spec_stats() const;
+    // Recurrent-depth rows and passes accumulated by this decoder.
+    GPT::DepthStats depth_stats() const;
 
 private:
     friend class GPT;

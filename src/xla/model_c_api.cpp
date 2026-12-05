@@ -6,6 +6,7 @@
 #include "vgre/xla/tokenizer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <stdexcept>
@@ -27,7 +28,16 @@ extern "C" void vgre_ag__set_error(const char* msg);
 struct vgre_lm {
     std::unique_ptr<model::GPT>   gpt;
     std::unique_ptr<optim::AdamW> opt;
+    int   recur_steps = 0;     // decode-time recurrent depth (0 = the model's recur_steps)
+    float recur_tol = 0.0f;    // decode-time early-exit tolerance (0 = off)
 };
+
+namespace {
+void applyDepth(const vgre_lm* m, model::GPT::SampleConfig& sc) {
+    sc.recur_steps = m->recur_steps;
+    sc.recur_exit_tol = m->recur_tol;
+}
+}  // namespace
 
 struct vgre_bpe {
     BpeTokenizer tok;
@@ -209,6 +219,9 @@ vgre_lm* vgre_lm_create_spec(const char* spec, unsigned seed) {
                 else if (key == "v_head_dim")         c.v_head_dim = asInt();
                 else if (key == "mtp_layers")         c.mtp_layers = asInt();
                 else if (key == "mtp_loss_weight")    c.mtp_loss_weight = asFloat();
+                else if (key == "recur_start")        c.recur_start = asInt();
+                else if (key == "recur_layers")       c.recur_layers = asInt();
+                else if (key == "recur_steps")        c.recur_steps = asInt();
                 else if (key == "rope_type")          rs.type = val;
                 else if (key == "rope_factor")        rs.factor = asFloat();
                 else if (key == "rope_low_freq_factor")  rs.low_freq_factor = asFloat();
@@ -400,6 +413,7 @@ int vgre_lm_generate(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
         model::GPT::SampleConfig sc;
         sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
         sc.repetition_penalty = repetition_penalty; sc.seed = seed;
+        applyDepth(m, sc);
         // KV-cached path: O(T) per token.
         std::vector<int> g = m->gpt->generate_cached(p, n_new, sc);
         const int n = (int)std::min<size_t>(g.size(), (size_t)max_out);
@@ -415,12 +429,34 @@ int vgre_lm_generate_mtp(vgre_lm* m, const int* prompt, int prompt_len, int n_ne
         std::vector<int> p(prompt, prompt + prompt_len);
         model::GPT::SampleConfig sc;  // MTP draft-and-verify is greedy-only.
         sc.seed = seed;
+        applyDepth(m, sc);
         sc.mtp_draft = mtp_draft;
         std::vector<int> g = m->gpt->generate_cached(p, n_new, sc);
         const int n = (int)std::min<size_t>(g.size(), (size_t)max_out);
         std::memcpy(out, g.data(), sizeof(int) * (size_t)n);
         return n;
     } LM_CATCH(return -1)
+}
+
+int vgre_lm_set_recur_depth(vgre_lm* m, int steps, float exit_tol) {
+    if (!m || steps < 0 || !std::isfinite(exit_tol) || exit_tol < 0.0f) return 0;
+    if ((steps > 0 || exit_tol > 0.0f) && !m->gpt->config().recurrent_depth()) return 0;
+    m->recur_steps = steps;
+    m->recur_tol = exit_tol;
+    return 1;
+}
+
+int vgre_lm_set_train_recur_steps(vgre_lm* m, int steps) {
+    if (!m) return 0;
+    try { m->gpt->set_recur_steps(steps); return 1; } LM_CATCH(return 0)
+}
+
+int vgre_lm_depth_stats(const vgre_lm* m, long long* rows, long long* passes) {
+    if (!m || !rows || !passes) return 0;
+    const model::GPT::DepthStats d = m->gpt->last_depth_stats();
+    *rows = d.rows;
+    *passes = d.passes;
+    return 1;
 }
 
 int vgre_lm_generate_speculative(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
@@ -448,6 +484,7 @@ int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int prompt_len, int n
         model::GPT::SampleConfig sc;
         sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
         sc.repetition_penalty = repetition_penalty; sc.seed = seed;
+        applyDepth(m, sc);
         if (on_token)
             sc.on_token = [on_token, user](int tok) { return on_token(tok, user) == 0; };
         std::vector<int> g = m->gpt->generate_cached(p, n_new, sc, spec_draft_k > 0 ? spec_draft_k : 0);
@@ -458,6 +495,7 @@ int vgre_lm_generate_stream(vgre_lm* m, const int* prompt, int prompt_len, int n
 }
 
 struct vgre_lm_batch {
+    vgre_lm* lm = nullptr;
     std::unique_ptr<model::BatchDecoder> dec;
     std::vector<model::BatchDecoder::Event> backlog;   // events beyond a caller's cap
 };
@@ -466,6 +504,7 @@ vgre_lm_batch* vgre_lm_batch_create(vgre_lm* m, int max_prefill_rows) {
     if (!m || !m->gpt) return nullptr;
     try {
         auto* b = new vgre_lm_batch();
+        b->lm = m;
         b->dec = std::make_unique<model::BatchDecoder>(*m->gpt, max_prefill_rows > 0 ? max_prefill_rows : 512);
         return b;
     } LM_CATCH(return nullptr)
@@ -481,6 +520,7 @@ int vgre_lm_batch_add(vgre_lm_batch* b, const int* prompt, int prompt_len, int n
         model::GPT::SampleConfig sc;
         sc.temperature = temperature; sc.top_k = top_k; sc.top_p = top_p;
         sc.repetition_penalty = repetition_penalty; sc.seed = seed;
+        applyDepth(b->lm, sc);
         return b->dec->add(std::vector<int>(prompt, prompt + prompt_len), n_new, sc,
                            std::vector<int>(stop_ids, stop_ids + n_stop));
     } LM_CATCH(return -1)

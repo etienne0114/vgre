@@ -1005,6 +1005,12 @@ set_tests_properties(XlaBatchedPrefill PROPERTIES TIMEOUT 60)
 add_executable(test_batch_decoder xla/test_batch_decoder.cpp)
 target_link_libraries(test_batch_decoder PRIVATE vgre Threads::Threads)
 add_test(NAME XlaBatchDecoder COMMAND test_batch_decoder)
+
+# Shared-weight recurrent depth: unrolled equivalence, gradients, early exit.
+add_executable(test_recurrent_depth xla/test_recurrent_depth.cpp)
+target_link_libraries(test_recurrent_depth PRIVATE vgre Threads::Threads)
+add_test(NAME XlaRecurrentDepth COMMAND test_recurrent_depth)
+set_tests_properties(XlaRecurrentDepth PROPERTIES TIMEOUT 300)
 set_tests_properties(XlaBatchDecoder PROPERTIES TIMEOUT 120)
 
 add_executable(test_sliding_window xla/test_sliding_window.cpp)

@@ -193,6 +193,32 @@ def main() -> int:
     assert q4_bytes < q8_bytes, "int4 KV must be smaller than int8"
     assert agree4 >= 0.75, "int4 KV greedy output must stay close to fp"
 
+    # Shared-weight recurrent depth: one block run several times, trained with a
+    # sampled pass count; decode-time depth and early exit report their passes.
+    rec = vgre.LanguageModel(vocab=32, n_layer=3, d_model=32, n_head=4, d_ff=48, max_seq=32, seed=5,
+                        recur_start=1, recur_layers=1, recur_steps=3)
+    seq = [1, 2, 3, 4, 5, 6, 7, 8] * 3
+    first = rec.loss(seq[:-1], seq[1:])
+    for it in range(60):
+        rec.set_train_recur_steps(1 + it % 3)
+        rec.train_step(seq[:-1], seq[1:], lr=1e-2)
+    rec.set_train_recur_steps(3)
+    last = rec.loss(seq[:-1], seq[1:])
+    assert last < 0.5 * first, f"recurrent model must train ({first} -> {last})"
+    fixed = rec.generate([1, 2, 3], n_new=8)
+    rows, passes = rec.depth_stats()
+    assert passes == 3 * rows, "fixed depth runs every pass"
+    rec.set_recur_depth(steps=6, exit_tol=0.3)
+    deep = rec.generate([1, 2, 3], n_new=8)
+    rows6, passes6 = rec.depth_stats()
+    assert rows6 <= passes6 <= 6 * rows6 and len(deep) == len(fixed)
+    try:
+        vgre.LanguageModel(vocab=32, n_layer=2, d_model=32, n_head=4, max_seq=32).set_recur_depth(steps=2)
+        raise AssertionError("set_recur_depth must refuse a model without a recurrent block")
+    except ValueError:
+        pass
+    print(f"[9] recurrent depth: loss {first:.3f} -> {last:.3f}; early exit {passes6}/{6 * rows6} passes")
+
     print("PASS — VGRE-LM Python bindings train, generate, and checkpoint")
     return 0
 
