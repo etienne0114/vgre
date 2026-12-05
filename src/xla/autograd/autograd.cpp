@@ -1059,6 +1059,108 @@ Var ssd_scan(const Var& x, const Var& dt, const Var& dt_bias, const Var& A_log, 
     return out;
 }
 
+Var mamba_scan(const Var& x, const Var& delta, const Var& A_log, const Var& B, const Var& C, const Var& D) {
+    if (x->shape.size() != 2 || delta->shape != x->shape || B->shape.size() != 2 || C->shape != B->shape ||
+        B->shape[0] != x->shape[0] || A_log->size() != x->shape[1] * B->shape[1] || D->size() != x->shape[1])
+        throw std::runtime_error("mamba_scan: x/delta [T,I], A_log [I,N], B/C [T,N], D [I]");
+    const int64_t T = x->shape[0], I = x->shape[1], N = B->shape[1];
+    Var out = newNode({T, I}, {x, delta, A_log, B, C, D}, anyReq({&x, &delta, &A_log, &B, &C, &D}));
+    // Per channel i: S ← exp(Δ·A_i)⊙S + Δ·x·B, y = S·C + D_i·x. The state before every
+    // kChunk-th step is kept so the backward recomputes the rest chunk by chunk.
+    static constexpr int64_t kChunk = 64;
+    const int64_t nCh = (T + kChunk - 1) / kChunk;
+    auto ckpt = std::make_shared<std::vector<float>>((size_t)(nCh * I * N), 0.0f);
+    auto& pool = ThreadPool::global();
+    // Channel blocks (each thread owns a contiguous range of channels).
+    const int64_t nBlk = std::max<int64_t>(1, std::min<int64_t>(I, T * I * N >= 16384 ? (int64_t)pool.concurrency() : 1));
+    const float* xd = x->data.data(); const float* dd = delta->data.data();
+    const float* Bd = B->data.data(); const float* Cd = C->data.data();
+    float* od = out->data.data();
+    auto fwd = [&, xd, dd, Bd, Cd, od](int64_t blk) {
+        const int64_t i0 = blk * I / nBlk, i1 = (blk + 1) * I / nBlk;
+        std::vector<float> A((size_t)N), S((size_t)N);
+        for (int64_t i = i0; i < i1; ++i) {
+            for (int64_t n = 0; n < N; ++n) A[(size_t)n] = -std::exp(A_log->data[(size_t)(i * N + n)]);
+            std::fill(S.begin(), S.end(), 0.0f);
+            const float Di = D->data[(size_t)i];
+            for (int64_t t = 0; t < T; ++t) {
+                if (t % kChunk == 0) std::memcpy(&(*ckpt)[(size_t)(((t / kChunk) * I + i) * N)], S.data(), sizeof(float) * N);
+                const float dl = dd[t * I + i], xi = xd[t * I + i], dx = dl * xi;
+                const float* b = &Bd[t * N]; const float* c = &Cd[t * N];
+                float y = 0.0f;
+                for (int64_t n = 0; n < N; ++n) { S[(size_t)n] = std::exp(dl * A[(size_t)n]) * S[(size_t)n] + dx * b[n]; y += S[(size_t)n] * c[n]; }
+                od[t * I + i] = y + Di * xi;
+            }
+        }
+    };
+    if (nBlk > 1) pool.parallelFor(nBlk, 1, fwd);
+    else fwd(0);
+
+    Node* op = out.get();
+    Var X = x, DL = delta, AL = A_log, Bv = B, Cv = C, Dv = D;
+    out->backward_fn = [op, X, DL, AL, Bv, Cv, Dv, ckpt, T, I, N, nCh, nBlk]() {
+        // Per-block partial gradients of B and C (every channel reads them).
+        std::vector<float> pB((size_t)(nBlk * T * N), 0.0f), pC((size_t)(nBlk * T * N), 0.0f);
+        auto bwd = [&](int64_t blk) {
+            const int64_t i0 = blk * I / nBlk, i1 = (blk + 1) * I / nBlk;
+            float* dB = &pB[(size_t)(blk * T * N)];
+            float* dC = &pC[(size_t)(blk * T * N)];
+            std::vector<float> A((size_t)N), Sb((size_t)((kChunk + 1) * N)), Gc((size_t)N), dA((size_t)N);
+            for (int64_t i = i0; i < i1; ++i) {
+                for (int64_t n = 0; n < N; ++n) A[(size_t)n] = -std::exp(AL->data[(size_t)(i * N + n)]);
+                std::fill(Gc.begin(), Gc.end(), 0.0f);
+                std::fill(dA.begin(), dA.end(), 0.0f);
+                const float Di = Dv->data[(size_t)i];
+                float dD = 0.0f;
+                for (int64_t c = nCh - 1; c >= 0; --c) {
+                    const int64_t t0 = c * kChunk, t1 = std::min(T, t0 + kChunk);
+                    std::memcpy(Sb.data(), &(*ckpt)[(size_t)((c * I + i) * N)], sizeof(float) * N);
+                    for (int64_t t = t0; t < t1; ++t) {             // recompute the chunk's states
+                        const float dl = DL->data[(size_t)(t * I + i)], dx = dl * X->data[(size_t)(t * I + i)];
+                        const float* sp = &Sb[(size_t)((t - t0) * N)];
+                        float* sc = &Sb[(size_t)((t - t0 + 1) * N)];
+                        for (int64_t n = 0; n < N; ++n) sc[n] = std::exp(dl * A[(size_t)n]) * sp[n] + dx * Bv->data[(size_t)(t * N + n)];
+                    }
+                    for (int64_t t = t1 - 1; t >= t0; --t) {
+                        const int64_t ti = t * I + i;
+                        const float gy = op->grad[(size_t)ti], xi = X->data[(size_t)ti], dl = DL->data[(size_t)ti];
+                        const float* b = &Bv->data[(size_t)(t * N)];
+                        const float* cc = &Cv->data[(size_t)(t * N)];
+                        const float* sp = &Sb[(size_t)((t - t0) * N)];
+                        const float* scur = &Sb[(size_t)((t - t0 + 1) * N)];
+                        dD += gy * xi;
+                        float dx = Di * gy, ddl = 0.0f;
+                        for (int64_t n = 0; n < N; ++n) {
+                            const float a = std::exp(dl * A[(size_t)n]);
+                            const float G = Gc[(size_t)n] + gy * cc[n];
+                            dC[t * N + n] += scur[n] * gy;
+                            dB[t * N + n] += G * dl * xi;
+                            dx += G * dl * b[n];
+                            const float da = G * sp[n];
+                            ddl += G * xi * b[n] + da * a * A[(size_t)n];
+                            dA[(size_t)n] += da * a * dl;
+                            Gc[(size_t)n] = a * G;
+                        }
+                        if (X->requires_grad) X->grad[(size_t)ti] += dx;
+                        if (DL->requires_grad) DL->grad[(size_t)ti] += ddl;
+                    }
+                }
+                if (AL->requires_grad)
+                    for (int64_t n = 0; n < N; ++n) AL->grad[(size_t)(i * N + n)] += dA[(size_t)n] * A[(size_t)n];
+                if (Dv->requires_grad) Dv->grad[(size_t)i] += dD;
+            }
+        };
+        if (nBlk > 1) ThreadPool::global().parallelFor(nBlk, 1, bwd);
+        else bwd(0);
+        for (int64_t blk = 0; blk < nBlk; ++blk)
+            for (int64_t k = 0; k < T * N; ++k) {
+                if (Bv->requires_grad) Bv->grad[(size_t)k] += pB[(size_t)(blk * T * N + k)];
+                if (Cv->requires_grad) Cv->grad[(size_t)k] += pC[(size_t)(blk * T * N + k)];
+            }
+    };
+    return out;
+}
+
 Var gated_delta_scan(const Var& q, const Var& k, const Var& v, const Var& a, const Var& b, const Var& dt_bias,
                      const Var& A_log, int heads, int groups) {
     if (q->shape.size() != 2 || k->shape != q->shape || v->shape.size() != 2 || a->shape.size() != 2 ||

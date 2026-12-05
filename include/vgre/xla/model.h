@@ -66,6 +66,10 @@ struct Config {
     int   head_dim_override = 0;  // >0: attention head size, independent of d_model/n_head
     bool  gelu_ffn = false;       // GeGLU (tanh-approximated GELU) instead of SwiGLU
     bool  embed_scale = false;    // token embeddings multiplied by sqrt(d_model)
+    float embed_mult = 0.0f;      // >0: token embeddings × this (Granite embedding_multiplier)
+    float residual_mult = 0.0f;   // >0: every mixer and FFN output × this before the residual
+                                  // add (Granite residual_multiplier)
+    float logits_scaling = 0.0f;  // >0: output logits ÷ this (Granite logits_scaling)
     bool  sandwich_norm = false;  // RMSNorm on the attention output and on the FFN output
                                   // before each residual add (Gemma 2/3)
     bool  qk_norm = false;        // per-head RMSNorm on q and k before RoPE (Gemma 3, Qwen3)
@@ -142,11 +146,11 @@ struct Config {
     // layer) is added and the sum × 1/√2 gives each layer a ple_dim-wide input.
     // After its FFN residual, layer l adds RMSNorm(W_out·(GELU(x·W_gate) ⊙ input_l)).
     int   ple_dim = 0;
-    // ── Hybrid layer schedules (Nemotron-H, Mamba-2, Qwen3-Next) ──
+    // ── Hybrid layer schedules (Nemotron-H, Mamba-2, Qwen3-Next, Jamba) ──
     // One character per layer (empty = the plain schedule). layer_mixers: 'a'
-    // attention, 'm' Mamba-2 SSM, 'g' Gated DeltaNet, '-' none ('m' and 'g' are not
-    // mixed in one model). layer_ffns: 'f' dense FFN, 'e' MoE (needs experts;
-    // replaces moe_layer_start/step), '-' none. A layer without a mixer has no ln1
+    // attention, 'm' Mamba-2 SSM, 'g' Gated DeltaNet, 's' Mamba-1 selective SSM,
+    // '-' none (one recurrent kind — 'm', 'g' or 's' — per model). layer_ffns: 'f'
+    // dense FFN, 'e' MoE (needs experts; replaces moe_layer_start/step), '-' none. A layer without a mixer has no ln1
     // gain, one without an FFN no ln2 gain.
     std::string layer_mixers;
     std::string layer_ffns;
@@ -163,6 +167,14 @@ struct Config {
     // (no bias) + SiLU on qkv; the gated delta rule (autograd gated_delta_scan);
     // then a per-head RMSNorm with one shared [ssm_head_dim] gain, × SiLU(z), then
     // out_proj.
+    //
+    // Mamba-1 mixer of the 's' layers (Jamba, Mamba, FalconMamba), in llama.cpp's
+    // geometry: ssm_heads = the inner width I (one channel per head), ssm_head_dim
+    // = 1, ssm_state = N, ssm_groups = 1. in_proj → [x | z]; a depthwise causal
+    // conv + SiLU on x; x_proj → [dt (ssm_dt_rank) | B | C] (each optionally
+    // RMS-normalized, ssm_bcdt_norm); Δ = softplus(dt·W_dt + dt_bias); the
+    // selective scan with A_log [I, N] and the D skip (autograd mamba_scan);
+    // × SiLU(z); out_proj.
     int   ssm_heads = 0;
     int   ssm_head_dim = 0;
     int   ssm_state = 0;
@@ -170,6 +182,10 @@ struct Config {
     int   ssm_conv = 4;
     int   ssm_norm_groups = 1;
     bool  ssm_conv_bias = true;
+    int   ssm_dt_rank = 0;        // Mamba-1: width of the low-rank dt projection
+    int   ssm_bcdt_norm = 0;      // Mamba-1: RMSNorm on dt, B and C — 0 none, 1 with
+                                  // learned gains (Jamba), 2 without (FalconMamba)
+    float ssm_bcdt_eps = 0.0f;    // eps of those norms (0 → norm_eps)
     bool  attn_out_gate = false;  // attention output × sigmoid(x·W_gate) per channel,
                                   // before o_proj (Qwen3-Next, Qwen3.5)
     // ── Multi-head latent attention (DeepSeek-V2/V3, kv_lora_rank > 0) ──
@@ -183,22 +199,33 @@ struct Config {
     int   v_head_dim = 0;
 
     int ff() const { return d_ff > 0 ? d_ff : 4 * d_model; }
+    float residual_scale() const { return residual_mult > 0.0f ? residual_mult : 1.0f; }
+    float embed_factor() const {
+        return (embed_scale ? std::sqrt((float)d_model) : 1.0f) * (embed_mult > 0.0f ? embed_mult : 1.0f);
+    }
     bool moe() const { return n_expert > 0; }
-    // Layer l's mixer ('a' attention, 'm' Mamba-2, '-' none) and FFN ('f', 'e', '-').
+    // Layer l's mixer ('a' attention, 'm' Mamba-2, 'g' Gated DeltaNet, 's' Mamba-1,
+    // '-' none) and FFN ('f', 'e', '-').
     char mixer_of(int l) const { return layer_mixers.empty() ? 'a' : layer_mixers[(size_t)l]; }
     char ffn_of(int l) const {
         if (!layer_ffns.empty()) return layer_ffns[(size_t)l];
         return moe() && l >= moe_layer_start && (moe_layer_step <= 1 || (l + 1) % moe_layer_step == 0) ? 'e' : 'f';
     }
     bool attn_layer(int l) const { return mixer_of(l) == 'a'; }
-    // A recurrent (state-carrying) mixer: Mamba-2 or Gated DeltaNet.
-    bool ssm_layer(int l) const { const char m = mixer_of(l); return m == 'm' || m == 'g'; }
-    bool has_ssm() const { return layer_mixers.find_first_of("mg") != std::string::npos; }
+    // A recurrent (state-carrying) mixer: Mamba-2, Gated DeltaNet or Mamba-1.
+    bool ssm_layer(int l) const { const char m = mixer_of(l); return m == 'm' || m == 'g' || m == 's'; }
+    bool has_ssm() const { return layer_mixers.find_first_of("mgs") != std::string::npos; }
     bool gdn() const { return layer_mixers.find('g') != std::string::npos; }   // the recurrent kind is DeltaNet
+    bool mamba1() const { return layer_mixers.find('s') != std::string::npos; } // the recurrent kind is Mamba-1
     int ssm_inner() const { return ssm_heads * ssm_head_dim; }
-    int ssm_conv_dim() const { return ssm_inner() + 2 * ssm_groups * ssm_state; }   // xBC / qkv
-    // Mamba-2: [z | xBC | dt]; Gated DeltaNet: [qkv | z | b | a].
-    int ssm_in_dim() const { return ssm_inner() + ssm_conv_dim() + (gdn() ? 2 : 1) * ssm_heads; }
+    // Convolved channels: xBC (Mamba-2), qkv (Gated DeltaNet), x (Mamba-1).
+    int ssm_conv_dim() const { return mamba1() ? ssm_inner() : ssm_inner() + 2 * ssm_groups * ssm_state; }
+    // Mamba-2: [z | xBC | dt]; Gated DeltaNet: [qkv | z | b | a]; Mamba-1: [x | z].
+    int ssm_in_dim() const {
+        if (mamba1()) return 2 * ssm_inner();
+        return ssm_inner() + ssm_conv_dim() + (gdn() ? 2 : 1) * ssm_heads;
+    }
+    float ssm_bcdt_eps_value() const { return ssm_bcdt_eps > 0.0f ? ssm_bcdt_eps : norm_eps; }
     bool moe_layer(int l) const { return ffn_of(l) == 'e'; }
     int first_moe_layer() const {                         // n_layer when there is none
         for (int l = 0; l < n_layer; ++l) if (moe_layer(l)) return l;
@@ -457,7 +484,10 @@ private:
         // [ssm_inner, D], conv taps [conv_dim, ssm_conv] (+ bias [conv_dim]), dt bias
         // and A_log [ssm_heads]; Mamba-2 also the D skip [ssm_heads] and a gated-norm
         // gain [ssm_inner], Gated DeltaNet a shared per-head gain [ssm_head_dim].
-        Mat ssm_in, ssm_out;
+        // Mamba-1 has A_log [I, N], D [I], dt bias [I], no gated norm, and x_proj
+        // [I, dt_rank + 2N], dt_proj [dt_rank, I] and the optional dt/B/C gains.
+        Mat ssm_in, ssm_out, ssm_x, ssm_dt;
+        Var ssm_dt_norm_g, ssm_b_norm_g, ssm_c_norm_g;
         // Attention output gate [D, q_dim] (cfg.attn_out_gate).
         Mat attn_gate;
         Var ssm_conv_w, ssm_conv_b, ssm_dt_bias, ssm_A_log, ssm_D, ssm_norm_g;
@@ -497,12 +527,12 @@ private:
     // PLE block applied in place to the rows `X` [P,D] (inputs `pli` from above).
     void pleInputs(const int* toks, const float* X, int P, float* out, const RowsMM& mm) const;
     void pleLayer(const Layer& Ly, int l, float* X, const float* pli, int P, const RowsMM& mm) const;
-    // Recurrent state of one Mamba-2 / Gated DeltaNet layer for one sequence: the
-    // last ssm_conv-1 conv inputs (oldest first) and the scan state
+    // Recurrent state of one Mamba-2 / Gated DeltaNet / Mamba-1 layer for one
+    // sequence: the last ssm_conv-1 conv inputs (oldest first) and the scan state
     // [ssm_heads, ssm_head_dim, ssm_state].
     struct SsmState { std::vector<float> conv, ssm; };
     SsmState newSsmState() const;
-    // Recurrent mixer (Mamba-2 or Gated DeltaNet) of layer `Ly` on P normalized
+    // Recurrent mixer (Mamba-2, Gated DeltaNet or Mamba-1) of layer `Ly` on P normalized
     // rows `Hn` [P,D] → `out` [P,D].
     // Row p advances state `st[p]`; rows of one sequence share a state and come in
     // position order. With `trace`, a copy of st[p] after each row is appended.
@@ -688,6 +718,30 @@ bool hybrid_config_from_gguf(const std::string& path, int max_seq, Config& cfg, 
 // here when the Config has Gated DeltaNet layers or the attention output gate.
 bool load_qwen3next_safetensors(GPT& model, const std::string& path);
 bool load_gguf_qwen3next(GPT& model, const std::string& path);
+// Mamba-1 family: Jamba (JambaForCausalLM — Mamba-1 ('s') and RoPE-free attention
+// layers, each with a dense SwiGLU or an unnormalized-softmax MoE FFN), Mamba
+// (MambaForCausalLM) and FalconMamba (FalconMambaForCausalLM, ssm_bcdt_norm = 2).
+// load_llama_safetensors dispatches here when the Config has Mamba-1 layers;
+// load_gguf_llama / load_gguf_hybrid for GGUF arch jamba / mamba. Returns false
+// when a layer's kind or a tensor shape does not match the Config.
+bool load_mamba1_safetensors(GPT& model, const std::string& path);
+bool load_gguf_mamba1(GPT& model, const std::string& path);
+// Build the Config of a Jamba / Mamba GGUF as llama.cpp reads it (Jamba: layers
+// with KV heads are attention, the rest Mamba-1; a layer with an expert router has
+// a MoE FFN). hybrid_config_from_gguf delegates here for those archs.
+bool mamba1_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
+// Granite family: Granite 3.x dense (GraniteForCausalLM) and MoE
+// (GraniteMoe(Shared)ForCausalLM — fused expert tensors, optional shared MLP),
+// Granite-4 hybrids (GraniteMoeHybridForCausalLM — Mamba-2 and NoPE/RoPE attention
+// layers, MoE with a shared MLP or a dense MLP) and Bamba (BambaForCausalLM),
+// with the µP scalars in Config (embed_mult, residual_mult, logits_scaling,
+// attn_scale). load_llama_safetensors dispatches here when the checkpoint has
+// Granite MoE / shared-MLP or Mamba-2 tensors; load_gguf_llama / load_gguf_hybrid
+// for GGUF arch granite / granitemoe / granitehybrid, whose Config
+// granite_config_from_gguf (and hybrid_config_from_gguf) reads from the metadata.
+bool load_granite_safetensors(GPT& model, const std::string& path);
+bool load_gguf_granite(GPT& model, const std::string& path);
+bool granite_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err = nullptr);
 
 // ── Data pipeline ────────────────────────────────────────────────────────────
 // A flat token stream that yields random (input, target) windows for training;

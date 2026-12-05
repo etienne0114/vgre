@@ -1,7 +1,10 @@
 """Hybrid state-space / linear-attention checkpoints from Python on the tiny fixtures
 (tests/data/hybrid_tiny/<kind>: Nemotron-H with Mamba-2, attention, relu² MLP and
 MoE blocks; pure Mamba-2 with tied embeddings; tests/data/qwen3next_tiny/<kind>:
-Qwen3-Next, Qwen3.5 and Qwen3.5-MoE with Gated DeltaNet and gated attention layers):
+Qwen3-Next, Qwen3.5 and Qwen3.5-MoE with Gated DeltaNet and gated attention layers;
+tests/data/mamba1_tiny/<kind>: Jamba, Mamba and FalconMamba with Mamba-1 layers;
+tests/data/granite_tiny/<kind>: Granite 3.x dense and MoE, Granite-4 hybrids and
+Bamba, with the Granite µP scalars; Bamba ships no GGUF):
 `LanguageModel.from_gguf` (layer schedule read from the GGUF metadata) and
 `LanguageModel.from_pretrained` (from the Hugging Face config.json) must both predict,
 at every prompt position, the same next token as transformers (reference logits
@@ -41,8 +44,31 @@ expected_opts.update({
     "qwen3_5": dict(_qwen, n_layer=4, layer_mixers="gagg", layer_ffns="ffff", ssm_heads=6, d_ff=48),
     "qwen3_5_moe": dict(_qwen, **_qmoe, n_layer=3, layer_mixers="gga", layer_ffns="eee", ssm_heads=4),
 })
+_m1 = dict(ssm_heads=64, ssm_head_dim=1, ssm_state=8, ssm_conv=4, ssm_conv_bias=True, ssm_dt_rank=4)
+expected_opts.update({
+    "jamba": dict(_m1, n_layer=4, layer_mixers="sasa", layer_ffns="efef", ssm_bcdt_norm=1, nope_interval=1, n_head=4,
+                  n_kv_head=2, d_ff=48, n_expert=4, n_expert_used=2, expert_ff=48, moe_norm_topk=False,
+                  tie_embeddings=False),
+    "mamba": dict(_m1, n_layer=3, layer_mixers="sss", layer_ffns="---", tie_embeddings=True),
+    "falcon_mamba": dict(_m1, n_layer=3, layer_mixers="sss", layer_ffns="---", ssm_bcdt_norm=2, ssm_bcdt_eps=1e-5,
+                         tie_embeddings=False),
+})
+_mup = dict(embed_mult=3.0, residual_mult=0.5, attn_scale=0.2, logits_scaling=4.0, tie_embeddings=False, n_kv_head=2)
+_m2 = dict(ssm_heads=4, ssm_head_dim=16, ssm_state=8, ssm_groups=1, ssm_norm_groups=1, ssm_conv=4, ssm_conv_bias=True)
+_gmoe = dict(n_expert=4, n_expert_used=2, expert_ff=16, shared_ff=24, moe_norm_topk=True)
+expected_opts.update({
+    "granite": dict(_mup, n_layer=2, d_ff=48),
+    "granite_moe": dict(_mup, **_gmoe, n_layer=2),
+    "granite_hybrid": dict(_mup, **_m2, **_gmoe, n_layer=4, layer_mixers="mamm", layer_ffns="eeee", nope_interval=1),
+    "granite_hybrid_dense": dict(_mup, **_m2, n_layer=3, layer_mixers="amm", layer_ffns="fff", d_ff=40),
+    "bamba": dict(_m2, n_layer=3, layer_mixers="mam", layer_ffns="fff", d_ff=48, n_kv_head=2, tie_embeddings=False),
+})
+home = {"nemotron_h": root, "mamba2": root, "jamba": os.path.join(data, "mamba1_tiny"),
+        "mamba": os.path.join(data, "mamba1_tiny"), "falcon_mamba": os.path.join(data, "mamba1_tiny")}
+home.update({k: os.path.join(data, "granite_tiny")
+             for k in ("granite", "granite_moe", "granite_hybrid", "granite_hybrid_dense", "bamba")})
 for kind, want_opts in expected_opts.items():
-    here = os.path.join(root if kind in ("nemotron_h", "mamba2") else os.path.join(data, "qwen3next_tiny"), kind)
+    here = os.path.join(home.get(kind, os.path.join(data, "qwen3next_tiny")), kind)
     opts = hf_config_options(json.load(open(os.path.join(here, "config.json"))))
     for k, v in want_opts.items():
         if (abs(opts.get(k, 0) - v) > 1e-7) if isinstance(v, float) else opts.get(k) != v:
@@ -52,8 +78,10 @@ for kind, want_opts in expected_opts.items():
     with open(os.path.join(here, "ref_logits.f32"), "rb") as f:
         logits.frombytes(f.read())
     want = [max(range(VOCAB), key=lambda v, t=t: logits[(t - 1) * VOCAB + v]) for t in range(1, len(IDS))]
-    for how, make in (("gguf", lambda: vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf"))),
-                      ("safetensors", lambda: vgre.LanguageModel.from_pretrained(here))):
+    loaders = [("safetensors", lambda: vgre.LanguageModel.from_pretrained(here))]
+    if kind != "bamba":                               # llama.cpp has no Bamba-only GGUF layout to mirror here
+        loaders.insert(0, ("gguf", lambda: vgre.LanguageModel.from_gguf(os.path.join(here, "model.gguf"))))
+    for how, make in loaders:
         lm = make()
         assert lm.vocab == VOCAB, (kind, how, lm.vocab)
         got = [lm.generate(IDS[:t], n_new=1, temperature=0.0)[-1] for t in range(1, len(IDS))]
@@ -80,6 +108,33 @@ for bad, needle in ((dict(hidden_act="gelu"), "activation"), (dict(layer_types=[
         print(f"FAIL: Qwen3-Next config with {bad} accepted")
     except ValueError as e:
         assert needle in str(e), e
+jb = json.load(open(os.path.join(data, "mamba1_tiny", "jamba", "config.json")))
+for bad, needle in ((dict(mamba_proj_bias=True), "mamba_proj_bias"), (dict(hidden_act="gelu"), "activation")):
+    try:
+        hf_config_options(dict(jb, **bad))
+        failures += 1
+        print(f"FAIL: Jamba config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+auto = hf_config_options(dict(jb, mamba_dt_rank="auto", num_experts=1))
+if auto["ssm_dt_rank"] != 2 or auto["layer_ffns"] != "ffff" or "n_expert" in auto:
+    failures += 1
+    print(f"FAIL: Jamba dt rank 'auto' / single expert mapped to {auto['ssm_dt_rank']}, {auto['layer_ffns']!r}")
+gh = json.load(open(os.path.join(data, "granite_tiny", "granite_hybrid", "config.json")))
+for bad, needle in ((dict(mamba_proj_bias=True), "mamba_proj_bias"), (dict(hidden_act="gelu"), "activation"),
+                    (dict(time_step_limit=[0.0, 0.1]), "time_step_limit"), (dict(attention_bias=True), "bias"),
+                    (dict(layer_types=["mamba", "attention", "mamba", "moe"]), "layer types"),
+                    (dict(mamba_d_head=8), "mamba_d_head")):
+    try:
+        hf_config_options(dict(gh, **bad))
+        failures += 1
+        print(f"FAIL: Granite-4 config with {bad} accepted")
+    except ValueError as e:
+        assert needle in str(e), e
+ba = json.load(open(os.path.join(data, "granite_tiny", "bamba", "config.json")))
+if hf_config_options(dict(ba, attn_rotary_emb=4)).get("rope_dim") != 4:
+    failures += 1
+    print("FAIL: Bamba attn_rotary_emb not mapped to rope_dim")
 sparse = hf_config_options(dict(qn, decoder_sparse_step=2, mlp_only_layers=[3]))
 if sparse["layer_ffns"] != "feff":
     failures += 1

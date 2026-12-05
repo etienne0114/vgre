@@ -162,10 +162,12 @@ kernel.
   plus Gemma 4's per-kind head geometry, K = V global layers, value norm, proportional
   partial RoPE, per-layer output scalars, cross-layer KV sharing, per-layer
   embeddings (E2B/E4B) and its MoE block (dense MLP and experts side by side);
-  per-layer schedules of attention, Mamba-2 (causal conv + SSD scan) or Gated DeltaNet
-  (causal conv + gated delta rule) mixers — recurrent state in every decode path with
+  per-layer schedules of attention, Mamba-2 (causal conv + SSD scan), Gated DeltaNet
+  (causal conv + gated delta rule) or Mamba-1 (causal conv + selective scan; Jamba, Mamba,
+  FalconMamba) mixers — recurrent state in every decode path with
   speculative rollback — and dense/MoE FFN layers, with relu² FFNs for Mamba-2 and
-  Nemotron-H and output-gated attention for Qwen3-Next and Qwen3.5; BitNet b1.58 (SubLN), Mamba-1
+  Nemotron-H, output-gated attention for Qwen3-Next and Qwen3.5, and Granite's µP
+  embedding/residual/logit scalars (Granite 3.x, Granite-4 hybrids, Bamba); BitNet b1.58 (SubLN), Mamba-1
   and Mamba-3 MIMO scans, MoE routing, speculative decoding (linear, tree, early-exit).
 - **I/O:** mmap safetensors, GGUF (F32/F16/BF16, Q4_0/Q4_1/Q8_0, K-quants, I2_S), GPTQ, a
   byte-level BPE tokenizer compatible with Hugging Face `tokenizer.json`.

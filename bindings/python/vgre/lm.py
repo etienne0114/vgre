@@ -666,6 +666,10 @@ _ARCH_OPTIONS = ("head_dim", "gelu_ffn", "embed_scale", "sandwich_norm", "qk_nor
                  # hybrid layer schedules and the Mamba-2 mixer (Nemotron-H, Mamba-2)
                  "layer_mixers", "layer_ffns", "ffn_relu2", "ssm_heads", "ssm_head_dim", "ssm_state",
                  "ssm_groups", "ssm_conv", "ssm_norm_groups", "ssm_conv_bias", "attn_out_gate",
+                 # the Mamba-1 mixer (Jamba, Mamba, FalconMamba)
+                 "ssm_dt_rank", "ssm_bcdt_norm", "ssm_bcdt_eps",
+                 # Granite µP scalars: embedding / residual multipliers, logit divisor
+                 "embed_mult", "residual_mult", "logits_scaling",
                  # multi-head latent attention (DeepSeek-V2/V3)
                  "q_lora_rank", "kv_lora_rank", "qk_nope_dim", "qk_rope_dim", "v_head_dim")
 
@@ -766,7 +770,8 @@ def _deepseek_options(cfg: dict, opts: dict) -> None:
 def hf_config_options(cfg: dict) -> dict:
     """Map a Hugging Face ``config.json`` (Llama, Mistral, Mixtral, Qwen2/3,
     Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4,
-    Mamba-2, Nemotron-H) to :class:`LanguageModel` keyword
+    Mamba, FalconMamba, Mamba-2, Jamba, Nemotron-H, Granite 3.x dense/MoE, Granite-4
+    hybrid, Bamba) to :class:`LanguageModel` keyword
     arguments. Raises ValueError for variants the engine does not implement
     (rather than building a wrong model)."""
     if "text_config" in cfg:                          # multimodal Gemma 3/4: the language model
@@ -775,6 +780,10 @@ def hf_config_options(cfg: dict) -> dict:
     mt = cfg.get("model_type", "llama")
     if mt in ("nemotron_h", "mamba2"):
         return _hybrid_options(cfg, mt)
+    if mt in ("jamba", "mamba", "falcon_mamba"):
+        return _mamba1_options(cfg, mt)
+    if mt in _GRANITE_TYPES:
+        return _granite_options(cfg, mt)
     family = {"gemma": "gemma", "gemma2": "gemma2", "gemma3": "gemma3", "gemma3_text": "gemma3",
               "gemma4_text": "gemma4",
               "llama": "llama", "mistral": "llama", "qwen2": "qwen2", "qwen3": "qwen3",
@@ -966,6 +975,143 @@ def _qwen3next_options(cfg: dict, opts: dict, mt: str) -> None:
 
 
 _NEMOTRON_PATTERN = {"M": "mamba", "*": "attention", "-": "mlp", "E": "moe"}
+
+
+_GRANITE_TYPES = ("granite", "granitemoe", "granitemoeshared", "granitemoehybrid", "bamba")
+
+
+def _granite_options(cfg: dict, mt: str) -> dict:
+    """IBM Granite family: Granite 3.x dense and MoE (softmax over the top-k logits,
+    optional shared MLP), Granite-4 hybrids (Mamba-2 and attention layers, NoPE or
+    RoPE, MoE or a dense shared MLP) and Bamba (Mamba-2 and RoPE attention, dense
+    MLP). Granite models scale the embeddings, the residual branches, the attention
+    logits and the output logits (the µP multipliers)."""
+    def need(cond, what):
+        if not cond:
+            raise ValueError(f"{mt}: {what} is not supported")
+    def num(v):                                       # transformers v5 writes inf as {"__float__": "Infinity"}
+        return float(v["__float__"]) if isinstance(v, dict) else float(v)
+    d_model, n_layer = int(cfg["hidden_size"]), int(cfg["num_hidden_layers"])
+    n_head = int(cfg["num_attention_heads"])
+    need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    need(not cfg.get("attention_bias", False), "attention bias")
+    need(not cfg.get("mlp_bias", False), "MLP bias")
+    need(d_model % n_head == 0, "hidden_size not divisible by num_attention_heads")
+    opts = dict(vocab=int(cfg["vocab_size"]), n_layer=n_layer, d_model=d_model, n_head=n_head,
+                n_kv_head=int(cfg.get("num_key_value_heads") or n_head),
+                max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
+                tie_embeddings=bool(cfg.get("tie_word_embeddings", mt != "bamba")),
+                norm_eps=float(cfg.get("rms_norm_eps", 1e-6)))
+    if mt != "bamba":
+        opts.update(embed_mult=float(cfg.get("embedding_multiplier", 1.0)),
+                    residual_mult=float(cfg.get("residual_multiplier", 1.0)),
+                    attn_scale=float(cfg.get("attention_multiplier", 1.0)),
+                    logits_scaling=float(cfg.get("logits_scaling", 1.0)))
+    rope = cfg.get("rope_parameters") or {}
+    if not rope and cfg.get("rope_scaling"):          # transformers 4.x form
+        rope = dict(cfg["rope_scaling"])
+    kind = rope.get("rope_type", rope.get("type", "default")) or "default"
+    need(kind == "default", f"RoPE scaling '{kind}'")
+    opts["rope_theta"] = float(rope.get("rope_theta", cfg.get("rope_theta", 10000.0)))
+    if mt == "bamba" and cfg.get("attn_rotary_emb"):
+        # The released Bamba checkpoints rotate attn_rotary_emb dims of each head
+        # (llama.cpp follows this field; transformers 5 rotates the whole head).
+        rd = int(cfg["attn_rotary_emb"])
+        if rd != d_model // n_head:
+            opts["rope_dim"] = rd
+    if cfg.get("position_embedding_type", "rope") == "nope":
+        opts["nope_interval"] = 1
+    else:
+        need(cfg.get("position_embedding_type", "rope") == "rope",
+             f"position_embedding_type '{cfg.get('position_embedding_type')}'")
+    n_expert = int(cfg.get("num_local_experts") or 0)
+    shared = int(cfg.get("shared_intermediate_size") or 0) if mt != "granitemoe" else 0
+    if mt in ("granite", "bamba"):
+        opts["d_ff"] = int(cfg["intermediate_size"])
+    elif n_expert > 0:
+        opts.update(n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_tok"]),
+                    expert_ff=int(cfg["intermediate_size"]), moe_norm_topk=True)
+        if shared:
+            opts["shared_ff"] = shared
+    else:                                             # Granite-4 without experts: the shared MLP is the FFN
+        need(mt == "granitemoehybrid" and shared > 0, "a MoE config without experts")
+        opts["d_ff"] = shared
+    if mt in ("granitemoehybrid", "bamba"):
+        if mt == "bamba":
+            attn = set(int(i) for i in (cfg.get("attn_layer_indices") or []))
+            types = ["attention" if l in attn else "mamba" for l in range(n_layer)]
+        else:
+            types = cfg.get("layer_types") or cfg.get("layers_block_type") or ["attention"] * n_layer
+        need(len(types) == n_layer and all(t in ("mamba", "attention") for t in types),
+             f"layer types {sorted(set(types))}")
+        need(not cfg.get("mamba_proj_bias", False), "Mamba projection bias (mamba_proj_bias)")
+        limit = cfg.get("time_step_limit") or [0.0, float("inf")]
+        need(num(limit[0]) <= 0.0 and num(limit[1]) == float("inf"), "a time_step_limit clamp")
+        if "mamba" in types:
+            inner = int(cfg.get("mamba_expand", 2)) * d_model
+            heads = int(cfg.get("mamba_n_heads", 128))
+            hd = cfg.get("mamba_d_head", "auto")
+            hd = inner // heads if hd in (None, "auto") else int(hd)
+            need(heads * hd == inner, "mamba_n_heads·mamba_d_head != mamba_expand·hidden_size")
+            groups = int(cfg.get("mamba_n_groups", 1))
+            opts.update(layer_mixers="".join("m" if t == "mamba" else "a" for t in types),
+                        layer_ffns=("e" if n_expert > 0 else "f") * n_layer,
+                        ssm_heads=heads, ssm_head_dim=hd, ssm_state=int(cfg.get("mamba_d_state", 256)),
+                        ssm_groups=groups, ssm_norm_groups=groups, ssm_conv=int(cfg.get("mamba_d_conv", 4)),
+                        ssm_conv_bias=bool(cfg.get("mamba_conv_bias", True)))
+    return opts
+
+
+def _mamba1_options(cfg: dict, mt: str) -> dict:
+    """Mamba-1 models: Jamba (Mamba-1 and RoPE-free attention layers, each with a
+    dense SwiGLU or a softmax MoE FFN), Mamba and FalconMamba (every layer a
+    Mamba-1 mixer, no FFN; FalconMamba RMS-normalizes dt, B and C)."""
+    def need(cond, what):
+        if not cond:
+            raise ValueError(f"{mt}: {what} is not supported")
+    d_model = int(cfg["hidden_size"])
+    def rank(v):
+        return math.ceil(d_model / 16) if v in (None, "auto") else int(v)
+    if mt == "jamba":
+        n_layer, n_head = int(cfg["num_hidden_layers"]), int(cfg["num_attention_heads"])
+        need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+        need(not cfg.get("mamba_proj_bias", False), "Mamba projection bias (mamba_proj_bias)")
+        need(d_model % n_head == 0, "hidden_size not divisible by num_attention_heads")
+        ap, ao = int(cfg.get("attn_layer_period", 8)), int(cfg.get("attn_layer_offset", 4))
+        ep, eo = int(cfg.get("expert_layer_period", 2)), int(cfg.get("expert_layer_offset", 1))
+        n_expert = int(cfg.get("num_experts") or 1)
+        moe = [n_expert > 1 and l % ep == eo for l in range(n_layer)]
+        inner = int(cfg.get("mamba_expand", 2)) * d_model
+        opts = dict(vocab=int(cfg["vocab_size"]), n_layer=n_layer, d_model=d_model, n_head=n_head,
+                    n_kv_head=int(cfg.get("num_key_value_heads") or n_head), d_ff=int(cfg["intermediate_size"]),
+                    max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
+                    tie_embeddings=bool(cfg.get("tie_word_embeddings", False)),
+                    norm_eps=float(cfg.get("rms_norm_eps", 1e-6)), nope_interval=1,
+                    layer_mixers="".join("a" if l % ap == ao else "s" for l in range(n_layer)),
+                    layer_ffns="".join("e" if m else "f" for m in moe),
+                    ssm_heads=inner, ssm_head_dim=1, ssm_state=int(cfg.get("mamba_d_state", 16)),
+                    ssm_conv=int(cfg.get("mamba_d_conv", 4)), ssm_conv_bias=bool(cfg.get("mamba_conv_bias", True)),
+                    ssm_dt_rank=rank(cfg.get("mamba_dt_rank")), ssm_bcdt_norm=1)
+        if any(moe):
+            opts.update(n_expert=n_expert, n_expert_used=int(cfg["num_experts_per_tok"]),
+                        expert_ff=int(cfg["intermediate_size"]), moe_norm_topk=False)
+        return opts
+    n_layer = int(cfg["num_hidden_layers"])
+    need(cfg.get("hidden_act", "silu") == "silu", f"activation '{cfg.get('hidden_act')}'")
+    need(not cfg.get("use_bias", False), "projection bias (use_bias)")
+    eps = float(cfg.get("layer_norm_epsilon", 1e-5))
+    opts = dict(vocab=int(cfg["vocab_size"]), n_layer=n_layer, d_model=d_model, n_head=1,
+                max_seq=int(min(cfg.get("max_position_embeddings") or 2048, 8192)),
+                tie_embeddings=bool(cfg.get("tie_word_embeddings", True)), norm_eps=eps,
+                layer_mixers="s" * n_layer, layer_ffns="-" * n_layer,
+                ssm_heads=int(cfg.get("intermediate_size") or int(cfg.get("expand", 2)) * d_model), ssm_head_dim=1,
+                ssm_state=int(cfg.get("state_size", 16)), ssm_conv=int(cfg.get("conv_kernel", 4)),
+                ssm_conv_bias=bool(cfg.get("use_conv_bias", True)), ssm_dt_rank=rank(cfg.get("time_step_rank")))
+    if mt == "falcon_mamba":
+        opts.update(ssm_bcdt_norm=2, ssm_bcdt_eps=float(cfg.get("mixer_rms_eps", 1e-6)))
+    if d_model % 2:
+        opts["head_dim"] = 2
+    return opts
 
 
 def _hybrid_options(cfg: dict, mt: str) -> dict:
@@ -1394,16 +1540,17 @@ class LanguageModel:
 
     @classmethod
     def open_hybrid_gguf(cls, gguf_path: str, max_seq: int = 0, seed: int = 1234) -> "LanguageModel":
-        """Load a Mamba-2, Nemotron-H, Qwen3-Next or Qwen3.5 GGUF (arch mamba2,
-        nemotron_h, nemotron_h_moe, qwen3next, qwen35, qwen35moe): the layer schedule,
-        SSM / Gated DeltaNet geometry, attention and experts come from the metadata."""
+        """Load a Mamba, Mamba-2, Jamba, Nemotron-H, Qwen3-Next or Qwen3.5 GGUF (arch
+        mamba, mamba2, jamba, nemotron_h, nemotron_h_moe, qwen3next, qwen35, qwen35moe):
+        the layer schedule, SSM / Gated DeltaNet geometry, attention and experts come
+        from the metadata."""
         _require()
         if not hasattr(_lib, "vgre_lm_open_hybrid_gguf"):
             raise RuntimeError("the loaded native library predates Mamba-2 support; reinstall vgre")
         h = _lib.vgre_lm_open_hybrid_gguf(os.fspath(gguf_path).encode("utf-8"), int(max_seq),
                                           int(seed) & 0xFFFFFFFF)
         if not h:
-            raise RuntimeError(f"cannot open Mamba-2 / Nemotron-H GGUF {gguf_path}: {_last_error()}")
+            raise RuntimeError(f"cannot open hybrid / SSM GGUF {gguf_path}: {_last_error()}")
         return cls._from_handle(h)
 
     @classmethod
@@ -1423,8 +1570,8 @@ class LanguageModel:
     def from_pretrained(cls, model_dir: str, max_seq: Optional[int] = None) -> "LanguageModel":
         """Build and load a Hugging Face checkpoint directory (``config.json`` +
         ``model.safetensors``) of a supported family: Llama, Mistral, Mixtral,
-        Qwen2/3, Qwen2-MoE/Qwen3-MoE, DeepSeek-V2/V3, Llama 4, Phi-3, Gemma 1/2/3/4,
-        Mamba-2 or Nemotron-H."""
+        Qwen2/3, Qwen2-MoE/Qwen3-MoE, Qwen3-Next, Qwen3.5, DeepSeek-V2/V3, Llama 4, Phi-3,
+        Gemma 1/2/3/4, Mamba, FalconMamba, Mamba-2, Jamba or Nemotron-H."""
         import json
         with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
             opts = hf_config_options(json.load(f))

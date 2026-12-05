@@ -4,6 +4,61 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12 (continued) — Granite family: µP scalars, Granite-4 hybrids, Bamba
+
+- New `Config` scalars for IBM Granite's µP parametrization: `embed_mult` (embeddings),
+  `residual_mult` (each mixer and FFN output before its residual add), `logits_scaling`
+  (divides the logits), with `attn_scale` as the attention multiplier. Applied in the
+  training forward and every decode path (cached, batched prefill, speculative,
+  `BatchDecoder`); gradients checked against finite differences.
+- Loaders (`load_granite_safetensors`, `load_gguf_granite`, `granite_config_from_gguf`):
+  Granite 3.x dense, GraniteMoe / GraniteMoeShared (fused `input_linear` experts, softmax
+  over the top-k logits, shared MLP), GraniteMoeHybrid / Granite-4 (Mamba-2 and NoPE or
+  RoPE attention layers from `layer_types`, MoE with a shared MLP or the shared MLP as the
+  dense FFN) and Bamba (Mamba-2 and RoPE attention from `attn_layer_indices`) safetensors;
+  llama.cpp GGUF archs `granite`, `granitemoe` and `granitehybrid` (µP keys,
+  `rope.scaling.finetuned`, per-layer `head_count_kv`). Mamba-2 layers in the generic
+  hybrid loader now also accept conv biases and D. `load_llama_safetensors`,
+  `load_gguf_llama`, `load_gguf_hybrid`, `hybrid_config_from_gguf` and Python
+  `from_pretrained` / `from_gguf` dispatch to them; Python maps model types `granite`,
+  `granitemoe`, `granitemoeshared`, `granitemoehybrid` and `bamba` (Bamba's
+  `attn_rotary_emb` → partial RoPE, as llama.cpp reads it) and refuses biases,
+  non-SiLU activations and `time_step_limit` clamps.
+- New fixtures `tests/data/granite_tiny/{granite,granite_moe,granite_hybrid,
+  granite_hybrid_dense,bamba}`: logits within 2e-6 of transformers from both formats;
+  every decode path agrees with the forward pass, and a Granite-4-style model trains
+  (`XlaGraniteLoader`, `PythonHybridModels`).
+
+## 2026-12 (continued) — Jamba, Mamba and FalconMamba: Mamba-1 layers inside `GPT`
+
+- New mixer kind 's' in `Config::layer_mixers`: the Mamba-1 selective SSM, in llama.cpp's
+  geometry (`ssm_heads` = inner width, `ssm_head_dim` = 1, `ssm_state`, new
+  `ssm_dt_rank`). in_proj → [x | z], a depthwise causal conv + SiLU on x, x_proj →
+  [dt | B | C], Δ = softplus(dt·W_dt + b), per-channel A = −exp(A_log) [I, N], the D skip,
+  × SiLU(z), out_proj. `ssm_bcdt_norm` RMS-normalizes dt, B and C with learned gains
+  (Jamba) or without (FalconMamba, eps `ssm_bcdt_eps`). The layers use the same
+  recurrent-state plumbing as Mamba-2 and Gated DeltaNet, so cached decode, batched
+  prefill (x_proj / dt_proj run as matrix products over the prompt rows), `BatchDecoder`,
+  speculative rollback, the bf16/int8/ternary weight modes and `drop_fp32_weights` all
+  apply. Before this, Mamba-1 ran only in the separate `core/mamba.h` model.
+- New autograd op `mamba_scan` (per-channel state, B/C shared by every channel; backward
+  recomputes from checkpoints every 64 steps, parallel over channel blocks), checked
+  against finite differences, as is the whole model with each dt/B/C norm mode.
+- Loaders (`load_mamba1_safetensors`, `load_gguf_mamba1`, `mamba1_config_from_gguf`):
+  JambaForCausalLM (Mamba-1 and RoPE-free GQA attention layers from
+  `attn_layer_period/offset`, softmax MoE FFNs from `expert_layer_period/offset` with the
+  top-k gates not renormalized, dense SwiGLU FFNs, also stored as expert 0),
+  MambaForCausalLM and FalconMambaForCausalLM safetensors, and llama.cpp GGUF arch `jamba`
+  (per-layer `head_count_kv`, stacked experts) and `mamba` (`ssm.dt_b_c_rms`).
+  `load_llama_safetensors`, `load_hybrid_safetensors`, `load_gguf_llama`,
+  `load_gguf_hybrid`, `hybrid_config_from_gguf` / `vgre_lm_open_hybrid_gguf` and Python
+  `from_pretrained` / `from_gguf` dispatch to them; Python maps model types `jamba`,
+  `mamba` and `falcon_mamba` (`dt_rank` "auto", single-expert Jamba) and refuses
+  projection biases.
+- New fixtures `tests/data/mamba1_tiny/{jamba,mamba,falcon_mamba}`: logits within 5e-6 of
+  transformers from both formats; every decode path agrees with the forward pass
+  (`XlaMamba1Loader`, `PythonHybridModels`).
+
 ## 2026-12 (continued) — Qwen3-Next and Qwen3.5: Gated DeltaNet and gated attention
 
 - New mixer kind 'g' in `Config::layer_mixers`: the Gated DeltaNet linear-attention

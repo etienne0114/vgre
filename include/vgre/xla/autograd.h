@@ -158,6 +158,13 @@ Var rms_norm_grouped(const Var& x, const Var& weight, int groups, float eps = 1e
 Var ssd_scan(const Var& x, const Var& dt, const Var& dt_bias, const Var& A_log, const Var& B,
              const Var& C, const Var& D, int heads, int groups);
 
+// Mamba-1 selective scan over T steps (one state per channel, Jamba / Mamba /
+// FalconMamba). x and delta [T,I] (delta = Δ, already softplus-ed), A_log [I,N]
+// (A = -e^{A_log}), B and C [T,N] (shared by every channel), D [I]. Per channel i:
+// S_i ← exp(Δ·A_i) ⊙ S_i + Δ·x_i·B, y_i = S_i·C + D_i·x_i; returns y [T,I]. The
+// backward recomputes the states from checkpoints every 64 steps.
+Var mamba_scan(const Var& x, const Var& delta, const Var& A_log, const Var& B, const Var& C, const Var& D);
+
 // Gated delta rule (Gated DeltaNet, Qwen3-Next) over T steps. q and k [T, G·N]
 // (G key heads of N channels, L2-normalized inside; value head h reads key head
 // h/(H/G)), v [T, H·P], a and b [T,H] (raw decay and write-strength inputs),

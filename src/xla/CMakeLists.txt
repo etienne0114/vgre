@@ -13,6 +13,7 @@ add_library(vgre_xla OBJECT
     model/checkpoint.cpp
     model/hf_loader.cpp
     model/hybrid_loader.cpp
+    model/mamba1_loader.cpp
     mamba_loader.cpp
     model_c_api.cpp
     autograd_c_api.cpp
@@ -110,6 +111,7 @@ if(VGRE_BUILD_NN_LIB)
         model/checkpoint.cpp
         model/hf_loader.cpp
         model/hybrid_loader.cpp
+        model/mamba1_loader.cpp
         model_c_api.cpp
         autograd_c_api.cpp
         safetensors.cpp

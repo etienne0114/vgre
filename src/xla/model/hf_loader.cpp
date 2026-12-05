@@ -121,6 +121,10 @@ struct LlamaNames {
     // norm gain and out_proj [D, inner] (Qwen3-Next / Qwen3.5 views provide them).
     std::string attn_gate = {};
     std::string gdn_in = {}, gdn_conv = {}, gdn_dt = {}, gdn_A_log = {}, gdn_norm = {}, gdn_out = {};
+    // Mamba-2 layers ('m', Granite-4 / Bamba) reuse the gdn_* names for in_proj [z | xBC | dt],
+    // the conv taps, dt bias, A_log, the gated-norm gain [inner] and out_proj, plus
+    // the conv bias and the D skip.
+    std::string ssm_conv_b = {}, ssm_D = {};
 };
 
 // Reader is SafeTensors or GGUF — both expose info(name)->shape and load(name, Literal&).
@@ -231,10 +235,11 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
         KVH = c.kv_heads_of(l);
         rotDim = c.global_rope_dim > 0 && c.global_layer(l) ? hd : c.rotary_dim();
         const bool ownKV = !c.kv_shared(l);
-        const bool gdnL = c.mixer_of(l) == 'g';           // Gated DeltaNet layer: no attention tensors
-        if (c.mixer_of(l) != 'a' && !gdnL) {
-            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) + ": this loader maps attention and Gated "
-                                           "DeltaNet layers only");
+        const char mixer = c.mixer_of(l);
+        const bool gdnL = mixer == 'g' || mixer == 'm';   // recurrent layer: no attention tensors
+        if (mixer != 'a' && !gdnL) {
+            VGRE_LOG_ERROR("llama_loader", "layer " + std::to_string(l) + ": this loader maps attention, Mamba-2 and "
+                                           "Gated DeltaNet layers only");
             ok = false;
             break;
         }
@@ -380,13 +385,17 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             if (ok) { put(vp(l, "W_uk"), uk); put(vp(l, "W_uv"), uv); }
         } else if (gdnL) {
             const int64_t W = c.ssm_in_dim(), Cd = c.ssm_conv_dim(), In = c.ssm_inner(), Hs = c.ssm_heads;
-            if (nm.gdn_in.empty()) {
-                VGRE_LOG_ERROR("llama_loader", "this checkpoint format has no Gated DeltaNet layers");
+            const bool mamba2 = mixer == 'm';
+            if (nm.gdn_in.empty() || (mamba2 && nm.ssm_D.empty())) {
+                VGRE_LOG_ERROR("llama_loader", std::string("this checkpoint format has no ") +
+                                               (mamba2 ? "Mamba-2" : "Gated DeltaNet") + " layers");
                 ok = false;
                 break;
             }
-            if (c.ssm_conv_bias) {
-                VGRE_LOG_ERROR("llama_loader", "Gated DeltaNet convolutions have no bias — set ssm_conv_bias=false");
+            const bool ckptConvB = !nm.ssm_conv_b.empty() && rd.info(src(l, nm.ssm_conv_b)) != nullptr;
+            if (c.ssm_conv_bias != ckptConvB) {
+                VGRE_LOG_ERROR("llama_loader", ckptConvB ? "the checkpoint has a convolution bias — set ssm_conv_bias"
+                                                         : "the checkpoint's convolutions have no bias — set ssm_conv_bias=false");
                 ok = false;
                 break;
             }
@@ -400,9 +409,11 @@ bool loadLlamaCore(GPT& model, Reader& rd, const LlamaNames& nm, bool ropePermut
             };
             { auto w = exact(nm.gdn_in, W, D); if (ok) put(vp(l, "ssm_in"), transpose(w, W, D)); }
             { auto w = exact(nm.gdn_conv, Cd, c.ssm_conv); if (ok) put(vp(l, "ssm_conv_w"), w); }
+            if (ckptConvB) { auto w = exact(nm.ssm_conv_b, Cd, 1); if (ok) put(vp(l, "ssm_conv_b"), w); }
             { auto w = exact(nm.gdn_dt, Hs, 1); if (ok) put(vp(l, "ssm_dt_bias"), w); }
             { auto w = exact(nm.gdn_A_log, Hs, 1); if (ok) put(vp(l, "ssm_A_log"), w); }
-            { auto w = exact(nm.gdn_norm, c.ssm_head_dim, 1); if (ok) put(vp(l, "ssm_norm_g"), w); }
+            if (mamba2) { auto w = exact(nm.ssm_D, Hs, 1); if (ok) put(vp(l, "ssm_D"), w); }
+            { auto w = exact(nm.gdn_norm, mamba2 ? In : c.ssm_head_dim, 1); if (ok) put(vp(l, "ssm_norm_g"), w); }
             { auto w = exact(nm.gdn_out, D, In); if (ok) put(vp(l, "ssm_out"), transpose(w, D, In)); }
         } else {
         loadHeads(src(l, nm.q), vp(l, "Wq"), H,   ropePermute);   // query: H heads
@@ -1501,7 +1512,226 @@ bool load_gguf_qwen3next(GPT& model, const std::string& path) {
     return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
 }
 
+// Granite family (Granite 3.x dense / MoE, Granite-4 hybrids) and Bamba views:
+//  * Mamba-2 layers: Hugging Face stores the conv taps [conv_dim, 1, K] — exposed as
+//    "gdn.conv" [conv_dim, K]; GGUF stores A = -exp(A_log) — exposed as "gdn.A_log".
+//  * Hugging Face's shared MLP fuses gate and up rows in shared_mlp.input_linear
+//    [2F, D] — exposed as "shared.gate" / "shared.up" row slices. (Routed experts
+//    are read fused: block_sparse_moe.input_linear [E, 2F, D], output_linear
+//    [E, D, F].)
+template <class Reader>
+bool addGraniteViews(FusedView<Reader>& view, Reader& rd, const Config& c, const std::string& pre, bool gguf,
+                     const std::string& mambaPre) {
+    const int64_t Cd = c.ssm_conv_dim(), K = c.ssm_conv, Hs = c.ssm_heads;
+    for (int l = 0; l < c.n_layer; ++l) {
+        const std::string p = pre + std::to_string(l) + ".";
+        if (c.mixer_of(l) == 'm') {
+            if (!gguf) {
+                const std::string n = p + mambaPre + "conv1d.weight";
+                view.addDerived(p + "gdn.conv", {Cd, K}, [&rd, n, Cd, K](std::vector<float>& out) {
+                    Literal lit;
+                    if (!rd.info(n) || !rd.load(n, lit) || (int64_t)lit.data.size() != Cd * K) {
+                        VGRE_LOG_ERROR("granite_loader", "missing or misshaped tensor " + n);
+                        return false;
+                    }
+                    out = std::move(lit.data);
+                    return true;
+                });
+            } else {
+                const std::string n = p + "ssm_a";
+                view.addDerived(p + "gdn.A_log", {Hs}, [&rd, n, Hs](std::vector<float>& out) {
+                    Literal lit;
+                    if (!rd.info(n) || !rd.load(n, lit) || (int64_t)lit.data.size() != Hs) {
+                        VGRE_LOG_ERROR("granite_loader", "missing or misshaped tensor " + n);
+                        return false;
+                    }
+                    out = std::move(lit.data);
+                    for (float& a : out) {
+                        if (!(a < 0.0f)) { VGRE_LOG_ERROR("granite_loader", "ssm_a must be negative"); return false; }
+                        a = std::log(-a);
+                    }
+                    return true;
+                });
+            }
+        }
+        if (!gguf) {
+            const std::string fused = p + "shared_mlp.input_linear.weight";
+            if (const auto* t = rd.info(fused)) {
+                if (t->shape.size() != 2 || t->shape[0] % 2 != 0) {
+                    VGRE_LOG_ERROR("granite_loader", "bad shape of " + fused);
+                    return false;
+                }
+                const int64_t F = t->shape[0] / 2;
+                view.addSlice(p + "shared.gate", fused, 0, F);
+                view.addSlice(p + "shared.up", fused, F, F);
+            }
+        }
+    }
+    return true;
+}
+
+// Granite 3.x (GraniteForCausalLM, GraniteMoe(Shared)ForCausalLM), Granite-4
+// (GraniteMoeHybridForCausalLM: Mamba-2 and attention layers, MoE with a shared
+// MLP or a dense MLP) and Bamba (BambaForCausalLM) from Hugging Face safetensors.
+// The µP scalars are Config fields (embed_mult, residual_mult, logits_scaling,
+// attn_scale).
+bool load_granite_safetensors(GPT& model, const std::string& path) {
+    auto st = SafeTensors::open(path);
+    if (!st) { VGRE_LOG_ERROR("granite_loader", "cannot open " + path); return false; }
+    const Config& c = model.config();
+    const std::string mp = "model.";
+    const bool bamba = st->info(mp + "final_layernorm.weight") != nullptr;
+    FusedView<SafeTensors> view(*st);
+    if (!addGraniteViews(view, *st, c, mp + "layers.", /*gguf=*/false, "mamba.")) return false;
+    LlamaNames nm{
+        mp + "embed_tokens.weight", mp + (bamba ? "final_layernorm.weight" : "norm.weight"), "lm_head.weight",
+        mp + "layers.", "input_layernorm.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight",
+        "self_attn.v_proj.weight", "self_attn.o_proj.weight",
+        bamba ? "pre_ff_layernorm.weight" : "post_attention_layernorm.weight",
+        bamba ? "feed_forward.gate_proj.weight" : "mlp.gate_proj.weight",
+        bamba ? "feed_forward.up_proj.weight" : "mlp.up_proj.weight",
+        bamba ? "feed_forward.down_proj.weight" : "mlp.down_proj.weight",
+        "self_attn.q_proj.bias", "self_attn.k_proj.bias", "self_attn.v_proj.bias"};
+    nm.gdn_in = "mamba.in_proj.weight"; nm.gdn_conv = "gdn.conv"; nm.ssm_conv_b = "mamba.conv1d.bias";
+    nm.gdn_dt = "mamba.dt_bias"; nm.gdn_A_log = "mamba.A_log"; nm.ssm_D = "mamba.D";
+    nm.gdn_norm = "mamba.norm.weight"; nm.gdn_out = "mamba.out_proj.weight";
+    nm.router = "block_sparse_moe.router.layer.weight";
+    nm.exp_gate_up_rows = "block_sparse_moe.input_linear.weight";
+    nm.exp_down = "block_sparse_moe.output_linear.weight";
+    nm.exps_stacked = true;
+    bool sharedMlp = false;
+    for (int l = 0; l < c.n_layer && !sharedMlp; ++l)
+        sharedMlp = st->info(mp + "layers." + std::to_string(l) + ".shared_mlp.input_linear.weight") != nullptr;
+    if (sharedMlp) {                    // the shared MLP: the dense FFN, or the MoE layers' shared expert
+        nm.gate = nm.sh_gate = "shared.gate";
+        nm.up = nm.sh_up = "shared.up";
+        nm.down = nm.sh_down = "shared_mlp.output_linear.weight";
+    }
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/true);
+}
+
+bool load_gguf_granite(GPT& model, const std::string& path) {
+    auto g = GGUF::open(path);
+    if (!g) { VGRE_LOG_ERROR("granite_loader", "cannot open " + path); return false; }
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "granite" && arch != "granitemoe" && arch != "granitehybrid") {
+        VGRE_LOG_ERROR("granite_loader", "GGUF architecture '" + arch + "' is not Granite");
+        return false;
+    }
+    const Config& c = model.config();
+    if (c.moe()) {
+        auto used = g->metadataNumber(arch + ".expert_used_count");
+        if (!used || (int)*used != c.n_expert_used) {
+            VGRE_LOG_ERROR("granite_loader", "GGUF expert_used_count does not match n_expert_used");
+            return false;
+        }
+    }
+    if (!applyGgufRope(model, *g, arch, /*partialOk=*/true)) return false;
+    FusedView<GGUF> view(*g);
+    if (!addGraniteViews(view, *g, c, "blk.", /*gguf=*/true, "")) return false;
+    LlamaNames nm{
+        "token_embd.weight", "output_norm.weight", "output.weight", "blk.",
+        "attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+        "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight",
+        "attn_q.bias", "attn_k.bias", "attn_v.bias"};
+    nm.gdn_in = "ssm_in.weight"; nm.gdn_conv = "ssm_conv1d.weight"; nm.ssm_conv_b = "ssm_conv1d.bias";
+    nm.gdn_dt = "ssm_dt.bias"; nm.gdn_A_log = "gdn.A_log"; nm.ssm_D = "ssm_d";
+    nm.gdn_norm = "ssm_norm.weight"; nm.gdn_out = "ssm_out.weight";
+    nm.router = "ffn_gate_inp.weight";
+    nm.exp_gate = "ffn_gate_exps.weight"; nm.exp_up = "ffn_up_exps.weight"; nm.exp_down = "ffn_down_exps.weight";
+    nm.exps_stacked = true;
+    nm.sh_gate = "ffn_gate_shexp.weight"; nm.sh_up = "ffn_up_shexp.weight"; nm.sh_down = "ffn_down_shexp.weight";
+    // llama.cpp stores q/k in its interleaved RoPE order (as for arch llama).
+    return loadLlamaCore(model, view, nm, /*ropePermute=*/false);
+}
+
+// Configuration of a llama.cpp Granite GGUF (arch granite, granitemoe,
+// granitehybrid): the µP scalars (embedding_scale, residual_scale, logit_scale,
+// attention.scale), RoPE switched by rope.scaling.finetuned, every layer MoE when
+// there are experts (with the shared MLP's width), and for granitehybrid the
+// Mamba-2 layers (no KV heads) with their geometry.
+bool granite_config_from_gguf(const std::string& path, int max_seq, Config& cfg, std::string* err) {
+    auto fail = [&](const std::string& m) { if (err) *err = m; return false; };
+    auto g = GGUF::open(path);
+    if (!g) return fail("cannot open " + path);
+    const std::string arch = g->metadataString("general.architecture");
+    if (arch != "granite" && arch != "granitemoe" && arch != "granitehybrid")
+        return fail("GGUF architecture '" + arch + "' is not Granite");
+    const std::string a = arch + ".";
+    auto num = [&](const std::string& k) { return g->metadataNumber(a + k); };
+    auto posInt = [](std::optional<double> v, int& out) {
+        if (!v || *v <= 0 || *v != (double)(int)*v) return false;
+        out = (int)*v; return true;
+    };
+    Config n;
+    int ff = 0;
+    if (!posInt(num("block_count"), n.n_layer) || !posInt(num("embedding_length"), n.d_model) ||
+        !posInt(num("attention.head_count"), n.n_head) || !posInt(num("feed_forward_length"), ff))
+        return fail("GGUF is missing block_count / embedding_length / attention.head_count / feed_forward_length");
+    const int L = n.n_layer;
+    std::vector<double> kv;
+    if (auto arr = g->metadataNumberArray(a + "attention.head_count_kv")) kv = *arr;
+    else kv.assign((size_t)L, num("attention.head_count_kv").value_or((double)n.n_head));
+    if ((int)kv.size() != L) return fail("attention.head_count_kv must have one entry per layer");
+    n.layer_mixers.assign((size_t)L, 'a');
+    int kvHeads = 0, firstSsm = -1;
+    for (int l = 0; l < L; ++l) {
+        if (kv[(size_t)l] > 0) {
+            if (kvHeads && kvHeads != (int)kv[(size_t)l]) return fail("attention layers with different KV head counts");
+            kvHeads = (int)kv[(size_t)l];
+        } else {
+            if (arch != "granitehybrid") return fail("a layer without KV heads outside granitehybrid");
+            n.layer_mixers[(size_t)l] = 'm';
+            if (firstSsm < 0) firstSsm = l;
+        }
+    }
+    n.n_kv_head = kvHeads > 0 ? kvHeads : n.n_head;
+    if (auto kl = num("attention.key_length")) n.head_dim_override = (int)*kl;
+    else if (n.d_model % n.n_head != 0) return fail("embedding_length is not divisible by attention.head_count");
+    if (n.head_dim_override == n.d_model / n.n_head && n.d_model % n.n_head == 0) n.head_dim_override = 0;
+    n.norm_eps = (float)num("attention.layer_norm_rms_epsilon").value_or(1e-6);
+    n.rope_base = (float)num("rope.freq_base").value_or(10000.0);
+    n.attn_scale = (float)num("attention.scale").value_or(0.0);
+    n.embed_mult = (float)num("embedding_scale").value_or(0.0);
+    n.residual_mult = (float)num("residual_scale").value_or(0.0);
+    n.logits_scaling = (float)num("logit_scale").value_or(0.0);
+    if (num("rope.scaling.finetuned").value_or(1.0) == 0.0) n.nope_interval = 1;   // Granite's RoPE switch
+    if (firstSsm >= 0) {
+        int inner = 0;
+        if (!posInt(num("ssm.conv_kernel"), n.ssm_conv) || !posInt(num("ssm.inner_size"), inner) ||
+            !posInt(num("ssm.state_size"), n.ssm_state) || !posInt(num("ssm.time_step_rank"), n.ssm_heads))
+            return fail("granitehybrid GGUF is missing the ssm.* sizes");
+        n.ssm_groups = (int)num("ssm.group_count").value_or(1.0);
+        if (n.ssm_groups < 1 || inner % n.ssm_heads != 0) return fail("bad ssm.group_count / ssm.inner_size");
+        n.ssm_head_dim = inner / n.ssm_heads;
+        n.ssm_norm_groups = n.ssm_groups;            // llama.cpp normalizes per group
+        n.ssm_conv_bias = g->info("blk." + std::to_string(firstSsm) + ".ssm_conv1d.bias") != nullptr;
+    }
+    if (!posInt(num("expert_count"), n.n_expert)) n.n_expert = 0;
+    if (n.n_expert > 0) {
+        if (!posInt(num("expert_used_count"), n.n_expert_used)) return fail("MoE GGUF needs expert_used_count");
+        n.expert_ff = ff;
+        n.shared_ff = (int)num("expert_shared_feed_forward_length").value_or(0.0);
+        n.moe_norm_topk = true;                      // softmax over the selected logits
+        if (firstSsm >= 0) n.layer_ffns.assign((size_t)L, 'e');
+        if (!g->info("blk.0.ffn_gate_inp.weight")) return fail("MoE GGUF without an expert router");
+    } else {
+        n.d_ff = ff;
+        if (firstSsm >= 0) n.layer_ffns.assign((size_t)L, 'f');
+    }
+    if (firstSsm < 0) n.layer_mixers.clear();
+    const auto* emb = g->info("token_embd.weight");
+    if (!emb || emb->shape.size() != 2 || emb->shape[1] != n.d_model) return fail("bad token_embd.weight");
+    n.vocab = (int)emb->shape[0];
+    n.tie_embeddings = g->info("output.weight") == nullptr;
+    const int ctx = (int)std::min(num("context_length").value_or(8192.0), 8192.0);
+    n.max_seq = max_seq > 0 ? max_seq : std::max(ctx, 1);
+    cfg = n;
+    return true;
+}
+
 bool load_llama_safetensors(GPT& model, const std::string& path) {
+    if (model.config().mamba1()) return load_mamba1_safetensors(model, path);
     if (model.config().gdn() || model.config().attn_out_gate) return load_qwen3next_safetensors(model, path);
     auto st = SafeTensors::open(path);
     if (!st) { VGRE_LOG_ERROR("llama_loader", "cannot open " + path); return false; }
@@ -1509,6 +1739,18 @@ bool load_llama_safetensors(GPT& model, const std::string& path) {
         st->info("model.layers.0.mixer.q_proj.weight")) {          // Mamba-2 / Nemotron-H blocks
         st.reset();
         return load_hybrid_safetensors(model, path);
+    }
+    {   // Granite MoE / shared MLP, Granite-4 / Bamba Mamba-2 layers
+        bool granite = false;
+        for (int l = 0; l < model.config().n_layer && !granite; ++l) {
+            const std::string p = "model.layers." + std::to_string(l) + ".";
+            granite = st->info(p + "mamba.in_proj.weight") || st->info(p + "shared_mlp.input_linear.weight") ||
+                      st->info(p + "block_sparse_moe.input_linear.weight");
+        }
+        if (granite) {
+            st.reset();
+            return load_granite_safetensors(model, path);
+        }
     }
     if (st->info("model.layers.0.self_attn.qkv_proj.weight")) {   // Phi-3: fused projections
         st.reset();
@@ -1606,6 +1848,14 @@ bool load_gguf_llama(GPT& model, const std::string& path) {
     if (isGemmaArch(arch)) {
         g.reset();
         return load_gguf_gemma(model, path);
+    }
+    if (arch == "jamba" || arch == "mamba") {
+        g.reset();
+        return load_gguf_mamba1(model, path);
+    }
+    if (arch == "granite" || arch == "granitemoe" || arch == "granitehybrid") {
+        g.reset();
+        return load_gguf_granite(model, path);
     }
     if (arch == "mamba2" || arch == "nemotron_h" || arch == "nemotron_h_moe") {
         g.reset();

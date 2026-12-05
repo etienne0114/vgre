@@ -1030,6 +1030,12 @@ add_test(NAME XlaHybridLoader COMMAND test_hybrid_loader ${CMAKE_SOURCE_DIR}/tes
 add_executable(test_qwen3next_loader xla/test_qwen3next_loader.cpp)
 target_link_libraries(test_qwen3next_loader PRIVATE vgre Threads::Threads)
 add_test(NAME XlaQwen3NextLoader COMMAND test_qwen3next_loader ${CMAKE_SOURCE_DIR}/tests/data/qwen3next_tiny)
+add_executable(test_mamba1_loader xla/test_mamba1_loader.cpp)
+target_link_libraries(test_mamba1_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaMamba1Loader COMMAND test_mamba1_loader ${CMAKE_SOURCE_DIR}/tests/data/mamba1_tiny)
+add_executable(test_granite_loader xla/test_granite_loader.cpp)
+target_link_libraries(test_granite_loader PRIVATE vgre Threads::Threads)
+add_test(NAME XlaGraniteLoader COMMAND test_granite_loader ${CMAKE_SOURCE_DIR}/tests/data/granite_tiny)
 
 # vgre_lm C ABI: speculative decode lossless + batched-prefill toggle.
 add_executable(test_lm_c_api xla/test_lm_c_api.cpp)
