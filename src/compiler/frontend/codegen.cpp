@@ -1149,45 +1149,99 @@ struct Codegen {
         if (emitVecTexInit(dst, def, src)) return;                              // vecT v = texND<vecT>(…)
         if (src.kind == Expr::Call && src.str.rfind("make_", 0) == 0) {          // make_T(c0,…)
             if (src.args.size() != def->members.size()) { fail("'" + src.str + "' component count mismatch"); return; }
+            // Every component first, copied out (a member read is v's own register):
+            // `v = make_float2(v.y, v.x)` reads v before writing it.
+            std::vector<std::string> vals;
+            for (size_t i = 0; i < def->members.size(); ++i) {
+                const Type& mt = def->members[i].type;
+                Val a = coerce(emitExpr(*src.args[i]), mt);
+                if (failed) return;
+                std::string t = fresh(classOf(mt));
+                emit(std::string(movFor(mt)) + t + ", " + a.reg + ";");
+                vals.push_back(t);
+            }
             for (size_t i = 0; i < def->members.size(); ++i) {
                 const auto& m = def->members[i];
-                Val a = coerce(emitExpr(*src.args[i]), m.type);
-                if (failed) return;
-                emit(std::string(movFor(m.type)) + dm[m.name].reg + ", " + a.reg + ";");
+                emit(std::string(movFor(m.type)) + localStructMembers_[dst][m.name].reg + ", " + vals[i] + ";");
             }
             return;
         }
-        if (src.kind == Expr::Index) {                                           // V v = p[i]
-            Type et = indexPointee(src);
-            if (et.base == Type::Struct && et.ptr == 0) {
-                for (const auto& m : def->members) {
-                    MemberAddr ma = structArrayMember(src, m.name);
-                    if (failed) return;
-                    if (!ma.ok) { fail("cannot load struct member '" + m.name + "'"); return; }
-                    emit("ld." + std::string(ma.space == Space::Shared ? "shared." : "global.") +
-                         ldSuffix(ma.type) + " " + dm[m.name].reg + ", [" + ma.reg + "];");
-                }
-                return;
+        if (const StructDef* sdef = structPlaceDef(src)) {                         // V v = p[i] / *p
+            if (sdef != def) { fail("struct load of a different struct type"); return; }
+            std::vector<std::string> vals = loadStructPlace(src, def);
+            if (failed) return;
+            for (size_t i = 0; i < def->members.size(); ++i) {
+                const auto& m = def->members[i];
+                emit(std::string(movFor(m.type)) + localStructMembers_[dst][m.name].reg + ", " + vals[i] + ";");
             }
+            return;
         }
+        if (failed) return;
         emitStructCopy(dst, src);
     }
 
-    // Whole-struct store `p[i] = rhs` where rhs is a struct variable or a
-    // `make_<vectype>(...)` constructor. Returns true if it handled the assignment
-    // (a struct store), false if `lhs` isn't a struct-array element (fall through).
-    bool emitStructStore(const Expr& lhs, const Expr& rhs) {
-        if (lhs.kind != Expr::Index) return false;
-        Type et = indexPointee(lhs);
-        if (!(et.base == Type::Struct && et.ptr == 0)) return false;
+    // The struct type of a struct-valued place in memory — `p[i]` (struct-array
+    // element) or `*p` (struct pointer) — or nullptr when `place` is not one.
+    const StructDef* structPlaceDef(const Expr& place) {
+        Type et;
+        if (place.kind == Expr::Index) et = indexPointee(place);
+        else if (place.kind == Expr::Unary && place.str == "*" && place.args.size() == 1) {
+            et = estimateType(*place.args[0]);
+            if (et.ptr != 1) return nullptr;
+            et.ptr = 0;
+        } else return nullptr;
+        if (!(et.base == Type::Struct && et.ptr == 0)) return nullptr;
         const StructDef* def = mod_ ? mod_->findStruct(et.structName) : nullptr;
-        if (!def) { fail("unknown struct '" + et.structName + "'"); return true; }
-        auto storeMember = [&](const StructMember& m, const std::string& srcReg) {
-            MemberAddr ma = structArrayMember(lhs, m.name);
-            if (failed || !ma.ok) { if (!failed) fail("cannot store struct member '" + m.name + "'"); return; }
-            emit("st." + std::string(ma.space == Space::Shared ? "shared." : "global.") +
-                 stSuffix(ma.type) + " [" + ma.reg + "], " + srcReg + ";");
-        };
+        if (!def) fail("unknown struct '" + et.structName + "'");
+        return def;
+    }
+    // The address of every member of a struct place (see structPlaceDef).
+    std::vector<MemberAddr> structPlaceMembers(const Expr& place, const StructDef* def) {
+        std::vector<MemberAddr> out;
+        if (place.kind == Expr::Index) {
+            for (const auto& m : def->members) {
+                MemberAddr ma = structArrayMember(place, m.name);
+                if (failed) return {};
+                if (!ma.ok) { fail("cannot address struct member '" + m.name + "'"); return {}; }
+                out.push_back(ma);
+            }
+            return out;
+        }
+        Val pv = emitExpr(*place.args[0]);   // `*p`: the pointer, evaluated once
+        if (failed) return {};
+        for (const auto& m : def->members) {
+            MemberAddr ma;
+            ma.reg = fresh(RC::RD64);
+            emit("add.s64 " + ma.reg + ", " + pv.reg + ", " + std::to_string(m.offset) + ";");
+            ma.type = m.type; ma.space = pv.space; ma.ok = true;
+            out.push_back(ma);
+        }
+        return out;
+    }
+    std::string memSpace(const MemberAddr& ma) { return ma.space == Space::Shared ? "shared." : "global."; }
+    // Load every member of a struct place into fresh registers.
+    std::vector<std::string> loadStructPlace(const Expr& place, const StructDef* def) {
+        std::vector<MemberAddr> mas = structPlaceMembers(place, def);
+        std::vector<std::string> regs;
+        if (failed) return regs;
+        for (const auto& ma : mas) {
+            std::string d = fresh(classOf(ma.type));
+            emit("ld." + memSpace(ma) + ldSuffix(ma.type) + " " + d + ", [" + ma.reg + "];");
+            regs.push_back(d);
+        }
+        return regs;
+    }
+
+    // Whole-struct store `p[i] = rhs` / `*p = rhs`, rhs a struct variable, a
+    // `make_<vectype>(...)` constructor, or another struct place (`q[j]`, `*q`). Every
+    // source member is read before any is stored, so overlapping copies are value
+    // copies. Returns true if it handled the assignment, false if `lhs` isn't a struct
+    // place (fall through).
+    bool emitStructStore(const Expr& lhs, const Expr& rhs) {
+        const StructDef* def = structPlaceDef(lhs);
+        if (failed) return true;
+        if (!def) return false;
+        std::vector<std::string> vals;
         if (rhs.kind == Expr::Ident) {                                           // = a struct variable
             auto sit = vars.find(rhs.str);
             if (sit == vars.end() || sit->second.space != Space::LocalStruct) { fail("struct store from a non-struct value"); return true; }
@@ -1195,23 +1249,27 @@ struct Codegen {
             for (const auto& m : def->members) {
                 auto it = sm.find(m.name);
                 if (it == sm.end()) { fail("struct member mismatch in store"); return true; }
-                storeMember(m, it->second.reg);
-                if (failed) return true;
+                vals.push_back(it->second.reg);
             }
-            return true;
-        }
-        if (rhs.kind == Expr::Call && rhs.str.rfind("make_", 0) == 0) {          // = make_T(...)
+        } else if (rhs.kind == Expr::Call && rhs.str.rfind("make_", 0) == 0) {   // = make_T(...)
             if (rhs.args.size() != def->members.size()) { fail("'" + rhs.str + "' component count mismatch"); return true; }
             for (size_t i = 0; i < def->members.size(); ++i) {
-                const auto& m = def->members[i];
-                Val a = coerce(emitExpr(*rhs.args[i]), m.type);
+                Val a = coerce(emitExpr(*rhs.args[i]), def->members[i].type);
                 if (failed) return true;
-                storeMember(m, a.reg);
-                if (failed) return true;
+                vals.push_back(a.reg);
             }
-            return true;
+        } else {
+            const StructDef* sdef = structPlaceDef(rhs);
+            if (failed) return true;
+            if (sdef != def) { fail("unsupported whole-struct assignment (expected a struct variable, make_*, p[i] or *p of the same struct)"); return true; }
+            vals = loadStructPlace(rhs, def);
+            if (failed) return true;
         }
-        return false;
+        std::vector<MemberAddr> mas = structPlaceMembers(lhs, def);
+        if (failed) return true;
+        for (size_t i = 0; i < mas.size(); ++i)
+            emit("st." + memSpace(mas[i]) + stSuffix(mas[i].type) + " [" + mas[i].reg + "], " + vals[i] + ";");
+        return true;
     }
 
     Val emitAssign(const Expr& e) {

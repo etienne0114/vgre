@@ -58,7 +58,8 @@ static void check(const char* label, const std::string& src, int N,
         if (oc != rf) ++badRef;
         if (oc != oi) ++badInterp;
     }
-    if (badRef || badInterp) { std::printf("FAIL: %s vs-ref=%d vs-interp=%d\n", label, badRef, badInterp); ++g_fail; }
+    if (badRef || badInterp) { std::printf("FAIL: %s vs-ref=%d vs-interp=%d\n", label, badRef, badInterp); ++g_fail;
+        for (int i = 0; i < 8 && i < words; ++i) std::printf("    [%d] compiled=%g interp=%g ref=%g\n", i, outC[i], outI[i], ref[i]); }
     else std::printf("  %s (compiled) == interpreter == reference (%d words)\n", label, words);
 }
 
@@ -111,6 +112,42 @@ extern "C" __global__ void k(float2* out, int n){
 })";
         float* op = outC.data(); int n = N;
         check("float2-local-copy", src, N, {(void*)&op, (void*)&n}, 0, outC, outI, ref);
+    }
+
+    // 4) Whole-struct copies through memory and into existing variables: out[i] = in[i],
+    //    v = *p, v = make_T(v.y, v.x, …) (reads every member before writing), w = v, a
+    //    store through a struct pointer local, and a float* buffer viewed as float4* by
+    //    a cast. Before 2026-12-07 the compiled tier stored only member 0 for
+    //    `out[i] = in[i]` and rejected `w = v`.
+    {
+        std::vector<float> in(N * 4), outC(N * 4, -1.f), outI(N * 4, -2.f), ref(N * 4);
+        for (int i = 0; i < N * 4; ++i) in[i] = i * 0.5f + 1.0f;
+        for (int i = 0; i < N; ++i) {
+            const float x = in[i*4], y = in[i*4+1], z = in[i*4+2];
+            ref[i*4] = y; ref[i*4+1] = x; ref[i*4+2] = 7.0f; ref[i*4+3] = z + z;
+        }
+        const char* src = R"(
+extern "C" __global__ void k(const float* inf, float4* out, int n){
+    int i = threadIdx.x;
+    if (i < n) {
+        const float4* in = (const float4*)inf;
+        out[i] = in[i];
+        const float4* g = in + i;
+        float4 a;
+        a = *g;
+        a = make_float4(a.y, a.x, a.w, a.z);
+        float4 b;
+        b = a;
+        b.z = 7.0f;
+        b.w = b.w + (float)(sizeof(float4) / 16) * a.w;
+        float4* o = out;
+        o[i] = b;
+        o[i] = make_float4(o[i].y, o[i].x, o[i].z, o[i].w);   // in-place swap through memory
+        *(o + i) = make_float4(o[i].y, o[i].x, o[i].z, o[i].w);  // and back
+    }
+})";
+        const float* ip = in.data(); float* op = outC.data(); int n = N;
+        check("struct-copies", src, N, {(void*)&ip, (void*)&op, (void*)&n}, 1, outC, outI, ref);
     }
 
     if (g_fail == 0)

@@ -351,6 +351,155 @@ extern "C" __global__ void warp(int* o, float* f, const int* a, const float* x, 
             }
         }
     }
+    {   // structs and CUDA vector types: float4/int2 buffers, a float* viewed as float4*
+        // and back, a __shared__ float array viewed as float4, local struct copies,
+        // make_*, ->, *p, &p[i].m, sizeof, and struct pointer locals stepped by whole
+        // structs (the compiled tier is the reference; it has no __shared__ structs —
+        // those are checked against host values in the next case)
+        Case c;
+        c.name = "structs";
+        c.src = R"(
+struct Particle { float px; float py; int id; float m; };
+extern "C" __global__ void structs(float4* o4, const float* xs, Particle* ps, int2* o2, float* of, float* blk, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  int t = threadIdx.x;
+  __shared__ float tilef[256];
+  __shared__ float accm[1];
+  __shared__ int acci[1];
+  float4* tile = (float4*)tilef;
+  if (t == 0) { accm[0] = 0.0f; acci[0] = 0; }
+  const float4* v4 = (const float4*)xs;
+  if (i < n) tile[t] = v4[i]; else tile[t] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  __syncthreads();
+  if (i < n) {
+    float4 a = tile[t];
+    float4 b = tile[(t + 1) & 63];
+    float4 c;
+    c.x = a.x + b.y; c.y = a.y * 2.0f; c.z = a.z - b.w; c.w = (float)t;
+    o4[i] = c;
+    Particle* p = ps + i;
+    p->px = p->px + p->m * c.x;
+    p->id = p->id * 3 + i;
+    Particle q = *p;
+    q.py = -q.py;
+    ps[i].py = q.py + 1.0f;
+    atomicAdd(&accm[0], 1.0f);
+    atomicAdd(&acci[0], q.id & 7);
+    o2[i] = make_int2(q.id, (int)(q.px * 4.0f));
+    int2 sw = o2[i];
+    int2 tmp = sw;
+    sw.x = tmp.y; sw.y = tmp.x;
+    float* f = (float*)(o4 + i);
+    f[3] += 0.5f;
+    const Particle* pp = ps;
+    pp += i;
+    float* mp = &ps[i].m;
+    *mp = *mp * 0.5f;
+    of[i] = pp->m + (float)sw.x + (float)(sizeof(Particle) * 1000 + sizeof(int2));
+  }
+  __syncthreads();
+  if (t == 0) { blk[2 * blockIdx.x] = accm[0]; blk[2 * blockIdx.x + 1] = (float)acci[0]; }
+})";
+        const int n = 1000;
+        const int blocks = (n + 63) / 64;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        std::vector<uint32_t> xs = floats((size_t)4 * blocks * 64, rng, -8.0f, 8.0f);
+        for (auto& w : xs) { float q; std::memcpy(&q, &w, 4); q = std::round(q * 16.0f) / 16.0f; std::memcpy(&w, &q, 4); }
+        std::vector<uint32_t> ps((size_t)4 * (n + 1));
+        for (int k = 0; k <= n; ++k) {
+            const float px = (float)(k % 17) * 0.25f, py = (float)(k % 5) - 2.0f, m = (float)(k % 3) + 0.5f;
+            std::memcpy(&ps[4 * k], &px, 4); std::memcpy(&ps[4 * k + 1], &py, 4);
+            ps[4 * k + 2] = (uint32_t)(k * 7 % 100); std::memcpy(&ps[4 * k + 3], &m, 4);
+        }
+        c.bufs = {std::vector<uint32_t>((size_t)4 * n, 0), xs, ps, std::vector<uint32_t>((size_t)2 * n, 0),
+                  std::vector<uint32_t>(n, 0), std::vector<uint32_t>((size_t)2 * blocks, 0)};
+        c.isFloat = {true, true, false, false, true, true};   // ps mixes floats and ints: compare bits
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, 3, 4, 5, -1};
+        runCase(c);                                  // exact: every value is on a 1/64 grid
+    }
+    {   // by-value struct and vector kernel parameters (push constants), copied and read
+        struct Lin { float a; float b; int shift; };
+        struct F2 { float x, y; };
+        Case c;
+        c.name = "sparam";
+        c.src = R"(
+struct Lin { float a; float b; int shift; };
+extern "C" __global__ void sparam(float* y, int* q, const float* x, Lin L, float2 off, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  Lin m = L;
+  m.b = m.b + off.y;
+  y[i] = m.a * x[i] + m.b + off.x;
+  q[i] = (i << L.shift) + m.shift;
+})";
+        const int n = 777;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        std::vector<uint32_t> xs = floats(n, rng, -4.0f, 4.0f);
+        for (auto& w : xs) { float v; std::memcpy(&v, &w, 4); v = std::round(v * 8.0f) / 8.0f; std::memcpy(&w, &v, 4); }
+        c.bufs = {std::vector<uint32_t>(n, 0), std::vector<uint32_t>(n, 0), xs};
+        c.isFloat = {true, false, true};
+        c.scalars = {scalar(Lin{2.0f, -0.5f, 3}), scalar(F2{0.25f, 1.0f}), scalar(n)};
+        c.order = {0, 1, 2, -1, -2, -3};
+        runCase(c);                                  // exact: 1/8-grid values times 2
+    }
+    {   // __shared__ structs (a scalar with float and int atomics on its members, a float4
+        // array), a per-thread struct array and whole-struct copies out of shared memory —
+        // checked against values computed here (the compiled tier has no __shared__ structs)
+        const char* src = R"(
+struct Acc { float sum; int cnt; float mx; int tag; };
+extern "C" __global__ void sstruct(Acc* out, float4* o4, const float* x, int n) {
+  __shared__ Acc acc;
+  __shared__ float4 tile[64];
+  int t = threadIdx.x;
+  int i = blockIdx.x * 64 + t;
+  if (t == 0) { acc.sum = 0.0f; acc.cnt = 0; acc.mx = -1.0f; acc.tag = 7; }
+  float v = i < n ? x[i] : 0.0f;
+  tile[t] = make_float4(v, 2.0f * v, (float)t, -v);
+  __syncthreads();
+  if (i < n) { atomicAdd(&acc.sum, v); atomicAdd(&acc.cnt, 1); }
+  Acc loc[2];
+  loc[0].sum = v; loc[0].cnt = 0; loc[0].mx = 0.0f; loc[0].tag = 0;
+  loc[1] = loc[0];
+  loc[1].cnt = t;
+  float4 nb = tile[63 - t];
+  __syncthreads();
+  if (t == 0) out[blockIdx.x] = acc;
+  if (i < n) o4[i] = make_float4(nb.x + loc[1].sum, nb.y, nb.z + (float)loc[1].cnt, nb.w);
+})";
+        const int n = 1000, blocks = (n + 63) / 64;
+        std::vector<float> x(n);
+        for (int k = 0; k < n; ++k) x[k] = (float)((k * 37) % 101 - 50) / 16.0f;
+        std::vector<float> out((size_t)4 * blocks, -9.0f), o4((size_t)4 * n, -9.0f);
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "sstruct", err);
+        CHECK(gk != nullptr, "sstruct: GPU tier accepts the kernel: " + err);
+        if (gk) {
+            Arena arena;
+            arena.add(x.data(), x.size() * 4); arena.add(out.data(), out.size() * 4); arena.add(o4.data(), o4.size() * 4);
+            float* op = out.data(); float* o4p = o4.data(); const float* xp = x.data(); int nn = n;
+            void* args[] = {&op, &o4p, &xp, &nn};
+            std::string why;
+            CHECK(gk->launch({(uint32_t)blocks, 1, 1}, {64, 1, 1}, args, 4, arena.resolver(), &why), "sstruct: GPU launch: " + why);
+            size_t bad = 0;
+            for (int b = 0; b < blocks; ++b) {
+                float sum = 0.0f; int cnt = 0;
+                for (int t = 0; t < 64; ++t) if (b * 64 + t < n) { sum += x[b * 64 + t]; ++cnt; }
+                int32_t gc, gt; std::memcpy(&gc, &out[4 * b + 1], 4); std::memcpy(&gt, &out[4 * b + 3], 4);
+                if (out[4 * b] != sum || gc != cnt || out[4 * b + 2] != -1.0f || gt != 7) ++bad;
+            }
+            for (int i = 0; i < n; ++i) {
+                const int t = i % 64, j = i - t + 63 - t;
+                const float vj = j < n ? x[j] : 0.0f;
+                const float want[4] = {vj + x[i], 2.0f * vj, (float)(63 - t) + (float)t, -vj};
+                for (int c = 0; c < 4; ++c) if (o4[4 * i + c] != want[c]) ++bad;
+            }
+            std::printf("sstruct      %zu values, %zu mismatches\n", out.size() + o4.size(), bad);
+            CHECK(bad == 0, "sstruct: GPU == host");
+        }
+    }
     {   // switch: shared case blocks, fall-through, default in the middle, return,
         // and continue/break through a switch nested in a loop
         Case c;

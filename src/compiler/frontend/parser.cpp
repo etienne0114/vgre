@@ -440,6 +440,15 @@ struct Parser {
         return lhs;
     }
 
+    // `(Name*` / `(Name)` with Name a struct or CUDA vector type: a type in parens
+    // (a cast or sizeof), which isTypeStart's keyword test does not see.
+    bool structTypeInParens() const {
+        if (pos + 2 >= toks.size() || toks[pos + 1].kind != TokenKind::Identifier) return false;
+        const std::string& n = toks[pos + 1].text;
+        if (!(mod_ && mod_->findStruct(n)) && !isVectorTypeName(n)) return false;
+        return toks[pos + 2].kind == TokenKind::Star || toks[pos + 2].kind == TokenKind::RParen;
+    }
+
     ExprPtr parseUnary() {
         TokenKind k = kind();
         // sizeof: `sizeof(type)` folds to the type's byte size at parse time (a
@@ -447,7 +456,7 @@ struct Parser {
         // parser has no type inference) — a located error, never wrong code.
         if (k == TokenKind::KwSizeof) {
             advance();  // sizeof
-            if (at(TokenKind::LParen) && pos + 1 < toks.size() && isTypeStart(toks[pos + 1].kind)) {
+            if (at(TokenKind::LParen) && pos + 1 < toks.size() && (isTypeStart(toks[pos + 1].kind) || structTypeInParens())) {
                 advance();  // '('
                 Type t;
                 if (!parseType(t)) { fail("expected a type in sizeof"); return nullptr; }
@@ -455,6 +464,11 @@ struct Parser {
                 if (failed) return nullptr;
                 auto e = mkExpr(Expr::IntLit);
                 e->ival = sizeofType(t);
+                if (t.ptr == 0 && t.base == Type::Struct) {   // the struct table's size
+                    const StructDef* d = mod_ ? mod_->findStruct(t.structName) : nullptr;
+                    if (!d) { fail("sizeof of an unknown struct"); return nullptr; }
+                    e->ival = d->size;
+                }
                 e->wide = false;
                 return e;
             }
@@ -463,7 +477,7 @@ struct Parser {
         }
         // C-style cast: '(' <type> ')' <unary>. Distinguished from a parenthesized
         // expression by a type keyword right after '('.
-        if (k == TokenKind::LParen && pos + 1 < toks.size() && isTypeStart(toks[pos + 1].kind)) {
+        if (k == TokenKind::LParen && pos + 1 < toks.size() && (isTypeStart(toks[pos + 1].kind) || structTypeInParens())) {
             auto node = mkExpr(Expr::Cast);
             advance();  // '('
             if (!parseType(node->castType)) { fail("expected a type in cast"); return nullptr; }

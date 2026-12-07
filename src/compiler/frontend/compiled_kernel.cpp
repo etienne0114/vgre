@@ -1366,17 +1366,36 @@ struct Compiler {
         } else if (rhs.kind == Expr::Call && rhs.str.rfind("make_", 0) == 0) {   // = make_T(...)
             if (rhs.args.size() != cnt) { fail("'" + rhs.str + "' expects " + std::to_string(cnt) + " components"); return {}; }
             for (size_t i = 0; i < cnt; ++i) comps.push_back(compileExpr(*rhs.args[i]));
-        } else return {};                                     // not a struct-store RHS
+        } else {
+            // = p[j] / *q: a whole-struct copy through memory. Read every member into
+            // scratch slots first, so overlapping source and destination copy as a value.
+            const Type rt = estimateType(rhs);
+            if (!(rt.base == Type::Struct && rt.ptr == 0 && rt.structName == bt.structName)) {
+                fail("unsupported whole-struct assignment (expected make_*, a struct variable, p[i] or *p of the same struct)");
+                return {};
+            }
+            const size_t tmp = nextSlot; nextSlot += cnt;
+            StmtFn ld = compileStructLoadInit(rhs, def, tmp);
+            if (failed) return {};
+            if (!ld) { fail("unsupported whole-struct assignment source"); return {}; }
+            for (size_t i = 0; i < cnt; ++i) { const size_t si = tmp + i; comps.push_back([si](TS& ts) { return ts.regs[si]; }); }
+            comps[0] = [ld, tmp](TS& ts) { ld(ts); return ts.regs[tmp]; };   // load all, then member 0
+        }
         if (failed) return {};
+        // Every component is evaluated before any member is stored, so
+        // `p[i] = make_float2(p[i].y, p[i].x)` swaps.
+        const size_t vt = nextSlot; nextSlot += cnt;
         if (indexed)
-            return [baseP, idxE, structSize, offs, mts, comps, cnt](TS& ts) -> Cell {
+            return [baseP, idxE, structSize, offs, mts, comps, cnt, vt](TS& ts) -> Cell {
+                for (size_t i = 0; i < cnt; ++i) ts.regs[vt + i] = coerce(comps[i](ts), mts[i]);
                 int64_t addr = baseP(ts).asI() + idxE(ts).asI() * structSize;
-                for (size_t i = 0; i < cnt; ++i) memStore(addr + offs[i], mts[i], coerce(comps[i](ts), mts[i]));
+                for (size_t i = 0; i < cnt; ++i) memStore(addr + offs[i], mts[i], ts.regs[vt + i]);
                 return Cell::I(0);
             };
-        return [baseP, offs, mts, comps, cnt](TS& ts) -> Cell {
+        return [baseP, offs, mts, comps, cnt, vt](TS& ts) -> Cell {
+            for (size_t i = 0; i < cnt; ++i) ts.regs[vt + i] = coerce(comps[i](ts), mts[i]);
             int64_t addr = baseP(ts).asI();
-            for (size_t i = 0; i < cnt; ++i) memStore(addr + offs[i], mts[i], coerce(comps[i](ts), mts[i]));
+            for (size_t i = 0; i < cnt; ++i) memStore(addr + offs[i], mts[i], ts.regs[vt + i]);
             return Cell::I(0);
         };
     }
@@ -1387,6 +1406,44 @@ struct Compiler {
         if (op == "=") {                                      // whole-struct store?
             if (ExprFn ss = compileStructStore(lhs, *e.args[1])) return ss;
             if (failed) return {};
+        }
+        if (lhs.kind == Expr::Ident) {
+            if (auto sv = structVars.find(lhs.str); sv != structVars.end()) {   // v = <struct>
+                if (op != "=") { fail("compound assignment to a struct"); return {}; }
+                const StructDef* def = sv->second.def;
+                const size_t db = sv->second.base, cnt = def->members.size();
+                // Evaluate the whole value into scratch slots, then copy (so `v = make_T(v.y, v.x)`
+                // and `v = p[i]` read every source member before any is overwritten).
+                const size_t tmp = nextSlot; nextSlot += cnt;
+                const Expr& src = *e.args[1];
+                StmtFn fill;
+                if (src.kind == Expr::Call && src.str.rfind("make_", 0) == 0) {
+                    if (src.args.size() != cnt) { fail("'" + src.str + "' expects " + std::to_string(cnt) + " components"); return {}; }
+                    std::vector<ExprFn> comps; std::vector<Type> mt;
+                    for (size_t i = 0; i < cnt; ++i) { comps.push_back(compileExpr(*src.args[i])); mt.push_back(def->members[i].type); }
+                    if (failed) return {};
+                    fill = [tmp, comps, mt, cnt](TS& ts) { for (size_t i = 0; i < cnt; ++i) ts.regs[tmp + i] = coerce(comps[i](ts), mt[i]); };
+                } else if (src.kind == Expr::Ident) {
+                    auto sit = structVars.find(src.str);
+                    if (sit == structVars.end() || sit->second.def != def) { fail("struct copy type mismatch"); return {}; }
+                    const size_t sb = sit->second.base;
+                    fill = [tmp, sb, cnt](TS& ts) { for (size_t i = 0; i < cnt; ++i) ts.regs[tmp + i] = ts.regs[sb + i]; };
+                } else {
+                    const Type rt = estimateType(src);
+                    if (!(rt.base == Type::Struct && rt.ptr == 0 && rt.structName == def->name)) {
+                        fail("unsupported struct assignment (expected make_*, a struct variable, p[i] or *p of the same struct)");
+                        return {};
+                    }
+                    fill = compileStructLoadInit(src, def, tmp);
+                    if (failed) return {};
+                    if (!fill) { fail("unsupported struct assignment source"); return {}; }
+                }
+                return [fill, tmp, db, cnt](TS& ts) -> Cell {
+                    fill(ts);
+                    for (size_t i = 0; i < cnt; ++i) ts.regs[db + i] = ts.regs[tmp + i];
+                    return Cell::I(0);
+                };
+            }
         }
         ExprFn rhs = compileExpr(*e.args[1]);
         if (failed) return {};

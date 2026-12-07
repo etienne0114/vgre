@@ -91,7 +91,9 @@ struct Var {
     // Ptr: a pointer local — a fixed base (buffer or array, `base`) plus an element
     // offset held in the Function variable `var` (SPIR-V's logical addressing has
     // no free pointers, so `p + i` becomes (base, offset)).
-    enum Kind { Scalar, Array, Buffer, PushScalar, Ptr } kind = Scalar;
+    // StructVar: a struct (or CUDA vector type) local / __shared__ scalar, held as an
+    // array of 32-bit words (an Array of structs is W·N words).
+    enum Kind { Scalar, Array, Buffer, PushScalar, Ptr, StructVar } kind = Scalar;
     uint32_t var = 0;      // OpVariable id
     uint32_t sc = SC_Function;
     VK k = VK::I32;        // value / element kind
@@ -103,8 +105,19 @@ struct Var {
                            // so float atomics can run on them as integer atomics
 };
 
-// A pointer value: an element offset into a buffer or array.
-struct PtrVal { Var base; Val off; };
+// A pointer value: an element offset into a buffer or array, and the C type it
+// points to (`elem`). Offsets count the base's elements (32-bit words for every
+// 4-byte base); a struct element spans SLay::words of them.
+struct PtrVal { Var base; Val off; Type elem; };
+
+// A struct whose members are all 32-bit int/unsigned/float: member i is word i.
+struct SLay {
+    std::string name;
+    std::vector<std::string> names;
+    std::vector<Type> types;
+    uint32_t words = 0;
+    VK uniform = VK::U32;   // storage kind for a buffer of them: F32 when every member is float
+};
 
 // An addressable element: a pointer id + what it holds.
 struct LRef {
@@ -159,11 +172,14 @@ public:
         uint32_t pcBytes = kSpirvPcUserOffset;
         struct PendingPush { std::string name; int param; uint32_t member; VK k; Type t; };
         std::vector<PendingPush> pushes;
+        struct StructPush { std::string name; Type t; uint32_t member; };
+        std::vector<StructPush> structPushes;   // by-value struct params: one word per member
         for (size_t i = 0; i < k.params.size(); ++i) {
             const Param& p = k.params[i];
             SpirvParam& sp = out.params[i];
             if (p.type.ptr == 1) {
-                const VK ek = scalarKind(p.type, /*pointee=*/true);
+                Type pointee = p.type; pointee.ptr = 0;
+                const VK ek = isStructType(pointee) ? layout(pointee).uniform : scalarKind(p.type, /*pointee=*/true);
                 if (ek == VK::Bool) reject("bool* parameters are not supported on the GPU tier");
                 sp.buffer = true;
                 sp.binding = out.numBuffers++;
@@ -189,8 +205,18 @@ public:
                 pcOffsets.push_back(pcBytes);
                 pcBytes += 4;
                 kparams_[p.name] = v;
+            } else if (p.type.ptr == 0 && p.type.base == Type::Struct) {
+                const SLay& L = layout(p.type);
+                pcBytes = (pcBytes + 3) / 4 * 4;
+                sp.pcOffset = pcBytes;
+                sp.bytes = 4 * L.words;   // the struct's bytes, copied as they are
+                structPushes.push_back({p.name, p.type, (uint32_t)pcMembers.size()});
+                for (uint32_t w = 0; w < L.words; ++w) {
+                    pcMembers.push_back(typeOf(storageKind(L.types[w])));
+                    pcOffsets.push_back(pcBytes);
+                    pcBytes += 4;
+                }
             } else if (p.type.ptr == 0) {
-                if (p.type.base == Type::Struct) reject("struct parameters are not supported on the GPU tier");
                 const VK sk = scalarKind(p.type, false);
                 const uint32_t sz = sk == VK::F64 ? 8 : 4;
                 pcBytes = (pcBytes + sz - 1) / sz * sz;
@@ -241,6 +267,26 @@ public:
         fn_.isKernel = true;
         emit(fn_.head, OpFunction, {tVoid_, mainId, 0, functionType(tVoid_, {})});
         startFunction();
+        for (const auto& sp : structPushes) {   // a by-value struct param → a local copy
+            const SLay& L = layout(sp.t);
+            Var v;
+            v.kind = Var::StructVar;
+            v.k = VK::U32;
+            v.ctype = sp.t;
+            v.var = localVar(arrayType(tInt_, L.words));
+            SLoc d;
+            d.p = {v, {constU(0), VK::I32}, sp.t};
+            d.lay = &L;
+            for (uint32_t w = 0; w < L.words; ++w) {
+                const VK k = storageKind(L.types[w]);
+                const uint32_t pp = newId();
+                body(OpAccessChain, {pointer(SC_PushConstant, typeOf(k)), pp, pcVar_, constU(sp.member + w)});
+                const uint32_t id = newId();
+                body(OpLoad, {typeOf(k), id, pp});
+                store(memberRef(d, w), {id, k});
+            }
+            fn_.scopes.back()[sp.name] = v;
+        }
         for (const auto& s : k.body) stmt(*s);
         finishFunction();
 
@@ -294,6 +340,7 @@ private:
     std::set<int> written_;
     uint32_t sharedBytes_ = 0;
     bool usesF64_ = false;
+    std::map<std::string, SLay> lays_;           // struct layouts by name
     std::set<uint32_t> subgroupCaps_;            // GroupNonUniform* capabilities used
     uint32_t laneVar_ = 0, tUvec4_ = 0;          // SubgroupLocalInvocationId; ballot's uvec4
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
@@ -430,6 +477,45 @@ private:
     VK storageKind(const Type& t) {
         const VK k = scalarKind(t, false);
         return k == VK::Bool ? VK::I32 : k;
+    }
+
+    // ── Structs and CUDA vector types ─────────────────────────────────────────
+    static bool isStructType(const Type& t) { return t.ptr == 0 && t.base == Type::Struct; }
+    const SLay& layout(const Type& t) {
+        auto it = lays_.find(t.structName);
+        if (it != lays_.end()) return it->second;
+        const StructDef* d = mod_.findStruct(t.structName);
+        if (!d) reject("unknown struct '" + t.structName + "'");
+        SLay L;
+        L.name = d->name;
+        bool allFloat = !d->members.empty();
+        for (size_t i = 0; i < d->members.size(); ++i) {
+            const StructMember& m = d->members[i];
+            const bool ok32 = m.type.ptr == 0 && (m.type.base == Type::Int || m.type.base == Type::Float);
+            if (!ok32 || m.offset != (int)(4 * i))
+                reject("struct '" + d->name + "': only 32-bit int/unsigned/float members are supported on the GPU tier");
+            L.names.push_back(m.name);
+            L.types.push_back(m.type);
+            allFloat = allFloat && m.type.base == Type::Float;
+        }
+        L.words = (uint32_t)d->members.size();
+        if (L.words == 0 || d->size != (int)(4 * L.words)) reject("struct '" + d->name + "' has padding (not supported on the GPU tier)");
+        L.uniform = allFloat ? VK::F32 : VK::U32;
+        return lays_.emplace(t.structName, std::move(L)).first->second;
+    }
+    // How many base elements one `t` spans.
+    uint32_t words(const Type& t) { return isStructType(t) ? layout(t).words : 1; }
+    // Make `r` (a word of `base`) the C object of type `t` it holds: the same kind,
+    // or a float held as the bits of an integer word.
+    void adapt(LRef& r, const Var& base, const Type& t) {
+        const VK k = storageKind(t);
+        r.ctype = t;
+        if (k == base.k && !base.bits) return;
+        const bool intStorage = base.bits || isInt(base.k);
+        if (base.k == VK::F64 || k == VK::F64) reject("a pointer cast between double and 32-bit data is not supported on the GPU tier");
+        if (!intStorage && k != VK::F32) reject("an integer view of float memory is not supported on the GPU tier");
+        r.k = k;
+        r.bits = intStorage && k == VK::F32;
     }
 
     // ── Functions and blocks ───────────────────────────────────────────────────
@@ -609,9 +695,117 @@ private:
         return r;
     }
     LRef element(const PtrVal& p, Val idx) {
+        if (isStructType(p.elem)) reject("a struct value is used as a scalar");
         if (!isInt(promote(idx.k))) reject("array index must be an integer");
         idx = conv(idx, promote(idx.k));
-        return element(p.base, bin(OpIAdd, VK::I32, p.off.id, idx.id));
+        LRef r = element(p.base, bin(OpIAdd, VK::I32, p.off.id, idx.id));
+        adapt(r, p.base, p.elem);
+        return r;
+    }
+    // Scale an element count by the words one `elem` spans.
+    Val scaled(Val n, const Type& elem) {
+        const uint32_t w = words(elem);
+        return w == 1 ? n : bin(OpIMul, VK::I32, n.id, constU(w));
+    }
+
+    // A struct-valued place: its first word.
+    struct SLoc { PtrVal p; const SLay* lay = nullptr; };
+    // Static type queries (no code emitted).
+    bool isStructExpr(const Expr& e) const {
+        switch (e.kind) {
+            case Expr::Ident: { const Var* v = lookup(e.str); return v && v->kind == Var::StructVar; }
+            case Expr::Index: return isPointerExpr(*e.args[0]) && isStructType(pointee(*e.args[0]));
+            case Expr::Unary: return e.str == "*" && isStructType(pointee(*e.args[0]));
+            case Expr::Call: return e.str.rfind("make_", 0) == 0 && mod_.findStruct(e.str.substr(5));
+            default: return false;
+        }
+    }
+    Type structTypeOf(const Expr& e) const {
+        if (e.kind == Expr::Ident) return lookup(e.str)->ctype;
+        if (e.kind == Expr::Call) { Type t; t.base = Type::Struct; t.structName = e.str.substr(5); return t; }
+        return pointee(*e.args[0]);
+    }
+    // The C type a pointer expression points to.
+    Type pointee(const Expr& e) const {
+        switch (e.kind) {
+            case Expr::Ident: { const Var* v = lookup(e.str); if (v) return v->ctype; break; }
+            case Expr::Binary: return pointee(*e.args[isPointerExpr(*e.args[0]) ? 0 : 1]);
+            case Expr::Cast: { Type t = e.castType; if (t.ptr > 0) t.ptr--; return t; }
+            case Expr::Unary:
+                if (e.str == "&") {
+                    const Expr& t = *e.args[0];
+                    if (t.kind == Expr::Index) return pointee(*t.args[0]);
+                    if (t.kind == Expr::Unary && t.str == "*") return pointee(*t.args[0]);
+                    if (t.kind == Expr::Member) {
+                        const Expr& o = *t.args[0];
+                        const Type st = isStructExpr(o) ? structTypeOf(o) : pointee(o);
+                        if (const StructDef* d = mod_.findStruct(st.structName))
+                            if (const StructMember* m = d->find(t.str)) return m->type;
+                    }
+                }
+                break;
+            default: break;
+        }
+        return Type{};
+    }
+    SLoc structLoc(const Expr& e) {
+        SLoc l;
+        if (e.kind == Expr::Ident) {
+            const Var* v = lookup(e.str);
+            l.p = {*v, {constU(0), VK::I32}, v->ctype};
+        } else if (e.kind == Expr::Index) {
+            l.p = ptrOf(*e.args[0]);
+            Val i = rv(*e.args[1]);
+            if (!isInt(promote(i.k))) reject("array index must be an integer");
+            i = conv(i, promote(i.k));
+            l.p.off = bin(OpIAdd, VK::I32, l.p.off.id, scaled(i, l.p.elem).id);
+        } else if (e.kind == Expr::Unary && e.str == "*") {
+            l.p = ptrOf(*e.args[0]);
+        } else {
+            reject("unsupported struct expression");
+        }
+        if (!isStructType(l.p.elem)) reject("not a struct");
+        l.lay = &layout(l.p.elem);
+        return l;
+    }
+    LRef memberRef(const SLoc& l, uint32_t i) {
+        LRef r = element(l.p.base, bin(OpIAdd, VK::I32, l.p.off.id, constU(i)));
+        adapt(r, l.p.base, l.lay->types[i]);
+        return r;
+    }
+    uint32_t memberIndex(const SLay& L, const std::string& name) {
+        for (uint32_t i = 0; i < L.names.size(); ++i) if (L.names[i] == name) return i;
+        reject("no member '" + name + "' in '" + L.name + "'");
+    }
+    // `obj.f` or `ptr->f`.
+    LRef memberLv(const Expr& e) {
+        const Expr& obj = *e.args[0];
+        SLoc l;
+        if (isStructExpr(obj) && obj.kind != Expr::Call) {
+            l = structLoc(obj);
+        } else if (isPointerExpr(obj) && isStructType(pointee(obj))) {
+            l.p = ptrOf(obj);
+            l.lay = &layout(l.p.elem);
+        } else {
+            reject("struct member access is not supported here on the GPU tier");
+        }
+        return memberRef(l, memberIndex(*l.lay, e.str));
+    }
+    // dst = src for a whole struct: a struct place, or make_<type>(…).
+    void structAssign(const SLoc& dst, const Expr& src) {
+        const SLay& L = *dst.lay;
+        std::vector<Val> vals;
+        if (src.kind == Expr::Call && src.str.rfind("make_", 0) == 0) {
+            if (src.str.substr(5) != L.name) reject(src.str + " assigned to a '" + L.name + "'");
+            if (src.args.size() != L.words) reject(src.str + ": wrong number of arguments");
+            for (uint32_t i = 0; i < L.words; ++i) vals.push_back(rv(*src.args[i]));
+        } else {
+            if (!isStructExpr(src)) reject("a non-struct value assigned to a '" + L.name + "'");
+            const SLoc s = structLoc(src);
+            if (s.lay->name != L.name) reject("a '" + s.lay->name + "' assigned to a '" + L.name + "'");
+            for (uint32_t i = 0; i < L.words; ++i) vals.push_back(load(memberRef(s, i)));
+        }
+        for (uint32_t i = 0; i < L.words; ++i) store(memberRef(dst, i), vals[i]);   // after every read (overlap)
     }
 
     // Is `e` a pointer-valued expression (decided without emitting code)?
@@ -634,11 +828,11 @@ private:
         switch (e.kind) {
             case Expr::Ident: {
                 const Var* v = lookup(e.str);
-                if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) return {*v, {constU(0), VK::I32}};
+                if (v && (v->kind == Var::Buffer || v->kind == Var::Array)) return {*v, {constU(0), VK::I32}, v->ctype};
                 if (v && v->kind == Var::Ptr) {
                     const uint32_t id = newId();
                     body(OpLoad, {tInt_, id, v->var});
-                    return {*v->base, {id, VK::I32}};
+                    return {*v->base, {id, VK::I32}, v->ctype};
                 }
                 break;
             }
@@ -649,7 +843,7 @@ private:
                 Val n = rv(*e.args[leftPtr ? 1 : 0]);
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
                 n = conv(n, promote(n.k));
-                p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, n.id);
+                p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, scaled(n, p.elem).id);
                 return p;
             }
             case Expr::Unary:
@@ -660,24 +854,47 @@ private:
                         Val i = rv(*t.args[1]);
                         if (!isInt(promote(i.k))) reject("array index must be an integer");
                         i = conv(i, promote(i.k));
-                        p.off = bin(OpIAdd, VK::I32, p.off.id, i.id);
+                        p.off = bin(OpIAdd, VK::I32, p.off.id, scaled(i, p.elem).id);
                         return p;
                     }
                     if (t.kind == Expr::Unary && t.str == "*") return ptrOf(*t.args[0]);
+                    if (t.kind == Expr::Member) {   // &s.f / &p->f: the member's word
+                        const Expr& o = *t.args[0];
+                        SLoc l;
+                        if (isStructExpr(o) && o.kind != Expr::Call) l = structLoc(o);
+                        else if (isPointerExpr(o) && isStructType(pointee(o))) { l.p = ptrOf(o); l.lay = &layout(l.p.elem); }
+                        else reject("the address of a scalar variable is not supported on the GPU tier");
+                        const uint32_t m = memberIndex(*l.lay, t.str);
+                        PtrVal p = l.p;
+                        p.off = bin(OpIAdd, VK::I32, p.off.id, constU(m));
+                        p.elem = l.lay->types[m];
+                        return p;
+                    }
                     reject("the address of a scalar variable is not supported on the GPU tier");
                 }
                 break;
-            case Expr::Cast: {
+            case Expr::Cast: {   // a view of the same words as another element type
                 PtrVal p = ptrOf(*e.args[0]);
                 Type want = e.castType;
                 want.ptr = 0;
-                if (e.castType.ptr != 1 || scalarKind(want, true) != p.base.k)
-                    reject("pointer casts that change the element type are not supported on the GPU tier");
+                if (e.castType.ptr != 1) reject("pointer-to-pointer casts are not supported on the GPU tier");
+                checkView(p.base, want);
+                p.elem = want;
                 return p;
             }
             default: break;
         }
         reject("unsupported pointer expression");
+    }
+    // Can `base`'s elements be viewed as `t` (each 32-bit word as an int or float)?
+    void checkView(const Var& base, const Type& t) {
+        if (isStructType(t)) {
+            const SLay& L = layout(t);
+            for (const Type& m : L.types) { LRef r; r.k = base.k; adapt(r, base, m); }
+            return;
+        }
+        LRef r; r.k = base.k;
+        adapt(r, base, t);
     }
     LRef lv(const Expr& e) {
         if (e.kind == Expr::Ident) {
@@ -693,6 +910,7 @@ private:
             return element(p, rv(*e.args[1]));
         }
         if (e.kind == Expr::Unary && e.str == "*") return element(ptrOf(*e.args[0]), {constU(0), VK::I32});
+        if (e.kind == Expr::Member) return memberLv(e);
         reject("unsupported assignment target");
     }
     // The address argument of an atomic / pointer intrinsic.
@@ -711,6 +929,7 @@ private:
         if (op == "=") {
             const PtrVal p = ptrOf(*rhs);
             if (p.base.var != pv.base->var) reject("a pointer variable must keep pointing into the same buffer on the GPU tier");
+            checkView(p.base, pv.ctype);
             nv = p.off.id;
         } else {
             const uint32_t cur = newId();
@@ -721,6 +940,7 @@ private:
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
                 n = conv(n, promote(n.k));
             }
+            n = scaled(n, pv.ctype);
             const bool add = op == "+=" || op == "++";
             nv = bin(add ? OpIAdd : OpISub, VK::I32, cur, n.id).id;
         }
@@ -748,6 +968,7 @@ private:
                     LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits;
                     return load(r);
                 }
+                if (v->kind == Var::StructVar) reject("a struct value is used as a scalar");
                 if (v->kind == Var::PushScalar) {
                     const uint32_t p = newId();
                     body(OpAccessChain, {pointer(SC_PushConstant, typeOf(v->k)), p, pcVar_, constU(v->member)});
@@ -764,7 +985,7 @@ private:
                     (obj.str == "threadIdx" || obj.str == "blockIdx" || obj.str == "blockDim" || obj.str == "gridDim") &&
                     !lookup(obj.str))
                     return builtin(obj.str, comp);
-                reject("struct member access is not supported on the GPU tier");
+                return load(memberLv(e));
             }
             case Expr::Index: return load(lv(e));
             case Expr::Unary: return unary(e);
@@ -877,6 +1098,11 @@ private:
 
     Val assign(const Expr& e) {
         if (pointerUpdate(*e.args[0], e.str, e.args[1].get())) return {0, VK::Void};
+        if (isStructExpr(*e.args[0])) {
+            if (e.str != "=") reject("compound assignment to a struct");
+            structAssign(structLoc(*e.args[0]), *e.args[1]);
+            return {0, VK::Void};
+        }
         const LRef r = lv(*e.args[0]);
         Val v;
         if (e.str == "=") {
@@ -1427,7 +1653,7 @@ private:
             const PtrVal p = ptrOf(*s.expr);
             Type elem = s.type;
             elem.ptr = 0;
-            if (scalarKind(elem, true) != p.base.k) reject("pointer variable of a different element type");
+            checkView(p.base, elem);
             Var v;
             v.kind = Var::Ptr;
             v.k = p.base.k;
@@ -1439,6 +1665,34 @@ private:
             return;
         }
         if (s.arrayDims.size() > 1) reject("multi-dimensional arrays are not supported on the GPU tier");
+        if (isStructType(s.type)) {   // words: W for a struct, W·N for an array of them
+            const SLay& L = layout(s.type);
+            const uint32_t n = s.arraySize > 0 ? (uint32_t)s.arraySize : 1;
+            Var v;
+            v.kind = s.arraySize > 0 ? Var::Array : Var::StructVar;
+            v.k = VK::U32;
+            v.ctype = s.type;
+            const uint32_t objType = arrayType(tInt_, L.words * n);
+            if (s.isShared) {
+                if (s.expr) reject("__shared__ variables cannot have initialisers");
+                v.sc = SC_Workgroup;
+                v.var = newId();
+                emit(globals_, OpVariable, {pointer(SC_Workgroup, objType), v.var, SC_Workgroup});
+                sharedBytes_ += L.words * n * 4;
+            } else {
+                v.sc = SC_Function;
+                v.var = localVar(objType);
+            }
+            if (s.expr) {
+                if (s.arraySize > 0) reject("array initialisers are not supported on the GPU tier");
+                SLoc d;
+                d.p = {v, {constU(0), VK::I32}, v.ctype};
+                d.lay = &L;
+                structAssign(d, *s.expr);
+            }
+            fn_.scopes.back()[s.name] = v;
+            return;
+        }
         Var v;
         v.k = storageKind(s.type);
         v.ctype = s.type;

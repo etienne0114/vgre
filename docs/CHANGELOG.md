@@ -4,6 +4,35 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Structs and vector types on the GPU tier; whole-struct copy fixes on the CPU tiers
+
+- Vulkan tier: structs and CUDA vector types whose members are all 32-bit `int` /
+  `unsigned` / `float` (`float4`, `int2`, `uint3`, user structs without padding). A struct
+  is a run of 32-bit words in the buffer or array that holds it — member i is word i, and a
+  float member of integer storage is bitcast — so `T*` parameters, per-thread and
+  `__shared__` struct arrays and scalars, `.` / `->` / `p[i].f` / `*p`, whole-struct copies,
+  `make_*`, `&p[i].f` (also as an atomic target), struct pointer locals stepped by whole
+  structs, and casts between `float*` and `float4*` (any view of the same words) all work.
+  By-value struct and vector parameters travel as push-constant words and are copied into a
+  local. `test_vulkan_backend` cases `structs` (against the compiled tier), `sparam`, and
+  `sstruct` (`__shared__` structs with atomics on their members, against host values) are
+  exact on the Intel Iris Xe and lavapipe; dropping the per-struct offset scaling fails
+  `structs` on 10968 of 15132 values.
+- Fixed in the compiled tier (silent wrong results): a whole-struct store whose source is
+  memory — `out[i] = in[i]`, `o[i] = *g` with struct pointers — stored only member 0 and
+  left the rest untouched; and `p[i] = make_float2(p[i].y, p[i].x)` read members it had
+  already overwritten. Whole-struct assignment to an existing struct variable (`b = a`,
+  `a = p[i]`, `a = make_T(a.y, …)`) was rejected; it now works, reading the whole source
+  first.
+- Fixed in the PTX path (interpreter tier): `a = make_float4(a.y, a.x, …)` read members it
+  had already overwritten; `a = *p`, `p[i] = q[j]` and `*p = …` whole-struct copies were
+  rejected or fell through to a scalar store. All read the source completely before storing.
+- Parser: `(float4*)p`, `(MyStruct*)p` and `sizeof(MyStruct)` parse (a struct or vector
+  type in parentheses was not recognised as a type), and `sizeof` of a struct is its table
+  size instead of 0.
+- `test_cuda_vectypes` case `struct-copies` checks every copy form, including in-place
+  swaps through memory, on the compiled tier and the interpreter against host values.
+
 ## 2026-12-07 — Warp intrinsics on the GPU tier (subgroup operations)
 
 - Vulkan tier: `__shfl_sync` / `__shfl_up_sync` / `__shfl_down_sync` / `__shfl_xor_sync`
