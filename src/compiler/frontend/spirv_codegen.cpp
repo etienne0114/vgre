@@ -135,6 +135,11 @@ struct SLay {
     std::vector<uint32_t> woff, nb, byte;
     std::vector<bool> wide;
     uint32_t words = 0;
+    uint32_t size = 0;      // sizeof
+    uint32_t align = 4;     // alignment (the largest member's size)
+    bool packed = false;    // size not a multiple of 4 (char2, uchar3, short3, …): only 8/16-bit
+                            // members; in a buffer its elements are size bytes apart (byte-
+                            // addressed), in private / __shared__ storage each takes `words`
     VK uniform = VK::U32;   // storage kind for a buffer of them: F32 when every member is float
 };
 
@@ -457,13 +462,14 @@ public:
                 Type pointee = p.type; pointee.ptr = 0;
                 const VK ek = isStructType(pointee) ? layout(pointee).uniform : scalarKind(p.type, /*pointee=*/true);
                 if (ek == VK::Bool) reject("bool* parameters are not supported on the GPU tier");
-                const uint32_t nb = narrowBytes(pointee);   // char/short/__half: packed in 32-bit words
+                uint32_t nb = narrowBytes(pointee);   // char/short/__half: packed in 32-bit words
+                if (isStructType(pointee) && layout(pointee).packed) nb = 1;   // byte-addressed structs
                 sp.buffer = true;
                 sp.binding = out.numBuffers++;
                 sp.bytes = nb ? nb : bytesOf(ek);
-                if (isStructType(pointee)) {   // 64-bit members: their 64-bit words must be even words
-                    const SLay& L = layout(pointee);
-                    for (bool w : L.wide) if (w) sp.align = 8;
+                if (isStructType(pointee)) {   // the pointer's alignment: 64-bit members' words must be
+                    const SLay& L = layout(pointee);   // even, 16-bit fields must not straddle words
+                    if (L.align == 8 || (L.packed && L.align > 1)) sp.align = L.align;
                 }
                 Var v;
                 v.kind = Var::Buffer;
@@ -491,7 +497,7 @@ public:
                 const SLay& L = layout(p.type);
                 pcBytes = (pcBytes + 3) / 4 * 4;
                 sp.pcOffset = pcBytes;
-                sp.bytes = 4 * L.words;   // the struct's bytes, copied as they are
+                sp.bytes = L.size;   // the struct's bytes, copied as they are (zero-padded to words)
                 structPushes.push_back({p.name, p.type, (uint32_t)pcMembers.size()});
                 for (uint32_t w = 0; w < L.words; ++w) {   // raw words (members are read through the copy)
                     pcMembers.push_back(tInt_);
@@ -817,10 +823,16 @@ private:
             L.wide.push_back(wide);
             allFloat = allFloat && t.base == Type::Float;
         }
-        if (d->members.empty() || d->size <= 0 || d->size % 4 != 0)
-            reject("struct '" + d->name + "': its size (" + std::to_string(d->size) +
-                   " bytes) is not a multiple of 4 (not supported on the GPU tier)");
-        L.words = (uint32_t)d->size / 4;
+        if (d->members.empty() || d->size <= 0) reject("struct '" + d->name + "' is empty");
+        L.size = (uint32_t)d->size;
+        L.align = 1;
+        for (size_t i = 0; i < L.types.size(); ++i)
+            L.align = std::max(L.align, L.nb[i] ? L.nb[i] : L.wide[i] ? 8u : 4u);
+        L.packed = d->size % 4 != 0;
+        if (L.packed)
+            for (size_t i = 0; i < L.types.size(); ++i)
+                if (!L.nb[i]) reject("struct '" + d->name + "' (" + std::to_string(d->size) + " bytes) has a member wider than 16 bits");
+        L.words = ((uint32_t)d->size + 3) / 4;
         L.uniform = allFloat ? VK::F32 : VK::U32;
         return lays_.emplace(t.structName, std::move(L)).first->second;
     }
@@ -1180,6 +1192,29 @@ private:
     }
 
     // ── L-values ───────────────────────────────────────────────────────────────
+    // A `width`-byte field at unit index `idx` of a byte/short-addressed buffer (unit
+    // = v.narrow bytes): its word and bit position.
+    LRef narrowField(const Var& v, Val idx, uint32_t width) {
+        LRef r = element(v, idx);   // the unit's word (and the offset push constant applied)
+        if (width == v.narrow) return r;
+        // re-derive from the byte index for a field of another width
+        Val byteIdx = elementByte(v, idx);
+        const Val word = bin(OpShiftRightLogical, VK::U32, byteIdx.id, constU(2));
+        r.shift = bin(OpIMul, VK::U32, bin(OpBitwiseAnd, VK::U32, byteIdx.id, constU(3)).id, constU(8)).id;
+        r.narrow = width;
+        r.ptr = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), r.ptr, v.var, constU(0), word.id});
+        return r;
+    }
+    Val elementByte(const Var& v, Val idx) {
+        idx = index32(idx);
+        const uint32_t offPtr = newId();
+        body(OpAccessChain, {pointer(SC_PushConstant, tInt_), offPtr, pcVar_, constU(v.member)});
+        const uint32_t off = newId();
+        body(OpLoad, {tInt_, off, offPtr});
+        const Val unit = bin(OpIAdd, VK::U32, idx.id, off);
+        return v.narrow == 1 ? unit : bin(OpIMul, VK::U32, unit.id, constU(v.narrow));
+    }
     LRef element(const Var& v, Val idx) {
         if (!isInt(promote(idx.k))) reject("array index must be an integer");
         idx = index32(idx);
@@ -1226,8 +1261,9 @@ private:
         return r;
     }
     // Scale an element count by the words one `elem` spans.
-    Val scaled(Val n, const Type& elem) {
-        const uint32_t w = words(elem);
+    Val scaled(Val n, const Type& elem, const Var& base) {
+        // a struct spans its words, or in a byte/short-addressed buffer its size in units
+        const uint32_t w = isStructType(elem) && base.narrow ? layout(elem).size / base.narrow : words(elem);
         return w == 1 ? n : bin(OpIMul, VK::I32, n.id, constU(w));
     }
 
@@ -1281,7 +1317,7 @@ private:
             Val i = rv(*e.args[1]);
             if (!isInt(promote(i.k))) reject("array index must be an integer");
             i = index32(i);
-            l.p.off = bin(OpIAdd, VK::I32, l.p.off.id, scaled(i, l.p.elem).id);
+            l.p.off = bin(OpIAdd, VK::I32, l.p.off.id, scaled(i, l.p.elem, l.p.base).id);
         } else if (e.kind == Expr::Unary && e.str == "*") {
             l.p = ptrOf(*e.args[0]);
         } else {
@@ -1294,6 +1330,17 @@ private:
     LRef memberRef(const SLoc& l, uint32_t i) {
         const SLay& L = *l.lay;
         const Type& t = L.types[i];
+        if (l.p.base.narrow) {   // a byte/short-addressed buffer: the member's field at its byte offset
+            const uint32_t unit = l.p.base.narrow, byteOff = 4 * L.woff[i] + L.byte[i];
+            if (!L.nb[i] || byteOff % unit || L.size % unit)
+                reject("struct '" + L.name + "' viewed over 8/16-bit memory (its members must be 8/16-bit and unit-aligned)");
+            LRef r = narrowField(l.p.base, bin(OpIAdd, VK::I32, l.p.off.id, constU(byteOff / unit)), L.nb[i]);
+            r.ctype = t;
+            r.k = storageKind(t);
+            r.bits = false;
+            r.bufVar = 0;
+            return r;
+        }
         const Val word = bin(OpIAdd, VK::I32, l.p.off.id, constU(L.woff[i]));
         if (!L.nb[i] && !L.wide[i]) {
             LRef r = element(l.p.base, word);
@@ -1389,7 +1436,7 @@ private:
                 Val n = rv(*e.args[leftPtr ? 1 : 0]);
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
                 n = index32(n);
-                p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, scaled(n, p.elem).id);
+                p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, scaled(n, p.elem, p.base).id);
                 return p;
             }
             case Expr::Unary:
@@ -1400,7 +1447,7 @@ private:
                         Val i = rv(*t.args[1]);
                         if (!isInt(promote(i.k))) reject("array index must be an integer");
                         i = index32(i);
-                        p.off = bin(OpIAdd, VK::I32, p.off.id, scaled(i, p.elem).id);
+                        p.off = bin(OpIAdd, VK::I32, p.off.id, scaled(i, p.elem, p.base).id);
                         return p;
                     }
                     if (t.kind == Expr::Unary && t.str == "*") return ptrOf(*t.args[0]);
@@ -1440,8 +1487,13 @@ private:
         if (isStructType(t)) {
             const SLay& L = layout(t);
             for (size_t i = 0; i < L.types.size(); ++i) {
+                if (base.narrow) {   // over 8/16-bit memory: unit-aligned 8/16-bit members only
+                    if (!L.nb[i] || (4 * L.woff[i] + L.byte[i]) % base.narrow || L.size % base.narrow)
+                        reject("struct '" + L.name + "' viewed over 8/16-bit memory (its members must be 8/16-bit and unit-aligned)");
+                    continue;
+                }
                 if (L.nb[i] || L.wide[i]) {
-                    if ((!base.bits && !isInt(base.k)) || is64(base.k) || base.narrow)
+                    if ((!base.bits && !isInt(base.k)) || is64(base.k))
                         reject("struct '" + L.name + "' viewed over memory of another element type");
                     continue;
                 }
@@ -1496,7 +1548,7 @@ private:
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
                 n = index32(n);
             }
-            n = scaled(n, pv.ctype);
+            n = scaled(n, pv.ctype, *pv.base);
             const bool add = op == "+=" || op == "++";
             nv = bin(add ? OpIAdd : OpISub, VK::I32, cur, n.id).id;
         }

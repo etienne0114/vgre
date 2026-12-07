@@ -4,6 +4,21 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Structs of any size on the GPU tier
+
+- Vulkan tier: structs whose size is not a multiple of 4 bytes — `char2`, `uchar3`, `short3`,
+  `char3`, user structs of 8/16-bit and `__half` members such as `{char a; short b; char c;}` —
+  run. In a buffer they are byte-addressed (element i at byte i·sizeof; each member a field of
+  the word holding it, stored with the atomic and/or pair, so neighbouring threads' elements in
+  one word stay intact; the pointer must be aligned to the struct's alignment); in per-thread
+  and `__shared__` storage each is padded to whole words; by-value parameters copy exactly
+  sizeof bytes. Pointer stepping counts bytes on such buffers. New case `packed` (`uchar3`
+  image with neighbour stores, `char2`, `short3`, a 6-byte user struct, `__shared__` and
+  per-thread `uchar3` arrays, `make_uchar3`/`make_short3`, a stepped `uchar3*`, `uchar3` and
+  struct by-value parameters) agrees with the compiled tier on the Intel Iris Xe and lavapipe.
+  Mutations caught: elements a word apart instead of sizeof bytes, members at the wrong byte,
+  a wrong bit position for 16-bit members.
+
 ## 2026-12-07 — 64-bit `switch` on Apple GPUs
 
 - Vulkan tier: a `switch` on a 64-bit selector now switches on the 32-bit index of its

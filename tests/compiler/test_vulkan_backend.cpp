@@ -1115,6 +1115,53 @@ extern "C" __global__ void mixstruct(Rec* recs, Pad* pads, Big* bigs, uchar4* px
         c.mayDecline = {"shaderInt64"};
         runCase(c);
     }
+    {   // structs whose size is not a multiple of 4 bytes (uchar3, char2, short3, a 6-byte
+        // user struct): byte-addressed in buffers (neighbouring threads' elements share
+        // words), word-padded in private and __shared__ storage; by-value parameters,
+        // whole-struct copies, make_*, pointer stepping
+        Case c;
+        c.name = "packed";
+        c.src = R"(
+struct P3 { char a; short b; char c; };
+extern "C" __global__ void packed(uchar3* rgb, char2* c2, short3* s3, P3* p, uchar3* out, P3 q, uchar3 tint, int n) {
+  __shared__ uchar3 sh[64];
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  uchar3 v = tint;
+  if (i < n) v = rgb[i];
+  sh[t] = v;
+  __syncthreads();
+  if (i >= n) return;
+  uchar3 w = sh[63 - t];
+  out[i] = make_uchar3(v.z + tint.x, v.y ^ tint.y, v.x - w.z);
+  rgb[i].y = v.x;
+  c2[i].x = c2[i].y - (char)i;
+  short3 s = s3[i];
+  s3[i] = make_short3(s.z, s.x + 1, s.y * 3);
+  P3 r = p[i];
+  r.b += q.b; r.a ^= q.c;
+  p[i] = r;
+  uchar3 loc[2];
+  loc[i & 1] = v; loc[(i + 1) & 1] = w;
+  uchar3* o2 = out + n;
+  o2 += i;
+  *o2 = loc[0];
+  o2[n] = loc[1];
+})";
+        const int n = 64 * 21 - 5;
+        c.block = {64, 1, 1};
+        c.grid = {21, 1, 1};
+        auto bytes = [&](size_t nbytes) {
+            std::vector<uint32_t> w((nbytes + 3) / 4);
+            for (auto& x : w) x = rng();
+            return w;
+        };
+        std::vector<uint8_t> qb = {0x15, 0, 0x34, 0x12, 0x7f, 0};   // P3 q: a, pad, b = 0x1234, c, pad
+        c.bufs = {bytes(3 * n), bytes(2 * n), bytes(6 * n), bytes(6 * n), bytes(3 * 3 * n)};
+        c.isFloat = {false, false, false, false, false};
+        c.scalars = {qb, std::vector<uint8_t>{9, 0xa5, 3}, scalar(n)};
+        c.order = {0, 1, 2, 3, 4, -1, -2, -3};
+        runCase(c);
+    }
     {   // 64-bit atomics on a struct member in a buffer (shaderBufferInt64Atomics), through
         // the buffer's 64-bit view
         Case c;
