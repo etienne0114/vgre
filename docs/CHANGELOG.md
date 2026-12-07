@@ -4,6 +4,25 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Textures on the GPU tier
+
+- Vulkan tier: `tex1Dfetch`, `tex1D`, `tex2D` (`tex2D<float>`) and `tex3D` on a
+  `cudaTextureObject_t` kernel parameter run on the GPU. At each launch the texture's texels
+  (`TextureManager::snapshotTexture`, new) are uploaded as a storage buffer and its descriptor —
+  size, element size and type, address mode, filter, normalized coordinates, border colour —
+  goes in push constants; the shader repeats `TextureManager`'s sampling: clamp / wrap / mirror
+  / border addressing per axis, the border colour outside a border texture, float, half and
+  8/16/32-bit signed and unsigned texels (a `float4` texture's first channel), point sampling,
+  and the linear blend at `coordinate − 0.5` (bilinear, trilinear) in double where the device
+  has `shaderFloat64` — as `TextureManager` — else in float. Cubic or anisotropic filtering,
+  `double` and sRGB textures decline the launch to the CPU tiers. Test: 128 combinations of
+  element type, address mode, filter and coordinate kind, each sampled at 700 coordinates in
+  and well outside 1D/2D/3D textures by all four fetches, agree with the compiled tier on the
+  Intel Iris Xe and lavapipe (point sampling exactly, linear within float's error relative to
+  the largest texel); a cubic texture is declined with memory untouched. Mutations caught:
+  mirror reflection off by one, no border colour, negative wrap, normalized coordinates not
+  scaled, `int8` texels zero-extended, the half-texel offset dropped.
+
 ## 2026-12-07 — Device `printf` on the GPU tier
 
 - Vulkan tier: `printf` runs on the GPU. Each call reserves its words in a record buffer with

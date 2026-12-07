@@ -13,6 +13,8 @@
 #include "vgre/compiler/frontend/vulkan_kernel.h"
 #include "vgre/common/device_printf.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/texture_manager.h"
+#include "vgre/xla/half.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,11 +46,13 @@ struct Arena {
     }
 };
 
-enum class Cmp { Exact, Tight, Loose, Half };
+enum class Cmp { Exact, Tight, Loose, Half, Abs };
 
+static float g_absTol = 0.0f;   // Cmp::Abs: an absolute bound (set by the case)
 static bool close(float g, float c, Cmp m) {
     if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
     if (m == Cmp::Exact) return g == c;
+    if (m == Cmp::Abs) return std::fabs(g - c) <= g_absTol;
     // Half: one fp16 ulp (2^-10 relative), for values rounded to half after a
     // float function whose last float bit may differ between the tiers
     const float tol = m == Cmp::Tight ? 2e-6f : m == Cmp::Loose ? 2e-4f : 1.0e-3f;
@@ -1334,6 +1338,143 @@ extern "C" __global__ void pf(int* r, const float* x, int n) {
         for (const auto& l : gl) whole &= std::find(cl.begin(), cl.end(), l) != cl.end();
         std::printf("printf       a 4 KiB buffer kept %zu whole lines of %zu\n", gl.size(), cl.size());
         CHECK(whole && !gl.empty() && gl.size() < cl.size(), "printf: a full buffer keeps whole records only");
+    }
+    {   // textures: tex1Dfetch / tex1D / tex2D / tex3D on texture objects of every element
+        // type (float, half, 8/16/32-bit signed and unsigned, and a float4 texture's first
+        // channel), every address mode (clamp, wrap, mirror, border with its colour), point
+        // and linear filtering, normalized and texel coordinates — inside and outside the
+        // texture; then cubic filtering is left to the CPU (the launch is declined)
+        using vgre::core::TextureManager;
+        using vgre::core::TextureDescriptor;
+        using vgre::core::TextureAddressMode;
+        using vgre::core::TextureFilterMode;
+        using vgre::core::TextureElementType;
+        const char* src = R"(
+extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t t3,
+                              float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], z = cx[2 * n + i];
+  out[i] = tex1Dfetch(t1, (int)floorf(x * 3.0f) - 4);
+  out[n + i] = tex1D(t1, x);
+  out[2 * n + i] = tex2D<float>(t2, x, y);
+  out[3 * n + i] = tex3D(t3, x, y, z);
+})";
+        const int W = 13, H = 9, D = 5;
+        std::mt19937 tr(41);
+        // raw texel bytes for an element type
+        auto texelsOf = [&](TextureElementType ty, size_t count, size_t& esize) {
+            esize = ty == TextureElementType::FP16 || ty == TextureElementType::INT16 || ty == TextureElementType::UINT16 ? 2
+                    : ty == TextureElementType::INT8 || ty == TextureElementType::UINT8 ? 1 : 4;
+            std::vector<uint8_t> b(count * esize);
+            for (size_t k = 0; k < count; ++k) {
+                if (ty == TextureElementType::FLOAT32) {
+                    const float f = std::uniform_real_distribution<float>(-50, 50)(tr);
+                    std::memcpy(&b[k * 4], &f, 4);
+                } else if (ty == TextureElementType::FP16) {
+                    const uint16_t h = (uint16_t)(((tr() & 1u) << 15) | (0x2000u + tr() % 0x4000u));
+                    std::memcpy(&b[k * 2], &h, 2);
+                } else {
+                    for (size_t j = 0; j < esize; ++j) b[k * esize + j] = (uint8_t)tr();
+                }
+            }
+            return b;
+        };
+        const TextureElementType types[] = {TextureElementType::FLOAT32, TextureElementType::FP16, TextureElementType::INT8,
+                                            TextureElementType::INT16, TextureElementType::INT32, TextureElementType::UINT8,
+                                            TextureElementType::UINT16, TextureElementType::UINT32};
+        const TextureAddressMode modes[] = {TextureAddressMode::CLAMP, TextureAddressMode::WRAP, TextureAddressMode::MIRROR,
+                                            TextureAddressMode::BORDER};
+        const int n = 700;
+        std::vector<uint32_t> coords(3 * n);
+        size_t combos = 0, bad = 0;
+        for (int combo = 0; combo < 8 * 4 * 2 * 2; ++combo) {
+            const TextureElementType ty = types[combo % 8];
+            const TextureAddressMode am = modes[(combo / 8) % 4];
+            const bool linear = (combo / 32) % 2, norm = combo / 64;
+            TextureDescriptor desc;
+            desc.addressMode = am;
+            desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+            desc.elementType = ty;
+            desc.normalizedCoords = norm;
+            desc.borderColor = -7.25f;
+            size_t es;
+            auto d1 = texelsOf(ty, W, es), d2 = texelsOf(ty, (size_t)W * H, es), d3 = texelsOf(ty, (size_t)W * H * D, es);
+            vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
+            CHECK(TextureManager::instance().createTexture(t1, d1.data(), W, 1, es, desc) == vgre::VGREResult::SUCCESS &&
+                  TextureManager::instance().createTexture(t2, d2.data(), W, H, es, desc) == vgre::VGREResult::SUCCESS &&
+                  TextureManager::instance().createTexture3D(t3, d3.data(), W, H, D, es, desc) == vgre::VGREResult::SUCCESS,
+                  "texture creation");
+            // coordinates in and well outside the texture (normalized: about −1 … 2)
+            for (int i = 0; i < n; ++i)
+                for (int a = 0; a < 3; ++a) {
+                    const float span = norm ? 1.0f : (float)(a == 0 ? W : a == 1 ? H : D);
+                    float v = std::uniform_real_distribution<float>(-span, 2.0f * span)(tr);
+                    if (i % 5 == 0) v = std::floor(v) + (norm ? 0.0f : 0.5f);   // texel centres / edges
+                    std::memcpy(&coords[(size_t)a * n + i], &v, 4);
+                }
+            Case c;
+            c.name = "tx";
+            c.src = src;
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)4 * n, 0), coords};
+            c.isFloat = {true, true};
+            c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)t3), scalar(n)};
+            c.order = {-1, -2, -3, 0, 1, -4};
+            // point sampling is exact; linear blends in double where the device has it (then
+            // equal up to how the host compiler contracts the CPU's multiply-adds), else in
+            // float: within float's error relative to the largest texel the blend touches
+            float maxAbs = std::fabs(desc.borderColor);
+            for (const auto* dv : {&d1, &d2, &d3}) {
+                for (size_t k = 0; k < dv->size() / es; ++k) {
+                    float v;
+                    switch (ty) {
+                        case TextureElementType::FLOAT32: std::memcpy(&v, &(*dv)[k * 4], 4); break;
+                        case TextureElementType::FP16: { uint16_t h; std::memcpy(&h, &(*dv)[k * 2], 2); v = vgre::xla::f16_to_f32(h); break; }
+                        case TextureElementType::INT8: v = (float)(int8_t)(*dv)[k]; break;
+                        case TextureElementType::UINT8: v = (float)(*dv)[k]; break;
+                        case TextureElementType::INT16: { int16_t q; std::memcpy(&q, &(*dv)[k * 2], 2); v = q; break; }
+                        case TextureElementType::UINT16: { uint16_t q; std::memcpy(&q, &(*dv)[k * 2], 2); v = q; break; }
+                        case TextureElementType::INT32: { int32_t q; std::memcpy(&q, &(*dv)[k * 4], 4); v = (float)q; break; }
+                        default: { uint32_t q; std::memcpy(&q, &(*dv)[k * 4], 4); v = (float)q; break; }
+                    }
+                    maxAbs = std::max(maxAbs, std::fabs(v));
+                }
+            }
+            g_absTol = 8.0f * 6e-8f * maxAbs;
+            c.cmp = linear ? Cmp::Abs : Cmp::Exact;
+            const int before = g_fail;
+            runCase(c);
+            ++combos;
+            bad += g_fail != before;
+            TextureManager::instance().destroyTexture(t1);
+            TextureManager::instance().destroyTexture(t2);
+            TextureManager::instance().destroyTexture(t3);
+        }
+        std::printf("texture      %zu type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+        {   // cubic filtering stays on the CPU: the launch is declined, memory untouched
+            TextureDescriptor desc;
+            desc.filterMode = TextureFilterMode::CUBIC;
+            std::vector<float> img((size_t)W * H * D, 1.0f);
+            vgre::core::TextureId tc = 0;
+            TextureManager::instance().createTexture3D(tc, img.data(), W, H, D, 4, desc);
+            std::string err;
+            auto gk = fe::VulkanKernel::compileSource(src, "tx", err);
+            std::vector<float> out((size_t)4 * n, 5.0f), cxs((size_t)3 * n, 0.5f);
+            Arena arena;
+            arena.add(out.data(), out.size() * 4);
+            arena.add(cxs.data(), cxs.size() * 4);
+            unsigned long long h = tc;
+            float* po = out.data();
+            const float* pc = cxs.data();
+            int nn = n;
+            void* a[] = {&h, &h, &h, &po, &pc, &nn};
+            std::string why;
+            const bool ran = gk && gk->launch({1, 1, 1}, {64, 1, 1}, a, 6, arena.resolver(), &why);
+            CHECK(!ran && why.find("cubic") != std::string::npos && out[0] == 5.0f,
+                  "a cubic-filtered texture is declined to the CPU tiers: " + why);
+            TextureManager::instance().destroyTexture(tc);
+        }
     }
     {   // double precision, where the device has shaderFloat64
         const char* src = "extern \"C\" __global__ void daxpy(double a, const double* x, double* y, int n) {"

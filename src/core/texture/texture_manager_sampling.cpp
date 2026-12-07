@@ -471,6 +471,17 @@ float TextureManager::sampleTexelChan(const TextureObject &tex,
 }
 
 // ── getTextureInfo ────────────────────────────────────────────────────────────
+bool TextureManager::snapshotTexture(TextureId id, TextureObject &obj, std::vector<uint8_t> &bytes) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto it = textures_.find(id);
+  if (it == textures_.end() || !it->second.data) return false;
+  obj = it->second;
+  const size_t n = obj.width * obj.height * obj.depth * obj.elementSize;
+  const uint8_t *src = static_cast<const uint8_t *>(obj.data) + obj.offsetInBytes;
+  bytes.assign(src, src + n);
+  return true;
+}
+
 bool TextureManager::getTextureInfo(TextureId id, TextureInfo &out) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = textures_.find(id);

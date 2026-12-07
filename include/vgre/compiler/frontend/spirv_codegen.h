@@ -58,6 +58,13 @@ struct SpirvParam {
                              // buffer: the byte offset of its element-offset word
     uint32_t bytes = 0;      // scalar: size; buffer: element size
     uint32_t align = 0;      // buffer: required byte alignment of the pointer (0: `bytes`)
+    // A texture object (cudaTextureObject_t) the kernel samples: its texels are bound as
+    // a read-only storage buffer at `texBinding`, and its descriptor fills the 8 push
+    // words at `texPcOffset`: width, height, depth, element size, element type, address
+    // mode, filter, flags (bit 0 normalized coordinates) — then the border colour's bits.
+    bool texture = false;
+    uint32_t texBinding = 0;
+    uint32_t texPcOffset = 0;
     bool written = false;    // buffer: the kernel may store to it
 };
 

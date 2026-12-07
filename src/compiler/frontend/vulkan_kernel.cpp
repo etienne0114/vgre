@@ -4,6 +4,7 @@
 
 #include "vgre/compiler/frontend/vulkan_kernel.h"
 #include "vgre/common/device_printf.h"
+#include "vgre/core/texture_manager.h"
 
 #include "vgre/common/os_backend.h"
 #include "vgre/compiler/frontend/parser.h"
@@ -682,8 +683,45 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     std::vector<Buf> bufs;                              // one per allocation (+ a dummy)
     std::vector<size_t> bindingBuf(sk.numBuffers, 0);   // binding → bufs index
     int dummy = -1;
+    std::vector<std::vector<uint8_t>> texels;   // uploaded texture contents (kept alive for the copy)
+    texels.reserve((size_t)numArgs);
     for (int i = 0; i < numArgs; ++i) {
         const SpirvParam& sp = sk.params[(size_t)i];
+        if (sp.texture) {   // a sampled texture object: its descriptor and texels
+            std::memcpy(pc.data() + sp.pcOffset, args[i], 8);
+            uint64_t handle = 0;
+            std::memcpy(&handle, args[i], 8);
+            core::TextureObject tex;
+            texels.emplace_back();
+            if (!core::TextureManager::instance().snapshotTexture(handle, tex, texels.back()))
+                return decline("texture argument " + std::to_string(i) + " is not a known texture");
+            using core::TextureElementType;
+            using core::TextureFilterMode;
+            if (tex.desc.filterMode != TextureFilterMode::POINT && tex.desc.filterMode != TextureFilterMode::LINEAR)
+                return decline("cubic / anisotropic texture filtering runs on the CPU tiers");
+            if (tex.desc.elementType == TextureElementType::FLOAT64)
+                return decline("double-precision textures run on the CPU tiers");
+            if (tex.desc.srgbDecode) return decline("sRGB-decoded textures run on the CPU tiers");
+            if (!tex.width || !tex.height || !tex.depth || tex.elementSize == 0)
+                return decline("an empty texture runs on the CPU tiers");
+            if (tex.width > 0x7fffffffu / std::max<size_t>(1, tex.height * tex.depth * tex.elementSize))
+                return decline("a texture larger than 2 GiB runs on the CPU tiers");
+            float border = tex.desc.borderColor;
+            uint32_t bb;
+            std::memcpy(&bb, &border, 4);
+            const uint32_t words[9] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
+                                       (uint32_t)tex.elementSize, (uint32_t)tex.desc.elementType,
+                                       (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
+                                       tex.desc.normalizedCoords ? 1u : 0u, bb};
+            std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
+            Buf tb;
+            tb.host = texels.back().data();
+            tb.bytes = texels.back().size();
+            if (tb.bytes > L.maxStorageBufferRange) return decline("a texture exceeds maxStorageBufferRange");
+            bindingBuf[sp.texBinding] = bufs.size();
+            bufs.push_back(tb);
+            continue;
+        }
         if (!sp.buffer) {
             std::memcpy(pc.data() + sp.pcOffset, args[i], sp.bytes);
             continue;

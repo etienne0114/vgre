@@ -243,6 +243,11 @@ public:
   // levels of that layer). Non-mipmapped textures clamp to the base level.
   float tex2DLayeredLod(TextureId id, float x, float y, int layer, float lod) const;
 
+  // A consistent copy of a texture's descriptor and its texels (width·height·depth
+  // elements of elementSize bytes from data + offsetInBytes), for a backend that
+  // samples it elsewhere (the Vulkan tier uploads the bytes). False if unknown or empty.
+  bool snapshotTexture(TextureId id, TextureObject &obj, std::vector<uint8_t> &bytes) const;
+
   // ── Singleton ────────────────────────────────────────────────────────────
   static TextureManager &instance();
 

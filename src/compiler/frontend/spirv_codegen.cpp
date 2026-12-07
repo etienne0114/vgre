@@ -14,6 +14,7 @@
 #include "vgre/compiler/frontend/spirv_codegen.h"
 
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -456,9 +457,33 @@ public:
         std::vector<PendingPush> pushes;
         struct StructPush { std::string name; Type t; uint32_t member; };
         std::vector<StructPush> structPushes;   // by-value struct params: one word per member
+        const std::set<std::string> texNames = textureParams(k);
+        struct TexPush { std::string name; uint32_t member; uint32_t binding; };
+        std::vector<TexPush> texPushes;
         for (size_t i = 0; i < k.params.size(); ++i) {
             const Param& p = k.params[i];
             SpirvParam& sp = out.params[i];
+            if (texNames.count(p.name)) {   // a sampled texture object: handle + descriptor + texels
+                if (!(p.type.ptr == 0 && p.type.base == Type::Long))
+                    reject("texture '" + p.name + "' must be a cudaTextureObject_t parameter");
+                pcBytes = (pcBytes + 7) / 8 * 8;
+                sp.pcOffset = pcBytes;   // the handle (read by the host to find the texture)
+                sp.bytes = 8;
+                pushes.push_back({p.name, (int)i, (uint32_t)pcMembers.size(), VK::U64, p.type});
+                pcMembers.push_back(i64Type());
+                pcOffsets.push_back(pcBytes);
+                pcBytes += 8;
+                sp.texture = true;
+                sp.texBinding = out.numBuffers++;
+                sp.texPcOffset = pcBytes;
+                texPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding});
+                for (int w = 0; w < 9; ++w) {
+                    pcMembers.push_back(tInt_);
+                    pcOffsets.push_back(pcBytes);
+                    pcBytes += 4;
+                }
+                continue;
+            }
             if (p.type.ptr == 1) {
                 Type pointee = p.type; pointee.ptr = 0;
                 const VK ek = isStructType(pointee) ? layout(pointee).uniform : scalarKind(p.type, /*pointee=*/true);
@@ -532,6 +557,15 @@ public:
         }
         pcVar_ = newId();
         emit(globals_, OpVariable, {pointer(SC_PushConstant, pcStruct), pcVar_, SC_PushConstant});
+        for (const auto& tp : texPushes) {
+            TexParam t;
+            t.member = tp.member;
+            t.var = newId();
+            emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), t.var, SC_StorageBuffer});
+            emit(annots_, OpDecorate, {t.var, Dec_DescriptorSet, 0});
+            emit(annots_, OpDecorate, {t.var, Dec_Binding, tp.binding});
+            texParams_[tp.name] = t;
+        }
         for (const auto& pp : pushes) {
             Var v;
             v.kind = Var::PushScalar;
@@ -650,6 +684,8 @@ private:
     uint32_t tUvec2_ = 0;
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     bool usesI64Atomics_ = false;
+    struct TexParam { uint32_t var = 0, member = 0; };
+    std::map<std::string, TexParam> texParams_;
     SpirvKernel* out_ = nullptr;
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
@@ -1760,6 +1796,7 @@ private:
         const std::string& n = e.str;
         const size_t argc = e.args.size();
         if (n == "printf") return printfCall(e);
+        if (isTextureFetchName(n)) return textureFetch(e);
         if (n == "__syncthreads") {
             body(OpControlBarrier, {constU(Scope_Workgroup), constU(Scope_Workgroup),
                                     constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
@@ -2015,6 +2052,169 @@ private:
         branch(merge);
         label(merge);
         return {constU((uint32_t)nargs), VK::I32};   // CUDA's printf returns the argument count
+    }
+
+    // ── Textures ───────────────────────────────────────────────────────────────
+    void noContract(const Val& v) { emit(annots_, OpDecorate, {v.id, 42 /*NoContraction*/}); }
+    static bool isTextureFetchName(const std::string& n) {
+        return n.rfind("tex", 0) == 0 && (n == "tex1D" || n == "tex2D" || n == "tex3D" || n == "tex1Dfetch" ||
+                                          n == "tex2DLod" || n == "tex1DLayered" || n == "tex2DLayered" ||
+                                          n == "tex2DLayeredLod" || n == "texCubemap" || n == "texCubemapLayered");
+    }
+    // Kernel parameters passed straight to a texture fetch.
+    std::set<std::string> textureParams(const Kernel& k) {
+        std::set<std::string> params, out;
+        for (const Param& p : k.params) params.insert(p.name);
+        std::function<void(const Expr&)> ex = [&](const Expr& e) {
+            if (e.kind == Expr::Call && isTextureFetchName(e.str) && !e.args.empty() &&
+                e.args[0]->kind == Expr::Ident && params.count(e.args[0]->str))
+                out.insert(e.args[0]->str);
+            for (const auto& a : e.args) if (a) ex(*a);
+        };
+        std::function<void(const Stmt&)> st = [&](const Stmt& s) {
+            if (s.expr) ex(*s.expr);
+            if (s.forCond) ex(*s.forCond);
+            if (s.forIncr) ex(*s.forIncr);
+            if (s.forInit) st(*s.forInit);
+            for (const auto& c : s.body) st(*c);
+            for (const auto& c : s.elseBody) st(*c);
+        };
+        for (const auto& s : k.body) st(*s);
+        return out;
+    }
+    // The texture's texel (x, y, z) after its address mode, as float: TextureManager::
+    // sampleTexel (border colour outside a BORDER texture, element types as
+    // readElementValue: integers converted exactly, half decoded).
+    Val texel(const TexParam& t, Val x, Val y, Val z) {
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        const Val w = pw(0), h = pw(1), d = pw(2), esize = pw(3), type = pw(4), mode = pw(5), border = pw(8);
+        auto ieq = [&](Val a, uint32_t c) { return bin(OpIEqual, VK::Bool, a.id, constU(c)); };
+        auto addr = [&](Val c, Val size, Val& outside) {
+            const Val one = {constU(1), VK::I32};
+            const Val last = bin(OpISub, VK::I32, size.id, one.id);
+            const Val clamp = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {c.id, last.id}).id, constU(0)});
+            Val wrap = bin(OpSRem, VK::I32, c.id, size.id);
+            wrap = select(bin(OpSLessThan, VK::Bool, wrap.id, constU(0)), bin(OpIAdd, VK::I32, wrap.id, size.id), wrap);
+            // mirror: reflect negatives, then fold the period 2·size
+            Val m = select(bin(OpSLessThan, VK::Bool, c.id, constU(0)),
+                           bin(OpISub, VK::I32, bin(OpISub, VK::I32, constU(0), c.id).id, one.id), c);   // -(c + 1)
+            const Val period = bin(OpIMul, VK::I32, size.id, constU(2));
+            m = bin(OpSRem, VK::I32, m.id, period.id);
+            m = select(bin(OpSGreaterThanEqual, VK::Bool, m.id, size.id),
+                       bin(OpISub, VK::I32, bin(OpISub, VK::I32, period.id, m.id).id, one.id), m);
+            m = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {m.id, last.id}).id, constU(0)});
+            const Val out = bin(OpLogicalOr, VK::Bool, bin(OpSLessThan, VK::Bool, c.id, constU(0)).id,
+                                bin(OpSGreaterThanEqual, VK::Bool, c.id, size.id).id);
+            outside = bin(OpLogicalOr, VK::Bool, outside.id, bin(OpLogicalAnd, VK::Bool, ieq(mode, 3).id, out.id).id);
+            Val r = select(ieq(mode, 1), wrap, clamp);
+            r = select(ieq(mode, 2), m, r);
+            return select(ieq(mode, 3), c, r);   // BORDER: in range (else `outside`)
+        };
+        Val outside{constBool(false), VK::Bool};
+        const Val rx = addr(x, w, outside), ry = addr(y, h, outside), rz = addr(z, d, outside);
+        const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, bin(OpIAdd, VK::I32,
+                                     bin(OpIMul, VK::I32, rz.id, h.id).id, ry.id).id, w.id).id, rx.id);
+        const Val byte = bin(OpIMul, VK::U32, lin.id, esize.id);
+        // stay inside the uploaded texels for the outside (border) case
+        const Val safeByte = select(outside, Val{constU(0), VK::U32}, byte);
+        const uint32_t wp = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), wp, t.var, constU(0),
+                             bin(OpShiftRightLogical, VK::U32, safeByte.id, constU(2)).id});
+        const uint32_t word = newId();
+        body(OpLoad, {tInt_, word, wp});
+        const Val sh = bin(OpIMul, VK::U32, bin(OpBitwiseAnd, VK::U32, safeByte.id, constU(3)).id, constU(8));
+        const Val f = bin(OpShiftRightLogical, VK::U32, word, sh.id);
+        const Val u16 = bin(OpBitwiseAnd, VK::U32, f.id, constU(0xffff)), u8 = bin(OpBitwiseAnd, VK::U32, f.id, constU(0xff));
+        const Val vF32 = un(OpBitcast, VK::F32, word);
+        const Val vF16 = halfBitsToF32(u16);
+        const Val vI8 = un(OpConvertSToF, VK::F32, wrapNarrow(f, 1, true).id);
+        const Val vI16 = un(OpConvertSToF, VK::F32, wrapNarrow(f, 2, true).id);
+        const Val vI32 = un(OpConvertSToF, VK::F32, word);
+        const Val vU8 = un(OpConvertUToF, VK::F32, u8.id), vU16 = un(OpConvertUToF, VK::F32, u16.id);
+        const Val vU32 = un(OpConvertUToF, VK::F32, word);
+        // TextureElementType: FLOAT32, FLOAT64 (declined at launch), FP16, INT8, INT16, INT32, UINT8, UINT16, UINT32
+        Val v = vF32;
+        const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
+        for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
+        return select(outside, un(OpBitcast, VK::F32, border.id), v);
+    }
+    Val textureFetch(const Expr& e) {
+        const std::string& n = e.str;
+        if (e.args.empty() || e.args[0]->kind != Expr::Ident || !texParams_.count(e.args[0]->str))
+            reject(n + ": the texture must be a kernel parameter on the GPU tier");
+        const size_t want = n == "tex1Dfetch" || n == "tex1D" ? 2 : n == "tex2D" ? 3 : n == "tex3D" ? 4 : 0;
+        if (!want) reject(n + " is not supported on the GPU tier (tex1Dfetch, tex1D, tex2D, tex3D are)");
+        if (e.args.size() != want) reject(n + ": wrong number of arguments");
+        if (!e.targs.empty()) {   // tex2D<float> only: vector fetches stay on the CPU tiers
+            const TemplateArg& ta = e.targs[0];
+            if (!(ta.isType && ta.type.ptr == 0 && ta.type.base == Type::Float))
+                reject(n + "<…> other than <float> is not supported on the GPU tier");
+        }
+        const TexParam& t = texParams_.at(e.args[0]->str);
+        const Val zero{constU(0), VK::I32};
+        if (n == "tex1Dfetch") return texel(t, conv(rv(*e.args[1]), VK::I32), zero, zero);
+        const uint32_t dims = (uint32_t)want - 1;
+        Val c[3];
+        for (uint32_t i = 0; i < dims; ++i) c[i] = conv(rv(*e.args[1 + i]), VK::F32);
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        const Val flags = pw(7), filter = pw(6);
+        const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, flags.id, constU(1)).id, constU(0));
+        for (uint32_t i = 0; i < dims; ++i) {   // normalized coordinates scale by the size
+            const Val size = un(OpConvertSToF, VK::F32, pw(i).id);
+            c[i] = select(norm, bin(OpFMul, VK::F32, c[i].id, size.id), c[i]);
+        }
+        auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
+        // POINT: the texel holding the coordinate
+        Val pi[3] = {zero, zero, zero};
+        for (uint32_t i = 0; i < dims; ++i) pi[i] = ifloor(c[i]);
+        const Val point = texel(t, pi[0], pi[1], pi[2]);
+        // LINEAR: blend the 2/4/8 neighbours of (c − 0.5), x first, then y, then z
+        Val i0[3] = {zero, zero, zero}, fr[3];
+        for (uint32_t i = 0; i < dims; ++i) {
+            const Val fc = bin(OpFSub, VK::F32, c[i].id, constF(0.5f));
+            i0[i] = ifloor(fc);
+            fr[i] = bin(OpFSub, VK::F32, fc.id, un(OpConvertSToF, VK::F32, i0[i].id).id);
+        }
+        // a·(1 − f) + b·f, in double where the device has it (as TextureManager blends:
+        // bit-exact), else in float (texels of very different magnitudes then cancel with
+        // float's error)
+        const VK bk = target_.float64 ? VK::F64 : VK::F32;
+        auto lerp = [&](Val a, Val b, Val f) {
+            a = conv(a, bk); b = conv(b, bk); f = conv(f, bk);
+            const Val one = constOf(bk, 1.0);
+            const Val l = bin(OpFMul, bk, a.id, bin(OpFSub, bk, one.id, f.id).id);
+            const Val r = bin(OpFMul, bk, b.id, f.id);
+            noContract(l); noContract(r);
+            const Val sum = bin(OpFAdd, bk, l.id, r.id);
+            noContract(sum);
+            return sum;
+        };
+        auto at = [&](uint32_t dx, uint32_t dy, uint32_t dz) {
+            auto off = [&](uint32_t i, uint32_t d) { return d ? bin(OpIAdd, VK::I32, i0[i].id, constU(1)) : i0[i]; };
+            return texel(t, off(0, dx), dims > 1 ? off(1, dy) : zero, dims > 2 ? off(2, dz) : zero);
+        };
+        Val lin;
+        if (dims == 1) lin = lerp(at(0, 0, 0), at(1, 0, 0), fr[0]);
+        else {
+            auto plane = [&](uint32_t dz) {
+                return lerp(lerp(at(0, 0, dz), at(1, 0, dz), fr[0]), lerp(at(0, 1, dz), at(1, 1, dz), fr[0]), fr[1]);
+            };
+            lin = dims == 2 ? plane(0) : lerp(plane(0), plane(1), fr[2]);
+        }
+        lin = conv(lin, VK::F32);
+        return select(bin(OpIEqual, VK::Bool, filter.id, constU(0)), point, lin);   // POINT = 0, LINEAR = 1
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────
