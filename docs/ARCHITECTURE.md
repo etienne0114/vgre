@@ -82,7 +82,8 @@ a SPIR-V 1.3 compute shader (structured control flow, storage buffers per pointe
 push constants for scalars and the launch geometry, Workgroup memory and barriers, 64-bit
 integers where the device has `shaderInt64`, integer atomics (64-bit with
 `VK_KHR_shader_atomic_int64`) and float/double atomics as compare-and-swap on the bits, warp
-intrinsics as 32-wide subgroup operations, GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
+intrinsics as 32-wide subgroup operations — or, without them, through shared memory between
+workgroup barriers where every call is in block-uniform control flow — GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
 at run time against an in-tree declaration of the Vulkan ABI (`vulkan_abi.h`, checked against
 the Khronos headers by `VulkanAbiLayout`). A kernel keeps its CPU tier as well: launches the
 GPU cannot run faithfully (no device, unknown pointers, over-limit shapes, warp kernels where a

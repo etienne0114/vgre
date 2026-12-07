@@ -142,6 +142,8 @@ static void testWarp() {
   m[n + i] = __match_any_sync(0xffffffffu, (unsigned long long)x >> 1);
   m[2 * n + i] = __match_any_sync(0xffffffffu, (int)x);
   m[3 * n + i] = __match_any_sync(0xffffffffu, f[i]);
+  o[2 * n + i] = (long long)__ballot_sync(0xffffffffu, x != 12345) + (long long)__reduce_or_sync(0xffffffffu, 0x80000000u)
+               + (long long)__match_any_sync(0xffffffffu, 5);
 })";
     const int n = 64 * 4;
     std::vector<long long> a(n);
@@ -153,10 +155,12 @@ static void testWarp() {
                            ((unsigned long long)(i % 2) << 63));
         f[i] = 1.0f + 0.25f * (float)(i % 4);
     }
-    std::vector<long long> ro(2 * n);
+    std::vector<long long> ro(3 * n);
     std::vector<unsigned> rm(4 * n);
     for (int i = 0; i < n; ++i) {
         const int w = i & ~31, l = i & 31;
+        // CUDA's masks are unsigned: a full mask widens to 0xffffffff, not -1
+        ro[2 * n + i] = 0xffffffffLL + 0x80000000LL + 0xffffffffLL;
         ro[i] = a[w + (l ^ 1)];
         ro[n + i] = l + 3 < 32 ? a[i + 3] : a[i];
         unsigned m0 = 0, m1 = 0, m2 = 0, m3 = 0;
@@ -176,15 +180,15 @@ static void testWarp() {
         std::string src = srcAll;
         const bool noFloat = std::string(tier) == "ssa";
         if (noFloat) src.replace(src.find("  m[3 * n + i]"), std::string("  m[3 * n + i] = __match_any_sync(0xffffffffu, f[i]);").size(), "");
-        std::vector<long long> o(2 * n, 0);
+        std::vector<long long> o(3 * n, 0);
         std::vector<unsigned> m(4 * n, 0);
         long long* po = o.data();
         unsigned* pm = m.data();
         void* args[] = {&po, &pm, &pa, &pf, &nn};
         if (!run(tier, src, n / 64, 64, args, 5)) { CHECK(false, std::string("warp kernel runs on ") + tier); continue; }
         int bad = 0;
-        for (int i = 0; i < 2 * n; ++i)
-            if (o[i] != ro[i] && bad++ < 3) std::printf("  %s shuffle o[%d]: %lld, want %lld\n", tier, i, o[i], ro[i]);
+        for (int i = 0; i < 3 * n; ++i)
+            if (o[i] != ro[i] && bad++ < 3) std::printf("  %s shuffle/mask o[%d]: %lld, want %lld\n", tier, i, o[i], ro[i]);
         for (int i = 0; i < (noFloat ? 3 : 4) * n; ++i)
             if (m[i] != rm[i] && bad++ < 3) std::printf("  %s match m[%d] (part %d): %08x, want %08x\n", tier, i, i / n, m[i], rm[i]);
         std::printf("int64 warp    %-12s %d mismatches%s\n", tier, bad, noFloat ? " (float match declined)" : "");

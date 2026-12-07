@@ -118,6 +118,14 @@ template <typename T> static std::vector<uint8_t> scalar(T v) {
     std::memcpy(b.data(), &v, sizeof(T));
     return b;
 }
+// Set (or, with nullptr, remove) an environment variable on every platform.
+static void setEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
 static std::vector<uint32_t> floats(size_t n, std::mt19937& rng, float lo, float hi) {
     std::uniform_real_distribution<float> U(lo, hi);
     std::vector<uint32_t> v(n);
@@ -364,6 +372,91 @@ extern "C" __global__ void warp(int* o, float* f, const int* a, const float* x, 
                 runCase(c);
             }
         }
+    }
+    {   // warp intrinsics emulated through shared memory — what a device without 32-wide
+        // subgroups runs (lavapipe's are 8 wide), forced here with
+        // VGRE_VULKAN_WARP_EMULATION on devices that have them. The kernel keeps every
+        // warp intrinsic in block-uniform control flow (including inside a helper, a
+        // uniform loop and a branch on blockIdx); 64-bit values are exchanged as two words.
+        const char* src = R"(
+__device__ float warpSum(float s) {
+  for (int d = 16; d > 0; d >>= 1) s += __shfl_down_sync(0xffffffffu, s, d);
+  return s;
+}
+extern "C" __global__ void warpemu(int* o, float* f, long long* w, const int* a, const float* x, int n) {
+  int t = threadIdx.x + blockDim.x * threadIdx.y;
+  int nt = blockDim.x * blockDim.y;
+  int i = blockIdx.x * nt + t;
+  int lane = t & 31;
+  int v = i < n ? a[i] : -1;
+  float fv = i < n ? x[i] : 0.0f;
+  int* r = o + 20 * i;
+  r[0] = __shfl_sync(0xffffffffu, v, (lane * 7 + 3) & 31);
+  r[1] = __shfl_up_sync(0xffffffffu, v, 3);
+  r[2] = __shfl_down_sync(0xffffffffu, v, 5, 16);
+  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8);
+  r[4] = __shfl_sync(0xffffffffu, v, 40);
+  r[5] = (int)__ballot_sync(0xffffffffu, v > 500);
+  r[6] = (int)__ballot_sync(0x0f0f0f0fu, (v & 1) == 0);
+  r[7] = __any_sync(0xffffffffu, v > 990);
+  r[8] = __all_sync(0x000000ffu, v >= 0);
+  r[9] = __reduce_add_sync(0xffffffffu, v);
+  r[10] = __reduce_min_sync(0xffffffffu, v - 500);
+  r[11] = (int)__reduce_max_sync(0xffff0000u, (unsigned)v);
+  r[12] = __reduce_and_sync(0xffffffffu, v | 0x100);
+  r[13] = __reduce_or_sync(0x0000ffffu, v);
+  r[14] = __reduce_xor_sync(0xffffffffu, v);
+  r[15] = (int)__match_any_sync(0xffffffffu, v & 3);
+  int pred = -1;
+  r[16] = (int)__match_all_sync(0xffffffffu, lane < 64 ? 7 : v, &pred);
+  r[17] = pred;
+  r[18] = (int)__activemask();
+  if (blockIdx.x == 1) r[19] = __shfl_xor_sync(0xffffffffu, v, 1); else r[19] = __shfl_up_sync(0xffffffffu, v, 1);
+  __syncwarp();
+  float s = warpSum(fv);
+  if (lane == 0) f[2 * blockIdx.x * ((nt + 31) / 32) + 2 * (t >> 5)] = s;
+  f[2 * blockIdx.x * ((nt + 31) / 32) + 2 * (t >> 5) + 1] = __shfl_sync(0xffffffffu, fv, 2);
+  long long big = ((long long)v << 33) - v;
+  w[2 * i] = __shfl_xor_sync(0xffffffffu, big, 3);
+  w[2 * i + 1] = (long long)__match_any_sync(0xffffffffu, big & ~1LL);
+})";
+        const bool hadEnv = std::getenv("VGRE_VULKAN_WARP_EMULATION") != nullptr;
+        if (!hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", "1");
+        const fe::Extent shapes[] = {{128, 1, 1}, {16, 8, 1}, {48, 1, 1}, {32, 3, 1}};
+        for (const fe::Extent& b : shapes) {
+            Case c;
+            c.name = "warpemu";
+            c.src = src;
+            const int nt = (int)(b.x * b.y);
+            const int warps = (nt + 31) / 32;
+            const int blocks = 4;
+            const int n = blocks * nt - 7;
+            c.block = b;
+            c.grid = {(uint32_t)blocks, 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)20 * blocks * nt, 0),
+                      std::vector<uint32_t>((size_t)2 * blocks * warps, 0),
+                      std::vector<uint32_t>((size_t)4 * blocks * nt, 0),
+                      ints((size_t)blocks * nt, rng, 0, 999), floats((size_t)blocks * nt, rng, -4.0f, 4.0f)};
+            for (auto& q : c.bufs[4]) { float y; std::memcpy(&y, &q, 4); y = std::round(y * 64.0f) / 64.0f; std::memcpy(&q, &y, 4); }
+            c.isFloat = {false, true, false, false, true};
+            c.scalars = {scalar(n)};
+            c.order = {0, 1, 2, 3, 4, -1};
+            c.mayDecline = {"shaderInt64"};
+            std::printf("  block %ux%u: ", b.x, b.y);
+            runCase(c);
+        }
+        // Lane-divergent warp intrinsics cannot be emulated with block barriers: declined, saying why.
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(
+            "extern \"C\" __global__ void dv(int* o) { int t = threadIdx.x;"
+            " if (t < 16) o[t] = __shfl_sync(0x0000ffffu, t, 3); }", "dv", err);
+        CHECK(!gk && err.find("block-uniform") != std::string::npos && err.find("line") != std::string::npos,
+              "divergent warp intrinsic declined under emulation: " + err);
+        auto gk2 = fe::VulkanKernel::compileSource(
+            "extern \"C\" __global__ void dv2(int* o, int n) { int t = threadIdx.x; if (t >= n) return;"
+            " o[t] = __shfl_down_sync(0xffffffffu, t, 1); }", "dv2", err);
+        CHECK(!gk2 && err.find("block-uniform") != std::string::npos, "warp intrinsic after a per-thread return declined: " + err);
+        if (!hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", nullptr);
     }
     {   // structs and CUDA vector types: float4/int2 buffers, a float* viewed as float4*
         // and back, a __shared__ float array viewed as float4, local struct copies,
@@ -806,13 +899,14 @@ extern "C" __global__ void datomic(double* s, long long* bits, const int* b, int
         c.name = "i64warp";
         c.src = R"(
 extern "C" __global__ void i64warp(long long* o, unsigned* m, const long long* a, int n) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
-  long long x = a[i];
-  o[i] = __shfl_xor_sync(0xffffffffu, x, 1);
-  o[n + i] = __shfl_down_sync(0xffffffffu, x, 3);
-  o[2 * n + i] = __shfl_sync(0xffffffffu, x, 7, 16);
-  m[i] = __match_any_sync(0xffffffffu, x);
-  m[n + i] = __match_any_sync(0xffffffffu, (unsigned long long)x >> 1);
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  long long x = i < n ? a[i] : 0;   // block-uniform warp calls (also emulable without subgroups)
+  long long s0 = __shfl_xor_sync(0xffffffffu, x, 1);
+  long long s1 = __shfl_down_sync(0xffffffffu, x, 3);
+  long long s2 = __shfl_sync(0xffffffffu, x, 7, 16);
+  unsigned m0 = __match_any_sync(0xffffffffu, x);
+  unsigned m1 = __match_any_sync(0xffffffffu, (unsigned long long)x >> 1);
+  if (i < n) { o[i] = s0; o[n + i] = s1; o[2 * n + i] = s2; m[i] = m0; m[n + i] = m1; }
 })";
         const int n = 64 * 20;
         c.block = {64, 1, 1};

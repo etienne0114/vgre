@@ -34,7 +34,7 @@ enum Op : uint16_t {
     OpTypeStruct = 30, OpTypePointer = 32, OpTypeFunction = 33, OpConstantTrue = 41,
     OpConstantFalse = 42, OpConstant = 43, OpFunction = 54, OpFunctionParameter = 55,
     OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62,
-    OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81,
+    OpCompositeConstruct = 80, OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81,
     OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112,
     OpUConvert = 113, OpSConvert = 114, OpFConvert = 115, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
     OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135,
@@ -152,6 +152,260 @@ struct FnState {
     std::vector<LoopCtx> loops;
 };
 
+// ── Block-uniform control flow ─────────────────────────────────────────────────
+// Warp intrinsics on a device without 32-wide subgroups exchange values through
+// workgroup memory between workgroup barriers, which is only defined when every
+// invocation of the block reaches each barrier together. This conservative analysis
+// accepts a kernel only if every warp intrinsic (and every call to a helper that uses
+// one) sits in block-uniform control flow: no enclosing condition, loop or switch
+// depends on per-thread values, and no thread has left early (a return, or a break /
+// continue out of the loop, under a per-thread condition). Uniform values are
+// literals, blockIdx / blockDim / gridDim / warpSize, kernel parameters, and locals
+// only ever assigned uniform values in uniform control flow; loads are not.
+bool isWarpIntrinsicName(const std::string& n) {
+    static const std::set<std::string> k = {
+        "__shfl_sync", "__shfl_up_sync", "__shfl_down_sync", "__shfl_xor_sync",
+        "__shfl", "__shfl_up", "__shfl_down", "__shfl_xor",
+        "__ballot_sync", "__any_sync", "__all_sync", "__ballot", "__any", "__all",
+        "__activemask", "__syncwarp",
+        "__reduce_add_sync", "__reduce_min_sync", "__reduce_max_sync",
+        "__reduce_and_sync", "__reduce_or_sync", "__reduce_xor_sync",
+        "__match_any_sync", "__match_all_sync"};
+    return k.count(n) != 0;
+}
+
+class Uniformity {
+public:
+    explicit Uniformity(const Module& m) : mod_(m) {}
+
+    // Does `k` (or a helper it calls) use a warp intrinsic?
+    bool usesWarp(const Kernel& k) { return fnInfo(k).warp; }
+    // Empty if every warp intrinsic `k` reaches is in block-uniform control flow; else why not.
+    std::string check(const Kernel& k) { return fnInfo(k).why; }
+
+private:
+    struct Info { bool warp = false; std::string why; };
+    struct Walk {
+        std::set<std::string> uniformParams;
+        std::map<std::string, bool> nonUniform;    // local scalar → ever non-uniform
+        std::set<std::string> locals;              // declared scalar locals
+        std::set<const Stmt*> divergent;           // loops / switches some threads leave early
+        std::vector<const Stmt*> breakable;        // enclosing loops and switches
+        std::vector<const Stmt*> loops;            // enclosing loops (continue targets)
+        int order = 0, divergeFrom = -1;           // statements after a divergent return
+        bool record = false, changed = false, warp = false;
+        std::string why;
+    };
+
+    const Module& mod_;
+    std::map<std::string, Info> infos_;
+    std::set<std::string> busy_;
+
+    const Kernel* findFn(const std::string& n) const {
+        for (const auto& kp : mod_.kernels)
+            if (kp->name == n && !kp->isGlobal) return kp.get();
+        return nullptr;
+    }
+
+    const Info& fnInfo(const Kernel& k) {
+        auto it = infos_.find(k.name);
+        if (it != infos_.end()) return it->second;
+        Info info;
+        if (busy_.count(k.name)) return infos_[k.name] = info;   // recursion: rejected elsewhere
+        busy_.insert(k.name);
+        Walk w;
+        if (k.isGlobal)                 // a kernel's parameters are the same in every thread
+            for (const Param& p : k.params) w.uniformParams.insert(p.name);
+        for (int pass = 0; pass < 64; ++pass) {   // to a fixed point (flags only ever turn on)
+            w.changed = false;
+            w.order = 0;
+            w.why.clear();
+            w.warp = false;
+            walk(k.body, true, w);
+            if (!w.changed) break;
+        }
+        w.record = true;
+        w.order = 0;
+        w.why.clear();
+        w.warp = false;
+        walk(k.body, true, w);
+        info.warp = w.warp;
+        info.why = w.why;
+        busy_.erase(k.name);
+        return infos_[k.name] = info;
+    }
+
+    void markNonUniform(const std::string& n, Walk& w) {
+        bool& f = w.nonUniform[n];
+        if (!f) { f = true; w.changed = true; }
+    }
+    void markDivergent(const Stmt* s, Walk& w) {
+        if (s && w.divergent.insert(s).second) w.changed = true;
+    }
+    void fail(const std::string& what, int line, Walk& w) {
+        if (w.record && w.why.empty())
+            w.why = what + " at line " + std::to_string(line) + " is not in block-uniform control flow";
+    }
+
+    bool uniform(const Expr& e, Walk& w) const {
+        switch (e.kind) {
+            case Expr::IntLit: case Expr::FloatLit: return true;
+            case Expr::Ident:
+                if (e.str == "warpSize") return true;
+                if (w.uniformParams.count(e.str)) return true;
+                if (w.locals.count(e.str)) {
+                    auto f = w.nonUniform.find(e.str);
+                    return f == w.nonUniform.end() || !f->second;
+                }
+                return false;
+            case Expr::Member:
+                if (e.args[0]->kind == Expr::Ident) {
+                    const std::string& o = e.args[0]->str;
+                    if (o == "blockIdx" || o == "blockDim" || o == "gridDim") return true;
+                }
+                return false;
+            case Expr::Unary:
+                if (e.str == "&" || e.str == "*" || e.str.find("++") != std::string::npos ||
+                    e.str.find("--") != std::string::npos || e.str == "pre++" || e.str == "post++")
+                    return false;
+                return uniform(*e.args[0], w);
+            case Expr::Binary: return uniform(*e.args[0], w) && uniform(*e.args[1], w);
+            case Expr::Cast: return uniform(*e.args[0], w);
+            case Expr::Ternary:
+                return uniform(*e.args[0], w) && uniform(*e.args[1], w) && uniform(*e.args[2], w);
+            case Expr::Call: {
+                // pure math on uniform arguments; anything else (atomics, warp results,
+                // helpers, which may read memory) is per-thread
+                if (isWarpIntrinsicName(e.str) || e.str.rfind("atomic", 0) == 0 || findFn(e.str)) return false;
+                if (e.str.rfind("__syncthreads", 0) == 0 || e.str == "clock" || e.str == "clock64") return false;
+                for (const auto& a : e.args) if (!uniform(*a, w)) return false;
+                return true;
+            }
+            default: return false;
+        }
+    }
+
+    // Visit an expression evaluated under `flow` (true = block-uniform).
+    void expr(const Expr& e, bool flow, Walk& w) {
+        switch (e.kind) {
+            case Expr::Assign: {
+                expr(*e.args[1], flow, w);
+                const Expr& l = *e.args[0];
+                if (l.kind == Expr::Ident) {
+                    const bool u = flow && uniform(*e.args[1], w) && (e.str == "=" || uniform(l, w));
+                    if (!u) markNonUniform(l.str, w);
+                } else {
+                    expr(l, flow, w);
+                }
+                return;
+            }
+            case Expr::Unary:
+                if ((e.str.find("++") != std::string::npos || e.str.find("--") != std::string::npos) &&
+                    e.args[0]->kind == Expr::Ident && !flow)
+                    markNonUniform(e.args[0]->str, w);
+                expr(*e.args[0], flow, w);
+                return;
+            case Expr::Binary:
+                expr(*e.args[0], flow, w);
+                if (e.str == "&&" || e.str == "||") expr(*e.args[1], flow && uniform(*e.args[0], w), w);
+                else expr(*e.args[1], flow, w);
+                return;
+            case Expr::Ternary: {
+                expr(*e.args[0], flow, w);
+                const bool f = flow && uniform(*e.args[0], w);
+                expr(*e.args[1], f, w);
+                expr(*e.args[2], f, w);
+                return;
+            }
+            case Expr::Call: {
+                for (const auto& a : e.args) expr(*a, flow, w);
+                bool warp = isWarpIntrinsicName(e.str);
+                if (!warp) {
+                    if (const Kernel* h = findFn(e.str)) {
+                        const Info& hi = fnInfo(*h);
+                        if (hi.warp) {
+                            warp = true;
+                            if (w.record && w.why.empty() && !hi.why.empty()) w.why = hi.why;
+                        }
+                    }
+                }
+                if (warp) {
+                    w.warp = true;
+                    if (!flow) fail("'" + e.str + "'", e.line, w);
+                }
+                return;
+            }
+            default:
+                for (const auto& a : e.args) if (a) expr(*a, flow, w);
+                return;
+        }
+    }
+
+    void walk(const std::vector<StmtPtr>& b, bool flow, Walk& w) {
+        for (const auto& s : b) stmt(*s, flow, w);
+    }
+
+    void stmt(const Stmt& s, bool flowIn, Walk& w) {
+        const int my = w.order++;
+        const bool flow = flowIn && (w.divergeFrom < 0 || my <= w.divergeFrom);
+        switch (s.kind) {
+            case Stmt::VarDecl:
+                if (s.expr) expr(*s.expr, flow, w);
+                if (!s.isShared && s.arraySize == 0 && s.type.ptr == 0 && !s.type.isStruct()) {
+                    w.locals.insert(s.name);
+                    if (!flow || (s.expr && !uniform(*s.expr, w))) markNonUniform(s.name, w);
+                }
+                return;
+            case Stmt::ExprStmt: if (s.expr) expr(*s.expr, flow, w); return;
+            case Stmt::Block: walk(s.body, flow, w); return;
+            case Stmt::If: {
+                expr(*s.expr, flow, w);
+                const bool f = flow && uniform(*s.expr, w);
+                walk(s.body, f, w);
+                walk(s.elseBody, f, w);
+                return;
+            }
+            case Stmt::For: case Stmt::While: case Stmt::DoWhile: {
+                if (s.forInit) stmt(*s.forInit, flow, w);
+                const Expr* cond = s.kind == Stmt::For ? s.forCond.get() : s.expr.get();
+                const bool f = flow && !w.divergent.count(&s) && (!cond || uniform(*cond, w));
+                if (cond) expr(*cond, f, w);
+                w.breakable.push_back(&s);
+                w.loops.push_back(&s);
+                walk(s.body, f, w);
+                if (s.forIncr) expr(*s.forIncr, f, w);
+                w.loops.pop_back();
+                w.breakable.pop_back();
+                return;
+            }
+            case Stmt::Switch: {
+                expr(*s.expr, flow, w);
+                const bool f = flow && !w.divergent.count(&s) && uniform(*s.expr, w);
+                w.breakable.push_back(&s);
+                walk(s.body, f, w);
+                w.breakable.pop_back();
+                return;
+            }
+            case Stmt::Break:
+                if (!flow && !w.breakable.empty()) markDivergent(w.breakable.back(), w);
+                return;
+            case Stmt::Continue:
+                if (!flow && !w.loops.empty()) markDivergent(w.loops.back(), w);
+                return;
+            case Stmt::Return:
+                if (s.expr) expr(*s.expr, flow, w);
+                if (!flow) {
+                    // every later statement — and every enclosing loop's next iteration — is
+                    // reached by only some threads
+                    if (w.divergeFrom < 0 || my < w.divergeFrom) { w.divergeFrom = my; w.changed = true; }
+                    for (const Stmt* l : w.loops) markDivergent(l, w);
+                }
+                return;
+            default: return;
+        }
+    }
+};
+
 struct HelperFn { uint32_t id = 0; VK ret = VK::Void; Type retType; std::vector<Type> params; };
 
 class Emitter {
@@ -266,6 +520,13 @@ public:
         emit(globals_, OpVariable, {pointer(SC_Input, tUvec3_), groupId_, SC_Input});
         emit(annots_, OpDecorate, {groupId_, Dec_BuiltIn, BuiltIn_WorkgroupId});
 
+        // Warp intrinsics without 32-wide subgroups: exchange through workgroup memory,
+        // where the kernel's control flow allows it (see Uniformity).
+        if (!target_.subgroups) {
+            Uniformity u(mod_);
+            if (u.usesWarp(k)) { emuWhy_ = u.check(k); emu_ = emuWhy_.empty(); }
+        }
+
         // The kernel body → the entry point.
         const uint32_t mainId = newId();
         fn_ = FnState{};
@@ -350,6 +611,10 @@ private:
     std::map<std::string, SLay> lays_;           // struct layouts by name
     std::set<uint32_t> subgroupCaps_;            // GroupNonUniform* capabilities used
     uint32_t laneVar_ = 0, tUvec4_ = 0;          // SubgroupLocalInvocationId; ballot's uvec4
+    bool emu_ = false;          // warp intrinsics exchange values through workgroup memory
+    std::string emuWhy_;        // why that emulation cannot run this kernel
+    uint32_t xch_[2] = {0, 0};  // Workgroup uint[block threads]: one word per thread (two for 64-bit)
+    uint32_t tUvec2_ = 0;
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     bool usesI64Atomics_ = false;
     std::map<uint32_t, uint32_t> uintAlias_;    // float buffer → its 32-bit integer view
@@ -1299,13 +1564,119 @@ private:
     // gives the caller's own value, and mask arguments restrict ballots, votes,
     // reductions and matches to the named lanes.
     void needSubgroups(uint32_t cap) {
+        if (emu_) return;
         if (!target_.subgroups)
-            reject("warp intrinsics need 32-wide subgroups: " +
-                   (target_.subgroupWhy.empty() ? std::string("not available on this device") : target_.subgroupWhy));
+            reject("warp intrinsics need 32-wide subgroups (" +
+                   (target_.subgroupWhy.empty() ? std::string("not available on this device") : target_.subgroupWhy) +
+                   ") or, for their emulation through shared memory, block-uniform control flow: " +
+                   (emuWhy_.empty() ? std::string("not used") : emuWhy_));
         subgroupCaps_.insert(Cap_GroupNonUniform);
         if (cap) subgroupCaps_.insert(cap);
     }
+    // ── Warp emulation through workgroup memory ────────────────────────────────
+    // Each exchange: barrier; every thread stores its value at its linear index;
+    // barrier; then any lane of the thread's warp (32 consecutive linear ids) can be
+    // read. The barriers are why the kernel must be in block-uniform control flow.
+    uint32_t blockThreads() const { return target_.block.x * target_.block.y * target_.block.z; }
+    Val linearId() {
+        const Val x = builtin("threadIdx", 0), y = builtin("threadIdx", 1), z = builtin("threadIdx", 2);
+        const Val xy = bin(OpIAdd, VK::U32, x.id, bin(OpIMul, VK::U32, y.id, constU(target_.block.x)).id);
+        return bin(OpIAdd, VK::U32, xy.id, bin(OpIMul, VK::U32, z.id, constU(target_.block.x * target_.block.y)).id);
+    }
+    void wgBarrier() {
+        body(OpControlBarrier, {constU(Scope_Workgroup), constU(Scope_Workgroup),
+                                constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
+    }
+    uint32_t xchArray(int w) {
+        if (!xch_[w]) {
+            xch_[w] = newId();
+            emit(globals_, OpVariable, {pointer(SC_Workgroup, arrayType(tInt_, blockThreads())), xch_[w], SC_Workgroup});
+            sharedBytes_ += 4 * blockThreads();
+        }
+        return xch_[w];
+    }
+    uint32_t uvec2() {
+        if (!tUvec2_) { tUvec2_ = newId(); emit(globals_, OpTypeVector, {tUvec2_, tInt_, 2}); }
+        return tUvec2_;
+    }
+    std::vector<Val> toWords(Val v) {
+        if (v.k == VK::Bool) v = conv(v, VK::U32);
+        if (v.k == VK::F32) return {un(OpBitcast, VK::U32, v.id)};
+        if (v.k == VK::F64) {
+            const uint32_t vec = newId();
+            body(OpBitcast, {uvec2(), vec, v.id});
+            std::vector<Val> r;
+            for (uint32_t c = 0; c < 2; ++c) {
+                const uint32_t id = newId();
+                body(OpCompositeExtract, {tInt_, id, vec, c});
+                r.push_back({id, VK::U32});
+            }
+            return r;
+        }
+        if (is64(v.k)) {
+            const Val hi = bin(OpShiftRightLogical, v.k, v.id, constU(32));
+            return {conv(v, VK::U32), conv(hi, VK::U32)};
+        }
+        return {{v.id, VK::U32}};
+    }
+    Val fromWords(const std::vector<Val>& w, VK k) {
+        if (k == VK::F32) return un(OpBitcast, VK::F32, w[0].id);
+        if (k == VK::F64) {
+            const uint32_t vec = newId();
+            body(OpCompositeConstruct, {uvec2(), vec, w[0].id, w[1].id});
+            return un(OpBitcast, VK::F64, vec);
+        }
+        if (is64(k)) {
+            const Val hi = bin(OpShiftLeftLogical, VK::U64, conv(w[1], VK::U64).id, constU(32));
+            const Val r = bin(OpBitwiseOr, VK::U64, conv(w[0], VK::U64).id, hi.id);
+            return {r.id, k};
+        }
+        return {w[0].id, k == VK::Bool ? VK::U32 : k};
+    }
+    void publish(Val v) {
+        if (!emu_) return;
+        const std::vector<Val> ws = toWords(v);
+        const Val lin = linearId();
+        wgBarrier();   // the previous exchange's reads are done
+        for (size_t i = 0; i < ws.size(); ++i) {
+            const uint32_t ptr = newId();
+            body(OpAccessChain, {pointer(SC_Workgroup, tInt_), ptr, xchArray((int)i), lin.id});
+            body(OpStore, {ptr, ws[i].id});
+        }
+        wgBarrier();
+    }
+    // `v` as published by lane `src` (0..31) of this thread's warp (after publish(v)).
+    Val fetch(Val v, Val src) {
+        if (!emu_) return shuffleRaw(v, src);
+        const Val lin = linearId();
+        const Val base = bin(OpBitwiseAnd, VK::U32, lin.id, constU(~31u));
+        Val idx = bin(OpIAdd, VK::U32, base.id, conv(src, VK::U32).id);
+        idx = select(bin(OpULessThan, VK::Bool, idx.id, constU(blockThreads())), idx, lin);   // a lane past the block
+        const size_t nw = toWordCount(v.k);
+        std::vector<Val> ws;
+        for (size_t i = 0; i < nw; ++i) {
+            const uint32_t ptr = newId();
+            body(OpAccessChain, {pointer(SC_Workgroup, tInt_), ptr, xchArray((int)i), idx.id});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, ptr});
+            ws.push_back({id, VK::U32});
+        }
+        return fromWords(ws, v.k);
+    }
+    static size_t toWordCount(VK k) { return is64(k) ? 2 : 1; }
+    // The warp's lanes that exist (a block's last warp may be partial).
+    Val emuActive() {
+        const Val lin = linearId();
+        const Val base = bin(OpBitwiseAnd, VK::U32, lin.id, constU(~31u));
+        const Val cnt = bin(OpISub, VK::U32, constU(blockThreads()), base.id);
+        const Val small = bin(OpISub, VK::U32,
+                              bin(OpShiftLeftLogical, VK::U32, constU(1),
+                                  ext(G_UMin, VK::U32, {cnt.id, constU(31)}).id).id, constU(1));
+        return select(bin(OpUGreaterThanEqual, VK::Bool, cnt.id, constU(32)), {constU(0xffffffffu), VK::U32}, small);
+    }
+
     Val lane() {
+        if (emu_) return conv(bin(OpBitwiseAnd, VK::U32, linearId().id, constU(31)), VK::I32);
         if (!laneVar_) {
             laneVar_ = newId();
             emit(globals_, OpVariable, {pointer(SC_Input, tInt_), laneVar_, SC_Input});
@@ -1318,6 +1689,19 @@ private:
     // The 32-bit ballot of `pred` over the subgroup's active lanes.
     Val ballot(Val pred) {
         needSubgroups(Cap_GroupNonUniformBallot);
+        if (emu_) {
+            if (pred.k == VK::Bool && pred.id == constBool(true)) return emuActive();
+            const Val p = conv(truth(pred), VK::U32);
+            publish(p);
+            Val acc = {constU(0), VK::U32};
+            for (uint32_t l = 0; l < 32; ++l) {
+                const Val o = fetch(p, {constU(l), VK::I32});
+                const Val b = select(bin(OpINotEqual, VK::Bool, o.id, constU(0)), {constU(1u << l), VK::U32},
+                                     {constU(0), VK::U32});
+                acc = bin(OpBitwiseOr, VK::U32, acc.id, b.id);
+            }
+            return bin(OpBitwiseAnd, VK::U32, acc.id, emuActive().id);
+        }
         if (!tUvec4_) { tUvec4_ = newId(); emit(globals_, OpTypeVector, {tUvec4_, tInt_, 4}); }
         const uint32_t v = newId();
         body(OpGroupNonUniformBallot, {tUvec4_, v, constU(Scope_Subgroup), truth(pred).id});
@@ -1390,7 +1774,8 @@ private:
             const Val srcC = bin(OpBitwiseAnd, VK::I32, src.id, constU(31));
             Val ok = bin(OpLogicalAnd, VK::Bool, inRange.id, bit(active, srcC).id);
             ok = bin(OpLogicalAnd, VK::Bool, ok.id, un(OpLogicalNot, VK::Bool, own.id).id);
-            const Val got = shuffleRaw(v, select(ok, srcC, ln));
+            publish(v);
+            const Val got = fetch(v, select(ok, srcC, ln));
             out = select(ok, got, v);
             return true;
         }
@@ -1412,8 +1797,9 @@ private:
         if (n == "__syncwarp" && argc <= 1) {
             needSubgroups(0);
             if (argc) (void)rv(*e.args[0]);
-            body(OpControlBarrier, {constU(Scope_Subgroup), constU(Scope_Subgroup),
-                                    constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
+            if (emu_) wgBarrier();
+            else body(OpControlBarrier, {constU(Scope_Subgroup), constU(Scope_Subgroup),
+                                         constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
             out = {0, VK::Void};
             return true;
         }
@@ -1435,6 +1821,25 @@ private:
             else if (op == 2) ident = sgn ? 0x80000000u : 0u;
             else if (op == 3) ident = 0xffffffffu;
             const Val mine = select(bit(m, lane()), v, {constU(ident), v.k});
+            if (emu_) {   // fold the published values of the warp's existing lanes
+                publish(mine);
+                const Val act = emuActive();
+                Val acc = {constU(ident), v.k};
+                for (uint32_t l = 0; l < 32; ++l) {
+                    Val x = fetch(mine, {constU(l), VK::I32});
+                    x = select(bit(act, {constU(l), VK::I32}), x, {constU(ident), v.k});
+                    switch (op) {
+                        case 0: acc = bin(OpIAdd, v.k, acc.id, x.id); break;
+                        case 1: acc = ext(sgn ? G_SMin : G_UMin, v.k, {acc.id, x.id}); break;
+                        case 2: acc = ext(sgn ? G_SMax : G_UMax, v.k, {acc.id, x.id}); break;
+                        case 3: acc = bin(OpBitwiseAnd, v.k, acc.id, x.id); break;
+                        case 4: acc = bin(OpBitwiseOr, v.k, acc.id, x.id); break;
+                        default: acc = bin(OpBitwiseXor, v.k, acc.id, x.id); break;
+                    }
+                }
+                out = acc;
+                return true;
+            }
             static const uint16_t kOp[] = {OpGroupNonUniformIAdd, OpGroupNonUniformSMin, OpGroupNonUniformSMax,
                                            OpGroupNonUniformBitwiseAnd, OpGroupNonUniformBitwiseOr,
                                            OpGroupNonUniformBitwiseXor};
@@ -1456,11 +1861,12 @@ private:
             if (isFloat(v.k)) v = un(OpBitcast, bitsKind(v.k), v.id);
             if (!is64(v.k)) v = conv(v, VK::U32);
             const Val part = bin(OpBitwiseAnd, VK::U32, ballot({constBool(true), VK::Bool}).id, m.id);
-            // same = OR over lanes l of (part bit l && v@l == v) << l — 32 shuffles
+            // same = OR over lanes l of (part bit l && v@l == v) << l — 32 shuffles (or reads)
             const uint32_t acc = localVar(tInt_);
             body(OpStore, {acc, constU(0)});
+            publish(v);
             for (uint32_t l = 0; l < 32; ++l) {
-                const Val other = shuffleRaw(v, {constU(l), VK::I32});
+                const Val other = fetch(v, {constU(l), VK::I32});
                 const Val eq = bin(OpLogicalAnd, VK::Bool, bit(part, {constU(l), VK::I32}).id,
                                    bin(OpIEqual, VK::Bool, other.id, v.id).id);
                 const uint32_t cur = newId();

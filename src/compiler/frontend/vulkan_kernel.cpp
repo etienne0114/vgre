@@ -446,6 +446,12 @@ struct Pipeline {
 // assignment of invocations to subgroups to the implementation, so this runs a
 // probe kernel once per block shape and caches the answer.
 bool warpLanesLinear(const Extent& block, std::string& why);
+// VGRE_VULKAN_WARP_EMULATION=1: run warp intrinsics through shared memory even where
+// 32-wide subgroups exist (to test the emulation on any device).
+static bool forceWarpEmulation() {
+    const char* e = std::getenv("VGRE_VULKAN_WARP_EMULATION");
+    return e && *e && std::strcmp(e, "0") != 0;
+}
 
 struct VulkanKernel::Impl {
     std::unique_ptr<Module> module;
@@ -467,10 +473,18 @@ struct VulkanKernel::Impl {
         t.int64 = d.int64;
         t.atomic64 = d.atomic64;
         t.atomic64Shared = d.atomic64Shared;
-        t.subgroups = d.warp;
-        t.subgroupWhy = d.warpWhy;
+        t.subgroups = d.warp && !forceWarpEmulation();
+        t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
-        if (p->spirv.usesSubgroups && !laneProbe && !warpLanesLinear(block, why)) return nullptr;
+        if (p->spirv.usesSubgroups && !laneProbe) {
+            std::string lanes;
+            if (!warpLanesLinear(block, lanes)) {   // not CUDA warps for this shape: emulate
+                t.subgroups = false;
+                t.subgroupWhy = lanes;
+                p->spirv = SpirvKernel{};
+                if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
+            }
+        }
         if (p->spirv.pushConstantBytes > d.limits.maxPushConstantsSize) {
             why = "kernel parameters exceed the device's push-constant space";
             return nullptr;
@@ -586,8 +600,8 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.int64 = d.int64;
     t.atomic64 = d.atomic64;
     t.atomic64Shared = d.atomic64Shared;
-    t.subgroups = d.warp;
-    t.subgroupWhy = d.warpWhy;
+    t.subgroups = d.warp && !forceWarpEmulation();
+    t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
     SpirvKernel probe;
     if (!emitSpirv(*impl->module, *impl->kernel, t, probe, err)) return nullptr;
     return std::unique_ptr<VulkanKernel>(new VulkanKernel(std::move(impl)));

@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Warp intrinsics without 32-wide subgroups on the GPU tier; unsigned warp masks
+
+- Vulkan tier: on a device without 32-wide subgroups (lavapipe's are 8 wide), when the lane
+  probe finds subgroup lanes are not CUDA warps for a block shape, or with
+  `VGRE_VULKAN_WARP_EMULATION=1`, every warp intrinsic (shuffles with widths, ballots, votes,
+  `__activemask`, `__syncwarp`, reductions, matches; 64-bit values as two words) exchanges
+  values through a `__shared__` word per thread between two workgroup barriers, with lanes the
+  32 consecutive linear thread ids and a partial last warp's missing lanes inactive. Barriers
+  need block-uniform control flow, so a new analysis accepts a kernel only when every warp
+  call — including inside `__device__` helpers — is reached by the whole block together:
+  conditions, loops and switches on uniform values only (literals, `blockIdx`, `blockDim`,
+  `gridDim`, kernel parameters, locals only ever assigned those), and no earlier per-thread
+  `return`, `break` or `continue`. Otherwise the kernel is declined, naming the first such
+  call and its line.
+- `test_vulkan_backend` case `warpemu` (the warp test's operations, a helper reduction, a
+  branch on `blockIdx`, 64-bit shuffles and matches, four block shapes including a partial
+  warp) is exact against the compiled tier on lavapipe and, forced, on the Intel Iris Xe;
+  `i64warp` now also runs on lavapipe. Mutations caught: all lanes treated as present,
+  lanes indexed without the warp base, reductions without the identity for missing lanes,
+  the analysis accepting divergent calls or calls after a per-thread `return`.
+- Fixed on the CPU tiers: `__ballot_sync`, `__activemask`, `__match_*_sync` and
+  `__reduce_{and,or,xor}_sync` returned a signed `int`, so widening a mask with bit 31 set
+  (`(long long)__ballot_sync(...)`) gave a negative value on the compiled tier and in the PTX
+  path; they are `unsigned` as in CUDA (the SSA tier's types follow the same rules).
+  `test_cuda_int64` checks it.
+
 ## 2026-12-07 — 64-bit integers on the GPU tier; 64-bit fixes on the CPU tiers
 
 - Vulkan tier: `long long`, `unsigned long long` and `long` (scalars, `T*` buffers,

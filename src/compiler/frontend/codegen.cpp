@@ -158,6 +158,7 @@ struct Codegen {
     void emitLabel(const std::string& l) { body += l; body += ":\n"; }
 
     static Type intType() { Type t; t.base = Type::Int; return t; }
+    static Type uintType() { Type t; t.base = Type::Int; t.isUnsigned = true; return t; }
     static Type floatType() { Type t; t.base = Type::Float; return t; }
     static Type longType() { Type t; t.base = Type::Long; return t; }
     static Type doubleType() { Type t; t.base = Type::Double; return t; }
@@ -497,6 +498,17 @@ struct Codegen {
                     return e.args.empty() ? intType() : estimateType(*e.args[0]);
                 if (fn == "atomicAdd")
                     return e.args.size() < 2 ? intType() : estimateType(*e.args[1]);
+                if (fn == "__ballot_sync" || fn == "__activemask" || fn == "__match_any_sync" ||
+                    fn == "__match_all_sync" || fn == "__reduce_and_sync" || fn == "__reduce_or_sync" ||
+                    fn == "__reduce_xor_sync")
+                    return uintType();
+                if (fn == "__any_sync" || fn == "__all_sync") return intType();
+                if ((fn == "__reduce_add_sync" || fn == "__reduce_min_sync" || fn == "__reduce_max_sync") && e.args.size() == 2) {
+                    Type t = intType(); t.isUnsigned = estimateType(*e.args[1]).isUnsigned; return t;
+                }
+                if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" ||
+                     fn == "__shfl_xor_sync") && e.args.size() >= 2)
+                    return estimateType(*e.args[1]);
                 return floatType();  // sqrtf/expf/fmaf/… return float
             }
         }
@@ -1697,7 +1709,7 @@ struct Codegen {
         if (fn == "__ballot_sync") {
             std::string d = fresh(RC::R32);
             emit("vote.sync.ballot.b32 " + d + ", " + p + ", " + mask.reg + ";");
-            return {d, intType()};                       // 32-bit lane mask
+            return {d, uintType()};   // CUDA returns unsigned                       // 32-bit lane mask
         }
         const char* vop = (fn == "__all_sync") ? "all" : "any";
         std::string pd = fresh(RC::Pred);
@@ -1717,7 +1729,9 @@ struct Codegen {
         if (e.args.size() != 2) { fail("'" + fn + "' expects (mask, value)"); return {}; }
         Val mask = coerce(emitExpr(*e.args[0]), intType()); if (failed) return {};
         Val val  = emitExpr(*e.args[1]); if (failed) return {};
-        const bool uns = val.type.isUnsigned;
+        std::string op0 = fn.substr(9);
+        // and/or/xor take and return unsigned; add/min/max follow the value's signedness
+        const bool uns = val.type.isUnsigned || op0 == "and_sync" || op0 == "or_sync" || op0 == "xor_sync";
         Type rt = intType(); rt.isUnsigned = uns;
         val = coerce(val, rt); if (failed) return {};
         std::string op = fn.substr(9);                      // strip "__reduce_"
@@ -1763,7 +1777,7 @@ struct Codegen {
         std::string d = fresh(RC::R32);
         if (!all) {
             emit("match.any.sync" + bw + d + ", " + key + ", " + mask.reg + ";");
-            return {d, intType()};
+            return {d, uintType()};   // CUDA returns unsigned
         }
         const Expr& pe = *e.args[2];
         if (pe.kind != Expr::Unary || pe.str != "&" || pe.args.empty() || pe.args[0]->kind != Expr::Index) {
@@ -1774,7 +1788,7 @@ struct Codegen {
         std::string pi = fresh(RC::R32);
         emit("selp.b32 " + pi + ", 1, 0, " + p + ";");   // pred → int 0/1
         emitStore(*pe.args[0], {pi, intType()});          // *pred = 0/1
-        return {d, intType()};
+        return {d, uintType()};   // CUDA returns unsigned
     }
 
     // Texture / surface fetches. VGRE's interpreter has no bindless-PTX texture
@@ -2075,7 +2089,7 @@ struct Codegen {
         if (fn == "__activemask" && e.args.empty()) {     // bitmask of active warp lanes
             std::string d = fresh(RC::R32);
             emit("activemask.b32 " + d + ";");
-            return {d, intType()};
+            return {d, uintType()};
         }
         if (fn == "atomicAdd"  && e.args.size() == 2) return emitAtomic(e, "add");
         if (fn == "atomicSub"  && e.args.size() == 2) return emitAtomic(e, "sub");

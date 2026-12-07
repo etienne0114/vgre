@@ -1096,12 +1096,18 @@ struct Compiler {
                 // return int (not the default-double for a non-`f` name).
                 if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" ||
                      fn == "__shfl_xor_sync") && e.args.size() >= 2) return estimateType(*e.args[1]);
-                if (fn == "__ballot_sync" || fn == "__any_sync" || fn == "__all_sync" ||
-                    fn == "__reduce_add_sync" || fn == "__reduce_min_sync" || fn == "__reduce_max_sync" ||
-                    fn == "__reduce_and_sync" || fn == "__reduce_or_sync" || fn == "__reduce_xor_sync" ||
-                    fn == "__syncthreads_count" || fn == "__syncthreads_and" || fn == "__syncthreads_or" ||
-                    fn == "__match_any_sync" || fn == "__match_all_sync" ||
-                    fn == "__activemask")
+                // CUDA: masks are unsigned; add/min/max reductions follow the value's signedness
+                if (fn == "__ballot_sync" || fn == "__activemask" || fn == "__match_any_sync" ||
+                    fn == "__match_all_sync" || fn == "__reduce_and_sync" || fn == "__reduce_or_sync" ||
+                    fn == "__reduce_xor_sync") {
+                    Type t = scalar(Type::Int); t.isUnsigned = true; return t;
+                }
+                if ((fn == "__reduce_add_sync" || fn == "__reduce_min_sync" || fn == "__reduce_max_sync") &&
+                    e.args.size() == 2) {
+                    Type t = scalar(Type::Int); t.isUnsigned = estimateType(*e.args[1]).isUnsigned; return t;
+                }
+                if (fn == "__any_sync" || fn == "__all_sync" ||
+                    fn == "__syncthreads_count" || fn == "__syncthreads_and" || fn == "__syncthreads_or")
                     return scalar(Type::Int);
                 // Texture/surface fetches return a float sample (VGRE's scalar path).
                 if (fn == "tex1D" || fn == "tex2D" || fn == "tex3D" || fn == "tex1Dfetch" ||

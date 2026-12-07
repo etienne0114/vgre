@@ -350,6 +350,17 @@ struct Lowerer {
                 const std::string& fnn = e.str;
                 if (fnn == "min" || fnn == "max") return e.args.size() < 2 ? scalar(Type::Int) : promoteT(typeOf(*e.args[0]), typeOf(*e.args[1]));
                 if (fnn == "abs") return e.args.empty() ? scalar(Type::Int) : typeOf(*e.args[0]);
+                // warp intrinsics (CUDA's return types: masks are unsigned)
+                if (fnn=="__ballot_sync"||fnn=="__activemask"||fnn=="__match_any_sync"||fnn=="__match_all_sync"||
+                    fnn=="__reduce_and_sync"||fnn=="__reduce_or_sync"||fnn=="__reduce_xor_sync") {
+                    Type t = scalar(Type::Int); t.isUnsigned = true; return t;
+                }
+                if (fnn=="__any_sync"||fnn=="__all_sync") return scalar(Type::Int);
+                if ((fnn=="__reduce_add_sync"||fnn=="__reduce_min_sync"||fnn=="__reduce_max_sync") && e.args.size() == 2) {
+                    Type t = scalar(Type::Int); t.isUnsigned = typeOf(*e.args[1]).isUnsigned; return t;
+                }
+                if ((fnn=="__shfl_sync"||fnn=="__shfl_up_sync"||fnn=="__shfl_down_sync"||fnn=="__shfl_xor_sync") && e.args.size() >= 2)
+                    return typeOf(*e.args[1]);
                 return scalar(!fnn.empty() && fnn.back() == 'f' ? Type::Float : Type::Double);
             }
             default: return scalar(Type::Int);
@@ -566,6 +577,7 @@ struct Lowerer {
                 if ((fnn=="__ballot_sync"||fnn=="__any_sync"||fnn=="__all_sync") && e.args.size() == 2) {
                     int mask = lowerExpr(*e.args[0]); int pred = lowerExpr(*e.args[1]); if (!ok) return 0;
                     Inst in; in.op = Op::WarpVote; in.ty = scalar(Type::Int);
+                    in.ty.isUnsigned = fnn=="__ballot_sync";   // the ballot is an unsigned mask
                     in.dim = fnn=="__ballot_sync"?0 : fnn=="__any_sync"?1 : 2;
                     in.a = {mask, pred};
                     return emit(std::move(in));
