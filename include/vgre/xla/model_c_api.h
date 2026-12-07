@@ -135,6 +135,16 @@ VGRE_PUBLIC_API int vgre_lm_set_train_recur_steps(vgre_lm* m, int steps);
 // Rows decoded and block passes spent in the last generate call. Returns 1 / 0.
 VGRE_PUBLIC_API int vgre_lm_depth_stats(const vgre_lm* m, long long* rows, long long* passes);
 
+// Where the routed MoE experts of generation run: 0 = CPU, 1 = the Vulkan compute
+// tier (see GPT::set_expert_backend). Returns 1 when set; 0 when refused (no GPU
+// tier in this library, no Vulkan device, bad backend) with the reason in `why`
+// (truncated to why_len, may be NULL). With a device, `why` receives its name.
+VGRE_PUBLIC_API int vgre_lm_set_expert_backend(vgre_lm* m, int backend, char* why, int why_len);
+// Expert batches run on the GPU, the routed rows they carried and the batches the
+// GPU declined (run on the CPU instead), since the model was created. Returns 1 / 0.
+VGRE_PUBLIC_API int vgre_lm_expert_gpu_stats(const vgre_lm* m, long long* gpu_batches, long long* gpu_rows,
+                                             long long* cpu_fallbacks);
+
 // Lossless greedy speculative decoding: a prompt-lookup drafter proposes up to
 // `spec_draft_k` tokens and one batched forward verifies them, so a run of
 // correct guesses costs a single forward pass. The output is identical to

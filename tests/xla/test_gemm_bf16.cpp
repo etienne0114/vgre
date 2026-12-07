@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -75,8 +76,33 @@ static void testCase(bool tA, bool tB, int M, int N, int K) {
     CHECK(err < 1e-4, name);
 }
 
+static void testExactWidening() {
+    // These operands are exactly representable in both bf16 and f32. With a
+    // unit multiplier and K=1, the packed/widened path must preserve every
+    // result bit. The 8-column case exercises contiguous B packing; the
+    // transposed-A case exercises contiguous A packing, including a short tail.
+    const uint16_t values[] = {
+        0x3f80, 0xbf80, 0x4020, 0xc020, 0x3e80, 0xbe80, 0x7f80, 0xff80
+    };
+    const uint16_t one = 0x3f80;
+    std::vector<float> expected(8), got(8);
+    for (int i = 0; i < 8; ++i) expected[i] = bf16_to_f32(values[i]);
+
+    gemm_bf16_rows(false, false, 1, 8, 1, &one, values, got.data(), 0, 1);
+    for (int i = 0; i < 8; ++i)
+        CHECK(std::memcmp(&got[i], &expected[i], sizeof(float)) == 0,
+              "contiguous bf16 B widening preserves exact f32 bits");
+
+    std::fill(got.begin(), got.end(), 0.0f);
+    gemm_bf16_rows(true, false, 8, 1, 1, values, &one, got.data(), 0, 8);
+    for (int i = 0; i < 8; ++i)
+        CHECK(std::memcmp(&got[i], &expected[i], sizeof(float)) == 0,
+              "transposed bf16 A widening preserves exact f32 bits");
+}
+
 int main() {
     std::printf("bf16 GEMM ISA = %s\n", vgre::xla::intree::gemm_f32_isa());
+    testExactWidening();
 
     for (bool tA : {false, true})
         for (bool tB : {false, true}) {

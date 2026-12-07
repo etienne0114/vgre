@@ -7,6 +7,7 @@
 #include "vgre/xla/gguf.h"
 #include "vgre/xla/hlo.h"
 #include "vgre/xla/quant.h"
+#include "vgre/xla/quant_gemm.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -200,6 +201,233 @@ int main() {
         bool q6ok = f6.data.size() == 256;
         for (float v : f6.data) q6ok &= (std::fabs(v - (-16.0f)) < 1e-4f);
         CHECK(q6ok, "Q6_K dequant → known value -16.0");
+    }
+
+    // ── 3c. Q8_0 dequant-inside-GEMM: vector widening preserves exact order ──
+    {
+        constexpr int M = 8, N = 256, K = 64;
+        constexpr int blocksPerRow = N / kQK;
+        constexpr int bytesPerRow = blocksPerRow * 34;
+        std::vector<uint8_t> weights((size_t)K * bytesPerRow);
+        for (int k = 0; k < K; ++k) {
+            for (int b = 0; b < blocksPerRow; ++b) {
+                uint8_t* block = weights.data() + (size_t)k * bytesPerRow + b * 34;
+                const uint16_t scale = ((k + b) & 1) ? 0x3000 : 0x3400;  // 0.125 / 0.25
+                std::memcpy(block, &scale, sizeof(scale));
+                for (int c = 0; c < kQK; ++c) {
+                    const int q = ((k * 17 + b * 29 + c * 11) % 255) - 127;
+                    const int8_t signedQ = static_cast<int8_t>(q);
+                    std::memcpy(block + 2 + c, &signedQ, sizeof(signedQ));
+                }
+            }
+        }
+        std::vector<float> x((size_t)M * K), got((size_t)M * N), reference((size_t)M * N);
+        for (int m = 0; m < M; ++m)
+            for (int k = 0; k < K; ++k)
+                x[(size_t)m * K + k] = (float)(((m * 7 + k * 3) % 17) - 8) * 0.125f;
+
+        CHECK(gemm_q(M, N, K, x.data(), weights.data(), 8, got.data()),
+              "Q8_0 quantized GEMM accepts aligned columns");
+        for (int m = 0; m < M; ++m) {
+            for (int n = 0; n < N; ++n) {
+                float sum = 0.0f;
+                for (int k = 0; k < K; ++k) {
+                    const uint8_t* block = weights.data() + (size_t)k * bytesPerRow + (n / kQK) * 34;
+                    uint16_t scaleBits;
+                    int8_t q;
+                    std::memcpy(&scaleBits, block, sizeof(scaleBits));
+                    std::memcpy(&q, block + 2 + n % kQK, sizeof(q));
+                    const float w = f16_to_f32(scaleBits) * (float)q;
+                    sum += x[(size_t)m * K + k] * w;
+                }
+                reference[(size_t)m * N + n] = sum;
+            }
+        }
+        CHECK(got == reference,
+              "Q8_0 vectorized block decode matches scalar fp32 reduction exactly");
+    }
+
+    // ── 3d. Q4_0/Q4_1 SIMD nibble expansion matches the scalar decoder ──
+    {
+        constexpr int M = 5, N = 96, K = 40;
+        std::vector<float> x((size_t)M * K);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float)((int)(i % 19) - 9) * 0.0625f;
+
+        for (const int ggmlType : {2, 3}) {
+            const int blockBytes = quantBlockBytes(ggmlType);
+            const int blocksPerRow = N / kQK;
+            const int bytesPerRow = blocksPerRow * blockBytes;
+            std::vector<uint8_t> weights((size_t)K * bytesPerRow);
+            for (int k = 0; k < K; ++k) {
+                for (int b = 0; b < blocksPerRow; ++b) {
+                    uint8_t* block = weights.data() + (size_t)k * bytesPerRow +
+                                     (size_t)b * blockBytes;
+                    const uint16_t scale = ((k + b) & 1) ? 0x3000 : 0x3400;
+                    std::memcpy(block, &scale, sizeof(scale));
+                    uint8_t* q = block + (ggmlType == 3 ? 4 : 2);
+                    if (ggmlType == 3) {
+                        const uint16_t min = 0x2c00;  // 0.0625
+                        std::memcpy(block + 2, &min, sizeof(min));
+                    }
+                    for (int j = 0; j < kQK / 2; ++j) {
+                        const uint8_t lo = (uint8_t)((k * 3 + b * 5 + j * 7) & 0x0f);
+                        const uint8_t hi = (uint8_t)((k * 11 + b * 13 + j * 3) & 0x0f);
+                        q[j] = (uint8_t)(lo | (hi << 4));
+                    }
+                }
+            }
+
+            std::vector<float> got((size_t)M * N), reference((size_t)M * N);
+            CHECK(gemm_q(M, N, K, x.data(), weights.data(), ggmlType, got.data()),
+                  ggmlType == 2 ? "Q4_0 quantized GEMM runs" : "Q4_1 quantized GEMM runs");
+            std::vector<float> decoded((size_t)N);
+            for (int k = 0; k < K; ++k) {
+                CHECK(dequantBlock(ggmlType,
+                                   weights.data() + (size_t)k * bytesPerRow,
+                                   N, decoded.data()),
+                      "scalar Q4 reference decoder accepts a complete row");
+                for (int m = 0; m < M; ++m) {
+                    for (int n = 0; n < N; ++n)
+                        reference[(size_t)m * N + n] +=
+                            x[(size_t)m * K + k] * decoded[(size_t)n];
+                }
+            }
+            CHECK(got == reference,
+                  ggmlType == 2 ? "Q4_0 SIMD decode matches scalar result exactly"
+                                : "Q4_1 SIMD decode matches scalar result exactly");
+        }
+    }
+
+    // ── 3e. Q5_0 SIMD high-bit-plane expansion matches the scalar decoder ──
+    {
+        constexpr int M = 4, N = 128, K = 24;
+        constexpr int blockBytes = 22;
+        constexpr int blocksPerRow = N / kQK;
+        constexpr int bytesPerRow = blocksPerRow * blockBytes;
+        std::vector<uint8_t> weights((size_t)K * bytesPerRow);
+        for (int k = 0; k < K; ++k) {
+            for (int b = 0; b < blocksPerRow; ++b) {
+                uint8_t* block = weights.data() + (size_t)k * bytesPerRow +
+                                 (size_t)b * blockBytes;
+                const uint16_t scale = ((k + b) & 1) ? 0x3000 : 0x3400;
+                const uint32_t highBits =
+                    0x9e3779b9u * (uint32_t)(k + 1) ^ (0x85ebca6bu * (uint32_t)(b + 3));
+                std::memcpy(block, &scale, sizeof(scale));
+                std::memcpy(block + 2, &highBits, sizeof(highBits));
+                for (int j = 0; j < kQK / 2; ++j) {
+                    const uint8_t lo = (uint8_t)((k * 3 + b * 5 + j * 7) & 0x0f);
+                    const uint8_t hi = (uint8_t)((k * 11 + b * 13 + j * 3) & 0x0f);
+                    block[6 + j] = (uint8_t)(lo | (hi << 4));
+                }
+            }
+        }
+
+        std::vector<float> x((size_t)M * K), got((size_t)M * N), reference((size_t)M * N);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float)((int)(i % 23) - 11) * 0.0625f;
+        CHECK(gemm_q(M, N, K, x.data(), weights.data(), 6, got.data()),
+              "Q5_0 quantized GEMM accepts aligned columns");
+
+        std::vector<float> decoded((size_t)N);
+        for (int k = 0; k < K; ++k) {
+            CHECK(dequantBlock(6, weights.data() + (size_t)k * bytesPerRow,
+                               N, decoded.data()),
+                  "scalar Q5_0 reference decoder accepts a complete row");
+            for (int m = 0; m < M; ++m) {
+                for (int n = 0; n < N; ++n)
+                    reference[(size_t)m * N + n] +=
+                        x[(size_t)m * K + k] * decoded[(size_t)n];
+            }
+        }
+        CHECK(got == reference,
+              "Q5_0 SIMD high-bit decode matches scalar result exactly");
+    }
+
+    // ── 3f. Q4_K SIMD nibble decoding preserves per-subblock scales/mins ──
+    {
+        constexpr int M = 3, N = 512, K = 12;
+        constexpr int blockBytes = 144;
+        constexpr int blocksPerRow = N / kQK_K;
+        constexpr int bytesPerRow = blocksPerRow * blockBytes;
+        std::vector<uint8_t> weights((size_t)K * bytesPerRow);
+        for (int k = 0; k < K; ++k) {
+            for (int b = 0; b < blocksPerRow; ++b) {
+                uint8_t* block = weights.data() + (size_t)k * bytesPerRow +
+                                 (size_t)b * blockBytes;
+                const uint16_t scale = ((k + b) & 1) ? 0x3000 : 0x3400;
+                const uint16_t min = 0x2c00;
+                std::memcpy(block, &scale, sizeof(scale));
+                std::memcpy(block + 2, &min, sizeof(min));
+                for (int i = 0; i < 12; ++i)
+                    block[4 + i] = (uint8_t)((k * 17 + b * 29 + i * 31) & 0xff);
+                for (int i = 0; i < 128; ++i)
+                    block[16 + i] = (uint8_t)((k * 43 + b * 71 + i * 19) & 0xff);
+            }
+        }
+
+        std::vector<float> x((size_t)M * K), got((size_t)M * N), reference((size_t)M * N);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float)((int)(i % 13) - 6) * 0.125f;
+        CHECK(gemm_q(M, N, K, x.data(), weights.data(), 12, got.data()),
+              "Q4_K quantized GEMM accepts aligned columns");
+
+        std::vector<float> decoded((size_t)N);
+        for (int k = 0; k < K; ++k) {
+            CHECK(dequantBlock(12, weights.data() + (size_t)k * bytesPerRow,
+                               N, decoded.data()),
+                  "scalar Q4_K reference decoder accepts a complete row");
+            for (int m = 0; m < M; ++m) {
+                for (int n = 0; n < N; ++n)
+                    reference[(size_t)m * N + n] +=
+                        x[(size_t)m * K + k] * decoded[(size_t)n];
+            }
+        }
+        CHECK(got == reference,
+              "Q4_K SIMD subblock decode matches scalar result exactly");
+    }
+
+    // ── 3g. Q6_K SIMD low/high bit planes and signed scales match scalar ──
+    {
+        constexpr int M = 2, N = 512, K = 5;
+        constexpr int blockBytes = 210;
+        constexpr int blocksPerRow = N / kQK_K;
+        constexpr int bytesPerRow = blocksPerRow * blockBytes;
+        std::vector<uint8_t> weights((size_t)K * bytesPerRow);
+        for (int k = 0; k < K; ++k) {
+            for (int b = 0; b < blocksPerRow; ++b) {
+                uint8_t* block = weights.data() + (size_t)k * bytesPerRow +
+                                 (size_t)b * blockBytes;
+                for (int i = 0; i < 128; ++i)
+                    block[i] = (uint8_t)(k * 37 + b * 61 + i * 17);
+                for (int i = 0; i < 64; ++i)
+                    block[128 + i] = (uint8_t)(k * 23 + b * 47 + i * 29);
+                for (int i = 0; i < 16; ++i)
+                    block[192 + i] = (uint8_t)((k * 19 + b * 31 + i * 43) & 0xff);
+                const uint16_t scale = 0x2800;  // 0.03125
+                std::memcpy(block + 208, &scale, sizeof(scale));
+            }
+        }
+
+        std::vector<float> x((size_t)M * K), got((size_t)M * N), reference((size_t)M * N);
+        for (size_t i = 0; i < x.size(); ++i)
+            x[i] = (float)((int)(i % 11) - 5) * 0.125f;
+        CHECK(gemm_q(M, N, K, x.data(), weights.data(), 14, got.data()),
+              "Q6_K quantized GEMM accepts aligned columns");
+
+        std::vector<float> decoded((size_t)N);
+        for (int k = 0; k < K; ++k) {
+            CHECK(dequantBlock(14, weights.data() + (size_t)k * bytesPerRow,
+                               N, decoded.data()),
+                  "scalar Q6_K reference decoder accepts a complete row");
+            for (int m = 0; m < M; ++m) {
+                for (int n = 0; n < N; ++n)
+                    reference[(size_t)m * N + n] +=
+                        x[(size_t)m * K + k] * decoded[(size_t)n];
+            }
+        }
+        CHECK(got == reference,
+              "Q6_K SIMD superblock decode matches scalar result exactly");
     }
 
     // ── 4. int4 weight through the engine: Q4_0 param == its dequant f32 ─────

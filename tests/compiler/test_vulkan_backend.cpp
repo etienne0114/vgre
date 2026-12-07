@@ -174,6 +174,34 @@ extern "C" __global__ void control(int* out, const int* in, int n, unsigned m) {
         c.order = {0, 1, -1, -2};
         runCase(c);
     }
+    {   // bit reinterpretation: __float_as_uint/__uint_as_float/__float_as_int/__int_as_float
+        // (here a round-to-nearest-even bf16 rounding with NaN kept quiet)
+        Case c;
+        c.name = "bits";
+        c.src = R"(
+__device__ float bf16r(float v) {
+  unsigned int x = __float_as_uint(v);
+  if (((x >> 23) & 255u) == 255u && (x & 8388607u) != 0u) return __uint_as_float((x & ~65535u) | 4194304u);
+  x = x + 32767u + ((x >> 16) & 1u);
+  return __uint_as_float(x & ~65535u);
+}
+extern "C" __global__ void bits(float* o, int* sb, const float* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  o[i] = bf16r(a[i]);
+  int b = __float_as_int(a[i]);
+  sb[i] = (b >> 31) + __float_as_int(__int_as_float(b & ~255));
+})";
+        const int n = 4096;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        std::vector<uint32_t> in = floats(n, rng, -1000, 1000);
+        in[0] = 0x7FC00001u; in[1] = 0x7FC12345u; in[2] = 0xFF800000u; in[3] = 0x00000001u; in[4] = 0x3F80FFFFu;
+        c.bufs = {std::vector<uint32_t>(n, 0), std::vector<uint32_t>(n, 0), in};
+        c.isFloat = {false, false, false};          // compare the bits exactly
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, -1};
+        runCase(c);
+    }
     {   // switch: shared case blocks, fall-through, default in the middle, return,
         // and continue/break through a switch nested in a loop
         Case c;

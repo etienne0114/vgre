@@ -25,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <type_traits>
 #include <vector>
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
@@ -136,18 +137,63 @@ const Isa g_isa = detectIsa();
 inline float to_f32(float x)    { return x; }                 // fp32 passthrough
 inline float to_f32(uint16_t x) { return bf16_to_f32(x); }    // bf16 → f32
 
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+// Widen contiguous bfloat16 values without a scalar conversion per element.
+// Shifting the 16-bit payload into the high half of an f32 is exactly the
+// bf16_to_f32 mapping, including signed zero, infinities and NaN payloads.
+__attribute__((target("avx2")))
+inline void widenBf16x8(const uint16_t* src, float* dst) {
+    const __m128i packed = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+    const __m256i words = _mm256_cvtepu16_epi32(packed);
+    const __m256i bits = _mm256_slli_epi32(words, 16);
+    _mm256_storeu_ps(dst, _mm256_castsi256_ps(bits));
+}
+
+__attribute__((target("avx2")))
+inline void widenBf16x4(const uint16_t* src, float* dst) {
+    const __m128i packed = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src));
+    const __m256i words = _mm256_cvtepu16_epi32(packed);
+    const __m256i bits = _mm256_slli_epi32(words, 16);
+    _mm_storeu_ps(dst, _mm256_castps256_ps128(_mm256_castsi256_ps(bits)));
+}
+
+bool bf16PackAvx2Available() {
+    static const bool available = vgre::cpu::supports("avx2");
+    return available;
+}
+#endif
+
 // ── Packing (folds in transpose + widening) ──────────────────────────────────
 // A(m,k): transA ? A[k*M+m] : A[m*K+k].  Pack rows [ic, ic+mr) × cols [pc,pc+kc)
 // into MR-row panels: dst[k*MR + r], zero-padded for r >= mr.
 template <typename T>
 inline void packA(bool transA, int64_t M, int64_t K, const T* A,
                   int64_t ic, int mr, int64_t pc, int kc, float* dst) {
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+    bool useBf16Avx2 = false;
+    if constexpr (std::is_same<T, uint16_t>::value)
+        useBf16Avx2 = bf16PackAvx2Available();
+#endif
     for (int k = 0; k < kc; ++k) {
         const int64_t kk = pc + k;
         float* col = dst + (int64_t)k * MR;
-        for (int r = 0; r < mr; ++r) {
-            const int64_t mm = ic + r;
-            col[r] = to_f32(transA ? A[kk * M + mm] : A[mm * K + kk]);
+        if constexpr (std::is_same<T, uint16_t>::value) {
+            int r = 0;
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+            if (transA && useBf16Avx2) {
+                for (; r + 4 <= mr; r += 4)
+                    widenBf16x4(A + kk * M + ic + r, col + r);
+            }
+#endif
+            for (; r < mr; ++r) {
+                const int64_t mm = ic + r;
+                col[r] = to_f32(transA ? A[kk * M + mm] : A[mm * K + kk]);
+            }
+        } else {
+            for (int r = 0; r < mr; ++r) {
+                const int64_t mm = ic + r;
+                col[r] = to_f32(transA ? A[kk * M + mm] : A[mm * K + kk]);
+            }
         }
         for (int r = mr; r < MR; ++r) col[r] = 0.0f;
     }
@@ -158,12 +204,31 @@ inline void packA(bool transA, int64_t M, int64_t K, const T* A,
 template <typename T>
 inline void packB(bool transB, int64_t N, int64_t K, const T* B,
                   int64_t pc, int kc, int64_t jc, int nr, float* dst) {
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+    bool useBf16Avx2 = false;
+    if constexpr (std::is_same<T, uint16_t>::value)
+        useBf16Avx2 = bf16PackAvx2Available();
+#endif
     for (int k = 0; k < kc; ++k) {
         const int64_t kk = pc + k;
         float* row = dst + (int64_t)k * NR;
-        for (int c = 0; c < nr; ++c) {
-            const int64_t nn = jc + c;
-            row[c] = to_f32(transB ? B[nn * K + kk] : B[kk * N + nn]);
+        if constexpr (std::is_same<T, uint16_t>::value) {
+            int c = 0;
+#if defined(VGRE_GEMM_X86) && (defined(__GNUC__) || defined(__clang__))
+            if (!transB && useBf16Avx2) {
+                for (; c + 8 <= nr; c += 8)
+                    widenBf16x8(B + kk * N + jc + c, row + c);
+            }
+#endif
+            for (; c < nr; ++c) {
+                const int64_t nn = jc + c;
+                row[c] = to_f32(transB ? B[nn * K + kk] : B[kk * N + nn]);
+            }
+        } else {
+            for (int c = 0; c < nr; ++c) {
+                const int64_t nn = jc + c;
+                row[c] = to_f32(transB ? B[nn * K + kk] : B[kk * N + nn]);
+            }
         }
         for (int c = nr; c < NR; ++c) row[c] = 0.0f;
     }

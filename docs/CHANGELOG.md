@@ -4,6 +4,77 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Vectorized bf16 GEMM panel widening
+
+- The in-tree XLA bf16 GEMM now widens contiguous 8-element B panels and 4-element
+  transposed-A panels with AVX2 integer conversion/shifts. The bit mapping is exactly
+  bf16-to-f32; non-contiguous layouts, tails, and platforms without AVX2 keep the scalar
+  path. Accumulation and output remain fp32.
+- `test_gemm_bf16` checks both layouts against double-precision references and checks exact
+  output bits for representable values. The GEMM/model/prefill/recurrent/MoE tests pass on
+  this AVX2 host. The open-work entry now records that native AMX/VNNI/NEON dot-product
+  dispatch is still missing from XLA GEMM.
+
+## 2026-12-07 — SIMD GGUF quantized GEMM decode and output update
+
+- `gemm_q` widens Q4_0, Q4_1, Q5_0, Q8_0, Q4_K and Q6_K blocks with runtime-gated AVX2 or Arm64 NEON; machines
+  without the relevant SIMD path keep using `dequantBlock`. It updates output columns 8-wide
+  with AVX2 or 4-wide with NEON, using separate fp32 multiply and add operations in the
+  original k order; the scalar path has matching non-contracted arithmetic.
+- `XlaGgufQuant` checks exact output equality with the scalar decoder for all six formats;
+  `XlaQuantGemm` also passes.
+- Added `bench_quant_gemm`, which compares `gemm_q` with a scalar decoder using the same
+  thread-pool column partition and rejects any bitwise output mismatch. On the local Alder
+  Lake Release build at 32×2048×512, 10 best-of samples measured 1.07–1.62× speedup with
+  12 threads and 1.28–1.80× with one thread. Other CPU families and shapes remain to measure.
+- `BenchQuantGemmSmoke` runs the exactness check at quick size in CTest; performance numbers
+  are reported by the tool and are not a timing threshold.
+
+## 2026-12-06 — Vulkan MoE fallback validation
+
+- The MoE Vulkan test now forces an unavailable-device response and checks that
+  backend selection fails with the reason, leaves CPU execution selected and
+  preserves CPU output even on machines that do have Vulkan.
+- Vulkan host-buffer resolution compares integer address ranges instead of
+  relationally comparing pointers from unrelated allocations.
+
+## 2026-12-06 — Isolated token storage test
+
+- Renamed the misleading `TPMAuth` test to `TokenStorage`. The test selects the
+  encrypted-file backend, uses a unique service and temporary file, verifies
+  store/read/delete behavior, and removes its temporary file without accessing
+  the machine's keyring.
+- Full Linux x86-64 CTest passed: 446 / 446 tests (724.51 seconds). This run used
+  llvmpipe for Vulkan MoE checks; cross-platform CI for the current uncommitted
+  worktree has not yet run.
+
+## 2026-12-05 — Mixture-of-experts on the Vulkan GPU tier
+
+- `GPT::set_expert_backend(ExpertBackend::Vulkan)` runs the routed experts of every
+  inference path (cached decode, batched prefill, `BatchDecoder`) on the Vulkan compute
+  tier: two in-tree CUDA-C kernels (gate/up + activation, down projection) lowered to
+  SPIR-V, one thread per (routed row, unit), over all routed rows of a layer at once.
+  Works in every weight format — fp32, bf16 (bf16 activations and hidden units, as the
+  CPU GEMM), int8 and ternary (integer codes with the per-channel scale applied after the
+  sum) — and every MoE layout: softmax/sigmoid/grouped routing, input-gated experts
+  (Llama 4), GeGLU experts beside the dense MLP (Gemma 4), ReLU² experts in a latent space
+  (Nemotron 3). Routing, shared experts and the gated sum stay on the CPU in the same
+  order. Large expert sets are split into batches (`set_expert_gpu_batch_floats`); a
+  batch the GPU declines runs on the CPU and is counted (`expert_gpu_stats`).
+- `GPT::ffn_block(layer, x)` returns a layer's FFN/MoE output the way the inference paths
+  compute it.
+- The GPU expert tier lives in libvgre (`src/xla/model/moe_vulkan.cpp`, registered through
+  `vgre/xla/moe_gpu.h`); libvgre_nn and machines without a Vulkan device refuse the switch
+  with a reason and keep the CPU experts.
+- SPIR-V and compiled tiers gained `__float_as_int/uint` and `__int/uint_as_float`.
+- C API `vgre_lm_set_expert_backend`, `vgre_lm_expert_gpu_stats`; Python
+  `LanguageModel.set_expert_backend("vulkan"|"cpu")`, `expert_gpu_stats()`.
+- `test_moe_vulkan` (`XlaMoeVulkan`): six MoE layouts × four weight formats, GPU vs CPU
+  within 2e-5 relative (measured ≤ 3e-7), split batches bit-identical to one batch, CPU
+  fallback for declined batches, identical greedy tokens through `generate_cached` and
+  `BatchDecoder`; the refusal path without a device. Verified on an Intel Iris Xe GPU and
+  lavapipe; CI runs it on lavapipe (Linux, Windows) and MoltenVK (macOS).
+
 ## 2026-12-05 — Shared-weight recurrent depth and test-time depth
 
 - `Config::recur_start / recur_layers / recur_steps`: a block of trunk layers runs

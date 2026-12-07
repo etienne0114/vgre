@@ -1,6 +1,6 @@
 # VGRE — Open Work
 
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-07
 
 This file lists **only what is not done yet**, in priority order for the mission (CUDA and
 large models on any CPU, lightweight, built in-tree). Delivered capabilities are in
@@ -16,15 +16,14 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 | # | Item | Today | Next step |
 |---|---|---|---|
 | 1.1 | **Warp-as-SIMD execution** — run 8/16 CUDA threads per AVX2/AVX-512/NEON instruction | the native x86-64 JIT runs a whole x-range of threads per call (no per-thread call overhead; saxpy at ~56% of the memory roofline, `bench_roofline`), but each thread is still scalar code | vectorize the native JIT's thread loop across lanes with per-lane masks; then the SSA backend |
-| 1.3 | **Reduced-precision matmul by default** — AMX-BF16 and AVX-VNNI/NEON-dot int8 micro-kernels inside the in-tree GEMM | AMX/VNNI exist in `vector_engine_amx` and the C API; the in-tree GEMM packs to f32 | add bf16/int8 micro-kernels to `intree_gemm_f32.cpp` behind the same runtime dispatch |
-| 1.4 | **Quantized-weight decode at the memory roofline** | ternary and MXFP4 decode run register-resident column strips (AVX2 and NEON) with table decoding — 34 and 24 GFLOP/s, ~23% and ~30% of their bounds on the 12-thread laptop (`bench_roofline`); int8 GEMVs are vectorized (AVX2/NEON); the standalone GGUF block GEMM (`gemm_q`) decodes scalar (models dequantize at load) | VNNI/NEON-dot integer paths where an int8-activation contract is acceptable; AVX-512 strips |
+| 1.3 | **Reduced-precision matmul by default** — AMX-BF16 and AVX-VNNI/NEON-dot int8 micro-kernels inside the in-tree GEMM | XLA `gemm_bf16_rows` keeps operands bf16 and widens packed panels to f32 (contiguous panels use AVX2 widening where available); the shared dot-product core accumulates f32. Model int8 inference widens int8 weights to f32 with AVX2/NEON, not integer dot instructions. Separate AMX/VNNI APIs exist in `vector_engine_amx`, but XLA GEMM does not dispatch them; `gemm_q` has SIMD decoders for all six supported GGUF block formats | connect runtime- and OS-gated AMX-BF16, AVX-VNNI and ARM dot-product kernels to the XLA GEMM path; retain the current portable fallback and validate each ISA on hardware that supports it |
+| 1.4 | **Quantized-weight decode at the memory roofline** | ternary and MXFP4 decode run register-resident column strips (AVX2 and NEON) with table decoding — 34 and 24 GFLOP/s, ~23% and ~30% of their bounds on the 12-thread laptop (`bench_roofline`); int8 GEMVs are vectorized (AVX2/NEON); `gemm_q` decodes all six supported GGUF block formats and updates 8 output columns per AVX2 operation or 4 per NEON operation, with explicit fp32 multiply/add in the original k order and scalar fallback. `bench_quant_gemm` reports bitwise-equal results and 1.07–1.62× vs scalar at 12 threads, 1.28–1.80× at one thread for 32×2048×512 on this Alder Lake host | measure across CPU families and working sets; measure AVX-512 and add VNNI/NEON-dot paths where an int8-activation contract is acceptable |
 | 1.5 | **Fusion by default** for elementwise → GEMM → activation → norm chains | pattern-based fusion (flash attention, LayerNorm, GEMM+GELU, transformer block) on the LLVM path | graph-level fusion in the from-scratch tiers |
 
 ## 2. Breadth — in-tree, buildable now
 
-| # | Item | Today | Next step |
-|---|---|---|---|
-| 2.5 | **Mixture-of-experts on the GPU tier** | `GPT` layers can be sparse MoE in training forward, cached decode, batched prefill, `BatchDecoder` and the bf16/int8/ternary weight modes: softmax or sigmoid gates, selection-only bias, route scale, grouped top-k, renormalized or plain gates, gates on the expert output or input, an optional (gated) shared expert, leading dense layers, interleaved dense/MoE layers and Gemma 4's block (dense MLP and experts side by side). Mixtral, Qwen2/3-MoE, DeepSeek-V2/V3, Llama 4 and Gemma 4 (26B-A4B layout) load from safetensors and GGUF and match transformers. Experts run on the CPU tiers only. | Experts on the Vulkan tier. |
+No breadth items are currently open. Delivered model architectures and execution paths are
+listed in [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`CHANGELOG.md`](CHANGELOG.md).
 
 ## 3. Real GPU execution
 
@@ -34,7 +33,7 @@ time) runs the scalar/pointer/shared-memory subset of CUDA-C on any Vulkan GPU �
 
 | # | Item | Today | Next step |
 |---|---|---|---|
-| 3.1 | **Wider GPU subset** | kernels with pointers re-pointed between buffers, structs/vector types, 8/16/64-bit integers, `__half`, float atomics, warp intrinsics, textures or `printf` stay on the CPU tiers | struct/vector types; warp intrinsics through subgroup operations; `VK_EXT_shader_atomic_float`; `Int64`/`Float16` capabilities where the device has them |
+| 3.1 | **Wider GPU subset** | 32-bit scalar integer operations and float/integer bit reinterpretation (`__float_as_int/uint`, `__int/uint_as_float`) run on Vulkan; pointers represented as a buffer plus offset work while they stay in one allocation. Kernels with pointers re-pointed between buffers, structs/vector types, 8/16/64-bit integers, `__half`, float atomics, warp intrinsics, textures or `printf` stay on the CPU tiers | struct/vector types; warp intrinsics through subgroup operations; `VK_EXT_shader_atomic_float`; `Int64`/`Float16` capabilities where the device has them |
 | 3.2 | **GPU-resident memory** | each launch copies the argument allocations to host-visible GPU memory and back | keep allocations resident in device-local memory between launches and copy only on host access, so chains of kernels stay on the GPU |
 | 3.3 | **Default-on GPU selection** | opt-in, because results follow Vulkan's (not IEEE-exact) precision for transcendental functions | a per-kernel cost model that picks the GPU for compute-heavy launches, with an exact-math mode |
 | 3.4 | **Metal backend** for Apple GPUs without MoltenVK | Apple GPUs run the Vulkan tier through MoltenVK when it is installed | MSL emission from the same front-end |

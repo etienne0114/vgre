@@ -1,6 +1,6 @@
 # VGRE Project Status
 
-**Last updated:** 2026-12-05
+**Last updated:** 2026-12-07
 
 This page is the single source of truth for what VGRE does today and how it is verified.
 How it works is in [`ARCHITECTURE.md`](ARCHITECTURE.md); what is still open is in
@@ -29,14 +29,22 @@ All six lanes passed in [CI run 47283229849](https://github.com/etienne0114/vgre
 (commit `72abe2af`, 2026-12-04) with **no skipped tests on any lane** — the debugger, Hugging Face
 tokenizer, Vulkan ABI and Vulkan GPU tests run everywhere (Vulkan on lavapipe, MoltenVK on the macOS
 runner's GPU) — and test assertions active in every configuration.
+Later commits are verified by their own CI runs (recurrent depth: run 47514428757, all six lanes).
 
 Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe) |
-| Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`) | 445 / 445 passed |
+| LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe), before the SIMD `gemm_q` and Vulkan MoE changes |
+| Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed, before the same changes; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
+| Full build with LLVM 18 + OpenMP (`build`) | 447 / 447 passed (2026-12-07, including the Vulkan MoE experts, SIMD `gemm_q`, bf16 panel widening and `TokenStorage`) |
+
+The Vulkan MoE experts were checked on the Intel Iris Xe GPU and on lavapipe, and with no
+device (refusal path); mutation checks (perturbed activation, dropped bf16 rounding, dropped
+input gate, wrong ternary unpacking, dropped int8 scale, broken CPU fallback) each make
+`XlaMoeVulkan` fail. `bench_quant_gemm --iters 10` reported bitwise equality with its scalar
+reference and 1.07–1.62× speedups at 12 threads (32×2048×512), 1.28–1.80× single-threaded —
+one Alder Lake host, not a cross-platform performance claim.
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).
@@ -101,7 +109,7 @@ every layer, µP multipliers folded on load), and Kimi Linear (Kimi Delta Attent
 per-channel decay between NoPE latent-attention layers, DeepSeek-style MoE) — checked logit-for-logit against transformers on
 tiny fixtures), BitNet b1.58, Mamba-1/3, CPU MoE grouped SwiGLU experts with softmax/sigmoid
 routing, selection bias and an optional (gated) shared expert, trainable and served by every
-decode path,
+decode path (routed experts optionally on the Vulkan GPU tier in every weight format),
 speculative decoding, native MTP auxiliary training loss and greedy verified drafting, a shared-weight recurrent block with per-token test-time depth and early exit
 (DeepSeek-V2/V3 and Qwen3-Next checkpoint loaders), int8/int4 KV cache, continuous-batching scheduler,
 single-file and indexed-shard safetensors, GGUF and GPTQ loaders and a Hugging Face–compatible

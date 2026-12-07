@@ -77,3 +77,15 @@ vgre_fixup_test_dll_search_path()
 # each hot kernel's achieved FLOP/s and GB/s against its roofline bound.
 add_executable(bench_roofline bench_roofline.cpp)
 target_link_libraries(bench_roofline PRIVATE vgre Threads::Threads)
+
+# bench_quant_gemm: compare SIMD GGUF decode/output update against scalar decode
+# with identical shapes, k-order arithmetic and thread-pool column partitioning.
+add_executable(bench_quant_gemm bench_quant_gemm.cpp)
+target_link_libraries(bench_quant_gemm PRIVATE vgre Threads::Threads)
+if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(bench_quant_gemm PRIVATE /clang:-ffp-contract=off)
+elseif(MSVC)
+    target_compile_options(bench_quant_gemm PRIVATE /fp:precise)
+else()
+    target_compile_options(bench_quant_gemm PRIVATE -ffp-contract=off)
+endif()

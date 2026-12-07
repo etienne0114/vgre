@@ -1011,6 +1011,13 @@ add_executable(test_recurrent_depth xla/test_recurrent_depth.cpp)
 target_link_libraries(test_recurrent_depth PRIVATE vgre Threads::Threads)
 add_test(NAME XlaRecurrentDepth COMMAND test_recurrent_depth)
 set_tests_properties(XlaRecurrentDepth PROPERTIES TIMEOUT 300)
+
+# Routed MoE experts on the Vulkan compute tier vs the CPU tier, every MoE layout
+# and weight format (lavapipe/MoltenVK in CI; checks the refusal without a device).
+add_executable(test_moe_vulkan xla/test_moe_vulkan.cpp)
+target_link_libraries(test_moe_vulkan PRIVATE vgre Threads::Threads)
+add_test(NAME XlaMoeVulkan COMMAND test_moe_vulkan)
+set_tests_properties(XlaMoeVulkan PROPERTIES TIMEOUT 600 RUN_SERIAL TRUE)
 set_tests_properties(XlaBatchDecoder PROPERTIES TIMEOUT 120)
 
 add_executable(test_sliding_window xla/test_sliding_window.cpp)
@@ -1092,6 +1099,18 @@ set_tests_properties(XlaBf16Literal PROPERTIES TIMEOUT 30)
 add_executable(test_gguf_quant xla/test_gguf_quant.cpp)
 target_link_libraries(test_gguf_quant PRIVATE vgre)
 add_test(NAME XlaGgufQuant COMMAND test_gguf_quant)
+# This test compares vector and scalar GEMM paths bit-for-bit. Match the GEMM
+# source's non-contracting multiply/add semantics on FMA-capable targets.
+if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(xla/test_gguf_quant.cpp
+        PROPERTIES COMPILE_OPTIONS /clang:-ffp-contract=off)
+elseif(MSVC)
+    set_source_files_properties(xla/test_gguf_quant.cpp
+        PROPERTIES COMPILE_OPTIONS /fp:precise)
+else()
+    set_source_files_properties(xla/test_gguf_quant.cpp
+        PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 add_executable(test_gguf_metadata_c_api xla/test_gguf_metadata_c_api.cpp)
 target_link_libraries(test_gguf_metadata_c_api PRIVATE vgre)
@@ -1248,8 +1267,11 @@ set_tests_properties(CudaWarpLegacy PROPERTIES TIMEOUT 30)
 add_test(NAME BenchTernaryGemm COMMAND bench_ternary_gemm 16 256 256 5)
 # Roofline benchmark smoke run (small sizes; numbers reported, never asserted).
 add_test(NAME BenchRooflineSmoke COMMAND bench_roofline --quick)
+# Quantized GEMM benchmark checks bitwise agreement with the scalar path before timing.
+add_test(NAME BenchQuantGemmSmoke COMMAND bench_quant_gemm --quick --iters 1)
 set_tests_properties(BenchRooflineSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(BenchTernaryGemm PROPERTIES TIMEOUT 30)
+set_tests_properties(BenchQuantGemmSmoke PROPERTIES TIMEOUT 30)
 
 # 2-bit packed ternary weight-only inference wired into the GPT decode path.
 add_executable(test_ternary_inference xla/test_ternary_inference.cpp)
@@ -1955,9 +1977,9 @@ add_executable(test_memset2d_graph_kernelnode api/test_memset2d_graph_kernelnode
 target_link_libraries(test_memset2d_graph_kernelnode PRIVATE vgre_cudart)
 add_test(NAME Memset2DGraphKernelNode COMMAND test_memset2d_graph_kernelnode)
 
-add_executable(test_tpm_auth unit/test_tpm_auth.cpp)
-target_link_libraries(test_tpm_auth PRIVATE vgre)
-add_test(NAME TPMAuth COMMAND test_tpm_auth)
+add_executable(test_token_storage unit/test_token_storage.cpp)
+target_link_libraries(test_token_storage PRIVATE vgre)
+add_test(NAME TokenStorage COMMAND test_token_storage)
 
 add_executable(test_tcp_poll advanced/test_tcp_poll.cpp)
 target_link_libraries(test_tcp_poll PRIVATE vgre)

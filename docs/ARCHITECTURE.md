@@ -85,7 +85,10 @@ at run time against an in-tree declaration of the Vulkan ABI (`vulkan_abi.h`, ch
 the Khronos headers by `VulkanAbiLayout`). A kernel keeps its CPU tier as well: launches the
 GPU cannot run faithfully (no device, unknown pointers, over-limit shapes) run there without
 any memory having been touched. Each launch copies the argument allocations to host-visible
-GPU memory and back. All tiers are held bit-exact against each
+GPU memory and back. The model's routed MoE experts can run on this tier too
+(`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
+through two in-tree expert kernels in the active weight format, with routing and the gated
+sum kept on the CPU. All tiers are held bit-exact against each
 other by differential fuzzers (`tests/compiler/test_cuda_fuzz*.cpp`, `test_cuda_native.cpp`,
 `test_ssa_*.cpp`).
 

@@ -1,6 +1,6 @@
 # Supported CUDA-C subset (the from-scratch front-end)
 
-**Updated:** 2026-12-03
+**Updated:** 2026-12-06
 
 VGRE's own CUDA-C front-end (`src/compiler/frontend/`: lexer → parser → PTX
 codegen) compiles kernels with **no Clang/LLVM**. This is the compiler used when
@@ -212,7 +212,9 @@ compatibility but currently also round to nearest.
 **Bit-reinterpret (type-punning):** `__float_as_int`/`__float_as_uint`,
 `__int_as_float`/`__uint_as_float`, `__double_as_longlong`, `__longlong_as_double`
 — copy the raw bits between a float and a same-width integer register (`mov.b32`/
-`mov.b64`). Used for fast-math bit tricks and float atomics via `atomicCAS`.
+`mov.b64`). Used for fast-math bit tricks and float atomics via `atomicCAS`. The
+32-bit forms run on the interpreter, the compiled tier and the Vulkan GPU
+tier (`OpBitcast`).
 
 **Rounding-mode conversions (value casts):** `__float2int_{rn,rz,ru,rd}` and
 `__float2uint_{rn,rz,ru,rd}` → PTX `cvt.{rni,rzi,rpi,rmi}.{s32,u32}.f32`
@@ -247,6 +249,7 @@ its CPU tier.
 | `__device__` helpers with scalar parameters | SPIR-V functions |
 | pointer variables (`row = A + i*K`, `p += n`, `&p[i]`) | an element offset kept beside a fixed buffer or array |
 | float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
+| `__float_as_int`/`__float_as_uint`/`__int_as_float`/`__uint_as_float` | `OpBitcast` |
 
 Pointer variables are supported as (buffer or array, element offset) pairs: `p = A + i*K`,
 `&p[i]`, `p += n`, `++p`, `*(p + i)`, as long as a pointer keeps pointing into the same buffer.

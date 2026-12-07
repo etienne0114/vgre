@@ -219,6 +219,30 @@ def main() -> int:
         pass
     print(f"[9] recurrent depth: loss {first:.3f} -> {last:.3f}; early exit {passes6}/{6 * rows6} passes")
 
+    # Routed MoE experts on the Vulkan tier: same greedy tokens as the CPU experts
+    # (CI has lavapipe/MoltenVK); without a device the switch is refused cleanly.
+    moe = vgre.LanguageModel(vocab=48, n_layer=2, d_model=32, n_head=4, d_ff=48, max_seq=32, seed=9,
+                             n_expert=4, n_expert_used=2, expert_ff=24, shared_ff=16)
+    cpu_tokens = moe.generate([1, 2, 3, 4], n_new=8)
+    try:
+        dev = moe.set_expert_backend("vulkan")
+    except RuntimeError as e:
+        print(f"[10] MoE experts on the GPU: no device here ({e}); CPU experts kept")
+        assert moe.generate([1, 2, 3, 4], n_new=8) == cpu_tokens
+    else:
+        gpu_tokens = moe.generate([1, 2, 3, 4], n_new=8)
+        st = moe.expert_gpu_stats()
+        assert gpu_tokens == cpu_tokens, "GPU experts must give the CPU's greedy tokens"
+        assert st["gpu_batches"] > 0 and st["gpu_rows"] > 0 and st["cpu_fallbacks"] == 0, st
+        moe.set_expert_backend("cpu")
+        print(f"[10] MoE experts on the GPU ({dev}): {st['gpu_batches']} batches, "
+              f"{st['gpu_rows']} routed rows, tokens == CPU")
+    try:
+        moe.set_expert_backend("tpu")
+        raise AssertionError("unknown expert backend must be refused")
+    except ValueError:
+        pass
+
     print("PASS — VGRE-LM Python bindings train, generate, and checkpoint")
     return 0
 

@@ -1063,6 +1063,9 @@ struct Compiler {
                 if (fn == "printf") return scalar(Type::Int);
                 if (isHalfResultIntrinsic(fn)) return scalar(Type::Half);
                 if (fn == "__half2float") return scalar(Type::Float);
+                if (fn == "__float_as_int") return scalar(Type::Int);
+                if (fn == "__float_as_uint") { Type t = scalar(Type::Int); t.isUnsigned = true; return t; }
+                if (fn == "__int_as_float" || fn == "__uint_as_float") return scalar(Type::Float);
                 if (fn == "__heq" || fn == "__hne" || fn == "__hlt" || fn == "__hle" ||
                     fn == "__hgt" || fn == "__hge") return scalar(Type::Int);
                 auto df = deviceFns.find(fn);
@@ -2177,6 +2180,20 @@ struct Compiler {
             if (fn == "log2f"  || fn == "log2")  return [a](TS& ts) { return Cell::F(std::log2(a(ts).asF())); };
             if (fn == "tanhf"  || fn == "tanh")  return [a](TS& ts) { return Cell::F(std::tanh(a(ts).asF())); };
             if (fn == "erff"   || fn == "erf")   return [a](TS& ts) { return Cell::F(std::erf(a(ts).asF())); };
+            if (fn == "__float_as_int" || fn == "__float_as_uint") {        // reinterpret the f32 bits
+                const bool u = fn == "__float_as_uint";
+                return [a, u](TS& ts) {
+                    const float f = (float)a(ts).asF();
+                    uint32_t b; std::memcpy(&b, &f, 4);
+                    return Cell::I(u ? (int64_t)b : (int64_t)(int32_t)b);
+                };
+            }
+            if (fn == "__int_as_float" || fn == "__uint_as_float")
+                return [a](TS& ts) {
+                    const uint32_t b = (uint32_t)a(ts).asI();
+                    float f; std::memcpy(&f, &b, 4);
+                    return Cell::F(f);
+                };
         } else if (e.args.size() == 2) {
             ExprFn a = compileExpr(*e.args[0]); ExprFn b = compileExpr(*e.args[1]); if (failed) return {};
             if (fn == "fminf" || fn == "fmin") return [a, b](TS& ts) { return Cell::F(std::fmin(a(ts).asF(), b(ts).asF())); };

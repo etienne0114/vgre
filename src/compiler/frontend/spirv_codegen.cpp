@@ -36,7 +36,7 @@ enum Op : uint16_t {
     OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62,
     OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81,
     OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112,
-    OpFConvert = 115, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
+    OpFConvert = 115, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
     OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135,
     OpFDiv = 136, OpUMod = 137, OpSRem = 138, OpFRem = 140, OpLogicalOr = 166,
     OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169, OpIEqual = 170, OpINotEqual = 171,
@@ -982,6 +982,14 @@ private:
             else if (n == "__float2int_rd") a = ext(G_Floor, VK::F32, {a.id});
             else if (n == "__float2int_ru") a = ext(G_Ceil, VK::F32, {a.id});
             return conv(a, n == "__float2uint_rz" ? VK::U32 : VK::I32);
+        }
+        if (argc == 1 && (n == "__float_as_int" || n == "__float_as_uint")) {   // reinterpret bits
+            const Val a = conv(rv(*e.args[0]), VK::F32);
+            return un(OpBitcast, n == "__float_as_int" ? VK::I32 : VK::U32, a.id);
+        }
+        if (argc == 1 && (n == "__int_as_float" || n == "__uint_as_float")) {
+            const Val a = conv(rv(*e.args[0]), n == "__int_as_float" ? VK::I32 : VK::U32);
+            return un(OpBitcast, VK::F32, a.id);
         }
         if (argc == 1 && (n == "__int2float_rn" || n == "__uint2float_rn")) {
             Val a = rv(*e.args[0]);

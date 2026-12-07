@@ -7,9 +7,12 @@
 #include "vgre/common/cpu_features.h"
 #include "vgre/xla/thread_pool.h"
 #include "vgre/core/moe.h"
+#include "vgre/xla/moe_gpu.h"
 #include "vgre/core/kv_quant.h"   // shared symmetric-absmax KV codec (also used by the paged serving cache)
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
 #include <cmath>
 #include <cstring>
 #include <random>
@@ -29,6 +32,16 @@
 
 namespace vgre {
 namespace xla {
+namespace moe_gpu {
+namespace {
+Runner& runnerSlot() { static Runner r; return r; }
+}  // namespace
+void register_runner(const Runner& r) { runnerSlot() = r; }
+const Runner* runner() {
+    const Runner& r = runnerSlot();
+    return r.available && r.run ? &r : nullptr;
+}
+}  // namespace moe_gpu
 namespace model {
 
 using namespace vgre::xla::autograd;
@@ -260,7 +273,16 @@ void GPT::initLayer(Layer& L, int li, std::mt19937& rng) {
     }
 }
 
-GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg) {
+// GPU expert backend state. Shared by copies of a model; the counters are
+// updated under the mutex, which also serialises the GPU launches.
+struct GPT::ExpertGpu {
+    std::atomic<bool> on{false};
+    std::atomic<long long> batchFloats{1LL << 26};
+    mutable std::mutex mu;
+    ExpertGpuStats stats;
+};
+
+GPT::GPT(const Config& cfg, uint32_t seed) : cfg_(cfg), egpu_(std::make_shared<ExpertGpu>()) {
     if (cfg_.vocab <= 0 || cfg_.n_layer <= 0 || cfg_.d_model <= 0 ||
         cfg_.n_head <= 0 || cfg_.max_seq <= 0)
         throw std::invalid_argument("GPT dimensions and vocabulary must be positive");
@@ -1297,7 +1319,8 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
         else               for (size_t i = 0; i < n; ++i) G[i] = siluf(G[i]) * U[i];
     };
     // Expert order is fixed (0..E-1) so every path sums the same terms in the same order.
-    for (int e = 0; e < E; ++e) {
+    const bool onGpu = egpu_->on.load() && moeRowsGpu(Ly, ein, ED, FE, P, assign, lat ? latAcc.data() : out, mm);
+    for (int e = 0; e < E && !onGpu; ++e) {
         const auto& as = assign[(size_t)e];
         if (as.empty()) continue;
         const int ne = (int)as.size();
@@ -1355,6 +1378,158 @@ void GPT::moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, fl
             for (int d = 0; d < D; ++d) o[d] += s * Y[(size_t)p * D + d];
         }
     }
+}
+
+// The routed experts of moeRows on the GPU tier: every (token, expert) row in
+// expert order becomes one slot; the slots' outputs are summed into `acc` with
+// the CPU loop's order and gates. Experts are packed in groups of at most
+// batchFloats weights per matrix; a group the GPU declines runs on the CPU.
+bool GPT::moeRowsGpu(const Layer& Ly, const float* ein, int ED, int FE, int P,
+                     const std::vector<std::vector<std::pair<int, float>>>& assign, float* acc,
+                     const RowsMM& mm) const {
+    const moe_gpu::Runner* R = moe_gpu::runner();
+    if (!R) return false;
+    (void)P;
+    const int E = cfg_.n_expert;
+    enum Fmt { F32, BF16, I8, TERN };
+    const Fmt fmt = ternary_inference_ ? TERN : int8_inference_ ? I8 : bf16_inference_ ? BF16 : F32;
+    const bool relu2 = cfg_.ffn_relu2;
+    const int act = relu2 ? moe_gpu::kRelu2 : cfg_.gelu_ffn ? moe_gpu::kGeluTanh : moe_gpu::kSilu;
+    const size_t perW = (size_t)ED * FE;
+    const long long cap = std::max<long long>((long long)perW, egpu_->batchFloats.load());
+    // A weight as K×N floats + N column scales in the active format.
+    auto unpack = [&](const Mat& m, int K, int N, float* W, float* sc) {
+        if (fmt == TERN) {
+            const int64_t rb = (N + 3) / 4;
+            for (int k = 0; k < K; ++k)
+                for (int n = 0; n < N; ++n) {
+                    const uint8_t b = m.tern.packed[(size_t)k * rb + n / 4];
+                    W[(size_t)k * N + n] = (float)((int)((b >> (6 - 2 * (n % 4))) & 3) - 1);
+                }
+            std::copy(m.tern.scale.begin(), m.tern.scale.end(), sc);
+        } else if (fmt == I8) {
+            for (size_t i = 0; i < (size_t)K * N; ++i) W[i] = (float)m.q8.w[i];
+            std::copy(m.q8.scale.begin(), m.q8.scale.end(), sc);
+        } else {
+            if (fmt == BF16) for (size_t i = 0; i < (size_t)K * N; ++i) W[i] = bf16_to_f32(m.bf16[i]);
+            else             std::copy(m.w->data.begin(), m.w->data.end(), W);
+            std::fill(sc, sc + N, 1.0f);
+        }
+    };
+    std::vector<float> X, Y, Wg, Sg, Wu, Su, Wd, Sd, G, U;
+    std::vector<int> eid;
+    int e0 = 0;
+    while (e0 < E) {
+        // The next group: consecutive experts (with rows) whose weights fit the cap.
+        std::vector<int> grp;
+        int e1 = e0;
+        for (; e1 < E; ++e1) {
+            if (assign[(size_t)e1].empty()) continue;
+            if (!grp.empty() && (long long)(grp.size() + 1) * (long long)perW > cap) break;
+            grp.push_back(e1);
+        }
+        if (grp.empty()) break;
+        const int NE = (int)grp.size();
+        int S = 0;
+        for (int e : grp) S += (int)assign[(size_t)e].size();
+        X.resize((size_t)S * ED); Y.resize((size_t)S * ED); eid.resize((size_t)S);
+        int s = 0;
+        for (int j = 0; j < NE; ++j)
+            for (const auto& pg : assign[(size_t)grp[(size_t)j]]) {
+                float* xr = &X[(size_t)s * ED];
+                std::memcpy(xr, &ein[(size_t)pg.first * ED], sizeof(float) * ED);
+                if (cfg_.moe_gate_input)                     // Llama 4: the gate scales the input
+                    for (int d = 0; d < ED; ++d) xr[d] *= pg.second;
+                if (fmt == BF16)                             // the bf16 GEMM's activation rounding
+                    for (int d = 0; d < ED; ++d) xr[d] = bf16_to_f32(f32_to_bf16(xr[d]));
+                eid[(size_t)s++] = j;
+            }
+        Wu.resize((size_t)NE * perW); Su.resize((size_t)NE * FE);
+        Wd.resize((size_t)NE * perW); Sd.resize((size_t)NE * ED);
+        if (!relu2) { Wg.resize((size_t)NE * perW); Sg.resize((size_t)NE * FE); }
+        for (int j = 0; j < NE; ++j) {
+            const Expert& X_ = Ly.experts[(size_t)grp[(size_t)j]];
+            if (!relu2) unpack(X_.gate, ED, FE, &Wg[(size_t)j * perW], &Sg[(size_t)j * FE]);
+            unpack(X_.up,   ED, FE, &Wu[(size_t)j * perW], &Su[(size_t)j * FE]);
+            unpack(X_.down, FE, ED, &Wd[(size_t)j * perW], &Sd[(size_t)j * ED]);
+        }
+        moe_gpu::Batch b;
+        b.S = S; b.ED = ED; b.FE = FE; b.NE = NE; b.act = act; b.bf16Hidden = fmt == BF16;
+        b.X = X.data(); b.eid = eid.data();
+        b.Wg = relu2 ? nullptr : Wg.data(); b.Sg = relu2 ? nullptr : Sg.data();
+        b.Wu = Wu.data(); b.Su = Su.data(); b.Wd = Wd.data(); b.Sd = Sd.data();
+        b.Y = Y.data();
+        std::string why;
+        bool ok;
+        {
+            std::lock_guard<std::mutex> lk(egpu_->mu);
+            ok = R->run(b, &why);
+            if (ok) { ++egpu_->stats.gpu_batches; egpu_->stats.gpu_rows += S; }
+            else    { ++egpu_->stats.cpu_fallbacks; egpu_->stats.last_fallback = why; }
+        }
+        if (!ok) {                                           // the CPU kernels, per expert
+            auto wfm = [](const Mat& m) { return m.w ? m.w->data.data() : nullptr; };
+            int r0 = 0;
+            for (int j = 0; j < NE; ++j) {
+                const Expert& X_ = Ly.experts[(size_t)grp[(size_t)j]];
+                const int ne = (int)assign[(size_t)grp[(size_t)j]].size();
+                const float* xs = &X[(size_t)r0 * ED];   // (bf16 rounding is idempotent)
+                G.resize((size_t)ne * FE); U.resize((size_t)ne * FE);
+                if (!relu2)
+                    mm(xs, ne, wfm(X_.gate), X_.gate.bf16.data(), &X_.gate.q8, G.data(), ED, FE, &X_.gate.tern);
+                mm(xs, ne, wfm(X_.up), X_.up.bf16.data(), &X_.up.q8, U.data(), ED, FE, &X_.up.tern);
+                for (size_t i = 0; i < (size_t)ne * FE; ++i) {
+                    if (relu2) { const float r = std::max(U[i], 0.0f); G[i] = r * r; }
+                    else if (cfg_.gelu_ffn) G[i] = geluTanhf(G[i]) * U[i];
+                    else                    G[i] = siluf(G[i]) * U[i];
+                }
+                mm(G.data(), ne, wfm(X_.down), X_.down.bf16.data(), &X_.down.q8, &Y[(size_t)r0 * ED], FE, ED,
+                   &X_.down.tern);
+                r0 += ne;
+            }
+        }
+        s = 0;                                               // the gated sum, in the CPU loop's order
+        for (int j = 0; j < NE; ++j)
+            for (const auto& pg : assign[(size_t)grp[(size_t)j]]) {
+                float* o = &acc[(size_t)pg.first * ED];
+                const float g = cfg_.moe_gate_input ? 1.0f : pg.second;
+                for (int d = 0; d < ED; ++d) o[d] += g * Y[(size_t)s * ED + d];
+                ++s;
+            }
+        e0 = e1;
+    }
+    return true;
+}
+
+bool GPT::set_expert_backend(ExpertBackend b, std::string* why) {
+    if (b == ExpertBackend::CPU) { egpu_->on = false; return true; }
+    const moe_gpu::Runner* R = moe_gpu::runner();
+    if (!R) {
+        if (why) *why = "this build has no GPU expert tier (libvgre_nn); use the full libvgre";
+        return false;
+    }
+    std::string desc;
+    if (!R->available(&desc)) {
+        if (why) *why = desc.empty() ? "no Vulkan device" : desc;
+        return false;
+    }
+    if (why) *why = desc;
+    egpu_->on = true;
+    return true;
+}
+
+GPT::ExpertBackend GPT::expert_backend() const {
+    return egpu_->on.load() ? ExpertBackend::Vulkan : ExpertBackend::CPU;
+}
+
+GPT::ExpertGpuStats GPT::expert_gpu_stats() const {
+    std::lock_guard<std::mutex> lk(egpu_->mu);
+    return egpu_->stats;
+}
+
+void GPT::set_expert_gpu_batch_floats(long long n) {
+    if (n <= 0) throw std::invalid_argument("set_expert_gpu_batch_floats: n must be positive");
+    egpu_->batchFloats = n;
 }
 
 void GPT::mlaProject(const Layer& Ly, const float* Hn, int P, const int* pos, const float* invFreq,
@@ -3340,6 +3515,26 @@ std::vector<int> GPT::mtp_draft(const std::vector<int>& tokens, int k, std::vect
 BatchDecoder::BatchDecoder(GPT& model, int maxPrefillRows)
     : impl_(std::make_unique<Impl>(model, maxPrefillRows)) {}
 BatchDecoder::~BatchDecoder() = default;
+
+std::vector<float> GPT::ffn_block(int layer, const std::vector<float>& x) {
+    const int D = cfg_.d_model;
+    if (layer < 0 || layer >= cfg_.n_layer)
+        throw std::invalid_argument("ffn_block: layer out of range");
+    if (cfg_.ffn_of(layer) == '-')
+        throw std::invalid_argument("ffn_block: layer " + std::to_string(layer) + " has no FFN");
+    if (x.empty() || x.size() % (size_t)D != 0)
+        throw std::invalid_argument("ffn_block: x must hold whole rows of d_model floats");
+    const int P = (int)(x.size() / (size_t)D);
+    const Layer& Ly = layers_[(size_t)layer];
+    std::vector<float> Hn(x.size()), out(x.size());
+    for (int p = 0; p < P; ++p)
+        rmsNormVec(&x[(size_t)p * D], Ly.ln2_g->data.data(), &Hn[(size_t)p * D], D, cfg_.norm_eps);
+    BatchDecoder bd(*this, 1);                     // the inference paths' matmul dispatch
+    const RowsMM mm = bd.impl_->mmFn();
+    if (cfg_.moe_layer(layer)) moeRows(Ly, Hn.data(), x.data(), P, out.data(), mm);
+    else                       ffnRows(Ly, Hn.data(), P, cfg_.layer_ff(layer), out.data(), mm);
+    return out;
+}
 
 int BatchDecoder::add(std::vector<int> prompt, int n_new, const GPT::SampleConfig& sc,
                       std::vector<int> stopIds) {

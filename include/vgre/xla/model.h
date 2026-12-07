@@ -461,6 +461,37 @@ public:
     void set_ternary_inference(bool on);
     bool ternary_inference() const { return ternary_inference_; }
 
+    // Where the routed MoE experts of the inference paths (generate_cached's
+    // decode and batched prefill, BatchDecoder, ffn_block) run. Vulkan runs every
+    // routed row's gated MLP on the Vulkan compute tier (in-tree SPIR-V, any
+    // Vulkan GPU or lavapipe) in the current weight format — fp32, bf16 (bf16
+    // activations and hidden units as on the CPU), int8 or ternary (integer codes
+    // with the per-channel scale applied after the sum, as the CPU kernels do).
+    // Routing, the shared expert and the gated sum stay on the CPU in the same
+    // order, so the result matches the CPU tier up to the order of the dot-product
+    // sums and Vulkan's exp precision. Training forward keeps its experts on the
+    // CPU. set_expert_backend(Vulkan) returns false (backend unchanged, `why` set)
+    // when the build has no GPU tier or there is no Vulkan device; a launch the
+    // GPU declines later runs on the CPU and is counted in expert_gpu_stats().
+    enum class ExpertBackend { CPU = 0, Vulkan = 1 };
+    bool set_expert_backend(ExpertBackend b, std::string* why = nullptr);
+    ExpertBackend expert_backend() const;
+    struct ExpertGpuStats {
+        long long gpu_batches = 0;    // expert batches run on the GPU
+        long long gpu_rows = 0;       // routed rows (token × expert) they carried
+        long long cpu_fallbacks = 0;  // batches the GPU declined (run on the CPU)
+        std::string last_fallback;    // why the last one was declined
+    };
+    ExpertGpuStats expert_gpu_stats() const;
+    // Most packed expert weight floats per GPU batch (default 1<<26 per matrix);
+    // larger expert sets are split into several batches.
+    void set_expert_gpu_batch_floats(long long n);
+
+    // The FFN block of layer `layer` (dense MLP or MoE, before any post-FFN norm
+    // and the residual add) on residual-stream rows x [P, d_model], computed the
+    // way the inference paths do: current weight format and expert backend.
+    std::vector<float> ffn_block(int layer, const std::vector<float>& x);
+
     // Store the generation KV cache as int8 with a per-(position, head) absmax
     // scale instead of fp32. At long context the KV cache — not the weights —
     // dominates memory. Per head this stores Dh bytes + one fp32 scale instead
@@ -513,6 +544,8 @@ public:
 
 private:
     friend class BatchDecoder;
+    struct ExpertGpu;                       // GPU expert backend state (shared, thread-safe)
+    std::shared_ptr<ExpertGpu> egpu_;
     // int8 weight + per-output-channel scale, for weight-only int8 inference.
     struct Q8 { std::vector<int8_t> w; std::vector<float> scale; };
     // 2-bit packed ternary weight + per-output-column scale, for BitNet inference.
@@ -586,6 +619,9 @@ private:
     // (optionally gated) shared expert. Shared by every raw inference path.
     // `Xres` [P,D] are the rows before the pre-FFN norm (read by the Gemma 4 block).
     void moeRows(const Layer& Ly, const float* Hn, const float* Xres, int P, float* out, const RowsMM& mm) const;
+    bool moeRowsGpu(const Layer& Ly, const float* ein, int ED, int FE, int P,
+                    const std::vector<std::vector<std::pair<int, float>>>& assign, float* acc,
+                    const RowsMM& mm) const;
     // The router options of layer L (gate function, normalization, bias, groups).
     vgre::moe::RoutingOptions routingOptions(const Layer& L) const;
     // MLA projections of P normalized rows at absolute positions pos[0..P-1]:

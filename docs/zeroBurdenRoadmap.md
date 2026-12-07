@@ -1,6 +1,6 @@
 # VGRE Zero-Burden Roadmap — a self-contained, lightweight engine (0 → 100%)
 
-**Date:** 2026-09-06 · **Progress updated:** 2026-12-03 · **Status:** Phases A–E are
+**Date:** 2026-09-06 · **Progress updated:** 2026-12-07 · **Status:** Phases A–E are
 delivered; Phase F (closing the performance gap to the CPU's own peak, §7) is the active
 frontier.
 
@@ -305,10 +305,17 @@ smaller machine still finishes. The realistic target is **not** "as fast as an A
    *tile* matmul at ~8× the AVX-512 fp32 rate; VNNI does int8 4-element dot-products at ~4×.
    Route GEMM/attention through **AMX (bf16)** and **VNNI (int8)** — the AMX path already
    exists in `vector_engine_amx`; make it the default bf16/int8 matmul and add an AMX
-   micro-kernel to the in-tree GEMM. (ARM equivalents: SVE/SME, i8mm/bf16 dot.)
+   micro-kernel to the in-tree GEMM. XLA bf16 GEMM now retains bf16 operands and widens
+   contiguous cache-panel loads with AVX2, but its dot-product core still consumes f32.
+   (ARM equivalents: SVE/SME, i8mm/bf16 dot.)
 6. **Reduced precision everywhere — the CPU's biggest lever.** Lower precision cuts *both*
    compute and bandwidth, the two things the CPU is short on: int8 GEMV is ~4× fp32,
    **ternary/BitNet is multiplication-free** (add/sub only), MXFP4/int4 quarter the bytes.
+   GGUF `gemm_q` now widens all six supported block formats and updates output columns with
+   AVX2/NEON, retaining scalar decode and accumulation fallbacks; each output accumulates in
+   k order with fp32 multiply and add operations. `tools/bench_quant_gemm` compares it to the
+   scalar decoder bit-for-bit; a 32×2048×512 run measured 1.07–1.62× at 12 threads on Alder
+   Lake. Measurements on other CPU families and working sets remain open.
    VGRE has all of these (T1/T5/T6) — the win is making them the **default serving path** and
    adding **AVX2 unpack kernels** (MXFP4/int4/ternary decode) so dequant isn't the bottleneck.
 7. **KV-cache & activation quantization.** At long context the KV cache, not the weights,
@@ -340,6 +347,8 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
 - [x] **Native code on every x86-64 OS** — the elementwise JIT emits Win64 code too (2026-12).
 - [x] **Native code by default on AArch64** — SSA machine code is picked automatically (2026-12).
 - [x] **NEON fp32 GEMM micro-kernel** for Arm64 (2026-12).
+- [x] **AVX2 bf16 cache-panel widening** in XLA GEMM (2026-12; dot products still accumulate
+      through the fp32 core).
 - [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
 - [x] **Quantized-weight GEMVs vectorized and multi-threaded** — ternary (AVX2/NEON), MXFP4

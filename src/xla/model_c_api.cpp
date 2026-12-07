@@ -459,6 +459,32 @@ int vgre_lm_depth_stats(const vgre_lm* m, long long* rows, long long* passes) {
     return 1;
 }
 
+int vgre_lm_set_expert_backend(vgre_lm* m, int backend, char* why, int why_len) {
+    auto say = [&](const std::string& msg) {
+        if (why && why_len > 0) {
+            const size_t n = std::min(msg.size(), (size_t)why_len - 1);
+            std::memcpy(why, msg.data(), n);
+            why[n] = '\0';
+        }
+    };
+    if (!m || (backend != 0 && backend != 1)) { say("invalid model or backend"); return 0; }
+    std::string reason;
+    const bool ok = m->gpt->set_expert_backend(backend == 1 ? model::GPT::ExpertBackend::Vulkan
+                                                            : model::GPT::ExpertBackend::CPU, &reason);
+    say(reason);
+    return ok ? 1 : 0;
+}
+
+int vgre_lm_expert_gpu_stats(const vgre_lm* m, long long* gpu_batches, long long* gpu_rows,
+                             long long* cpu_fallbacks) {
+    if (!m || !gpu_batches || !gpu_rows || !cpu_fallbacks) return 0;
+    const model::GPT::ExpertGpuStats s = m->gpt->expert_gpu_stats();
+    *gpu_batches = s.gpu_batches;
+    *gpu_rows = s.gpu_rows;
+    *cpu_fallbacks = s.cpu_fallbacks;
+    return 1;
+}
+
 int vgre_lm_generate_speculative(vgre_lm* m, const int* prompt, int prompt_len, int n_new,
                                  int spec_draft_k, unsigned seed, int* out, int max_out) {
     if (!m || !prompt || prompt_len <= 0 || !out || max_out <= 0) return -1;

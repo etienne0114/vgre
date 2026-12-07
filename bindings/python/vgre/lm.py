@@ -99,6 +99,12 @@ def _bind() -> None:
         _lib.vgre_lm_set_train_recur_steps.restype = c.c_int
         _lib.vgre_lm_depth_stats.argtypes = [c.c_void_p, P(c.c_longlong), P(c.c_longlong)]
         _lib.vgre_lm_depth_stats.restype = c.c_int
+    if hasattr(_lib, "vgre_lm_set_expert_backend"):
+        _lib.vgre_lm_set_expert_backend.argtypes = [c.c_void_p, c.c_int, c.c_char_p, c.c_int]
+        _lib.vgre_lm_set_expert_backend.restype = c.c_int
+        _lib.vgre_lm_expert_gpu_stats.argtypes = [c.c_void_p, P(c.c_longlong), P(c.c_longlong),
+                                                  P(c.c_longlong)]
+        _lib.vgre_lm_expert_gpu_stats.restype = c.c_int
     if hasattr(_lib, "vgre_lm_generate_mtp"):
         _lib.vgre_lm_generate_mtp.argtypes = [c.c_void_p, P(c.c_int), c.c_int, c.c_int,
                                               c.c_int, c.c_uint, P(c.c_int), c.c_int]
@@ -1628,6 +1634,32 @@ class LanguageModel:
         rows, passes = ctypes.c_longlong(), ctypes.c_longlong()
         _lib.vgre_lm_depth_stats(self._h, ctypes.byref(rows), ctypes.byref(passes))
         return rows.value, passes.value
+
+    def set_expert_backend(self, backend: str = "vulkan") -> str:
+        """Run the routed MoE experts of generation on ``"vulkan"`` (the Vulkan
+        compute tier: any Vulkan GPU, MoltenVK or Mesa's lavapipe) or ``"cpu"``.
+        Returns the device name (Vulkan) or ""; raises RuntimeError with the reason
+        when the GPU tier or a device is not available."""
+        b = {"cpu": 0, "vulkan": 1}.get(str(backend).lower())
+        if b is None:
+            raise ValueError("backend must be 'cpu' or 'vulkan'")
+        if not hasattr(_lib, "vgre_lm_set_expert_backend"):
+            raise RuntimeError("the loaded native library has no GPU expert tier; reinstall vgre")
+        why = ctypes.create_string_buffer(512)
+        ok = _lib.vgre_lm_set_expert_backend(self._h, b, why, len(why))
+        msg = why.value.decode("utf-8", "replace")
+        if not ok:
+            raise RuntimeError(f"cannot run the experts on {backend}: {msg}")
+        return msg
+
+    def expert_gpu_stats(self) -> dict:
+        """Expert batches run on the GPU, the routed rows they carried, and the
+        batches the GPU declined (run on the CPU instead)."""
+        if not hasattr(_lib, "vgre_lm_expert_gpu_stats"):
+            return {"gpu_batches": 0, "gpu_rows": 0, "cpu_fallbacks": 0}
+        b, r, f = ctypes.c_longlong(), ctypes.c_longlong(), ctypes.c_longlong()
+        _lib.vgre_lm_expert_gpu_stats(self._h, ctypes.byref(b), ctypes.byref(r), ctypes.byref(f))
+        return {"gpu_batches": b.value, "gpu_rows": r.value, "cpu_fallbacks": f.value}
 
     def generate_speculative(self, prompt: List[int], n_new: int = 32,
                              draft_k: int = 8, seed: int = 0) -> List[int]:
