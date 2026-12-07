@@ -4,6 +4,17 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — 64-bit `switch` on Apple GPUs
+
+- Vulkan tier: a `switch` on a 64-bit selector now switches on the 32-bit index of its
+  matching label (compared at full width; one past the last label for none). Metal, through
+  MoltenVK on the macOS runner's Apple GPU, rejected the pipeline with a 64-bit `OpSwitch`
+  ("Compute pipeline compile failed") — found by the per-group 64-bit kernels and MoltenVK's
+  error log added in the previous change. Mutation caught: indices assigned to the wrong
+  labels. The 64-bit struct-member atomics moved from `mixstruct` to their own case
+  `structatom`, so `mixstruct` still runs on devices without `shaderBufferInt64Atomics` (the
+  Apple GPU) and only the atomics are declined there.
+
 ## 2026-12-07 — 8/16-bit integers, `__half` and mixed-member structs on the GPU tier; struct arrays and 64-bit fixes on the CPU tiers
 
 - Vulkan tier: `char`/`signed char`/`unsigned char`/`short`/`unsigned short` and `__half`

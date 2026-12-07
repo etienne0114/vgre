@@ -2627,15 +2627,24 @@ private:
             }
         }
         const uint32_t trailing = pending;   // labels with no statement after them
+        // A 64-bit selector switches on the 32-bit index of its matching label (one past
+        // the last for none): Metal (through MoltenVK) rejects a switch on a 64-bit value.
+        if (wide) {
+            Val idx{constU((uint32_t)cases.size()), VK::U32};
+            for (size_t j = 0; j < cases.size(); ++j) {
+                const Val hit = bin(OpIEqual, VK::Bool, sel.id, constBits(i64Type(), cases[j].first, true));
+                idx = select(hit, Val{constU((uint32_t)j), VK::U32}, idx);
+            }
+            sel = idx;
+        }
         const uint32_t merge = newId();
         body(OpSelectionMerge, {merge, 0});
         std::vector<uint32_t> ops = {sel.id, dflt ? dflt : merge};
         for (uint32_t blk : order)            // targets in source order (fall-through rule)
-            for (const auto& c : cases)
-                if (c.second == blk) {
-                    ops.push_back((uint32_t)c.first);
-                    if (wide) ops.push_back((uint32_t)(c.first >> 32));
-                    ops.push_back(c.second);
+            for (size_t j = 0; j < cases.size(); ++j)
+                if (cases[j].second == blk) {
+                    ops.push_back(wide ? (uint32_t)j : (uint32_t)cases[j].first);
+                    ops.push_back(cases[j].second);
                 }
         bodyv(OpSwitch, ops);
         fn_.open = false;

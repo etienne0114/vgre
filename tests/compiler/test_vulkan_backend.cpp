@@ -1050,8 +1050,7 @@ extern "C" __global__ void half(__half* h, float* f, int* c, const __half* a, co
         runCase(c);
     }
     {   // structs with 8/16-bit, __half and 64-bit members and padding: buffer, by-value,
-        // __shared__ and per-thread structs, whole-struct copies, packed member stores,
-        // 64-bit atomics on a struct member in a buffer, uchar4
+        // __shared__ and per-thread structs, whole-struct copies, packed member stores, uchar4
         Case c;
         c.name = "mixstruct";
         c.src = R"(
@@ -1076,8 +1075,6 @@ extern "C" __global__ void mixstruct(Rec* recs, Pad* pads, Big* bigs, uchar4* px
   recs[i].ll = o.ll - r.ll * 3; recs[i].f = o.f * 0.5f + (float)r.u; recs[i].us = o.us + r.us;
   recs[i].h = __hmul(o.h, r.h);
   pads[i].c = (char)(pads[i].i + i); pads[i].i += pads[i].c;
-  atomicAdd(&bigs[i % 4].a, (unsigned long long)(r.i & 0xffff) << 30);
-  atomicMax(&bigs[4].a, (unsigned long long)r.ll);
   bigs[5 + i].b = (int)(bigs[5 + i].a >> 40) + r.tag;
   bigs[5 + i].a = (unsigned long long)r.ll * 5u;
   Rec loc[2];
@@ -1116,6 +1113,34 @@ extern "C" __global__ void mixstruct(Rec* recs, Pad* pads, Big* bigs, uchar4* px
         c.scalars = {qb, scalar(n)};
         c.order = {0, 1, 2, 3, -1, -2};
         c.mayDecline = {"shaderInt64"};
+        runCase(c);
+    }
+    {   // 64-bit atomics on a struct member in a buffer (shaderBufferInt64Atomics), through
+        // the buffer's 64-bit view
+        Case c;
+        c.name = "structatom";
+        c.src = R"(
+struct Big { unsigned long long a; int b; };
+extern "C" __global__ void structatom(Big* bigs, const long long* v, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  atomicAdd(&bigs[i % 4].a, (unsigned long long)(v[i] & 0xffff) << 30);
+  atomicMax(&bigs[4].a, (unsigned long long)v[i]);
+  atomicMin(&bigs[5].a, (unsigned long long)v[i]);
+  bigs[6 + i].b = (int)(v[i] >> 40);
+})";
+        const int n = 5000;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)((n + 127) / 128), 1, 1};
+        std::vector<uint32_t> bigs = ints((size_t)4 * (6 + n), rng, INT32_MIN, INT32_MAX);
+        for (int b = 0; b < 6; ++b) { bigs[4 * b] = 0; bigs[4 * b + 1] = b == 5 ? 0xffffffffu : 1u << b; }
+        std::mt19937_64 r64(17);
+        std::vector<uint64_t> v(n);
+        for (auto& x : v) x = r64();
+        c.bufs = {bigs, words64(v)};
+        c.isFloat = {false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, -1};
+        c.mayDecline = {"shaderInt64", "shaderBufferInt64Atomics"};
         runCase(c);
     }
     {   // a struct with a double member (shaderFloat64) and a double atomic on it
