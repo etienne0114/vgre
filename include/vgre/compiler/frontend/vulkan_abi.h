@@ -83,6 +83,7 @@ enum : int32_t {
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT = 1000225000,
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT = 1000225001,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT = 1000225002,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES = 1000180000,
 };
 enum : uint32_t {
     VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
@@ -481,6 +482,13 @@ struct VkPhysicalDeviceSubgroupSizeControlFeaturesEXT {
     void*              pNext;
     VkBool32           subgroupSizeControl;
     VkBool32           computeFullSubgroups;
+};
+// VK_KHR_shader_atomic_int64 (core in Vulkan 1.2).
+struct VkPhysicalDeviceShaderAtomicInt64Features {
+    VkStructureType    sType;
+    void*              pNext;
+    VkBool32           shaderBufferInt64Atomics;
+    VkBool32           shaderSharedInt64Atomics;
 };
 struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT {
     VkStructureType    sType;

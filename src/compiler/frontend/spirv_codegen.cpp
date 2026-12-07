@@ -36,7 +36,7 @@ enum Op : uint16_t {
     OpFunctionEnd = 56, OpFunctionCall = 57, OpVariable = 59, OpLoad = 61, OpStore = 62,
     OpAccessChain = 65, OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81,
     OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112,
-    OpFConvert = 115, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
+    OpUConvert = 113, OpSConvert = 114, OpFConvert = 115, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
     OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135,
     OpFDiv = 136, OpUMod = 137, OpSRem = 138, OpFRem = 140, OpLogicalOr = 166,
     OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169, OpIEqual = 170, OpINotEqual = 171,
@@ -62,7 +62,7 @@ enum : uint32_t {
     Dec_Block = 2, Dec_ArrayStride = 6, Dec_Aliased = 20, Dec_BuiltIn = 11, Dec_Binding = 33,
     Dec_DescriptorSet = 34, Dec_Offset = 35,
     BuiltIn_WorkgroupId = 26, BuiltIn_LocalInvocationId = 27, BuiltIn_SubgroupLocalInvocationId = 41,
-    Cap_Shader = 1, Cap_Float64 = 10, Cap_GroupNonUniform = 61, Cap_GroupNonUniformArithmetic = 63,
+    Cap_Shader = 1, Cap_Float64 = 10, Cap_Int64 = 11, Cap_Int64Atomics = 12, Cap_GroupNonUniform = 61, Cap_GroupNonUniformArithmetic = 63,
     Cap_GroupNonUniformBallot = 64, Cap_GroupNonUniformShuffle = 65,
     Scope_Device = 1, Scope_Workgroup = 2, Scope_Subgroup = 3, GroupOp_Reduce = 0,
     Sem_AcqRel = 0x8, Sem_Uniform = 0x40, Sem_Workgroup = 0x100,
@@ -80,8 +80,13 @@ struct Reject { std::string why; };
 
 // Value kinds. I32 and U32 share one SPIR-V integer type; the C signedness
 // selects the opcode (SDiv vs UDiv, SLessThan vs ULessThan, …).
-enum class VK : uint8_t { Void, Bool, I32, U32, F32, F64 };
-bool isInt(VK k) { return k == VK::I32 || k == VK::U32; }
+enum class VK : uint8_t { Void, Bool, I32, U32, F32, F64, I64, U64 };
+bool isInt(VK k) { return k == VK::I32 || k == VK::U32 || k == VK::I64 || k == VK::U64; }
+bool is64(VK k) { return k == VK::I64 || k == VK::U64 || k == VK::F64; }
+bool isSigned(VK k) { return k == VK::I32 || k == VK::I64; }
+uint32_t bytesOf(VK k) { return is64(k) ? 8u : 4u; }
+// The integer kind that holds a float's bits (bits storage, float atomics).
+VK bitsKind(VK k) { return k == VK::F64 ? VK::U64 : VK::U32; }
 bool isFloat(VK k) { return k == VK::F32 || k == VK::F64; }
 
 struct Val { uint32_t id = 0; VK k = VK::Void; };
@@ -183,7 +188,7 @@ public:
                 if (ek == VK::Bool) reject("bool* parameters are not supported on the GPU tier");
                 sp.buffer = true;
                 sp.binding = out.numBuffers++;
-                sp.bytes = ek == VK::F64 ? 8 : 4;
+                sp.bytes = bytesOf(ek);
                 Var v;
                 v.kind = Var::Buffer;
                 v.sc = SC_StorageBuffer;
@@ -218,7 +223,7 @@ public:
                 }
             } else if (p.type.ptr == 0) {
                 const VK sk = scalarKind(p.type, false);
-                const uint32_t sz = sk == VK::F64 ? 8 : 4;
+                const uint32_t sz = bytesOf(sk);
                 pcBytes = (pcBytes + sz - 1) / sz * sz;
                 sp.pcOffset = pcBytes;
                 sp.bytes = p.type.base == Type::Bool ? 1 : sz;
@@ -295,6 +300,8 @@ public:
         w = {0x07230203u, 0x00010300u, 0u, 0u /* bound */, 0u};
         emit(w, OpCapability, {Cap_Shader});
         if (usesF64_) emit(w, OpCapability, {Cap_Float64});
+        if (tI64_) emit(w, OpCapability, {Cap_Int64});
+        if (usesI64Atomics_) emit(w, OpCapability, {Cap_Int64Atomics});
         for (uint32_t cap : subgroupCaps_) emit(w, OpCapability, {cap});
         {
             std::vector<uint32_t> ops = {glsl_};
@@ -328,7 +335,7 @@ private:
     SpirvTarget target_;
     uint32_t nextId_ = 1;
     std::vector<uint32_t> annots_, globals_, functions_;
-    uint32_t tVoid_ = 0, tBool_ = 0, tInt_ = 0, tF32_ = 0, tF64_ = 0, tUvec3_ = 0, glsl_ = 0;
+    uint32_t tVoid_ = 0, tBool_ = 0, tInt_ = 0, tF32_ = 0, tF64_ = 0, tUvec3_ = 0, glsl_ = 0, tI64_ = 0;
     uint32_t pcVar_ = 0, localId_ = 0, groupId_ = 0;
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> ptrTypes_, arrTypes_;
     std::map<VK, uint32_t> bufStructs_;
@@ -344,6 +351,7 @@ private:
     std::set<uint32_t> subgroupCaps_;            // GroupNonUniform* capabilities used
     uint32_t laneVar_ = 0, tUvec4_ = 0;          // SubgroupLocalInvocationId; ballot's uvec4
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
+    bool usesI64Atomics_ = false;
     std::map<uint32_t, uint32_t> uintAlias_;    // float buffer → its 32-bit integer view
     FnState fn_;
 
@@ -375,10 +383,16 @@ private:
         usesF64_ = true;
         return tF64_;
     }
+    uint32_t i64Type() {
+        if (!target_.int64) reject("64-bit integers need a device with shaderInt64");
+        if (!tI64_) { tI64_ = newId(); emit(globals_, OpTypeInt, {tI64_, 64, 0}); }
+        return tI64_;
+    }
     uint32_t typeOf(VK k) {
         switch (k) {
             case VK::Bool: return tBool_;
             case VK::I32: case VK::U32: return tInt_;
+            case VK::I64: case VK::U64: return i64Type();
             case VK::F32: return tF32_;
             case VK::F64: return f64Type();
             case VK::Void: return tVoid_;
@@ -410,7 +424,7 @@ private:
         const uint32_t elem = typeOf(ek);
         const uint32_t rt = newId();
         emit(globals_, OpTypeRuntimeArray, {rt, elem});
-        emit(annots_, OpDecorate, {rt, Dec_ArrayStride, ek == VK::F64 ? 8u : 4u});
+        emit(annots_, OpDecorate, {rt, Dec_ArrayStride, bytesOf(ek)});
         const uint32_t st = newId();
         emit(globals_, OpTypeStruct, {st, rt});
         emit(annots_, OpDecorate, {st, Dec_Block});
@@ -457,6 +471,7 @@ private:
             case VK::F32: return {constF((float)v), k};
             case VK::F64: return {constD(v), k};
             case VK::Bool: return {constBool(v != 0), k};
+            case VK::I64: case VK::U64: return {constBits(i64Type(), (uint64_t)(int64_t)v, true), k};
             default: return {constU((uint32_t)(int64_t)v), k};
         }
     }
@@ -465,13 +480,14 @@ private:
     VK scalarKind(const Type& t, bool pointee) {
         switch (t.base) {
             case Type::Int: return t.isUnsigned ? VK::U32 : VK::I32;
+            case Type::Long: i64Type(); return t.isUnsigned ? VK::U64 : VK::I64;
             case Type::Float: return VK::F32;
             case Type::Double: f64Type(); return VK::F64;
             case Type::Bool: return VK::Bool;
             default: break;
         }
         reject(std::string(pointee ? "pointer element type" : "scalar type") +
-               " is not supported on the GPU tier (char/short/long/half/struct)");
+               " is not supported on the GPU tier (char/short/half)");
     }
     // The storage kind of a C object type (bool objects hold 0/1 in an int).
     VK storageKind(const Type& t) {
@@ -512,7 +528,10 @@ private:
         r.ctype = t;
         if (k == base.k && !base.bits) return;
         const bool intStorage = base.bits || isInt(base.k);
-        if (base.k == VK::F64 || k == VK::F64) reject("a pointer cast between double and 32-bit data is not supported on the GPU tier");
+        if (is64(base.k) || is64(k)) {
+            if (base.k == k || (isInt(base.k) && isInt(k) && is64(base.k) && is64(k))) { r.k = k; return; }   // long ↔ unsigned long
+            reject("a pointer cast between 64-bit and other data is not supported on the GPU tier");
+        }
         if (!intStorage && k != VK::F32) reject("an integer view of float memory is not supported on the GPU tier");
         r.k = k;
         r.bits = intStorage && k == VK::F32;
@@ -550,15 +569,15 @@ private:
     Val load(const LRef& r) {
         const uint32_t id = newId();
         if (r.bits) {
-            body(OpLoad, {tInt_, id, r.ptr});
-            return un(OpBitcast, VK::F32, id);
+            body(OpLoad, {typeOf(bitsKind(r.k)), id, r.ptr});
+            return un(OpBitcast, r.k, id);
         }
         body(OpLoad, {typeOf(r.k), id, r.ptr});
         return {id, r.k};
     }
     void store(const LRef& r, Val v) {
         v = toCType(v, r.ctype, r.k);
-        if (r.bits) v = un(OpBitcast, VK::U32, v.id);
+        if (r.bits) v = un(OpBitcast, bitsKind(r.k), v.id);
         body(OpStore, {r.ptr, v.id});
         if (r.bufParam >= 0) written_.insert(r.bufParam);
     }
@@ -585,16 +604,20 @@ private:
         if (v.k == VK::Void || to == VK::Void) reject("a void value is used");
         if (to == VK::Bool) {
             if (isFloat(v.k)) return bin(OpFUnordNotEqual, VK::Bool, v.id, constOf(v.k, 0).id);
-            return bin(OpINotEqual, VK::Bool, v.id, constU(0));
+            return bin(OpINotEqual, VK::Bool, v.id, constOf(v.k, 0).id);
         }
         if (v.k == VK::Bool) {
             const uint32_t id = newId();
             body(OpSelect, {typeOf(to), id, v.id, constOf(to, 1).id, constOf(to, 0).id});
             return {id, to};
         }
-        if (isInt(v.k) && isInt(to)) return {v.id, to};          // same 32-bit type
-        if (isInt(v.k)) return un(v.k == VK::I32 ? OpConvertSToF : OpConvertUToF, to, v.id);
-        if (isInt(to)) return un(to == VK::I32 ? OpConvertFToS : OpConvertFToU, to, v.id);
+        if (isInt(v.k) && isInt(to)) {
+            if (is64(v.k) == is64(to)) return {v.id, to};       // same width: the same SPIR-V type
+            if (is64(to)) return un(isSigned(v.k) ? OpSConvert : OpUConvert, to, v.id);   // widen by the source's sign
+            return un(OpUConvert, to, v.id);                     // narrow: keep the low 32 bits
+        }
+        if (isInt(v.k)) return un(isSigned(v.k) ? OpConvertSToF : OpConvertUToF, to, v.id);
+        if (isInt(to)) return un(isSigned(to) ? OpConvertFToS : OpConvertFToU, to, v.id);
         return un(OpFConvert, to, v.id);                          // F32 <-> F64
     }
     Val truth(Val v) { return conv(v, VK::Bool); }
@@ -608,6 +631,8 @@ private:
         a = promote(a); b = promote(b);
         if (a == VK::F64 || b == VK::F64) return VK::F64;
         if (a == VK::F32 || b == VK::F32) return VK::F32;
+        if (a == VK::U64 || b == VK::U64) return VK::U64;
+        if (a == VK::I64 || b == VK::I64) return VK::I64;   // long holds every unsigned int
         if (a == VK::U32 || b == VK::U32) return VK::U32;
         return VK::I32;
     }
@@ -667,16 +692,22 @@ private:
         return pushHeader((uint32_t)comp);   // gridDim
     }
 
+    // An index or element count as a 32-bit integer (buffers and offsets are 32-bit).
+    Val index32(Val v) {
+        v = conv(v, promote(v.k));
+        return is64(v.k) ? conv(v, VK::I32) : v;
+    }
+
     // ── L-values ───────────────────────────────────────────────────────────────
     LRef element(const Var& v, Val idx) {
         if (!isInt(promote(idx.k))) reject("array index must be an integer");
-        idx = conv(idx, promote(idx.k));
+        idx = index32(idx);
         LRef r;
         r.k = v.k;
         r.ctype = v.ctype;
         r.sc = v.sc;
         r.bits = v.bits;
-        const uint32_t elemType = v.bits ? tInt_ : typeOf(v.k);
+        const uint32_t elemType = v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
         if (v.kind == Var::Buffer) {
             const uint32_t offPtr = newId();
             body(OpAccessChain, {pointer(SC_PushConstant, tInt_), offPtr, pcVar_, constU(v.member)});
@@ -697,7 +728,7 @@ private:
     LRef element(const PtrVal& p, Val idx) {
         if (isStructType(p.elem)) reject("a struct value is used as a scalar");
         if (!isInt(promote(idx.k))) reject("array index must be an integer");
-        idx = conv(idx, promote(idx.k));
+        idx = index32(idx);
         LRef r = element(p.base, bin(OpIAdd, VK::I32, p.off.id, idx.id));
         adapt(r, p.base, p.elem);
         return r;
@@ -757,7 +788,7 @@ private:
             l.p = ptrOf(*e.args[0]);
             Val i = rv(*e.args[1]);
             if (!isInt(promote(i.k))) reject("array index must be an integer");
-            i = conv(i, promote(i.k));
+            i = index32(i);
             l.p.off = bin(OpIAdd, VK::I32, l.p.off.id, scaled(i, l.p.elem).id);
         } else if (e.kind == Expr::Unary && e.str == "*") {
             l.p = ptrOf(*e.args[0]);
@@ -842,7 +873,7 @@ private:
                 PtrVal p = ptrOf(*e.args[leftPtr ? 0 : 1]);
                 Val n = rv(*e.args[leftPtr ? 1 : 0]);
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
-                n = conv(n, promote(n.k));
+                n = index32(n);
                 p.off = bin(e.str == "+" ? OpIAdd : OpISub, VK::I32, p.off.id, scaled(n, p.elem).id);
                 return p;
             }
@@ -853,7 +884,7 @@ private:
                         PtrVal p = ptrOf(*t.args[0]);
                         Val i = rv(*t.args[1]);
                         if (!isInt(promote(i.k))) reject("array index must be an integer");
-                        i = conv(i, promote(i.k));
+                        i = index32(i);
                         p.off = bin(OpIAdd, VK::I32, p.off.id, scaled(i, p.elem).id);
                         return p;
                     }
@@ -938,7 +969,7 @@ private:
             if (rhs) {
                 n = rv(*rhs);
                 if (!isInt(promote(n.k))) reject("pointer offset must be an integer");
-                n = conv(n, promote(n.k));
+                n = index32(n);
             }
             n = scaled(n, pv.ctype);
             const bool add = op == "+=" || op == "++";
@@ -953,7 +984,7 @@ private:
         switch (e.kind) {
             case Expr::IntLit:
                 if (e.u32) return {constU((uint32_t)e.ival), VK::U32};
-                if (e.wide) reject("64-bit integer literals are not supported on the GPU tier");
+                if (e.wide) return {constBits(i64Type(), (uint64_t)e.ival, true), VK::I64};
                 return {constU((uint32_t)e.ival), VK::I32};
             case Expr::FloatLit:
                 if (e.wide) return {constD(e.fval), VK::F64};
@@ -1043,12 +1074,12 @@ private:
             a = conv(a, k);
             b = conv(b, promote(b.k));
             if (op == "<<") return bin(OpShiftLeftLogical, k, a.id, b.id);
-            return bin(k == VK::I32 ? OpShiftRightArithmetic : OpShiftRightLogical, k, a.id, b.id);
+            return bin(isSigned(k) ? OpShiftRightArithmetic : OpShiftRightLogical, k, a.id, b.id);
         }
         const VK k = common(a.k, b.k);
         a = conv(a, k);
         b = conv(b, k);
-        const bool f = isFloat(k), u = k == VK::U32;
+        const bool f = isFloat(k), u = isInt(k) && !isSigned(k);
         if (op == "+") return bin(f ? OpFAdd : OpIAdd, k, a.id, b.id);
         if (op == "-") return bin(f ? OpFSub : OpISub, k, a.id, b.id);
         if (op == "*") return bin(f ? OpFMul : OpIMul, k, a.id, b.id);
@@ -1220,13 +1251,13 @@ private:
             a = conv(a, k); b = conv(b, k);
             const bool mn = n == "min";
             const uint32_t inst = isFloat(k) ? (mn ? G_NMin : G_NMax)
-                                 : k == VK::U32 ? (mn ? G_UMin : G_UMax) : (mn ? G_SMin : G_SMax);
+                                 : !isSigned(k) ? (mn ? G_UMin : G_UMax) : (mn ? G_SMin : G_SMax);
             return ext(inst, k, {a.id, b.id});
         }
         if ((n == "abs") && argc == 1) {
             Val a = rv(*e.args[0]);
             a = conv(a, promote(a.k));
-            if (a.k == VK::U32) return a;
+            if (isInt(a.k) && !isSigned(a.k)) return a;
             return ext(isFloat(a.k) ? G_FAbs : G_SAbs, a.k, {a.id});
         }
         if (argc == 1 && (n == "__float2int_rz" || n == "__float2uint_rz" || n == "__float2int_rn" ||
@@ -1240,6 +1271,14 @@ private:
         if (argc == 1 && (n == "__float_as_int" || n == "__float_as_uint")) {   // reinterpret bits
             const Val a = conv(rv(*e.args[0]), VK::F32);
             return un(OpBitcast, n == "__float_as_int" ? VK::I32 : VK::U32, a.id);
+        }
+        if (argc == 1 && n == "__double_as_longlong") {
+            const Val a = conv(rv(*e.args[0]), VK::F64);
+            return un(OpBitcast, VK::I64, a.id);
+        }
+        if (argc == 1 && n == "__longlong_as_double") {
+            const Val a = conv(rv(*e.args[0]), VK::I64);
+            return un(OpBitcast, VK::F64, a.id);
         }
         if (argc == 1 && (n == "__int_as_float" || n == "__uint_as_float")) {
             const Val a = conv(rv(*e.args[0]), n == "__int_as_float" ? VK::I32 : VK::U32);
@@ -1297,6 +1336,16 @@ private:
     }
     Val shuffleRaw(Val v, Val src) {   // v from lane `src` (must be active)
         needSubgroups(Cap_GroupNonUniformShuffle);
+        if (isInt(v.k) && is64(v.k)) {
+            // 64-bit integers in subgroup operations need shaderSubgroupExtendedTypes:
+            // shuffle the two 32-bit halves instead (works on every device).
+            const Val c32 = {constU(32), VK::U32};
+            const Val lo = shuffleRaw(conv(v, VK::U32), src);
+            const Val hi = shuffleRaw(conv(bin(OpShiftRightLogical, v.k, v.id, c32.id), VK::U32), src);
+            const Val hi64 = bin(OpShiftLeftLogical, VK::U64, conv(hi, VK::U64).id, c32.id);
+            const Val r = bin(OpBitwiseOr, VK::U64, conv(lo, VK::U64).id, hi64.id);
+            return {r.id, v.k};
+        }
         const uint32_t id = newId();
         body(OpGroupNonUniformShuffle, {typeOf(v.k), id, constU(Scope_Subgroup), v.id, src.id});
         return {id, v.k};
@@ -1403,8 +1452,9 @@ private:
             needSubgroups(Cap_GroupNonUniformShuffle);
             const Val m = arg(0, VK::U32);
             Val v = rv(*e.args[1]);
-            if (isFloat(v.k)) v = un(OpBitcast, VK::U32, conv(v, VK::F32).id);   // compares the 32-bit pattern
-            v = conv(v, VK::U32);
+            // compares the value's bit pattern at its own width
+            if (isFloat(v.k)) v = un(OpBitcast, bitsKind(v.k), v.id);
+            if (!is64(v.k)) v = conv(v, VK::U32);
             const Val part = bin(OpBitwiseAnd, VK::U32, ballot({constBool(true), VK::Bool}).id, m.id);
             // same = OR over lanes l of (part bit l && v@l == v) << l — 32 shuffles
             const uint32_t acc = localVar(tInt_);
@@ -1442,6 +1492,7 @@ private:
         if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
         const LRef r = address(*e.args[0]);
         if (!isInt(r.k)) return floatAtomic(e, which, r);
+        if (is64(r.k)) need64Atomics(n, r);
         if (r.bufParam >= 0) written_.insert(r.bufParam);
         const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device);
         const uint32_t sem = constU(0);
@@ -1456,19 +1507,19 @@ private:
         static const uint16_t kS[] = {OpAtomicIAdd, OpAtomicISub, OpAtomicSMin, OpAtomicSMax,
                                       OpAtomicAnd, OpAtomicOr, OpAtomicXor, OpAtomicExchange};
         uint16_t op = kS[which];
-        if (r.k == VK::U32 && which == 2) op = OpAtomicUMin;
-        if (r.k == VK::U32 && which == 3) op = OpAtomicUMax;
+        if (!isSigned(r.k) && which == 2) op = OpAtomicUMin;
+        if (!isSigned(r.k) && which == 3) op = OpAtomicUMax;
         body(op, {t, id, r.ptr, scope, sem, v.id});
         return {id, r.k};
     }
 
     // The same storage buffer seen as 32-bit words: a second variable on the
     // binding (both are Aliased), so float atomics can run on the bits.
-    uint32_t uintView(uint32_t floatVar) {
+    uint32_t uintView(uint32_t floatVar, VK fk) {
         auto it = uintAlias_.find(floatVar);
         if (it != uintAlias_.end()) return it->second;
         const uint32_t v = newId();
-        emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), v, SC_StorageBuffer});
+        emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(bitsKind(fk))), v, SC_StorageBuffer});
         emit(annots_, OpDecorate, {v, Dec_DescriptorSet, 0});
         emit(annots_, OpDecorate, {v, Dec_Binding, bufBinding_.at(floatVar)});
         emit(annots_, OpDecorate, {v, Dec_Aliased});
@@ -1481,26 +1532,28 @@ private:
     // VK_EXT_shader_atomic_float, available on every Vulkan device).
     Val floatAtomic(const Expr& e, int which, const LRef& r) {
         const std::string& n = e.str;
-        if (r.k != VK::F32) reject(n + " on double needs 64-bit atomics (not on the GPU tier)");
-        if (which != 0 && which != 7) reject(n + " is not defined for float (CUDA has atomicAdd/atomicExch)");
+        if (which != 0 && which != 7) reject(n + " is not defined for floating point (CUDA has atomicAdd/atomicExch)");
         if (!r.bufVar && !r.bits) reject(n + " on a float in per-thread memory is not supported on the GPU tier");
+        const VK fk = r.k, bk = bitsKind(fk);
+        if (fk == VK::F64) need64Atomics(n, r);
         if (r.bufParam >= 0) written_.insert(r.bufParam);
         const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device), sem = constU(0);
-        uint32_t up = r.ptr;   // a __shared__ float is already uint storage
+        const uint32_t tb = typeOf(bk);
+        uint32_t up = r.ptr;   // a __shared__ float is already integer storage
         if (!r.bits) {
             up = newId();
-            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), up, uintView(r.bufVar), constU(0), r.bufIdx});
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tb), up, uintView(r.bufVar, fk), constU(0), r.bufIdx});
         }
-        const Val v = conv(rv(*e.args[1]), VK::F32);
+        const Val v = conv(rv(*e.args[1]), fk);
         if (which == 7) {
-            const Val vb = un(OpBitcast, VK::U32, v.id);
+            const Val vb = un(OpBitcast, bk, v.id);
             const uint32_t old = newId();
-            body(OpAtomicExchange, {tInt_, old, up, scope, sem, vb.id});
-            return un(OpBitcast, VK::F32, old);
+            body(OpAtomicExchange, {tb, old, up, scope, sem, vb.id});
+            return un(OpBitcast, fk, old);
         }
-        const uint32_t cur = localVar(tInt_);
+        const uint32_t cur = localVar(tb);
         const uint32_t first = newId();
-        body(OpLoad, {tInt_, first, up});
+        body(OpLoad, {tb, first, up});
         body(OpStore, {cur, first});
         const uint32_t header = newId(), bodyL = newId(), cont = newId(), merge = newId();
         branch(header);
@@ -1509,11 +1562,11 @@ private:
         branch(bodyL);
         label(bodyL);
         const uint32_t expect = newId();
-        body(OpLoad, {tInt_, expect, cur});
-        const Val sum = bin(OpFAdd, VK::F32, un(OpBitcast, VK::F32, expect).id, v.id);
-        const Val sb = un(OpBitcast, VK::U32, sum.id);
+        body(OpLoad, {tb, expect, cur});
+        const Val sum = bin(OpFAdd, fk, un(OpBitcast, fk, expect).id, v.id);
+        const Val sb = un(OpBitcast, bk, sum.id);
         const uint32_t prev = newId();
-        body(OpAtomicCompareExchange, {tInt_, prev, up, scope, sem, sem, sb.id, expect});
+        body(OpAtomicCompareExchange, {tb, prev, up, scope, sem, sem, sb.id, expect});
         body(OpStore, {cur, prev});
         const Val done = bin(OpIEqual, VK::Bool, prev, expect);
         body(OpBranchConditional, {done.id, merge, cont});
@@ -1522,8 +1575,17 @@ private:
         branch(header);
         label(merge);
         const uint32_t got = newId();
-        body(OpLoad, {tInt_, got, cur});
-        return un(OpBitcast, VK::F32, got);
+        body(OpLoad, {tb, got, cur});
+        return un(OpBitcast, fk, got);
+    }
+
+    // A 64-bit atomic on `r`'s memory: the device must support it there.
+    void need64Atomics(const std::string& n, const LRef& r) {
+        const bool shared = r.sc == SC_Workgroup;
+        if (shared ? !target_.atomic64Shared : !target_.atomic64)
+            reject(n + " on 64-bit data in " + (shared ? "__shared__" : "global") +
+                   " memory needs a device with " + (shared ? "shaderSharedInt64Atomics" : "shaderBufferInt64Atomics"));
+        usesI64Atomics_ = true;
     }
 
     Val helperCall(const Kernel& h, const Expr& e) {
@@ -1696,8 +1758,9 @@ private:
         Var v;
         v.k = storageKind(s.type);
         v.ctype = s.type;
-        v.bits = s.isShared && v.k == VK::F32;   // a shared float is stored as its bits (float atomics)
-        const uint32_t elem = v.bits ? tInt_ : typeOf(v.k);
+        // a shared float (and, with 64-bit integers, a shared double) is stored as its bits (float atomics)
+        v.bits = s.isShared && (v.k == VK::F32 || (v.k == VK::F64 && target_.int64));
+        const uint32_t elem = v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
         const bool isArray = s.arraySize > 0;
         const uint32_t objType = isArray ? arrayType(elem, (uint32_t)s.arraySize) : elem;
         v.kind = isArray ? Var::Array : Var::Scalar;
@@ -1706,7 +1769,7 @@ private:
             v.sc = SC_Workgroup;
             v.var = newId();
             emit(globals_, OpVariable, {pointer(SC_Workgroup, objType), v.var, SC_Workgroup});
-            sharedBytes_ += (uint32_t)(isArray ? s.arraySize : 1) * (v.k == VK::F64 ? 8u : 4u);
+            sharedBytes_ += (uint32_t)(isArray ? s.arraySize : 1) * bytesOf(v.k);
         } else {
             v.sc = SC_Function;
             v.var = localVar(objType);
@@ -1803,11 +1866,12 @@ private:
         Val sel = rv(*s.expr);
         sel = conv(sel, promote(sel.k));
         if (!isInt(sel.k)) reject("switch on a non-integer");
+        const bool wide = is64(sel.k);                     // 64-bit selector: two-word literals
         std::vector<uint32_t> blockOf(s.body.size(), 0);   // statement → case block starting there
-        std::vector<std::pair<uint32_t, uint32_t>> cases; // literal → block
+        std::vector<std::pair<uint64_t, uint32_t>> cases; // literal (converted to the selector's type) → block
         std::vector<uint32_t> order;                       // case blocks in source order
         uint32_t pending = 0, dflt = 0;
-        std::set<uint32_t> seen;
+        std::set<uint64_t> seen;
         auto pendingBlock = [&] {
             if (!pending) { pending = newId(); order.push_back(pending); }
             return pending;
@@ -1817,8 +1881,9 @@ private:
             if (st.kind == Stmt::Case) {
                 int64_t v = 0;
                 if (!constInt(*st.expr, v)) reject("case label must be a constant integer");
-                if (!seen.insert((uint32_t)v).second) reject("duplicate case label");
-                cases.push_back({(uint32_t)v, pendingBlock()});
+                const uint64_t lit = wide ? (uint64_t)v : (uint64_t)(uint32_t)v;
+                if (!seen.insert(lit).second) reject("duplicate case label");
+                cases.push_back({lit, pendingBlock()});
             } else if (st.kind == Stmt::Default) {
                 if (dflt) reject("multiple default labels");
                 dflt = pendingBlock();
@@ -1833,7 +1898,11 @@ private:
         std::vector<uint32_t> ops = {sel.id, dflt ? dflt : merge};
         for (uint32_t blk : order)            // targets in source order (fall-through rule)
             for (const auto& c : cases)
-                if (c.second == blk) { ops.push_back(c.first); ops.push_back(c.second); }
+                if (c.second == blk) {
+                    ops.push_back((uint32_t)c.first);
+                    if (wide) ops.push_back((uint32_t)(c.first >> 32));
+                    ops.push_back(c.second);
+                }
         bodyv(OpSwitch, ops);
         fn_.open = false;
         fn_.loops.push_back({merge, 0});

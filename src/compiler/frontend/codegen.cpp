@@ -484,6 +484,7 @@ struct Codegen {
                 const std::string& o = e.str;
                 if (o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=" ||
                     o == "&&" || o == "||") return intType();
+                if (o == "<<" || o == ">>") { const Type l = estimateType(*e.args[0]); return promote(l, l); }
                 return promote(estimateType(*e.args[0]), estimateType(*e.args[1]));
             }
             case Expr::Assign:  return estimateType(*e.args[0]);
@@ -866,6 +867,14 @@ struct Codegen {
             emit("@" + p + " mov.u32 " + d + ", 1;");
             return {d, intType()};
         }
+        if (e.str == "~") {   // bitwise complement at the operand's promoted integer width
+            if (v.type.isFloating() || v.type.isPointer() || v.type.isStruct()) { fail("'~' needs an integer operand"); return {}; }
+            const bool w64 = v.type.base == Type::Long;
+            if (!w64) { v = coerce(v, v.type.isUnsigned && v.type.base == Type::Int ? v.type : intType()); if (failed) return {}; }
+            std::string d = fresh(classOf(v.type));
+            emit(std::string(w64 ? "not.b64 " : "not.b32 ") + d + ", " + v.reg + ";");
+            return {d, v.type};
+        }
         fail("unsupported unary operator '" + e.str + "'");
         return {};
     }
@@ -942,9 +951,11 @@ struct Codegen {
     Val emitArith(const std::string& op, Val a, Val b) {
         if ((op == "+" || op == "-") && (a.type.isPointer() || b.type.isPointer()))
             return pointerArith(op, a, b);
-        Type ct = promote(a.type, b.type);
+        // a shift has its (promoted) left operand's type; the count is a 32-bit value
+        const bool shift = op == "<<" || op == ">>";
+        Type ct = shift ? promote(a.type, a.type) : promote(a.type, b.type);
         const bool fp = ct.isFloating();
-        a = coerce(a, ct); b = coerce(b, ct);
+        a = coerce(a, ct); b = coerce(b, shift ? intType() : ct);
         if (failed) return {};
         const std::string suf = arithSuffix(ct);
         std::string ins;
@@ -1721,7 +1732,7 @@ struct Codegen {
     //   any → match.any.sync.b32 d, value, membermask   (mask of same-valued lanes)
     //   all → match.all.sync.b32 d|p, value, membermask  (d = participant mask if every
     //         lane agrees, p set accordingly); store p (as 0/1) through &pred, return d.
-    // The value is a 32-bit key (b32). Warp-cooperative, so it runs on the Tier-0
+    // Warp-cooperative, so it runs on the Tier-0
     // interpreter. In this register model &pred must be a global element (&out[i]).
     Val emitMatch(const Expr& e) {
         const std::string& fn = e.str;
@@ -1729,10 +1740,29 @@ struct Codegen {
         const size_t want = all ? 3 : 2;
         if (e.args.size() != want) { fail("'" + fn + "' expects (" + (all ? "mask, value, &pred" : "mask, value") + ")"); return {}; }
         Val mask = coerce(emitExpr(*e.args[0]), intType()); if (failed) return {};
-        Val val  = coerce(emitExpr(*e.args[1]), intType()); if (failed) return {};
+        // The key is the value's bit pattern at its own width: b64 for 64-bit
+        // integers, doubles and pointers, b32 otherwise (a float by its bits).
+        Val val = emitExpr(*e.args[1]); if (failed) return {};
+        const bool w64 = val.type.isPointer() || val.type.base == Type::Long || val.type.base == Type::Double;
+        std::string key;
+        if (w64) {
+            if (!val.type.isPointer() && val.type.base == Type::Double) {
+                key = fresh(RC::RD64);
+                emit("mov.b64 " + key + ", " + val.reg + ";");
+            } else {
+                key = coerce(val, val.type.isPointer() ? val.type : longType()).reg;
+            }
+        } else if (val.type.base == Type::Float) {
+            key = fresh(RC::R32);
+            emit("mov.b32 " + key + ", " + val.reg + ";");
+        } else {
+            key = coerce(val, intType()).reg;
+        }
+        if (failed) return {};
+        const std::string bw = w64 ? ".b64 " : ".b32 ";
         std::string d = fresh(RC::R32);
         if (!all) {
-            emit("match.any.sync.b32 " + d + ", " + val.reg + ", " + mask.reg + ";");
+            emit("match.any.sync" + bw + d + ", " + key + ", " + mask.reg + ";");
             return {d, intType()};
         }
         const Expr& pe = *e.args[2];
@@ -1740,7 +1770,7 @@ struct Codegen {
             fail("__match_all_sync expects &pred as &out[i] (a global element) on the interpreter tier"); return {};
         }
         std::string p = fresh(RC::Pred);
-        emit("match.all.sync.b32 " + d + "|" + p + ", " + val.reg + ", " + mask.reg + ";");
+        emit("match.all.sync" + bw + d + "|" + p + ", " + key + ", " + mask.reg + ";");
         std::string pi = fresh(RC::R32);
         emit("selp.b32 " + pi + ", 1, 0, " + p + ";");   // pred → int 0/1
         emitStore(*pe.args[0], {pi, intType()});          // *pred = 0/1
@@ -2620,7 +2650,11 @@ struct Codegen {
                 return;
             }
             case Stmt::Switch: {
-                Val c = coerce(emitExpr(*s.expr), intType());
+                // compared at the selector's promoted width: 32 bits, or 64 for long
+                Val c = emitExpr(*s.expr);
+                if (failed) return;
+                const bool wide = !c.type.isPointer() && c.type.base == Type::Long;
+                c = coerce(c, wide ? longType() : intType());
                 if (failed) return;
                 std::string end = label();
                 // Label each case/default marker, folding case labels to constants
@@ -2637,6 +2671,7 @@ struct Codegen {
                         line = s.body[i]->line; col = s.body[i]->col;
                         bool cw;
                         if (!constEval(*s.body[i]->expr, caseVal[i], cw)) { fail("case label must be a constant integer"); return; }
+                        if (!wide) caseVal[i] = (int32_t)caseVal[i];   // the label converts to the selector's type
                         if (!seen.insert(caseVal[i]).second) { fail("duplicate case label '" + std::to_string(caseVal[i]) + "'"); return; }
                     } else if (s.body[i]->kind == Stmt::Default) {
                         labels[i] = label();
@@ -2648,7 +2683,8 @@ struct Codegen {
                 for (size_t i = 0; i < s.body.size(); ++i) {
                     if (s.body[i]->kind != Stmt::Case) continue;
                     std::string p = fresh(RC::Pred);
-                    emit("setp.eq.s32 " + p + ", " + c.reg + ", " + std::to_string((int32_t)caseVal[i]) + ";");
+                    emit(wide ? "setp.eq.s64 " + p + ", " + c.reg + ", " + std::to_string(caseVal[i]) + ";"
+                              : "setp.eq.s32 " + p + ", " + c.reg + ", " + std::to_string((int32_t)caseVal[i]) + ";");
                     emit("@" + p + " bra " + labels[i] + ";");
                 }
                 emit("bra " + (defaultLabel.empty() ? end : defaultLabel) + ";");

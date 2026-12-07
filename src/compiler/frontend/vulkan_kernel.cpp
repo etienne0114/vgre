@@ -37,6 +37,8 @@ struct Device {
     VkPhysicalDeviceLimits limits{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool float64 = false;
+    bool int64 = false;
+    bool atomic64 = false, atomic64Shared = false;   // VK_KHR_shader_atomic_int64
     // Warp intrinsics run as subgroup operations when the device has 32-wide
     // subgroups in compute shaders — by default, or by requesting 32 through
     // VK_EXT_subgroup_size_control (requireSize32). `warpWhy` says why not.
@@ -289,9 +291,11 @@ struct Device {
         VkPhysicalDeviceFeatures enabled{};
         float64 = supported.shaderFloat64 != 0;
         enabled.shaderFloat64 = supported.shaderFloat64;
+        int64 = supported.shaderInt64 != 0;
+        enabled.shaderInt64 = supported.shaderInt64;
 
         std::vector<const char*> devExts;
-        bool sizeControlExt = false;
+        bool sizeControlExt = false, atomic64Ext = false;
         {
             uint32_t n = 0;
             vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, nullptr);
@@ -301,6 +305,7 @@ struct Device {
                 if (!std::strcmp(p.extensionName, "VK_KHR_portability_subset"))
                     devExts.push_back("VK_KHR_portability_subset");
                 if (!std::strcmp(p.extensionName, "VK_EXT_subgroup_size_control")) sizeControlExt = true;
+                if (!std::strcmp(p.extensionName, "VK_KHR_shader_atomic_int64")) atomic64Ext = true;
             }
         }
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sizeFeat{};
@@ -309,6 +314,19 @@ struct Device {
         if (enableSizeControl) {
             devExts.push_back("VK_EXT_subgroup_size_control");
             sizeFeat.subgroupSizeControl = 1;
+        }
+        VkPhysicalDeviceShaderAtomicInt64Features atomFeat{};
+        atomFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES;
+        if (atomic64Ext && int64 && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceFeatures2 f2{};
+            f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f2.pNext = &atomFeat;
+            vkGetPhysicalDeviceFeatures2(physical, &f2);
+            f2.pNext = nullptr;
+            atomFeat.pNext = nullptr;
+            atomic64 = atomFeat.shaderBufferInt64Atomics != 0;
+            atomic64Shared = atomFeat.shaderSharedInt64Atomics != 0;
+            if (atomic64 || atomic64Shared) devExts.push_back("VK_KHR_shader_atomic_int64");
         }
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo qci{};
@@ -323,7 +341,10 @@ struct Device {
         dci.enabledExtensionCount = (uint32_t)devExts.size();
         dci.ppEnabledExtensionNames = devExts.empty() ? nullptr : devExts.data();
         dci.pEnabledFeatures = &enabled;
-        if (enableSizeControl) dci.pNext = &sizeFeat;
+        const void* chain = nullptr;
+        if (atomic64 || atomic64Shared) { atomFeat.pNext = const_cast<void*>(chain); chain = &atomFeat; }
+        if (enableSizeControl) { sizeFeat.pNext = const_cast<void*>(chain); chain = &sizeFeat; }
+        dci.pNext = chain;
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return fail("vkCreateDevice failed");
 
 #define VGRE_VK_DEV(name) \
@@ -443,6 +464,9 @@ struct VulkanKernel::Impl {
         SpirvTarget t;
         t.block = block;
         t.float64 = d.float64;
+        t.int64 = d.int64;
+        t.atomic64 = d.atomic64;
+        t.atomic64Shared = d.atomic64Shared;
         t.subgroups = d.warp;
         t.subgroupWhy = d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
@@ -559,6 +583,9 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     SpirvTarget t;
     t.block = {64, 1, 1};
     t.float64 = d.float64;
+    t.int64 = d.int64;
+    t.atomic64 = d.atomic64;
+    t.atomic64Shared = d.atomic64Shared;
     t.subgroups = d.warp;
     t.subgroupWhy = d.warpWhy;
     SpirvKernel probe;

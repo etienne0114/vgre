@@ -44,6 +44,9 @@ constexpr uint32_t kSpirvPcUserOffset = 24;
 struct SpirvTarget {
     Extent block;            // the launch's block shape → LocalSize
     bool float64 = false;    // the device supports shaderFloat64
+    bool int64 = false;      // the device supports shaderInt64
+    bool atomic64 = false;   // 64-bit integer atomics on storage buffers (shaderBufferInt64Atomics)
+    bool atomic64Shared = false;   // … and on __shared__ memory (shaderSharedInt64Atomics)
     bool subgroups = false;  // warp intrinsics may lower to 32-wide subgroup operations
     std::string subgroupWhy; // why not, when !subgroups
 };

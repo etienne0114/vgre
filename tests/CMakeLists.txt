@@ -1415,6 +1415,12 @@ target_link_libraries(test_compiled_store_once PRIVATE vgre)
 add_test(NAME CompiledStoreOnce COMMAND test_compiled_store_once)
 set_tests_properties(CompiledStoreOnce PROPERTIES TIMEOUT 30)
 
+# 64-bit integers, 64-bit switches, ~, and 64-bit/float warp matches on every CPU tier.
+add_executable(test_cuda_int64 compiler/test_cuda_int64.cpp)
+target_link_libraries(test_cuda_int64 PRIVATE vgre Threads::Threads)
+add_test(NAME CudaInt64 COMMAND test_cuda_int64)
+set_tests_properties(CudaInt64 PROPERTIES TIMEOUT 60)
+
 add_executable(test_cuda_switch compiler/test_cuda_switch.cpp)
 target_link_libraries(test_cuda_switch PRIVATE vgre Threads::Threads)
 add_test(NAME CudaSwitch COMMAND test_cuda_switch)

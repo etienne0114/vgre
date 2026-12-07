@@ -239,26 +239,27 @@ its CPU tier.
 
 | Accepted on the GPU tier | Mapping |
 |---|---|
-| `int`, `unsigned`, `bool`, `float` scalars; `double` where the device has `shaderFloat64` | 32-bit integer / float SPIR-V types; C promotions and signedness select the opcodes |
-| pointer parameters `float*`, `int*`, `unsigned*`, `double*` | storage buffers; pointers into one allocation share a buffer at their element offsets, so aliasing behaves as on a GPU |
+| `int`, `unsigned`, `bool`, `float` scalars; `long long` / `unsigned long long` / `long` where the device has `shaderInt64`; `double` where it has `shaderFloat64` | 32- and 64-bit integer / float SPIR-V types; C promotions and signedness select the opcodes (`OpSConvert`/`OpUConvert` widen by the source's signedness, 64-bit `switch` selectors use 64-bit case literals) |
+| pointer parameters `float*`, `int*`, `unsigned*`, `long long*`, `unsigned long long*`, `double*` | storage buffers; pointers into one allocation share a buffer at their element offsets, so aliasing behaves as on a GPU |
 | scalar parameters | push constants (with the launch's `gridDim` and dispatch base) |
 | `threadIdx`, `blockIdx`, `blockDim`, `gridDim`, `warpSize` | built-ins; grids beyond `maxComputeWorkGroupCount` run as several dispatches |
 | locals, per-thread arrays, fixed-size `__shared__` arrays and scalars, `__syncthreads()`, `__threadfence()` | Function / Workgroup variables, `OpControlBarrier`, `OpMemoryBarrier` |
 | `if`, `for`, `while`, `do`-`while`, `switch`, `break`, `continue`, `return`, `&&`, `\|\|`, `?:` | structured control flow (`OpSelectionMerge`, `OpLoopMerge`, `OpSwitch`) |
-| integer `atomicAdd/Sub/Min/Max/And/Or/Xor/Exch/CAS` on buffers and shared memory | `OpAtomic*` |
-| `atomicAdd` / `atomicExch` on `float` in global or `__shared__` memory (returning the old value) | on the bits: a buffer gets a 32-bit view (a second Aliased variable on the binding), and `__shared__` floats are stored as their 32-bit patterns (loads and stores bitcast); exchange swaps the bits, add is an `OpAtomicCompareExchange` loop — no `VK_EXT_shader_atomic_float` needed |
+| integer `atomicAdd/Sub/Min/Max/And/Or/Xor/Exch/CAS` on buffers and shared memory; on 64-bit integers where the device has `shaderBufferInt64Atomics` (global) / `shaderSharedInt64Atomics` (`__shared__`) | `OpAtomic*` (`Int64Atomics` capability, `VK_KHR_shader_atomic_int64`) |
+| `atomicAdd` / `atomicExch` on `float` in global or `__shared__` memory (returning the old value); on `double` where the device also has `shaderInt64` and the 64-bit atomics for that memory | on the bits: a buffer gets a 32- or 64-bit integer view (a second Aliased variable on the binding), and `__shared__` floats (and doubles) are stored as their bit patterns (loads and stores bitcast); exchange swaps the bits, add is an `OpAtomicCompareExchange` loop — no `VK_EXT_shader_atomic_float` needed |
 | `__device__` helpers with scalar parameters | SPIR-V functions |
 | pointer variables (`row = A + i*K`, `p += n`, `&p[i]`) | an element offset kept beside a fixed buffer or array |
 | structs and CUDA vector types (`float4`, `int2`, `uint3`, user structs) whose members are all 32-bit `int`/`unsigned`/`float`: `T*` parameters, by-value parameters, locals, per-thread and `__shared__` arrays and scalars; `.`, `->`, `p[i].f`, `*p`, whole-struct copies (`a = b`, `p[i] = q[j]`, `= make_float4(…)`), `&p[i].f` (also as an atomic target), struct pointer locals stepped by whole structs, and pointer casts between `float*` and `float4*` (any view of the same 32-bit words) | a struct is a run of 32-bit words in the same buffer or array (member i = word i; a float member of integer storage is bitcast); by-value parameters are push-constant words copied into a local |
 | float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
-| `__float_as_int`/`__float_as_uint`/`__int_as_float`/`__uint_as_float` | `OpBitcast` |
-| warp intrinsics: `__shfl_sync`/`_up`/`_down`/`_xor` (with sub-warp `width`; legacy `__shfl*` too), `__ballot_sync`, `__any_sync`, `__all_sync`, `__activemask`, `__syncwarp`, `__reduce_{add,min,max,and,or,xor}_sync`, `__match_any_sync`, `__match_all_sync` — on devices with 32-wide subgroups | `OpGroupNonUniform*` (ballot, shuffle, arithmetic reduce) with the CPU tiers' rules: an inactive or out-of-segment source lane gives the caller's own value; masks restrict ballots, votes, reductions (other lanes contribute the identity) and matches. The subgroup size is requested as 32 through `VK_EXT_subgroup_size_control` where available, and a probe kernel checks once per block shape that subgroup lanes are the CUDA warp's lanes (thread 32·w + l) before such a kernel runs |
+| `__float_as_int`/`__float_as_uint`/`__int_as_float`/`__uint_as_float`, `__double_as_longlong`/`__longlong_as_double` | `OpBitcast` |
+| warp intrinsics: `__shfl_sync`/`_up`/`_down`/`_xor` (with sub-warp `width`; legacy `__shfl*` too), `__ballot_sync`, `__any_sync`, `__all_sync`, `__activemask`, `__syncwarp`, `__reduce_{add,min,max,and,or,xor}_sync`, `__match_any_sync`, `__match_all_sync` — on devices with 32-wide subgroups | `OpGroupNonUniform*` (ballot, shuffle, arithmetic reduce) with the CPU tiers' rules: an inactive or out-of-segment source lane gives the caller's own value; masks restrict ballots, votes, reductions (other lanes contribute the identity) and matches. 64-bit values shuffle as two 32-bit halves (no `shaderSubgroupExtendedTypes` needed) and match by their full 64-bit pattern. The subgroup size is requested as 32 through `VK_EXT_subgroup_size_control` where available, and a probe kernel checks once per block shape that subgroup lanes are the CUDA warp's lanes (thread 32·w + l) before such a kernel runs |
 
 Pointer variables are supported as (buffer or array, element offset) pairs: `p = A + i*K`,
 `&p[i]`, `p += n`, `++p`, `*(p + i)`, as long as a pointer keeps pointing into the same buffer.
 Rejected with a reason (the kernel then runs on the CPU tiers): a pointer re-pointed at a
 different buffer, pointer differences, structs with members other than 32-bit int/float (or with padding), `char` /
-`short` / `long` / `__half`, float atomics on `double` or on per-thread variables, dynamic `extern __shared__`, multi-dimensional
+`short` / `__half`, 64-bit integers on a device without `shaderInt64` (and 64-bit atomics without
+the matching `shaderBuffer`/`shaderSharedInt64Atomics`), float atomics on per-thread variables, dynamic `extern __shared__`, multi-dimensional
 arrays, textures, `printf` and recursion; warp intrinsics on devices without 32-wide subgroups
 (lavapipe's are 8 wide). A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared

@@ -4,6 +4,46 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — 64-bit integers on the GPU tier; 64-bit fixes on the CPU tiers
+
+- Vulkan tier: `long long`, `unsigned long long` and `long` (scalars, `T*` buffers,
+  push-constant parameters, locals, `__shared__`) on devices with `shaderInt64`, enabled at
+  device creation. Widening converts by the source's signedness, narrowing keeps the low
+  bits, unsigned 64-bit division, remainder, shifts, compares, `min`/`max` use the unsigned
+  opcodes, and a 64-bit `switch` selector gets 64-bit case literals. `__double_as_longlong` /
+  `__longlong_as_double` are bitcasts. 64-bit shuffles run as two 32-bit shuffles (no
+  `shaderSubgroupExtendedTypes` needed) and `__match_*_sync` compares a 64-bit value (and a
+  `double`, by its bits) at full width.
+- Vulkan tier: 64-bit integer atomics (`atomicAdd/Min/Max/And/Or/Xor/Exch/CAS`) through
+  `VK_KHR_shader_atomic_int64` where the device reports `shaderBufferInt64Atomics` (global)
+  or `shaderSharedInt64Atomics` (`__shared__`), and with them `atomicAdd` / `atomicExch` on
+  `double` as a 64-bit compare-and-swap on the bits (`__shared__` doubles are stored as their
+  bits). A kernel outside the device's features is declined with the missing feature named.
+- `test_vulkan_backend` cases `int64`, `i64atomic`, `si64atomic`, `datomic` and `i64warp`
+  match the compiled tier exactly on the Intel Iris Xe (which has `shaderInt64` and buffer
+  64-bit atomics but no fp64 or shared 64-bit atomics, so `si64atomic` and `datomic` are
+  declined for exactly that) and on lavapipe (all but `i64warp`, whose subgroups are 8
+  wide). Mutations caught: widening always zero-extending (11843 mismatches), unsigned
+  compares as signed (9864), dropping the high half of a 64-bit shuffle (6040), narrowing a
+  64-bit switch selector (rejected as duplicate labels).
+- Fixed on the CPU tiers (silent wrong results found by the GPU comparison):
+  `unsigned long long` compares, division, remainder and right shifts ran signed on the
+  compiled tier, and compares on the SSA tier (`q > 0xFFFFFFFFull` was false for q ≥ 2^63);
+  a `switch` on a 64-bit selector compared only the low 32 bits on the compiled tier and in
+  the PTX code generator (`case 0x100000001:` matched 1); `__match_any_sync` /
+  `__match_all_sync` compared 64-bit values by their low 32 bits and floats converted to
+  integers (1.25 matched 1.75) on the compiled tier, the PTX path and SSA (which now
+  declines a float match instead); `(double)` of an `unsigned long long` ≥ 2^63 converted as
+  signed on the compiled tier and SSA; and a shift took the common type of both operands
+  instead of the left one's on all three CPU tiers (`int >> unsigned long long` shifted a
+  negative int logically, as a 64-bit value).
+- Added: unary `~` in the PTX code generator (`not.b32/.b64`; kernels using it were
+  rejected by the interpreter tier), `match.{any,all}.sync.b64` in the interpreter, and
+  `__double_as_longlong` / `__longlong_as_double` on the compiled tier.
+- New `test_cuda_int64` runs 64-bit arithmetic, switches, conversions, shuffles, matches and
+  bit reinterpretation on the compiled, SSA and interpreter tiers against the same code
+  compiled for the host; reverting each fix above fails it.
+
 ## 2026-12-07 — Structs and vector types on the GPU tier; whole-struct copy fixes on the CPU tiers
 
 - Vulkan tier: structs and CUDA vector types whose members are all 32-bit `int` /

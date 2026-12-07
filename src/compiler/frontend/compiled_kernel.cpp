@@ -251,17 +251,24 @@ inline Cell coopReduce(TS& ts, Cell value, uint32_t memMask, int op, bool sgn) {
 // 32-bit snapshots. `any`: return the mask of participating lanes whose value equals
 // this lane's. `all`: if EVERY participating lane holds the same value, return the
 // participant mask and set *pred=1; otherwise return 0 and *pred=0. `outPred` is null
-// for the any variant. Mirrors PTX match.{any,all}.sync.b32 and the interpreter.
-inline Cell coopMatch(TS& ts, Cell value, uint32_t memMask, bool all, int* outPred) {
+// for the any variant. Mirrors PTX match.{any,all}.sync.{b32,b64} and the interpreter:
+// lanes compare the value's bit pattern at its own width (`kind`: 0 = 32-bit integer,
+// 1 = 64-bit integer, 2 = float, 3 = double).
+inline uint64_t matchKey(const Cell& v, int kind) {
+    if (kind == 2) { const float f = (float)v.asF(); uint32_t b; std::memcpy(&b, &f, 4); return b; }
+    if (kind == 3) { const double d = v.asF(); uint64_t b; std::memcpy(&b, &d, 8); return b; }
+    return kind == 1 ? (uint64_t)v.asI() : (uint64_t)(uint32_t)v.asI();
+}
+inline Cell coopMatch(TS& ts, Cell value, uint32_t memMask, bool all, int* outPred, int kind) {
     if (!ts.fiber) { if (outPred) *outPred = 1; return all ? Cell::I((int64_t)memMask) : value; }
     const uint32_t warp = ts.lintid >> 5, lane = ts.lintid & 31u;
     ts.shflPub[warp * 32 + lane] = value;
     fiberYield(ts, WAIT_WARP);
     const uint32_t part = ts.shflActive[warp] & memMask;       // participating lanes
-    const uint32_t mine = (uint32_t)ts.shflSnap[warp * 32 + lane].asI();
+    const uint64_t mine = matchKey(ts.shflSnap[warp * 32 + lane], kind);
     uint32_t same = 0;
     for (uint32_t l = 0; l < 32; ++l)
-        if ((part & (1u << l)) && (uint32_t)ts.shflSnap[warp * 32 + l].asI() == mine) same |= (1u << l);
+        if ((part & (1u << l)) && matchKey(ts.shflSnap[warp * 32 + l], kind) == mine) same |= (1u << l);
     if (!all) return Cell::I((int64_t)same);                   // __match_any_sync
     const bool allSame = (same == part);                       // every participant equal
     if (outPred) *outPred = allSame ? 1 : 0;
@@ -915,6 +922,12 @@ struct Compiler {
         ExprFn a = compileExpr(*e.args[0]);
         if (failed) return {};
         Type t = e.castType;
+        const Type from = estimateType(*e.args[0]);
+        if (t.isFloating() && !from.isPointer() && from.base == Type::Long && from.isUnsigned)   // u64 → float: unsigned value
+            return [a, t](TS& ts) {
+                const Cell v = a(ts);
+                return coerce(v.isFloat ? v : Cell::F((double)(uint64_t)v.i), t);
+            };
         return [a, t](TS& ts) { return coerce(a(ts), t); };
     }
 
@@ -1053,7 +1066,7 @@ struct Compiler {
                 const std::string& o = e.str;
                 if (o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=" ||
                     o == "&&" || o == "||") return scalar(Type::Int);
-                return promoteT(estimateType(*e.args[0]), estimateType(*e.args[1]));
+                return opType(o, estimateType(*e.args[0]), estimateType(*e.args[1]));
             }
             case Expr::Assign:  return estimateType(*e.args[0]);
             case Expr::Ternary: return promoteT(estimateType(*e.args[1]), estimateType(*e.args[2]));
@@ -1066,6 +1079,8 @@ struct Compiler {
                 if (fn == "__float_as_int") return scalar(Type::Int);
                 if (fn == "__float_as_uint") { Type t = scalar(Type::Int); t.isUnsigned = true; return t; }
                 if (fn == "__int_as_float" || fn == "__uint_as_float") return scalar(Type::Float);
+                if (fn == "__double_as_longlong") return scalar(Type::Long);
+                if (fn == "__longlong_as_double") return scalar(Type::Double);
                 if (fn == "__heq" || fn == "__hne" || fn == "__hlt" || fn == "__hle" ||
                     fn == "__hgt" || fn == "__hge") return scalar(Type::Int);
                 auto df = deviceFns.find(fn);
@@ -1332,7 +1347,8 @@ struct Compiler {
         // Compute at the operands' common type (comparisons compare there but
         // yield int, handled by binop); narrowResult wraps the result to its own
         // static type.
-        const Type ct = promoteT(ta, tb);
+        // A shift has the (promoted) type of its left operand.
+        const Type ct = opType(op, ta, tb);
         return makeBinary(a, b, op, ct);
     }
 
@@ -1455,7 +1471,7 @@ struct Compiler {
                 ExprFn value = rhs;
                 if (op != "=") {
                     std::string bop = op.substr(0, op.size() - 1);
-                    Type ct = promoteT(vt, estimateType(*e.args[1]));
+                    Type ct = opType(bop, vt, estimateType(*e.args[1]));
                     ExprFn cur = [b](TS& ts) { return ts.shared[b]; };
                     value = makeBinary(cur, rhs, bop, ct);
                 }
@@ -1474,7 +1490,7 @@ struct Compiler {
                 value = [s, rhs, stride](TS& ts) { return Cell::I(ts.regs[s].asI() + rhs(ts).asI() * stride); };
             } else if (op != "=") {
                 std::string bop = op.substr(0, op.size() - 1);   // "+=" -> "+", "<<=" -> "<<"
-                Type ct = promoteT(vt, estimateType(*e.args[1]));
+                Type ct = opType(bop, vt, estimateType(*e.args[1]));
                 ExprFn cur = [s](TS& ts) { return ts.regs[s]; };
                 value = makeBinary(cur, rhs, bop, ct);
             }
@@ -1486,7 +1502,7 @@ struct Compiler {
             if (op == "=") value = rhs;
             else {
                 std::string bop = op.substr(0, op.size() - 1);
-                Type ct = promoteT(pt, estimateType(*e.args[1]));
+                Type ct = opType(bop, pt, estimateType(*e.args[1]));
                 value = makeBinary(compileLoad(lhs), rhs, bop, ct);
             }
             // Evaluate the right-hand side ONCE (it may have side effects: an atomic,
@@ -1510,7 +1526,7 @@ struct Compiler {
                 ExprFn value = rhs;
                 if (op != "=") {
                     std::string bop = op.substr(0, op.size() - 1);
-                    Type ct = promoteT(mt, estimateType(*e.args[1]));
+                    Type ct = opType(bop, mt, estimateType(*e.args[1]));
                     ExprFn cur = [sl](TS& ts) { return ts.regs[sl]; };
                     value = makeBinary(cur, rhs, bop, ct);
                 }
@@ -1524,7 +1540,7 @@ struct Compiler {
             ExprFn value = rhs;
             if (op != "=") {
                 std::string bop = op.substr(0, op.size() - 1);
-                Type ct = promoteT(mt, estimateType(*e.args[1]));
+                Type ct = opType(bop, mt, estimateType(*e.args[1]));
                 ExprFn cur = [addr, mt](TS& ts) { return memLoad(addr(ts).asI(), mt); };
                 value = makeBinary(cur, rhs, bop, ct);
             }
@@ -1544,7 +1560,7 @@ struct Compiler {
             ExprFn value = rhs;
             if (op != "=") {
                 std::string bop = op.substr(0, op.size() - 1);
-                Type ct = promoteT(pointee, estimateType(*e.args[1]));
+                Type ct = opType(bop, pointee, estimateType(*e.args[1]));
                 ExprFn cur = [pv, pointee](TS& ts) { return memLoad(pv(ts).asI(), pointee); };
                 value = makeBinary(cur, rhs, bop, ct);
             }
@@ -1563,6 +1579,11 @@ struct Compiler {
     // operands to `ct` first (so an int operand of a float op rounds to float),
     // and compute float32 arithmetic in float (single rounding). Shared by
     // compileBinary and compound assignment so both convert identically.
+    // The type `a op b` computes at: a shift has its left operand's promoted type,
+    // everything else the usual arithmetic conversions.
+    static Type opType(const std::string& op, const Type& a, const Type& b) {
+        return (op == "<<" || op == ">>") ? promoteT(a, a) : promoteT(a, b);
+    }
     static ExprFn makeBinary(ExprFn a, ExprFn b, const std::string& op, const Type& ct) {
         const bool arith = (op == "+" || op == "-" || op == "*" || op == "/");
         if (arith && !ct.isPointer() && ct.base == Type::Float) {
@@ -1574,6 +1595,23 @@ struct Compiler {
             };
         }
         if (ct.isPointer()) return [a, b, op](TS& ts) -> Cell { return binop(op, a(ts), b(ts)); };
+        // unsigned 64-bit: compares, division and right shift on the unsigned value
+        // (the int64 Cell holds the bits; narrower unsigned values are zero-extended
+        // and need no special case)
+        if (ct.base == Type::Long && ct.isUnsigned &&
+            (op == "<" || op == "<=" || op == ">" || op == ">=" || op == "/" || op == "%" || op == ">>"))
+            return [a, b, op, ct](TS& ts) -> Cell {
+                const Cell x = coerce(a(ts), ct), y = coerce(b(ts), ct);
+                if (x.isFloat || y.isFloat) return binop(op, x, y);
+                const uint64_t u = (uint64_t)x.i, v = (uint64_t)y.i;
+                if (op == "<")  return Cell::I(u < v);
+                if (op == "<=") return Cell::I(u <= v);
+                if (op == ">")  return Cell::I(u > v);
+                if (op == ">=") return Cell::I(u >= v);
+                if (op == "/")  return Cell::I(v ? (int64_t)(u / v) : 0);
+                if (op == "%")  return Cell::I(v ? (int64_t)(u % v) : 0);
+                return Cell::I((int64_t)(u >> (v & 63)));
+            };
         return [a, b, op, ct](TS& ts) -> Cell { return binop(op, coerce(a(ts), ct), coerce(b(ts), ct)); };
     }
 
@@ -2050,6 +2088,14 @@ struct Compiler {
         return {};
     }
 
+    // How __match_*_sync compares a value of type `t` (see matchKey).
+    static int matchKind(const Type& t) {
+        if (t.isPointer()) return 1;
+        if (t.base == Type::Double) return 3;
+        if (t.isFloating()) return 2;
+        return t.base == Type::Long ? 1 : 0;
+    }
+
     ExprFn compileCall(const Expr& e) {
         const std::string& fn = e.str;
         if (fn == "printf") return compilePrintf(e);
@@ -2111,8 +2157,9 @@ struct Compiler {
             ExprFn mask = compileExpr(*e.args[0]);
             ExprFn val  = compileExpr(*e.args[1]);
             if (failed) return {};
-            return [mask, val](TS& ts) -> Cell {
-                return coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), false, nullptr);
+            const int kind = matchKind(estimateType(*e.args[1]));
+            return [mask, val, kind](TS& ts) -> Cell {
+                return coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), false, nullptr, kind);
             };
         }
         if (fn == "__match_all_sync" && e.args.size() == 3) {
@@ -2123,13 +2170,14 @@ struct Compiler {
             ExprFn mask = compileExpr(*e.args[0]);
             ExprFn val  = compileExpr(*e.args[1]);
             if (failed) return {};
+            const int kind = matchKind(estimateType(*e.args[1]));
             if (pe.args[0]->kind == Expr::Ident) {                 // &pred — a local int slot
                 auto sit = slot.find(pe.args[0]->str);
                 if (sit == slot.end()) { fail("__match_all_sync: unknown predicate variable '" + pe.args[0]->str + "'"); return {}; }
                 size_t pslot = sit->second;
-                return [mask, val, pslot](TS& ts) -> Cell {
+                return [mask, val, pslot, kind](TS& ts) -> Cell {
                     int pr = 0;
-                    Cell r = coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), true, &pr);
+                    Cell r = coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), true, &pr, kind);
                     ts.regs[pslot] = Cell::I(pr);
                     return r;
                 };
@@ -2140,9 +2188,9 @@ struct Compiler {
                 ExprFn pidx  = compileExpr(*index.args[1]);
                 if (failed) return {};
                 Type ppt = pointee(index); int pbytes = ppt.isPointer() ? 8 : ppt.elemBytes();
-                return [mask, val, pbase, pidx, ppt, pbytes](TS& ts) -> Cell {
+                return [mask, val, pbase, pidx, ppt, pbytes, kind](TS& ts) -> Cell {
                     int pr = 0;
-                    Cell r = coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), true, &pr);
+                    Cell r = coopMatch(ts, val(ts), (uint32_t)mask(ts).asI(), true, &pr, kind);
                     memStore(pbase(ts).asI() + pidx(ts).asI() * pbytes, ppt, Cell::I(pr));
                     return r;
                 };
@@ -2251,6 +2299,18 @@ struct Compiler {
                     return Cell::I(u ? (int64_t)b : (int64_t)(int32_t)b);
                 };
             }
+            if (fn == "__double_as_longlong")                                // reinterpret the f64 bits
+                return [a](TS& ts) {
+                    const double d = a(ts).asF();
+                    int64_t b; std::memcpy(&b, &d, 8);
+                    return Cell::I(b);
+                };
+            if (fn == "__longlong_as_double")
+                return [a](TS& ts) {
+                    const int64_t b = a(ts).asI();
+                    double d; std::memcpy(&d, &b, 8);
+                    return Cell::F(d);
+                };
             if (fn == "__int_as_float" || fn == "__uint_as_float")
                 return [a](TS& ts) {
                     const uint32_t b = (uint32_t)a(ts).asI();
@@ -2481,13 +2541,16 @@ struct Compiler {
                 if (loopDepth == 0) { fail("'continue' outside a loop"); return {}; }
                 return [](TS& ts) { ts.jump = 2; };
             case Stmt::Switch: {
-                // C semantics: jump to the matching case (compared as 32-bit ints,
-                // like the PTX code generator), else to default, else past the end;
-                // fall through until `break`. A `continue` passes on to the loop.
+                // C semantics: jump to the matching case (compared at the selector's
+                // promoted width: 32 bits, or 64 for a long selector), else to default,
+                // else past the end; fall through until `break`. A `continue` passes on
+                // to the loop.
                 ExprFn cond = compileExpr(*s.expr);
                 if (failed) return {};
+                const Type selT = estimateType(*s.expr);
+                const bool wide = !selT.isPointer() && selT.base == Type::Long;
                 std::vector<StmtFn> fns;
-                std::vector<std::pair<int32_t, size_t>> cases;   // value → first statement index
+                std::vector<std::pair<int64_t, size_t>> cases;   // value → first statement index
                 long dflt = -1;
                 std::set<int64_t> seen;
                 ++switchDepth;
@@ -2496,8 +2559,9 @@ struct Compiler {
                         int64_t v = 0;
                         line = st->line; col = st->col;
                         if (!constInt(*st->expr, v)) { fail("case label must be a constant integer"); break; }
+                        if (!wide) v = (int32_t)v;   // the label converts to the selector's type
                         if (!seen.insert(v).second) { fail("duplicate case label '" + std::to_string(v) + "'"); break; }
-                        cases.push_back({(int32_t)v, fns.size()});
+                        cases.push_back({v, fns.size()});
                     } else if (st->kind == Stmt::Default) {
                         if (dflt >= 0) { fail("multiple 'default' labels in one switch"); break; }
                         dflt = (long)fns.size();
@@ -2509,8 +2573,9 @@ struct Compiler {
                 }
                 --switchDepth;
                 if (failed) return {};
-                return [cond, fns, cases, dflt](TS& ts) {
-                    const int32_t v = (int32_t)cond(ts).asI();
+                return [cond, fns, cases, dflt, wide](TS& ts) {
+                    const int64_t raw = cond(ts).asI();
+                    const int64_t v = wide ? raw : (int64_t)(int32_t)raw;
                     size_t start = dflt >= 0 ? (size_t)dflt : fns.size();
                     for (const auto& c : cases) if (c.first == v) { start = c.second; break; }
                     for (size_t i = start; i < fns.size(); ++i) {

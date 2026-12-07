@@ -228,7 +228,32 @@ struct Lowerer {
         return (int)fn.bbs.size() - 1;
     }
     void addEdge(int from, int to) { (void)from; fn.preds[to].push_back(from); }
-    int emit(Inst in) { int id = (int)fn.vals.size(); fn.vals.push_back(std::move(in)); fn.bbs[cur].insts.push_back(id); return id; }
+    int emit(Inst in) {
+        if (in.op == Op::Cast && in.ty.isFloating() && in.a.size() == 1) {
+            const Type& st = fn.vals[(size_t)in.a[0]].ty;
+            if (!st.isPointer() && st.base == Type::Long && st.isUnsigned) return emitU64ToFloat(in.a[0], in.ty);
+        }
+        int id = (int)fn.vals.size(); fn.vals.push_back(std::move(in)); fn.bbs[cur].insts.push_back(id); return id;
+    }
+    // (float|double)u for an unsigned 64-bit u: every backend converts integers as
+    // signed, so a value ≥ 2^63 converts (u >> 1 | u & 1) — below 2^63, its dropped bit
+    // kept as a sticky bit so the rounding is the same — and doubles the result.
+    int emitU64ToFloat(int x, const Type& t) {
+        Type U = scalar(Type::Long); U.isUnsigned = true;
+        const Type L = scalar(Type::Long);
+        const int one = constI(1, U);
+        Inst h; h.op = Op::Bin; h.s = ">>"; h.ty = U; h.a = {x, one}; const int hv = emit(std::move(h));
+        Inst lb; lb.op = Op::Bin; lb.s = "&"; lb.ty = U; lb.a = {x, one}; const int lv = emit(std::move(lb));
+        Inst o; o.op = Op::Bin; o.s = "|"; o.ty = U; o.a = {hv, lv}; const int ov = emit(std::move(o));
+        Inst hs; hs.op = Op::Cast; hs.ty = L; hs.a = {ov}; const int hsv = emit(std::move(hs));
+        Inst fh; fh.op = Op::Cast; fh.ty = t; fh.a = {hsv}; const int fhv = emit(std::move(fh));
+        Inst f2; f2.op = Op::Bin; f2.s = "+"; f2.ty = t; f2.a = {fhv, fhv}; const int f2v = emit(std::move(f2));
+        Inst xs; xs.op = Op::Cast; xs.ty = L; xs.a = {x}; const int xsv = emit(std::move(xs));
+        Inst fx; fx.op = Op::Cast; fx.ty = t; fx.a = {xsv}; const int fxv = emit(std::move(fx));
+        Inst ng; ng.op = Op::Cmp; ng.s = "<"; ng.ty = scalar(Type::Int); ng.a = {xsv, constI(0, L)}; const int ngv = emit(std::move(ng));
+        Inst sl; sl.op = Op::Sel; sl.ty = t; sl.a = {ngv, f2v, fxv};
+        return emit(std::move(sl));
+    }
     void emitBr(int target) { Inst in; in.op = Op::Br; in.bbT = target; emit(std::move(in)); }
 
     // ── Braun SSA variable access ────────────────────────────────────────────────
@@ -305,6 +330,7 @@ struct Lowerer {
                 const std::string& o = e.str;
                 if (o=="<"||o=="<="||o==">"||o==">="||o=="=="||o=="!="||o=="&&"||o=="||") return scalar(Type::Int);
                 if (o == "-" && typeOf(*e.args[0]).isPointer() && typeOf(*e.args[1]).isPointer()) return scalar(Type::Long);
+                if (o == "<<" || o == ">>") { const Type l = typeOf(*e.args[0]); return promoteT(l, l); }   // the left operand's type
                 return promoteT(typeOf(*e.args[0]), typeOf(*e.args[1]));
             }
             case Expr::Ternary: return promoteT(typeOf(*e.args[1]), typeOf(*e.args[2]));
@@ -558,6 +584,7 @@ struct Lowerer {
                 }
                 // Warp match: __match_any_sync(mask, value) → mask of same-valued lanes.
                 if (fnn=="__match_any_sync" && e.args.size() == 2) {
+                    if (typeOf(*e.args[1]).isFloating()) { fail("SSA: __match_any_sync on a floating-point value (compared by its bits on the other tiers)"); return 0; }
                     int mask = lowerExpr(*e.args[0]); int val = lowerExpr(*e.args[1]); if (!ok) return 0;
                     Inst in; in.op = Op::WarpMatch; { Type u = scalar(Type::Int); u.isUnsigned = true; in.ty = u; }
                     in.dim = 0;   // any
@@ -572,6 +599,7 @@ struct Lowerer {
                 if (fnn=="__match_all_sync" && e.args.size() == 3) {
                     const Expr& pe = *e.args[2];
                     if (pe.kind != Expr::Unary || pe.str != "&" || pe.args.empty()) { fail("SSA: __match_all_sync expects &pred as its 3rd argument"); return 0; }
+                    if (typeOf(*e.args[1]).isFloating()) { fail("SSA: __match_all_sync on a floating-point value (compared by its bits on the other tiers)"); return 0; }
                     int mask = lowerExpr(*e.args[0]); int val = lowerExpr(*e.args[1]); if (!ok) return 0;
                     Inst in; in.op = Op::WarpMatch; { Type u = scalar(Type::Int); u.isUnsigned = true; in.ty = u; }
                     in.dim = 1;   // all
@@ -667,10 +695,22 @@ struct Lowerer {
                 a = castTo(a, ta); b = castTo(b, tb);
             }
         }
+        if (isCmp && o != "==" && o != "!=") {
+            // Integer compares run signed on 64-bit values (narrower unsigned values are
+            // zero-extended, so that is exact for them); an unsigned 64-bit ordering
+            // flips both sign bits first — the same order, on every backend.
+            const Type ct = promoteT(ta, tb);
+            if (!ct.isPointer() && !ct.isFloating() && ct.base == Type::Long && ct.isUnsigned) {
+                const Type L = scalar(Type::Long);
+                const int bias = constI(INT64_MIN, L);
+                Inst xa; xa.op = Op::Bin; xa.s = "^"; xa.ty = L; xa.a = {a, bias}; a = emit(std::move(xa));
+                Inst xb; xb.op = Op::Bin; xb.s = "^"; xb.ty = L; xb.a = {b, bias}; b = emit(std::move(xb));
+            }
+        }
         Inst in; in.s = o; in.a = {a, b};
         if (isCmp) { in.op = Op::Cmp; in.ty = scalar(Type::Int); }
         else if (arith || intBit) {
-            in.op = Op::Bin; in.ty = promoteT(ta, tb);
+            in.op = Op::Bin; in.ty = (o == "<<" || o == ">>") ? promoteT(ta, ta) : promoteT(ta, tb);
             if (intBit && in.ty.isFloating()) { fail("SSA: bitwise/'%' operator '" + o + "' on floating operands"); return 0; }
         } else { fail("SSA: unsupported binary operator '" + o + "'"); return 0; }   // never emit an op the tiers can't evaluate
         return emit(std::move(in));
@@ -923,6 +963,7 @@ struct Lowerer {
                 for (int i = 0; i < nseg; ++i) {
                     if (segs[i].isDefault) continue;
                     int lab = lowerExpr(*segs[i].label); if (!ok) return;
+                    // Cmp compares the full 64-bit values, so a long selector needs no special case
                     Inst cmp; cmp.op = Op::Cmp; cmp.s = "=="; cmp.ty = scalar(Type::Int); cmp.a = {sw, lab};
                     int c = emit(std::move(cmp));
                     int next = newBlock();
@@ -2683,8 +2724,10 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     } else {   // match: sub 0 any / 1 all
                         uint32_t memMask = (uint32_t)f.wa1, part = 0;
                         for (uint32_t k = 0; k < 32; ++k) if ((active & (1u << k)) && (memMask & (1u << k))) part |= (1u << k);
-                        uint32_t mine = (uint32_t)f.wa0, same = 0;
-                        for (uint32_t k = 0; k < 32; ++k) if ((part & (1u << k)) && (uint32_t)snap[k] == mine) same |= (1u << k);
+                        // integer keys compare at their full (64-bit) slot width: a 32-bit value
+                        // has one extension per type, so equality is the 32-bit equality
+                        const uint64_t mine = (uint64_t)f.wa0; uint32_t same = 0;
+                        for (uint32_t k = 0; k < 32; ++k) if ((part & (1u << k)) && (uint64_t)snap[k] == mine) same |= (1u << k);
                         f.wres = (sub == 0) ? same : ((same == part) ? part : 0u);
                     }
                 }
@@ -2964,9 +3007,9 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                         uint32_t memMask = (uint32_t)asI(t.v[in.a[0]]);
                         uint32_t part = 0;
                         for (uint32_t k = 0; k < 32; ++k) if ((active & (1u << k)) && (memMask & (1u << k))) part |= (1u << k);
-                        uint32_t mine = (uint32_t)asI(t.pub), same = 0;
+                        const uint64_t mine = (uint64_t)asI(t.pub); uint32_t same = 0;   // full width (see the native scheduler)
                         for (uint32_t k = 0; k < 32; ++k)
-                            if ((part & (1u << k)) && (uint32_t)asI(snap[k]) == mine) same |= (1u << k);
+                            if ((part & (1u << k)) && (uint64_t)asI(snap[k]) == mine) same |= (1u << k);
                         uint32_t r = (in.dim == 0) ? same : ((same == part) ? part : 0u);   // any → same; all → participants iff unanimous
                         t.v[t.parkOp] = coerce(SI((int64_t)r), in.ty);
                     }

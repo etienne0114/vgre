@@ -629,20 +629,22 @@ void PtxInterpreter::releaseVoteIfReady(int anyTid) {
     for (int L = warpBase; L < warpEnd; ++L)
         if (!threads_[L].done && !threads_[L].atVote) return;
 
-    // Warp match (match.{any,all}.sync.b32 d[|p], a, membermask): warp-synchronous
-    // like redux/vote. Each lane compares its 32-bit key `a` against every parked
+    // Warp match (match.{any,all}.sync.{b32,b64} d[|p], a, membermask): warp-synchronous
+    // like redux/vote. Each lane compares its 32- or 64-bit key `a` against every parked
     // lane in its membermask. `any` → the mask of lanes whose key equals this lane's;
     // `all` → membermask if every participating lane's key agrees (else 0), and p set.
     {
         int firstParked = -1;
         for (int L = warpBase; L < warpEnd; ++L) if (threads_[L].atVote) { firstParked = L; break; }
         if (firstParked >= 0 && splitDots(kernel_.code[threads_[firstParked].pc].op)[0] == "match") {
-            uint32_t value[32] = {0}; bool parked[32] = {false};
+            uint64_t value[32] = {0}; bool parked[32] = {false};
             for (int L = warpBase; L < warpEnd; ++L) {
                 Thread& t = threads_[L];
                 if (!t.atVote) continue;
                 parked[L - warpBase] = true;
-                value[L - warpBase] = (uint32_t)evalOperand(t, L, kernel_.code[t.pc].args[1], 4);
+                const PtxInstr& I = kernel_.code[t.pc];
+                const int bytes = I.op.size() >= 4 && I.op.compare(I.op.size() - 4, 4, ".b64") == 0 ? 8 : 4;
+                value[L - warpBase] = zeroExtend(evalOperand(t, L, I.args[1], bytes), bytes);
             }
             for (int L = warpBase; L < warpEnd; ++L) {
                 Thread& t = threads_[L];
