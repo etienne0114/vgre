@@ -157,6 +157,8 @@ int main() {
     // MoltenVK: report shader-conversion / pipeline errors (they explain a failed launch);
     // set before the first Vulkan call, which reads it
     if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
+    // … and the generated Metal source with the compiler's message when a pipeline fails
+    if (!std::getenv("MVK_CONFIG_DEBUG")) setEnv("MVK_CONFIG_DEBUG", "1");
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
@@ -777,9 +779,11 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
   long long sw = 0;
   switch (x & 3) { case 0: sw = 10; break; case 1: sw = -1; break; default: sw = 0x123456789LL; }
   switch (x) { case 0x100000001LL: sw += 100; break; case 1: sw += 200; break; default: break; }
+  o[i] = sw;)"},
+            {"i64loop", R"(
   long long acc = 0;
   for (long long k = 0; k < (x & 7); ++k) acc += k * x;
-  o[i] = sw + acc;)"},
+  o[i] = acc;)"},
             {"i64float", R"(
   float f = (float)(x >> 20);
   long long fi = (long long)(f * 3.0f);
