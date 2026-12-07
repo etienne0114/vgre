@@ -4,6 +4,42 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Float atomics on the GPU tier; indexed-store, mixed-type, early-return and pointer-arithmetic fixes
+
+- Vulkan tier: `atomicAdd` and `atomicExch` on `float` in global memory. The buffer gets
+  a second, 32-bit-integer view (another Aliased variable on the same binding); exchange
+  swaps the bits, add runs an `OpAtomicCompareExchange` loop on them, and both return the
+  old value as CUDA does. Works on every Vulkan device (no `VK_EXT_shader_atomic_float`).
+  `test_vulkan_backend` case `fatomic`: a contended float histogram, old values, an offset
+  pointer into the same allocation and an exchange — exact against the compiled tier on
+  the Intel Iris Xe GPU and lavapipe.
+- Fixed in the compiled tier: an indexed store `a[i] = expr` evaluated `expr` twice (once
+  to store, once as the expression's value), so side effects ran twice —
+  `out[i] = atomicAdd(&ctr[0], 1)` advanced the counter by 2 per thread and stored the
+  second ticket, `a[0] = j++` incremented `j` twice, `xs[0] = atomicExch(&xs[1], v)`
+  stored `v`. The value is now computed once into a scratch slot. New
+  `CompiledStoreOnce` checks these on the compiled tier and the interpreter (it fails on
+  the old code).
+- Fixed in the SSA tier (Tier 2, which runs native x86-64/AArch64 code by default): mixed-type
+  operands were not converted — `int * float` multiplied the int's register bits as a float
+  on native code (`t * v` gave 0), and `unsigned > int` compared as signed. The lowering now
+  inserts the usual arithmetic conversions as explicit casts, so every backend sees
+  same-typed operands. A kernel-level `return` followed by more code (the common
+  `if (i >= n) return;` guard, or a `return` inside a loop) failed the IR verifier, so such
+  kernels never ran on this tier; code after a `return` now goes to an unreachable block,
+  as `break`/`continue` already did. `test_ssa_ir` cases `earlyret` and `mixtype` (both
+  fail on the old code).
+- Fixed in the SSA tier: pointer arithmetic. Pointer values are byte addresses, but
+  `p + n` added `n` unscaled, and native code wrapped every pointer-typed result to the
+  pointee's width (`float*` to 32 bits), so `const float* row = A + i * 16; row[3]`
+  crashed. Accepting early-return kernels exposed it (`CudaPointerLocals` segfaulted). Now
+  `p ± n`, `p++`, `p += n` step whole elements, `p - q` is an element count, compound
+  assignments get the same conversions as `a op b`, and pointer values keep 64 bits.
+  `test_ssa_ir` case `ptr-arith` (fails on the old code with a crash; an unscaled-add
+  mutation fails 64/64).
+- CI: Go modules for the Kubernetes operator are prefetched with retries before the
+  build (a proxy.golang.org stream reset failed the linux-x86_64 lane of run 47832345021).
+
 ## 2026-12-07 — Vectorized bf16 GEMM panel widening
 
 - The in-tree XLA bf16 GEMM now widens contiguous 8-element B panels and 4-element

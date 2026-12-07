@@ -202,6 +202,33 @@ extern "C" __global__ void bits(float* o, int* sb, const float* a, int n) {
         c.order = {0, 1, 2, -1};
         runCase(c);
     }
+    {   // float atomicAdd / atomicExch on global memory (compare-and-swap on the bits):
+        // contended histogram of small integers (exact in any order), the returned old
+        // values, a shared-offset alias of the same allocation, and exchange
+        Case c;
+        c.name = "fatomic";
+        c.src = R"(
+extern "C" __global__ void fatomic(float* hist, float* olds, float* xs, const int* bin, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float before = atomicAdd(&hist[bin[i] & 15], (float)(bin[i] % 7) - 2.0f);
+  olds[i] = before == floorf(before) ? 1.0f : 0.0f;    // every partial sum is an integer
+  atomicAdd(hist + 16, 0.5f);
+  float* tail = hist + 17;
+  atomicAdd(tail, 1.0f);
+  if (i == 0) xs[0] = atomicExch(&xs[1], 42.5f);
+})";
+        const int n = 20000;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)((n + 127) / 128), 1, 1};
+        std::vector<uint32_t> xs(2);
+        const float x0 = 0.0f, x1 = -3.25f;
+        std::memcpy(&xs[0], &x0, 4); std::memcpy(&xs[1], &x1, 4);
+        c.bufs = {std::vector<uint32_t>(18, 0), std::vector<uint32_t>(n, 0), xs, ints(n, rng, 0, 1000)};
+        c.isFloat = {true, true, true, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, 3, -1};
+        runCase(c);                                  // exact: all sums are integers or halves
+    }
     {   // switch: shared case blocks, fall-through, default in the middle, return,
         // and continue/break through a switch nested in a loop
         Case c;

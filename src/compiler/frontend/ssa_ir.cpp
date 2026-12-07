@@ -134,6 +134,10 @@ static SVal coerce(const SVal& v, const Type& t) {
     }
 }
 static Type scalar(Type::Base b) { Type t; t.base = b; return t; }
+// Width in bytes of a VALUE of type t: a pointer is a 64-bit address (Type::elemBytes
+// gives the pointee's size, which would wrap `float* + n` to 32 bits on native code).
+static int valBytes(const Type& t) { return t.isPointer() ? 8 : t.elemBytes(); }
+
 static Type promoteT(const Type& a, const Type& b) {
     if (a.isPointer()) return a;
     if (b.isPointer()) return b;
@@ -300,6 +304,7 @@ struct Lowerer {
             case Expr::Binary: {
                 const std::string& o = e.str;
                 if (o=="<"||o=="<="||o==">"||o==">="||o=="=="||o=="!="||o=="&&"||o=="||") return scalar(Type::Int);
+                if (o == "-" && typeOf(*e.args[0]).isPointer() && typeOf(*e.args[1]).isPointer()) return scalar(Type::Long);
                 return promoteT(typeOf(*e.args[0]), typeOf(*e.args[1]));
             }
             case Expr::Ternary: return promoteT(typeOf(*e.args[1]), typeOf(*e.args[2]));
@@ -395,7 +400,7 @@ struct Lowerer {
                         const StructMember* m = def ? def->find(e.str) : nullptr;
                         if (!m) { fail("SSA: no member '." + e.str + "' in struct param '" + e.args[0]->str + "'"); return 0; }
                         Inst in; in.op = Op::ParamMember; in.ty = m->type;
-                        in.paramIdx = pit->second; in.dim = m->offset; in.elemBytes = m->type.elemBytes();
+                        in.paramIdx = pit->second; in.dim = m->offset; in.elemBytes = valBytes(m->type);
                         return emit(std::move(in));
                     }
                 }
@@ -429,9 +434,15 @@ struct Lowerer {
                     if (e.args[0]->kind != Expr::Ident || !vtype.count(mangle(e.args[0]->str))) { fail("SSA: ++/-- on a non-local"); return 0; }
                     const std::string nm = mangle(e.args[0]->str); Type vt = vtype[nm];
                     int old = readVar(nm, cur);
-                    int one = vt.isFloating() ? constF(1.0, vt) : constI(1, vt);
-                    Inst b; b.op = Op::Bin; b.s = (e.str[3] == '+' || e.str[4] == '+') ? "+" : "-"; b.ty = vt; b.a = {old, one};
-                    int nv = emit(std::move(b));
+                    const std::string bop = (e.str[3] == '+' || e.str[4] == '+') ? "+" : "-";
+                    int nv;
+                    if (vt.isPointer()) {   // p++ steps one element (scaled like p + 1)
+                        nv = lowerBinOp(bop, old, vt, constI(1, scalar(Type::Int)), scalar(Type::Int)); if (!ok) return 0;
+                    } else {
+                        int one = vt.isFloating() ? constF(1.0, vt) : constI(1, vt);
+                        Inst b; b.op = Op::Bin; b.s = bop; b.ty = vt; b.a = {old, one};
+                        nv = emit(std::move(b));
+                    }
                     Inst c; c.op = Op::Cast; c.ty = vt; c.a = {nv}; int cv = emit(std::move(c));
                     writeVar(nm, cur, cv);
                     return (e.str.rfind("pre", 0) == 0) ? cv : old;
@@ -483,16 +494,7 @@ struct Lowerer {
                 int a = lowerExpr(*e.args[0]);
                 int b = lowerExpr(*e.args[1]);
                 if (!ok) return 0;
-                const bool isCmp = (o=="<"||o=="<="||o==">"||o==">="||o=="=="||o=="!=");
-                const bool arith = (o=="+"||o=="-"||o=="*"||o=="/");
-                const bool intBit = (o=="%"||o=="&"||o=="|"||o=="^"||o=="<<"||o==">>");
-                Inst in; in.s = o; in.a = {a, b};
-                if (isCmp) { in.op = Op::Cmp; in.ty = scalar(Type::Int); }
-                else if (arith || intBit) {
-                    in.op = Op::Bin; in.ty = promoteT(typeOf(*e.args[0]), typeOf(*e.args[1]));
-                    if (intBit && in.ty.isFloating()) { fail("SSA: bitwise/'%' operator '" + o + "' on floating operands"); return 0; }
-                } else { fail("SSA: unsupported binary operator '" + o + "'"); return 0; }   // never emit an op the tiers can't evaluate
-                return emit(std::move(in));
+                return lowerBinOp(o, a, typeOf(*e.args[0]), b, typeOf(*e.args[1]));
             }
             case Expr::Call: {
                 const std::string& fnn = e.str;
@@ -617,6 +619,63 @@ struct Lowerer {
     }
 
     // `x [op]= rhs` (local, straight-line SSA rebind) or `p[i] [op]= rhs` (global store).
+    // A binary arithmetic/compare/bitwise op on two lowered operands of the given
+    // source types: pointer arithmetic is scaled, mixed operand types are Cast to the
+    // common type. Shared by `a op b` and the compound assignments `x op= b`.
+    int lowerBinOp(const std::string& o, int a, const Type& ta, int b, const Type& tb) {
+        const bool isCmp = (o=="<"||o=="<="||o==">"||o==">="||o=="=="||o=="!=");
+        const bool arith = (o=="+"||o=="-"||o=="*"||o=="/");
+        const bool intBit = (o=="%"||o=="&"||o=="|"||o=="^"||o=="<<"||o==">>");
+        // Usual arithmetic conversions, explicit in the IR: an operand whose type
+        // differs from the common type is Cast to it, so every backend (the native
+        // emitters read operands in their own register class) sees same-typed
+        // operands — `int * float` used to multiply the int's bits on native code.
+        // Pointer arithmetic: pointer values are byte addresses (Load/Store scale
+        // their index by the element size), so `p ± n` must scale n by the
+        // pointee's size and `p - q` divides the byte difference by it — an
+        // unscaled add made `row = A + i * 16` point 4× too close.
+        if (ta.isPointer() || tb.isPointer()) {
+            if (isCmp) { Inst in; in.op = Op::Cmp; in.s = o; in.ty = scalar(Type::Int); in.a = {a, b}; return emit(std::move(in)); }
+            const Type pt = ta.isPointer() ? ta : tb;
+            Type pe = pt; pe.ptr--;
+            const int bytes = pe.ptr > 0 ? 8 : pe.elemBytes();
+            if (bytes <= 0) { fail("SSA: pointer arithmetic on a struct pointer"); return 0; }
+            const Type L = scalar(Type::Long);
+            if (o == "-" && ta.isPointer() && tb.isPointer()) {   // p - q → element count
+                Inst d; d.op = Op::Bin; d.s = "-"; d.ty = L; d.a = {a, b}; int dv = emit(std::move(d));
+                Inst q; q.op = Op::Bin; q.s = "/"; q.ty = L; q.a = {dv, constI(bytes, L)};
+                return emit(std::move(q));
+            }
+            if (ta.isPointer() == tb.isPointer() || (o != "+" && o != "-") || (o == "-" && tb.isPointer()) ||
+                (ta.isPointer() ? tb : ta).isFloating()) {
+                fail("SSA: unsupported pointer arithmetic '" + o + "'"); return 0;
+            }
+            int p = ta.isPointer() ? a : b, n = ta.isPointer() ? b : a;
+            Inst c; c.op = Op::Cast; c.ty = L; c.a = {n}; int nl = emit(std::move(c));
+            Inst m; m.op = Op::Bin; m.s = "*"; m.ty = L; m.a = {nl, constI(bytes, L)}; int off = emit(std::move(m));
+            Inst r; r.op = Op::Bin; r.s = o; r.ty = pt; r.a = {p, off};
+            return emit(std::move(r));
+        }
+        if (arith || isCmp) {
+            const Type ct = promoteT(ta, tb);
+            if (!ct.isPointer() && !ta.isPointer() && !tb.isPointer() &&
+                (ta.isFloating() != tb.isFloating() || ta.base != tb.base || ta.isUnsigned != tb.isUnsigned)) {
+                auto castTo = [&](int v, const Type& from) {
+                    if (from.base == ct.base && from.isUnsigned == ct.isUnsigned) return v;
+                    Inst c; c.op = Op::Cast; c.ty = ct; c.a = {v}; return emit(std::move(c));
+                };
+                a = castTo(a, ta); b = castTo(b, tb);
+            }
+        }
+        Inst in; in.s = o; in.a = {a, b};
+        if (isCmp) { in.op = Op::Cmp; in.ty = scalar(Type::Int); }
+        else if (arith || intBit) {
+            in.op = Op::Bin; in.ty = promoteT(ta, tb);
+            if (intBit && in.ty.isFloating()) { fail("SSA: bitwise/'%' operator '" + o + "' on floating operands"); return 0; }
+        } else { fail("SSA: unsupported binary operator '" + o + "'"); return 0; }   // never emit an op the tiers can't evaluate
+        return emit(std::move(in));
+    }
+
     void lowerAssign(const Expr& e) {
         const Expr& lhs = *e.args[0];
         const std::string& op = e.str;
@@ -626,7 +685,7 @@ struct Lowerer {
             Type vt = vtype[nm];
             int rhs = lowerExpr(*e.args[1]); if (!ok) return;
             int val = rhs;
-            if (op != "=") { int old = readVar(nm, cur); Inst in; in.op = Op::Bin; in.s = op.substr(0, op.size() - 1); in.ty = promoteT(vt, typeOf(*e.args[1])); in.a = {old, rhs}; val = emit(std::move(in)); }
+            if (op != "=") { int old = readVar(nm, cur); val = lowerBinOp(op.substr(0, op.size() - 1), old, vt, rhs, typeOf(*e.args[1])); if (!ok) return; }
             Inst c; c.op = Op::Cast; c.ty = vt; c.a = {val};      // narrow to the variable's type
             writeVar(nm, cur, emit(std::move(c)));
             return;
@@ -641,7 +700,7 @@ struct Lowerer {
                   int rhs = lowerExpr(*e.args[1]); if (!ok) return;
                   int val = rhs;
                   if (op != "=") { Inst ld; ld.op = ldOp; ld.ty = elem; ld.arrId = arrId; ld.elemBytes = elem.elemBytes(); ld.a = {flat}; int old = emit(std::move(ld));
-                                   Inst in; in.op = Op::Bin; in.s = op.substr(0, op.size() - 1); in.ty = promoteT(elem, typeOf(*e.args[1])); in.a = {old, rhs}; val = emit(std::move(in)); }
+                                   val = lowerBinOp(op.substr(0, op.size() - 1), old, elem, rhs, typeOf(*e.args[1])); if (!ok) return; }
                   Inst c; c.op = Op::Cast; c.ty = elem; c.a = {val}; int cv = emit(std::move(c));
                   Inst st; st.op = stOp; st.ty = elem; st.arrId = arrId; st.elemBytes = elem.elemBytes(); st.a = {flat, cv}; emit(std::move(st));
                   return;
@@ -657,7 +716,7 @@ struct Lowerer {
             if (!ok) return;
             int val = rhs;
             if (op != "=") { Inst ld; ld.op = Op::Load; ld.ty = elem; ld.a = {base, idx}; ld.elemBytes = elem.elemBytes(); int cur_ = emit(std::move(ld));
-                             Inst in; in.op = Op::Bin; in.s = op.substr(0, op.size() - 1); in.ty = promoteT(elem, typeOf(*e.args[1])); in.a = {cur_, rhs}; val = emit(std::move(in)); }
+                             val = lowerBinOp(op.substr(0, op.size() - 1), cur_, elem, rhs, typeOf(*e.args[1])); if (!ok) return; }
             Inst c; c.op = Op::Cast; c.ty = elem; c.a = {val}; int cv = emit(std::move(c));
             Inst st; st.op = Op::Store; st.a = {base, idx, cv}; st.elemBytes = elem.elemBytes(); st.ty = elem; emit(std::move(st));
             return;
@@ -753,7 +812,9 @@ struct Lowerer {
                     cur = newBlock(/*seal=*/true);              // trailing stmts after return are unreachable
                     return;
                 }
-                Inst in; in.op = Op::Ret; emit(std::move(in)); return;
+                Inst in; in.op = Op::Ret; emit(std::move(in));
+                cur = newBlock(/*seal=*/true);                  // trailing stmts after return are unreachable
+                return;
             }
             case Stmt::Empty: return;
             case Stmt::If: {
@@ -1707,7 +1768,7 @@ struct X64Asm {
                 else if (o == "&") andRR(0, 1); else if (o == "|") orRR(0, 1); else if (o == "^") xorRR(0, 1);
                 else if (o == "<<") shlCl(0); else if (o == ">>") { if (in.ty.isUnsigned) shrCl(0); else sarCl(0); }
                 else { bad(); return; }
-                extRax(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                extRax(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
             }
             case Op::Cmp: {
                 bool fl = isFloatVal(in.a[0]) || isFloatVal(in.a[1]);
@@ -1724,7 +1785,7 @@ struct X64Asm {
             case Op::Un: {
                 if (in.s == "!") { ldG(0, in.a[0]); testRR(0, 0); setcc(0x94); stG(0, id); return; }
                 if (in.ty.isFloating()) { ldFloatBits(in.a[0]); movImm(1, 0x8000000000000000ull); xorRR(0, 1); stFloatBits(id); return; }  // sign flip (bits in rax)
-                ldG(0, in.a[0]); if (in.s == "-") negR(0); else notR(0); extRax(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                ldG(0, in.a[0]); if (in.s == "-") negR(0); else notR(0); extRax(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
             }
             case Op::Sel: {
                 const bool fl = in.ty.isFloating();                              // arms are float ⇒ move via xmm
@@ -1811,7 +1872,7 @@ struct X64Asm {
                     if (!in.ty.isFloating()) {   // integer min/max via cmov (signed, matching the evaluator's x<y?x:y)
                         ldG(0, in.a[0]); ldG(1, in.a[1]); cmpRR(0, 1);              // rax=a, rcx=b; flags = a-b
                         cmov(in.s == "max" ? 0x4C : 0x4F, 0, 1);                   // max: cmovl (a<b→b); min: cmovg (a>b→b)
-                        extRax(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                        extRax(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
                     }
                     uint32_t op = (in.s == "fmax" || in.s == "fmaxf") ? 1u : (in.s == "pow" || in.s == "powf") ? 2u : 0u;
                     ldX(0, in.a[0]); ldX(1, in.a[1]); movImmReg(7, op); call((uint64_t)&vgre_ssa_m2);
@@ -2102,7 +2163,7 @@ struct Arm64Asm {
                 else if (o == "&") and3(0, 0, 1); else if (o == "|") orr3(0, 0, 1); else if (o == "^") eor3(0, 0, 1);
                 else if (o == "<<") lslv(0, 0, 1); else if (o == ">>") { in.ty.isUnsigned ? lsrv(0, 0, 1) : asrv(0, 0, 1); }
                 else { bad(); return; }
-                extX0(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                extX0(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
             }
             case Op::Cmp: {
                 bool fl = isFloatVal(in.a[0]) || isFloatVal(in.a[1]);
@@ -2117,7 +2178,7 @@ struct Arm64Asm {
             case Op::Un: {
                 if (in.s == "!") { ldG(0, in.a[0]); cmpRR(0, 31); csetF(0, 1); stG(0, id); return; }   // ==0
                 if (in.ty.isFloating()) { ldFloatBits(in.a[0]); movImm(1, 0x8000000000000000ull); eor3(0, 0, 1); stFloatBits(id); return; }
-                ldG(0, in.a[0]); if (in.s == "-") negR(0, 0); else notR(0, 0); extX0(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                ldG(0, in.a[0]); if (in.s == "-") negR(0, 0); else notR(0, 0); extX0(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
             }
             case Op::Sel: {
                 const bool fl = in.ty.isFloating();
@@ -2155,7 +2216,7 @@ struct Arm64Asm {
                     if (!in.ty.isFloating()) {   // integer min/max via csel (signed, matching the evaluator)
                         ldG(0, in.a[0]); ldG(1, in.a[1]); cmpRR(0, 1);
                         cselC(0, 0, 1, in.s == "max" ? 10 : 13);   // max: ge (a>=b?a:b); min: le (a<=b?a:b)
-                        extX0(in.ty.elemBytes(), in.ty.isUnsigned); stG(0, id); return;
+                        extX0(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
                     }
                     uint64_t op = (in.s == "fmax" || in.s == "fmaxf") ? 1u : (in.s == "pow" || in.s == "powf") ? 2u : 0u;
                     ldX(0, in.a[0]); ldX(1, in.a[1]); movImm(0, op); call((uint64_t)&vgre_ssa_m2);

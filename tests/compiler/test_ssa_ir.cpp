@@ -73,6 +73,16 @@ int main() {
     // __device__ helper containing a loop (its accumulator + counter are inlined locals).
     check("devloop", R"(__device__ float poly(float x, int c){ float s=0.0f; for(int k=0;k<c;k++) s=s*x+1.0f; return s; } extern "C" __global__ void k(float a, const float* x, float* y, int n){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ y[i]=poly(x[i],5)*a; } })", N, x, y0, 0.5f);
 
+    // Early `return` from the kernel followed by more code (the common bounds guard),
+    // nested inside control flow, with values live across it. Used to fail the SSA
+    // verifier (code after the Ret landed in the same block) and fall back.
+    check("earlyret",R"(extern "C" __global__ void k(float a, const float* x, float* y, int n){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i>=n) return; float v=x[i]; if(v<-2.0f){ y[i]=-1.0f; return; } float acc=0.0f; for(int t=0;t<4;t++){ if(t*v>3.0f) return; acc+=v*a; } y[i]=acc+y[i]; })", N - 17, x, y0, 1.5f);
+
+    // Mixed-type operands: int*float, a loop-carried int times a float in a compare,
+    // int vs unsigned (C converts to unsigned), long*int. Native code used to multiply
+    // the int's register bits as a float and compare int/unsigned as signed.
+    check("mixtype", R"(extern "C" __global__ void k(float a, const float* x, float* y, int n){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ float v=x[i]; int t2=2; float r=t2*v + i*a; for(int t=0;t<4;t++){ if(t*v>3.0f) r+=1.0f; } unsigned u=i; int s=-1; r += (u > s) ? 100.0f : 0.0f; r += (u < -1) ? 10.0f : 0.0f; long L=i; r += (float)(L*(-3)); r += (i < 2.5f) ? 1000.0f : 0.0f; y[i]=r; } })", N, x, y0, 1.5f);
+
     // Control flow with phi insertion (loops + if/else) — signature (x, y, n, m).
     auto checkCF = [&](const char* label, const char* src, int NN, int M) {
         std::string err;
@@ -108,7 +118,12 @@ int main() {
     checkCF("larr-dyn", R"(extern "C" __global__ void k(const float* x, float* y, int n, int m){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ float buf[8]; for(int k=0;k<8;k++) buf[k]=x[i*m+(k%m)]*(float)(k+1); float acc=0.0f; for(int k=0;k<8;k++) acc+=buf[k]; y[i]=acc; } })", 64, 20);
     checkCF("larr-const", R"(extern "C" __global__ void k(const float* x, float* y, int n, int m){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ int t[4]; t[0]=i; t[1]=i*2; t[2]=i+m; t[3]=t[0]+t[1]; y[i]=(float)(t[3]-t[2])+x[i*m]; } })", 64, 20);
     // Integer min/max — native cmov (x86) / csel (ARM), signed, matching the reference tiers.
-    checkCF("iminmax", R"(extern "C" __global__ void k(const float* x, float* y, int n, int m){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ int a=(int)x[i*m]-8; int b=i%7-3; int lo=min(a,b); int hi=max(a,b); y[i]=(float)(hi*10+lo); } })", 64, 20);
+    // Pointer arithmetic on pointer locals: `x + i*m` must step whole elements (the SSA
+    // values are byte addresses), `p - q` is an element count, p++ / p += k step too,
+    // and a 64-bit address must not be wrapped to the pointee's 32-bit width on native
+    // code. Plus compound assignment with mixed operand types (int += float).
+    checkCF("ptr-arith", R"(extern "C" __global__ void k(const float* x, float* y, int n, int m){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i>=n) return; const float* row = x + i*m; float acc=0.0f; for(int k=0;k<m;k++) acc += row[k]*(float)(k+1); const float* p = row; p++; p += 2; acc += p[0]*100.0f; acc += (float)(p - x); const float* q = p - 1; acc += q[1]*7.0f + (float)(q - row); int t = i; t += 0.75f*(float)m; acc += (float)t; y[i]=acc; })", 64, 20);
+    checkCF("iminmax",R"(extern "C" __global__ void k(const float* x, float* y, int n, int m){ int i=blockIdx.x*blockDim.x+threadIdx.x; if(i<n){ int a=(int)x[i*m]-8; int b=i%7-3; int lo=min(a,b); int hi=max(a,b); y[i]=(float)(hi*10+lo); } })", 64, 20);
 
     // Optimizer passes (const-fold / local GVN / DCE): the optimized IR must stay
     // bit-exact vs the compiled tier AND have fewer live instructions than the raw IR.

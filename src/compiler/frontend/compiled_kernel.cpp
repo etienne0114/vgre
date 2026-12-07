@@ -1432,11 +1432,17 @@ struct Compiler {
                 Type ct = promoteT(pt, estimateType(*e.args[1]));
                 value = makeBinary(compileLoad(lhs), rhs, bop, ct);
             }
-            StmtFn st = compileStore(lhs, [value, pt](TS& ts) { return coerce(value(ts), pt); });
+            // Evaluate the right-hand side ONCE (it may have side effects: an atomic,
+            // `j++`, a call) into a scratch slot; the store and the expression
+            // result both read that slot.
+            const size_t tmp = nextSlot++;
+            StmtFn st = compileStore(lhs, [tmp](TS& ts) { return ts.regs[tmp]; });
             if (failed) return {};
-            // Return the stored value as an expression result.
-            ExprFn stored = value;
-            return [st, stored, pt](TS& ts) -> Cell { Cell v = coerce(stored(ts), pt); st(ts); return v; };
+            return [st, value, pt, tmp](TS& ts) -> Cell {
+                ts.regs[tmp] = coerce(value(ts), pt);
+                st(ts);
+                return ts.regs[tmp];
+            };
         }
         if (lhs.kind == Expr::Member) {
             // `v.field = …` on a struct value → write the member slot.

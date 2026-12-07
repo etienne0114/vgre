@@ -1409,6 +1409,12 @@ target_link_libraries(test_cuda_compound_assign PRIVATE vgre Threads::Threads)
 add_test(NAME CudaCompoundAssign COMMAND test_cuda_compound_assign)
 set_tests_properties(CudaCompoundAssign PROPERTIES TIMEOUT 30)
 
+# An indexed store evaluates its right-hand side once (side effects: atomics, j++).
+add_executable(test_compiled_store_once compiler/test_compiled_store_once.cpp)
+target_link_libraries(test_compiled_store_once PRIVATE vgre)
+add_test(NAME CompiledStoreOnce COMMAND test_compiled_store_once)
+set_tests_properties(CompiledStoreOnce PROPERTIES TIMEOUT 30)
+
 add_executable(test_cuda_switch compiler/test_cuda_switch.cpp)
 target_link_libraries(test_cuda_switch PRIVATE vgre Threads::Threads)
 add_test(NAME CudaSwitch COMMAND test_cuda_switch)

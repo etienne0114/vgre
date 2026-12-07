@@ -134,7 +134,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | declaration qualifiers `static` / `inline` / `volatile`; function qualifiers `__host__` / `__forceinline__` / `__noinline__` / `__inline_hint__` / `__launch_bounds__(…)` | ✅ accepted (no effect on lowering) — so `static __shared__`, `volatile` locals, and `__host__ __device__` helpers compile verbatim |
 | indexing `p[i]`, member `threadIdx.x` | ✅ |
 | unary dereference `*p` / `*(a+i)` and address-of `&a[i]` | ✅ — `*p` loads (and `*p = v` / `*p += v` store) through a pointer; `&a[i]` yields the element's 64-bit address (global, `__shared__` and per-thread arrays; `&scalar` is a located error) |
-| pointer variables into global memory (`const float* row = A + i*K;`, `p += n`, `p -= n`, `++p`, `&p[i]`, `p - q`) | ✅ every tier — `CudaPointerLocals` checks each form against a C++ reference on the interpreter and compiled tiers (before 2026-12 the compiled tier returned the element value for `&p[i]` and stepped `p += n` / `++p` by bytes, and the interpreter emitted invalid PTX for `p += n`). Pointers into a `__shared__` or per-thread array (`xs + i`, `&xs[i]`) work too: the PTX path gives those arrays generic addresses (`cvta.shared`/`cvta.local`), and the compiled tier, which stores them as typed cells, uses tagged cell-space addresses that its loads, stores and atomics resolve |
+| pointer variables into global memory (`const float* row = A + i*K;`, `p += n`, `p -= n`, `++p`, `&p[i]`, `p - q`) | ✅ every tier — `CudaPointerLocals` checks each form against a C++ reference on the interpreter and compiled tiers, and on the SSA tier for the kernels it accepts (the SSA tier scaled `p ± n` by bytes and wrapped native pointer results to 32 bits until 2026-12-07; it has no unary `*p`); (before 2026-12 the compiled tier returned the element value for `&p[i]` and stepped `p += n` / `++p` by bytes, and the interpreter emitted invalid PTX for `p += n`). Pointers into a `__shared__` or per-thread array (`xs + i`, `&xs[i]`) work too: the PTX path gives those arrays generic addresses (`cvta.shared`/`cvta.local`), and the compiled tier, which stores them as typed cells, uses tagged cell-space addresses that its loads, stores and atomics resolve |
 | `atomicAdd`, `atomicSub`, `atomicMin`, `atomicMax`, `atomicExch`, `atomicAnd`, `atomicOr`, `atomicXor` and `atomicCAS(target, cmp, v)` — target `&p[i]`, any pointer expression (`counter`, `p + i`), or `&sharedScalar` | ✅ real lock-free RMW on both tiers — correct under parallel CTAs; each returns the OLD value. add/sub take int **or** float; min/max are integer (signed/unsigned by the pointee); exch/and/or/xor/cas are 32/64-bit. On `__shared__`/local memory they lower to a sequential ld/compute/st (already atomic within a CTA). **Validated:** atomics require a 32- or 64-bit type, and `min`/`max`/`and`/`or`/`xor` require an integer type — invalid combinations (e.g. `atomicMin` on a `float*`, or any atomic on a `char*`) are located errors, not invalid PTX. |
 | address-of `&p[i]` (as an atomic target) | ✅ |
 
@@ -246,6 +246,7 @@ its CPU tier.
 | locals, per-thread arrays, fixed-size `__shared__` arrays and scalars, `__syncthreads()`, `__threadfence()` | Function / Workgroup variables, `OpControlBarrier`, `OpMemoryBarrier` |
 | `if`, `for`, `while`, `do`-`while`, `switch`, `break`, `continue`, `return`, `&&`, `\|\|`, `?:` | structured control flow (`OpSelectionMerge`, `OpLoopMerge`, `OpSwitch`) |
 | integer `atomicAdd/Sub/Min/Max/And/Or/Xor/Exch/CAS` on buffers and shared memory | `OpAtomic*` |
+| `atomicAdd` / `atomicExch` on `float` in global memory (returning the old value) | a 32-bit view of the same buffer (a second Aliased variable on the binding): exchange of the bits, and add as an `OpAtomicCompareExchange` loop — no `VK_EXT_shader_atomic_float` needed |
 | `__device__` helpers with scalar parameters | SPIR-V functions |
 | pointer variables (`row = A + i*K`, `p += n`, `&p[i]`) | an element offset kept beside a fixed buffer or array |
 | float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
@@ -255,7 +256,7 @@ Pointer variables are supported as (buffer or array, element offset) pairs: `p =
 `&p[i]`, `p += n`, `++p`, `*(p + i)`, as long as a pointer keeps pointing into the same buffer.
 Rejected with a reason (the kernel then runs on the CPU tiers): a pointer re-pointed at a
 different buffer, pointer differences, structs and vector types, `char` /
-`short` / `long` / `__half`, float atomics, dynamic `extern __shared__`, multi-dimensional
+`short` / `long` / `__half`, float atomics on `__shared__` memory or on `double`, dynamic `extern __shared__`, multi-dimensional
 arrays, warp intrinsics, textures, `printf` and recursion. A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared
 memory or parameters exceed the device's limits. `test_vulkan_backend` compares every case

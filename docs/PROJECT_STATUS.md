@@ -37,7 +37,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 |---|---|
 | LLVM-free Release (`build_portable`) | 410 / 410 passed (Vulkan tier on an Intel Iris Xe GPU and lavapipe), before the SIMD `gemm_q` and Vulkan MoE changes |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 395 / 395 passed, before the same changes; `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`) | 447 / 447 passed (2026-12-07, including the Vulkan MoE experts, SIMD `gemm_q`, bf16 panel widening and `TokenStorage`) |
+| Full build with LLVM 18 + OpenMP (`build`) | 448 / 448 passed (2026-12-07, including the Vulkan MoE experts and float atomics, SIMD `gemm_q`, bf16 panel widening, `TokenStorage`, and the compiled-tier store-once and SSA pointer/mixed-type/early-return fixes) |
 
 The Vulkan MoE experts were checked on the Intel Iris Xe GPU and on lavapipe, and with no
 device (refusal path); mutation checks (perturbed activation, dropped bf16 rounding, dropped

@@ -106,6 +106,8 @@ struct LRef {
     Type ctype;
     uint32_t sc = SC_Function;
     int bufParam = -1;     // storage buffer → kernel parameter (write tracking)
+    uint32_t bufVar = 0;   // storage buffer: its variable and the element index
+    uint32_t bufIdx = 0;
 };
 
 // A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
@@ -172,6 +174,7 @@ public:
                 // restrict by default): the buffers are declared Aliased, and each
                 // pointer's element offset into its allocation is a push constant.
                 emit(annots_, OpDecorate, {v.var, Dec_Aliased});
+                bufBinding_[v.var] = sp.binding;
                 sp.pcOffset = pcBytes;
                 v.member = (uint32_t)pcMembers.size();
                 pcMembers.push_back(tInt_);
@@ -280,6 +283,8 @@ private:
     std::set<int> written_;
     uint32_t sharedBytes_ = 0;
     bool usesF64_ = false;
+    std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
+    std::map<uint32_t, uint32_t> uintAlias_;    // float buffer → its 32-bit integer view
     FnState fn_;
 
     // ── Words ──────────────────────────────────────────────────────────────────
@@ -576,6 +581,8 @@ private:
             r.ptr = newId();
             body(OpAccessChain, {pointer(SC_StorageBuffer, elemType), r.ptr, v.var, constU(0), idx.id});
             r.bufParam = v.param;
+            r.bufVar = v.var;
+            r.bufIdx = idx.id;
         } else {
             r.ptr = newId();
             body(OpAccessChain, {pointer(v.sc, elemType), r.ptr, v.var, idx.id});
@@ -1009,7 +1016,7 @@ private:
         const int which = it->second;
         if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
         const LRef r = address(*e.args[0]);
-        if (!isInt(r.k)) reject(n + " on floating-point memory needs an atomic-float extension");
+        if (!isInt(r.k)) return floatAtomic(e, which, r);
         if (r.bufParam >= 0) written_.insert(r.bufParam);
         const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device);
         const uint32_t sem = constU(0);
@@ -1028,6 +1035,67 @@ private:
         if (r.k == VK::U32 && which == 3) op = OpAtomicUMax;
         body(op, {t, id, r.ptr, scope, sem, v.id});
         return {id, r.k};
+    }
+
+    // The same storage buffer seen as 32-bit words: a second variable on the
+    // binding (both are Aliased), so float atomics can run on the bits.
+    uint32_t uintView(uint32_t floatVar) {
+        auto it = uintAlias_.find(floatVar);
+        if (it != uintAlias_.end()) return it->second;
+        const uint32_t v = newId();
+        emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), v, SC_StorageBuffer});
+        emit(annots_, OpDecorate, {v, Dec_DescriptorSet, 0});
+        emit(annots_, OpDecorate, {v, Dec_Binding, bufBinding_.at(floatVar)});
+        emit(annots_, OpDecorate, {v, Dec_Aliased});
+        uintAlias_[floatVar] = v;
+        return v;
+    }
+
+    // atomicAdd / atomicExch on a float in global memory. Exchange swaps the bits;
+    // add is a compare-and-swap loop on the bits (the portable form of
+    // VK_EXT_shader_atomic_float, available on every Vulkan device).
+    Val floatAtomic(const Expr& e, int which, const LRef& r) {
+        const std::string& n = e.str;
+        if (r.k != VK::F32) reject(n + " on double needs 64-bit atomics (not on the GPU tier)");
+        if (which != 0 && which != 7) reject(n + " is not defined for float (CUDA has atomicAdd/atomicExch)");
+        if (!r.bufVar) reject(n + " on a float in __shared__ memory is not supported on the GPU tier");
+        if (r.bufParam >= 0) written_.insert(r.bufParam);
+        const uint32_t scope = constU(Scope_Device), sem = constU(0);
+        const uint32_t up = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), up, uintView(r.bufVar), constU(0), r.bufIdx});
+        const Val v = conv(rv(*e.args[1]), VK::F32);
+        if (which == 7) {
+            const Val vb = un(OpBitcast, VK::U32, v.id);
+            const uint32_t old = newId();
+            body(OpAtomicExchange, {tInt_, old, up, scope, sem, vb.id});
+            return un(OpBitcast, VK::F32, old);
+        }
+        const uint32_t cur = localVar(tInt_);
+        const uint32_t first = newId();
+        body(OpLoad, {tInt_, first, up});
+        body(OpStore, {cur, first});
+        const uint32_t header = newId(), bodyL = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(bodyL);
+        label(bodyL);
+        const uint32_t expect = newId();
+        body(OpLoad, {tInt_, expect, cur});
+        const Val sum = bin(OpFAdd, VK::F32, un(OpBitcast, VK::F32, expect).id, v.id);
+        const Val sb = un(OpBitcast, VK::U32, sum.id);
+        const uint32_t prev = newId();
+        body(OpAtomicCompareExchange, {tInt_, prev, up, scope, sem, sem, sb.id, expect});
+        body(OpStore, {cur, prev});
+        const Val done = bin(OpIEqual, VK::Bool, prev, expect);
+        body(OpBranchConditional, {done.id, merge, cont});
+        fn_.open = false;
+        label(cont);
+        branch(header);
+        label(merge);
+        const uint32_t got = newId();
+        body(OpLoad, {tInt_, got, cur});
+        return un(OpBitcast, VK::F32, got);
     }
 
     Val helperCall(const Kernel& h, const Expr& e) {
