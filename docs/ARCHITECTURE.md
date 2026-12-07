@@ -80,7 +80,10 @@ with the fastest tier that accepts it, falling through on rejection:
 **Vulkan GPU tier (opt-in, `VGRE_EXEC_BACKEND=vulkan`).** `spirv_codegen.cpp` lowers the AST to
 a SPIR-V 1.3 compute shader (structured control flow, storage buffers per pointer argument,
 push constants for scalars and the launch geometry, Workgroup memory and barriers, 64-bit
-integers where the device has `shaderInt64`, integer atomics (64-bit with
+integers where the device has `shaderInt64`, 8/16-bit integers and `__half` packed in 32-bit
+words (stores as atomic and/or pairs; values wrapped or rounded to half in 32-bit registers, so no
+`Int8`/`Int16`/`Float16` capability is needed), structs as runs of 32-bit words with 64-bit
+members split over two words and narrow members as packed fields, integer atomics (64-bit with
 `VK_KHR_shader_atomic_int64`) and float/double atomics as compare-and-swap on the bits, warp
 intrinsics as 32-wide subgroup operations — or, without them, through shared memory between
 workgroup barriers where every call is in block-uniform control flow — GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened

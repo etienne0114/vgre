@@ -4,6 +4,79 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — 8/16-bit integers, `__half` and mixed-member structs on the GPU tier; struct arrays and 64-bit fixes on the CPU tiers
+
+- Vulkan tier: `char`/`signed char`/`unsigned char`/`short`/`unsigned short` and `__half`
+  run on every device, without the `Int8`/`Int16`/`Float16` capabilities. Buffers of them are
+  packed 4 or 2 to a 32-bit word; a load shifts its field out and sign/zero-extends (or decodes
+  the half), and a store clears and sets its field with an atomic and/or pair, so threads
+  writing neighbouring elements of one word never lose each other's bytes. In registers the
+  values are 32-bit integers or floats wrapped (or rounded to half: round to nearest even,
+  subnormals, overflow to infinity, quiet NaN) on every store, cast, parameter and return,
+  including 1- and 2-byte scalar parameters, `__shared__` and per-thread arrays and `__device__`
+  helpers. The `__half` intrinsics (`__float2half`, `__half2float`, `__hadd`…`__hfma`, `__hneg`,
+  `__habs`, `__hmax`/`__hmin`, the six comparisons, `hsqrt`, `hrsqrt`, `hrcp`, `hceil`,
+  `hfloor`, `htrunc`, `hrint`, `hexp`/`hexp2`/`hexp10`, `hlog`/`hlog2`/`hlog10`, `hsin`,
+  `hcos`) compute in float and round to half, as the CPU tiers do. Atomics on 8/16-bit or
+  `__half` data are declined (the CPU tiers have none either).
+- `test_vulkan_backend` cases `narrow` (packed stores from neighbouring threads, wrap on
+  store/cast/compound assignment, 1- and 2-byte parameters, a `short` helper, `__shared__` and
+  per-thread narrow arrays), `half` (the intrinsics: exactly rounded ones bit for bit, the float
+  functions within one half ulp; a negative `__half` parameter) and `halfcodec` (all 65536
+  halves to float and 131072 floats of every relevant exponent — ties, subnormal results,
+  overflow, NaN, ±0 — to half, bit for bit) pass on the Intel Iris Xe and on lavapipe.
+  Mutations caught: no sign extension, a store without the clearing atomic, ties not rounded
+  to even, no NaN quieting, a wrong subnormal scale, overflow one exponent late, a wrong
+  `hexp` constant, `__hne` as `==`, `__hmax` as min, the parameter's sign bit dropped, casts
+  without wrapping. (The halfcodec case also caught the GPU decode keeping signalling-NaN
+  payloads that the CPU tiers quiet.)
+- Fixed in the CPU tiers' fp16 codec (`xla/half.h` `f32_to_f16`): a float just below the
+  smallest normal half that rounds up to it (e.g. `0x387ff000`) came out as `+0` instead of
+  `0x0400`, because the rounding carry out of the subnormal mantissa was masked off.
+  `test_cuda_half` now checks the codec against the CUDA runtime's own conversion over about
+  40 million floats, plus every half's round trip.
+- Vulkan tier: structs may mix 32-bit, 64-bit (`long long`, `double`), 8/16-bit and `__half`
+  members and have padding (size a multiple of 4 bytes; `uchar4` included). A 64-bit member is
+  two words (loads and stores split), a narrow member a field of its word (per-thread stores
+  read-modify-write, `__shared__` and global ones atomic and/or); by-value struct parameters are
+  copied as raw words; `atomicAdd`/`Max`/… on a 64-bit member of a struct in a buffer (also a
+  `double` one, as compare-and-swap) go through the buffer's 64-bit view, and a struct pointer
+  with 64-bit members must be 8-byte aligned (else the launch runs on the CPU). Cases
+  `mixstruct` (buffer, by-value, `__shared__` and per-thread structs of three layouts with
+  random padding bytes that must survive, 64-bit member atomics, `uchar4`) and `dstruct` (a
+  `double` member and a `double` atomic on it) agree with the compiled tier on the Intel Iris Xe
+  and lavapipe. Mutations caught: the high word of a 64-bit member at the wrong offset, narrow
+  fields at byte 0, the per-thread field store clearing the whole word, 64-bit atomics on the
+  word instead of the 64-bit index.
+- Vulkan tier: `long long`/`unsigned long long` → `float`/`double` conversions round to nearest
+  even in integer arithmetic (keep the top 24/53 bits, round on the rest, scale by a power of
+  two). Mesa (Intel and lavapipe) lowers the plain conversion by converting the two 32-bit
+  halves and adding, which rounds twice — `(float)x` was off by one ulp for thousands of the
+  test's values. The 64-bit Vulkan test is split into one kernel per group of operations
+  (arithmetic, min/max, switch, float conversions, `double` conversions, push constants), so a
+  device whose shader compiler rejects one construct names it, and `test_vulkan_backend` turns
+  on MoltenVK's error log: the macOS lane (MoltenVK on the runner's paravirtual Apple GPU)
+  failed to create the pipeline of the combined kernel.
+- CPU tiers: arrays of structs in per-thread and `__shared__` memory now run on the compiled
+  tier (they were rejected: "a pointer to an array of structs is not supported") — held as
+  bytes in real per-thread and block memory, so members, whole-struct copies, `&arr[i]`,
+  pointers and atomics use the ordinary memory paths. The PTX code generator declared every
+  `__shared__` struct array with **0 bytes** (`elemBytes()` of a struct), so the interpreter
+  read and wrote nothing; it is sized from the struct table now, per-thread struct arrays
+  support member access (they were rejected), and `&p->f` / `&arr[i].f` work, also as atomic
+  targets. Scalar `__shared__` structs and `__half` — which no CPU tier ran — are lowered to
+  one-element arrays. New test `CudaStructArrays` checks both tiers against the host. Mutations
+  caught: the 0-byte declaration, per-thread struct arrays in the global space, one array
+  shared by all threads, the lowering switched off.
+- CPU tiers: `max`/`min` of `unsigned long long` compared signed on the compiled tier and the
+  SSA tier (evaluator, x86-64 and AArch64 code), so `max(q, 5ull)` with q ≥ 2^63 returned 5.
+  The compiled tier now compares in the arguments' common type; SSA uses unsigned compares
+  (`cmovb`/`cmova`, `hs`/`ls`) for unsigned types. `VGRE_SSA_NATIVE=0` keeps SSA programs on the
+  portable evaluator, and `CudaInt64` runs SSA both ways.
+- `CudaInt64`: the host reference is built with wrapping signed arithmetic; Release builds
+  had folded `|INT64_MIN|` to a positive value, failing the test against tiers that wrap
+  correctly.
+
 ## 2026-12-07 — Warp intrinsics without 32-wide subgroups on the GPU tier; unsigned warp masks
 
 - Vulkan tier: on a device without 32-wide subgroups (lavapipe's are 8 wide), when the lane

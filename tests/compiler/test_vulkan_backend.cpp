@@ -42,12 +42,14 @@ struct Arena {
     }
 };
 
-enum class Cmp { Exact, Tight, Loose };
+enum class Cmp { Exact, Tight, Loose, Half };
 
 static bool close(float g, float c, Cmp m) {
     if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
     if (m == Cmp::Exact) return g == c;
-    const float tol = m == Cmp::Tight ? 2e-6f : 2e-4f;
+    // Half: one fp16 ulp (2^-10 relative), for values rounded to half after a
+    // float function whose last float bit may differ between the tiers
+    const float tol = m == Cmp::Tight ? 2e-6f : m == Cmp::Loose ? 2e-4f : 1.0e-3f;
     return std::fabs(g - c) <= tol * (1.0f + std::fabs(c));
 }
 
@@ -146,12 +148,16 @@ static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
 }
 
 int main() {
+    // MoltenVK: report shader-conversion / pipeline errors (they explain a failed launch);
+    // set before the first Vulkan call, which reads it
+    if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
         return 77;
     }
     std::printf("Vulkan device: %s\n", dev.c_str());
+
     std::mt19937 rng(5);
 
     {   // saxpy over a grid larger than one dispatch can hold on most devices
@@ -734,47 +740,56 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
         runCase(c);
     }
 
-    {   // 64-bit integers (shaderInt64): arithmetic, signed/unsigned division and shifts,
-        // widening/narrowing conversions, compares, min/max/abs, float conversions, a
-        // 64-bit switch whose labels differ only above bit 31, a 64-bit loop counter and
-        // 64-bit push-constant scalars after a 32-bit one
-        Case c;
-        c.name = "int64";
-        c.src = R"(
-extern "C" __global__ void int64(long long* o, unsigned long long* u, const long long* a, const int* b,
-                                 int n, long long s, unsigned long long us) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
-  long long x = a[i];
-  int bi = b[i];
-  long long y = x * 3 - (long long)bi * 1000000007LL + s;
+    {   // 64-bit integers (shaderInt64), one kernel per group of operations (so a device
+        // whose shader compiler rejects one construct names it): arithmetic, signed/
+        // unsigned division and shifts, widening/narrowing conversions, compares and abs;
+        // min/max; a 64-bit switch whose labels differ only above bit 31 and a 64-bit
+        // loop counter; float conversions; 64-bit push-constant scalars after a 32-bit one
+        static const std::pair<const char*, const char*> kParts[] = {
+            {"i64arith", R"(
+  long long y = x * 3 - (long long)bi * 1000000007LL - 0x123456789abcLL;
   y ^= y >> 17;
   y += x / 7 + x % 13;
   if (x < 0) y = -y;
   y += (x > bi) + (bi < 0 ? 1 : 2);
   unsigned long long q = (unsigned long long)x;
   q = (q >> 3) | (q << 61);
-  q = q / 5u + q % 1000u + us;
+  q = q / 5u + q % 1000u + 0xF00000000000000Full;
   q += (unsigned)bi;
   q += bi;
-  long long m = max(x, y) - min(x, (long long)bi);
   int narrow = (int)(y >> 32) + (int)y;
   unsigned un = (unsigned)q;
+  long long ax = x < 0 ? -x : x;
+  o[i] = y; o[n + i] = narrow + un; o[2 * n + i] = ax % 1000 + (x != 0) + (q > 0xFFFFFFFFull);
+  u[i] = q; u[n + i] = ~q ^ (q << 7);
+  u[2 * n + i] = (unsigned long long)bi * 3u + (unsigned long long)(unsigned)bi;)"},
+            {"i64minmax", R"(
+  long long y = x ^ ((long long)bi << 29);
+  o[i] = max(x, y) - min(x, (long long)bi);
+  u[i] = max((unsigned long long)x, (unsigned long long)y) - min((unsigned long long)x, 7ull);)"},
+            {"i64switch", R"(
   long long sw = 0;
   switch (x & 3) { case 0: sw = 10; break; case 1: sw = -1; break; default: sw = 0x123456789LL; }
   switch (x) { case 0x100000001LL: sw += 100; break; case 1: sw += 200; break; default: break; }
   long long acc = 0;
   for (long long k = 0; k < (x & 7); ++k) acc += k * x;
+  o[i] = sw + acc;)"},
+            {"i64float", R"(
   float f = (float)(x >> 20);
   long long fi = (long long)(f * 3.0f);
-  long long ax = x < 0 ? -x : x;
-  o[i] = y; o[n + i] = m; o[2 * n + i] = narrow + un; o[3 * n + i] = sw + acc;
-  o[4 * n + i] = fi + ax % 1000 + (x != 0) + (q > 0xFFFFFFFFull);
-  u[i] = q; u[n + i] = ~q ^ (q << 7);
-  u[2 * n + i] = (unsigned long long)bi * 3u + (unsigned long long)(unsigned)bi;
-})";
+  unsigned long long uf = (unsigned long long)(fabsf(f) * 0.5f);
+  float big = (float)((unsigned long long)x >> 1);   // < 2^63: in range of both conversions back
+  o[i] = fi; u[i] = uf + (unsigned long long)big;
+  o[n + i] = (long long)(float)x + (long long)(float)(x >> 40);
+  u[n + i] = (unsigned long long)(float)((unsigned long long)x >> 3);
+  o[2 * n + i] = (long long)(float)(unsigned)bi + (long long)(float)(long long)bi;)"},
+            {"i64double", R"(
+  double d = (double)x, e = (double)(unsigned long long)x;   // rounded to 53 bits, to nearest even
+  o[i] = (long long)(d * 0.25); u[i] = (unsigned long long)(e * 0.5);
+  o[n + i] = (long long)(double)(x >> 9) - (x >> 9);)"},
+            {"i64push", R"(
+  o[i] = s * bi + x; u[i] = us ^ (unsigned long long)x;)"}};
         const int n = 3000;
-        c.block = {64, 1, 1};
-        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
         std::mt19937_64 r64(11);
         std::vector<uint64_t> a(n);
         for (int i = 0; i < n; ++i) {
@@ -782,13 +797,24 @@ extern "C" __global__ void int64(long long* o, unsigned long long* u, const long
             a[i] = i % 3 == 0 ? v : i % 3 == 1 ? (uint64_t)(int64_t)(int32_t)v : v >> (v & 63);
         }
         a[0] = 1; a[1] = 0x100000001ull; a[2] = 0x200000001ull; a[3] = 0; a[4] = 0x8000000000000000ull;
-        c.bufs = {std::vector<uint32_t>(2 * 5 * n, 0), std::vector<uint32_t>(2 * 3 * n, 0), words64(a),
-                  ints(n, rng, -2000000000, 2000000000)};
-        c.isFloat = {false, false, false, false};
-        c.scalars = {scalar(n), scalar((long long)-0x123456789abcLL), scalar(0xF00000000000000Full)};
-        c.order = {0, 1, 2, 3, -1, -2, -3};
-        c.mayDecline = {"shaderInt64"};
-        runCase(c);
+        const std::vector<uint32_t> bvals = ints(n, rng, -2000000000, 2000000000);
+        for (const auto& part : kParts) {
+            Case c;
+            c.name = part.first;
+            c.src = std::string("extern \"C\" __global__ void ") + part.first +
+                    "(long long* o, unsigned long long* u, const long long* a, const int* b,"
+                    " int n, long long s, unsigned long long us) {\n"
+                    "  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;\n"
+                    "  long long x = a[i];\n  int bi = b[i];" + part.second + "\n}";
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>(2 * 3 * n, 0), std::vector<uint32_t>(2 * 3 * n, 0), words64(a), bvals};
+            c.isFloat = {false, false, false, false};
+            c.scalars = {scalar(n), scalar((long long)-0x123456789abcLL), scalar(0xF00000000000000Full)};
+            c.order = {0, 1, 2, 3, -1, -2, -3};
+            c.mayDecline = {"shaderInt64", "shaderFloat64"};   // shaderFloat64: i64double only
+            runCase(c);
+        }
     }
     {   // 64-bit integer atomics on global memory (shaderBufferInt64Atomics): add of values
         // that carry into the high word, signed min/max, and/or/xor, a compare-and-swap
@@ -918,6 +944,248 @@ extern "C" __global__ void i64warp(long long* o, unsigned* m, const long long* a
         c.scalars = {scalar(n)};
         c.order = {0, 1, 2, -1};
         c.mayDecline = {"shaderInt64", "32-wide subgroups"};
+        runCase(c);
+    }
+    {   // 8- and 16-bit integers: packed buffer elements written by neighbouring threads
+        // (no lost bytes), sign/zero extension on load, wrap on store and in locals,
+        // 1- and 2-byte scalar parameters
+        Case c;
+        c.name = "narrow";
+        c.src = R"(
+__device__ short twice(short v, unsigned char m) { return v * 2 + m; }
+extern "C" __global__ void narrow(signed char* c, unsigned char* uc, short* s, unsigned short* us, int* o,
+                                  const int* a, int n, short k, unsigned char b) {
+  __shared__ unsigned char sb[64];
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  int x = i < n ? a[i] : 0;
+  sb[threadIdx.x] = x;   // wraps to 8 bits in shared memory
+  __syncthreads();
+  if (i >= n) return;
+  short la[3];
+  for (int j = 0; j < 3; ++j) la[j] = x * (j + 50);
+  o[8 * n + i] = sb[63 - threadIdx.x] + la[0] - la[2];
+  c[i] = (signed char)(x + k);
+  uc[i] = x * 3 + b;
+  s[i] = x * 1000;
+  us[i] += (unsigned short)x;
+  signed char lc = c[i];
+  unsigned short lu = us[i];
+  lu += 60000;
+  short ls = s[i] >> 3;
+  unsigned char lb = b; lb *= 7;
+  o[i] = lc; o[n + i] = uc[i]; o[2 * n + i] = ls; o[3 * n + i] = lu; o[4 * n + i] = (signed char)x;
+  o[5 * n + i] = (unsigned short)(x * 77); o[6 * n + i] = lb + k + twice(x, x); o[7 * n + i] = us[i];
+  if (i % 7 == 0) c[n + i / 7] = lc * 2;
+})";
+        const int n = 3001;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        std::vector<uint32_t> usInit = ints((n + 1) / 2, rng, -2000000000, 2000000000);
+        c.bufs = {std::vector<uint32_t>((n + n / 7 + 4) / 4, 0x5a5a5a5au), std::vector<uint32_t>((n + 3) / 4, 0xa5a5a5a5u),
+                  std::vector<uint32_t>((n + 1) / 2, 0x77777777u), usInit, std::vector<uint32_t>((size_t)9 * n, 0),
+                  ints(n, rng, -100000, 100000)};
+        c.isFloat = {false, false, false, false, false, false};
+        c.scalars = {scalar(n), scalar((short)-1234), scalar((unsigned char)201)};
+        c.order = {0, 1, 2, 3, 4, 5, -1, -2, -3};
+        runCase(c);
+    }
+    {   // __half: packed 16-bit storage written by neighbouring threads, a __half scalar
+        // parameter, exactly rounded arithmetic compared bit for bit, comparisons, and
+        // the float-function intrinsics (rounded to half) within one half ulp
+        Case c;
+        c.name = "half";
+        c.src = R"(
+extern "C" __global__ void half(__half* h, float* f, int* c, const __half* a, const __half* b, int n, __half s) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  __half x = a[i], y = b[i];
+  h[i] = __hadd(x, y);
+  h[n + i] = __hmul(__hsub(x, y), s);
+  h[2 * n + i] = __hmax(x, y);
+  h[3 * n + i] = __hneg(__hmin(x, y));
+  h[4 * n + i] = __float2half(__half2float(x) * 3.1f);
+  h[5 * n + i] = hfloor(x);
+  h[6 * n + i] = hrint(__hmul(y, s));
+  h[7 * n + i] = __habs(y);
+  h[8 * n + i] = htrunc(__hmul(x, s));
+  h[9 * n + i] = hceil(y);
+  h[10 * n + i] = __float2half_rn(__half2float(x) * 1e-5f);
+  c[i] = __hlt(x, y) + 2 * __heq(x, y) + 4 * __hge(x, y) + 8 * __hne(x, s) + 16 * __hle(y, s) + 32 * __hgt(x, s);
+  f[i] = __half2float(hsin(x));
+  f[n + i] = __half2float(hcos(y));
+  f[2 * n + i] = __half2float(hexp(y));
+  f[3 * n + i] = __half2float(hexp2(x));
+  f[4 * n + i] = __half2float(hexp10(__hmul(y, s)));
+  f[5 * n + i] = __half2float(hlog(__habs(x)));
+  f[6 * n + i] = __half2float(hlog2(__habs(y)));
+  f[7 * n + i] = __half2float(hlog10(__habs(x)));
+  f[8 * n + i] = __half2float(hsqrt(__habs(x)));
+  f[9 * n + i] = __half2float(hrsqrt(__habs(y)));
+  f[10 * n + i] = __half2float(hrcp(x));
+  f[11 * n + i] = __half2float(__hdiv(x, y));
+  f[12 * n + i] = __half2float(__hfma(x, y, s));
+})";
+        const int n = 2999;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        // nonzero halves of either sign in [0.125, 4), with some equal pairs
+        auto halves = [&](int seed) {
+            std::mt19937 r((unsigned)seed);
+            std::vector<uint16_t> v(n);
+            for (auto& x : v) x = (uint16_t)(((r() & 1u) << 15) | (0x3000u + r() % 0x1000u));
+            return v;
+        };
+        std::vector<uint16_t> ha = halves(21), hb = halves(22);
+        for (int i = 0; i < n; i += 11) hb[i] = ha[i];
+        auto pack = [](const std::vector<uint16_t>& v) {
+            std::vector<uint32_t> w((v.size() + 1) / 2, 0);
+            std::memcpy(w.data(), v.data(), v.size() * 2);
+            return w;
+        };
+        c.bufs = {std::vector<uint32_t>((11 * n + 1) / 2, 0x3c003c00u), std::vector<uint32_t>(13 * n, 0),
+                  std::vector<uint32_t>(n, 0), pack(ha), pack(hb)};
+        c.isFloat = {false, true, false, false, false};
+        c.scalars = {scalar(n), scalar((uint16_t)0xbe00u)};   // s = -1.5 (the sign bit is the top bit of the 16)
+        c.order = {0, 1, 2, 3, 4, -1, -2};
+        c.cmp = Cmp::Half;
+        runCase(c);
+    }
+    {   // structs with 8/16-bit, __half and 64-bit members and padding: buffer, by-value,
+        // __shared__ and per-thread structs, whole-struct copies, packed member stores,
+        // 64-bit atomics on a struct member in a buffer, uchar4
+        Case c;
+        c.name = "mixstruct";
+        c.src = R"(
+struct Rec { signed char tag; unsigned char u; short s; int i; long long ll; float f; unsigned short us; __half h; };
+struct Pad { char c; int i; };
+struct Big { unsigned long long a; int b; };
+extern "C" __global__ void mixstruct(Rec* recs, Pad* pads, Big* bigs, uchar4* px, Rec q, int n) {
+  __shared__ Rec sh[64];
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  bool in = i < n;
+  Rec r = q;
+  if (in) r = recs[i];
+  sh[t] = r;
+  sh[t].tag += 3;
+  sh[t].s = sh[t].s * 7 + q.s;
+  sh[t].ll += (long long)q.i << 33;
+  sh[t].h = __hadd(sh[t].h, q.h);
+  __syncthreads();
+  Rec o = sh[63 - t];
+  if (!in) return;
+  recs[i].tag = o.tag; recs[i].u = o.u + 1; recs[i].s = o.s; recs[i].i = o.i ^ o.tag;
+  recs[i].ll = o.ll - r.ll * 3; recs[i].f = o.f * 0.5f + (float)r.u; recs[i].us = o.us + r.us;
+  recs[i].h = __hmul(o.h, r.h);
+  pads[i].c = (char)(pads[i].i + i); pads[i].i += pads[i].c;
+  atomicAdd(&bigs[i % 4].a, (unsigned long long)(r.i & 0xffff) << 30);
+  atomicMax(&bigs[4].a, (unsigned long long)r.ll);
+  bigs[5 + i].b = (int)(bigs[5 + i].a >> 40) + r.tag;
+  bigs[5 + i].a = (unsigned long long)r.ll * 5u;
+  Rec loc[2];
+  loc[i & 1] = r; loc[(i + 1) & 1] = q;
+  loc[1].u = 200; loc[0].tag = -5;
+  recs[n + i] = loc[i & 1];
+  recs[2 * n + i] = loc[(i + 1) & 1];
+  uchar4 p = px[i];
+  px[i] = make_uchar4(p.w, p.x + 1, p.y * 2, p.z ^ 0x5a);
+})";
+        const int n = 64 * 30 - 17;
+        c.block = {64, 1, 1};
+        c.grid = {30, 1, 1};
+        // Rec is 24 bytes (6 words), Pad 8 (2), Big 16 (4); random bytes everywhere, so every
+        // member (and the padding, which must survive) starts arbitrary
+        std::vector<uint32_t> recs = ints((size_t)6 * 3 * n, rng, INT32_MIN, INT32_MAX);
+        std::vector<uint32_t> pads = ints((size_t)2 * n, rng, INT32_MIN, INT32_MAX);
+        std::vector<uint32_t> bigs = ints((size_t)4 * (5 + n), rng, INT32_MIN, INT32_MAX);
+        for (int b = 0; b < 5; ++b) { bigs[4 * b] = 0; bigs[4 * b + 1] = b == 4 ? 0 : 1u << b; }
+        std::vector<uint8_t> qb(24);
+        for (auto& x : qb) x = (uint8_t)rng();
+        const uint16_t hq = 0x3c66;   // a finite half for q.h
+        std::memcpy(qb.data() + 22, &hq, 2);
+        for (int i = 0; i < 3 * n; ++i) {   // finite half and float members (NaN payloads are not compared)
+            uint16_t h = (uint16_t)(0x3000u + (uint32_t)rng() % 0x1000u);
+            std::memcpy(reinterpret_cast<uint8_t*>(recs.data()) + 24 * i + 22, &h, 2);
+            const float f = (float)((int)(rng() % 20001) - 10000) / 16.0f;   // a finite float member
+            std::memcpy(reinterpret_cast<uint8_t*>(recs.data()) + 24 * i + 16, &f, 4);
+        }
+        {
+            const float f = 2.5f;
+            std::memcpy(qb.data() + 16, &f, 4);
+        }
+        c.bufs = {recs, pads, bigs, ints(n, rng, INT32_MIN, INT32_MAX)};
+        c.isFloat = {false, false, false, false};
+        c.scalars = {qb, scalar(n)};
+        c.order = {0, 1, 2, 3, -1, -2};
+        c.mayDecline = {"shaderInt64"};
+        runCase(c);
+    }
+    {   // a struct with a double member (shaderFloat64) and a double atomic on it
+        Case c;
+        c.name = "dstruct";
+        c.src = R"(
+struct DS { int k; double d; short s; };
+extern "C" __global__ void dstruct(DS* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  a[i].d = a[i].d * 0.5 + a[i].k + a[i].s;
+  a[i].s = (short)a[i].k;
+  atomicAdd(&a[n].d, 0.25);
+})";
+        const int n = 1000;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)((n + 127) / 128), 1, 1};
+        std::vector<uint32_t> a((size_t)6 * (n + 1), 0);
+        for (int i = 0; i <= n; ++i) {
+            const int k = (int)(rng() % 2001) - 1000;
+            const double d = (double)((int)(rng() % 100000)) / 64.0;
+            std::memcpy(&a[6 * i], &k, 4);
+            std::memcpy(&a[6 * i + 2], &d, 8);
+            a[6 * i + 4] = rng();
+        }
+        c.bufs = {a};
+        c.isFloat = {false};
+        c.scalars = {scalar(n)};
+        c.order = {0, -1};
+        c.mayDecline = {"shaderFloat64", "shaderInt64", "Int64Atomics"};
+        runCase(c);
+    }
+    {   // atomics on 8/16-bit or __half data are declined with a reason (the CPU tiers
+        // have none either), not miscompiled as 32-bit atomics on the containing word
+        const char* src = "extern \"C\" __global__ void natom(unsigned short* p) { atomicAdd(&p[threadIdx.x], 1); }";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "natom", err);
+        CHECK(!gk && err.find("8/16-bit") != std::string::npos, "atomics on narrow data are declined: " + err);
+    }
+    {   // the fp16 codec bit for bit: every one of the 65536 halves to float, and floats of
+        // every exponent (subnormal results, ties, overflow to infinity, NaN, ±0) to half
+        Case c;
+        c.name = "halfcodec";
+        c.src = R"(
+extern "C" __global__ void halfcodec(float* hf, __half* fh, const __half* all, const float* f, int n, int m) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) hf[i] = __half2float(all[i]);
+  if (i < m) fh[i] = __float2half(f[i]);
+})";
+        const int n = 65536, m = 131072;
+        c.block = {256, 1, 1};
+        c.grid = {(uint32_t)(m / 256), 1, 1};
+        std::vector<uint32_t> all(n / 2);
+        for (uint32_t i = 0; i < (uint32_t)n / 2; ++i) all[i] = (2 * i) | ((2 * i + 1) << 16);
+        std::mt19937 r(31);
+        std::vector<uint32_t> f(m);
+        for (int i = 0; i < m; ++i) {
+            const uint32_t e = 96 + r() % 56;                    // around the half range
+            f[i] = (r() & 0x80000000u) | (e << 23) | (r() & 0x7fffffu);
+            if (i % 4 == 1) f[i] &= ~0xfffu;                     // many exact ties / near-ties
+            if (i % 4 == 2) f[i] = (f[i] & ~0x1fffu) | 0x1000u;  // exact normal-range ties
+        }
+        const uint32_t edge[] = {0x00000000u, 0x80000000u, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7f800001u,
+                                 0x477fe000u, 0x477fefffu, 0x477ff000u, 0x47800000u, 0x38800000u, 0x387fe000u,
+                                 0x387ff000u, 0x33800000u, 0x33000000u, 0x33000001u, 0x32ffffffu, 0x387fc000u,
+                                 0x00000001u, 0x3f800000u, 0xc7800000u, 0x7f7fffffu};
+        for (size_t i = 0; i < sizeof(edge) / 4; ++i) f[i * 4 + 3] = edge[i];
+        c.bufs = {std::vector<uint32_t>(n, 0), std::vector<uint32_t>(m / 2, 0), all, f};
+        c.isFloat = {false, false, false, false};
+        c.scalars = {scalar(n), scalar(m)};
+        c.order = {0, 1, 2, 3, -1, -2};
         runCase(c);
     }
     {   // double precision, where the device has shaderFloat64

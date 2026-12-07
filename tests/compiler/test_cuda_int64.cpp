@@ -7,7 +7,8 @@
 //   - unary `~` (missing from the PTX code generator);
 //   - __match_any_sync on 64-bit and float values (compared truncated to 32
 //     bits / converted to int instead of by their bit pattern);
-//   - __double_as_longlong / __longlong_as_double on the compiled tier.
+//   - __double_as_longlong / __longlong_as_double on the compiled tier;
+//   - max/min of unsigned 64-bit values (the compiled and SSA tiers compared signed).
 #undef NDEBUG
 #include "vgre/compiler/backend/backend_registry.h"
 #include "vgre/compiler/backend/execution_backend.h"
@@ -18,6 +19,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <string>
@@ -29,6 +31,14 @@ namespace be = vgre::compiler::backend;
 static int g_fail = 0;
 #define CHECK(c, m) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", std::string(m).c_str(), __LINE__); ++g_fail; } } while (0)
 
+static void setEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1); else unsetenv(name);
+#endif
+}
+
 // Run `src`'s kernel k on `tier`; false (with the reason printed) if the tier declines.
 static bool run(const std::string& tier, const std::string& src, int grid, int block, void** args, int n) {
     std::string err;
@@ -37,8 +47,11 @@ static bool run(const std::string& tier, const std::string& src, int grid, int b
         if (!k) { std::printf("  compiled declined: %s\n", err.c_str()); return false; }
         return k->launch({(uint32_t)grid, 1, 1}, {(uint32_t)block, 1, 1}, args, n);
     }
-    if (tier == "ssa") {
+    if (tier == "ssa" || tier == "ssa-eval") {
+        // ssa-eval: the portable evaluator (VGRE_SSA_NATIVE=0), as on hosts without a native emitter
+        if (tier == "ssa-eval") setEnv("VGRE_SSA_NATIVE", "0");
         auto k = fe::SsaProgram::compile(src, "k", err);
+        if (tier == "ssa-eval") setEnv("VGRE_SSA_NATIVE", nullptr);
         if (!k) { std::printf("  ssa declined: %s\n", err.c_str()); return false; }
         return k->launch({(uint32_t)grid, 1, 1}, {(uint32_t)block, 1, 1}, args, n);
     }
@@ -54,7 +67,7 @@ static bool run(const std::string& tier, const std::string& src, int grid, int b
     return true;
 }
 
-static const char* kTiers[] = {"compiled", "ssa", "interpreter"};
+static const char* kTiers[] = {"compiled", "ssa", "ssa-eval", "interpreter"};
 
 // ── scalar 64-bit arithmetic ─────────────────────────────────────────────────
 #define INT64_BODY                                                                        \
@@ -81,8 +94,15 @@ static const char* kTiers[] = {"compiled", "ssa", "interpreter"};
     o[i] = y; o[n + i] = narrow + un; o[2 * n + i] = sw + acc;                            \
     o[3 * n + i] = ax % 1000 + (x != 0) * 10 + (q > 0xFFFFFFFFull) * 100 + (q >= 0x8000000000000000ull) * 1000 \
                    + (q < us) * 10000 + (q <= 5ull) * 100000 + (long long)((double)q * 1e-9) * 1000000; \
-    u[i] = q; u[n + i] = ~q ^ (q << 7); u[2 * n + i] = q >> 60;                           \
+    u[i] = q; u[n + i] = ~q ^ (q << 7);                                                   \
+    u[2 * n + i] = (q >> 60) + max(q, us) - min(q, 5ull) + (unsigned long long)max(x, (long long)bi); \
     u[3 * n + i] = (unsigned long long)bi * 3u + (unsigned long long)(unsigned)bi + ~bi + (bi >> (us & 7ull));
+
+// CUDA's integer max/min overloads, for the host reference (unsigned 64-bit
+// compares as unsigned).
+static unsigned long long max(unsigned long long a, unsigned long long b) { return a > b ? a : b; }
+static unsigned long long min(unsigned long long a, unsigned long long b) { return a < b ? a : b; }
+static long long max(long long a, long long b) { return a > b ? a : b; }
 
 // The host reference must wrap on signed overflow as the device tiers do (CUDA's
 // integers wrap); -fwrapv is set for this file, and |x| of INT64_MIN — whose
@@ -182,7 +202,7 @@ static void testWarp() {
     for (const char* tier : kTiers) {
         // SSA declines a float match (it has no bit reinterpretation); it runs the rest
         std::string src = srcAll;
-        const bool noFloat = std::string(tier) == "ssa";
+        const bool noFloat = std::string(tier).rfind("ssa", 0) == 0;
         if (noFloat) src.replace(src.find("  m[3 * n + i]"), std::string("  m[3 * n + i] = __match_any_sync(0xffffffffu, f[i]);").size(), "");
         std::vector<long long> o(3 * n, 0);
         std::vector<unsigned> m(4 * n, 0);

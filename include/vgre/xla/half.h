@@ -87,7 +87,7 @@ inline uint16_t f32_to_f16(float f) {
         uint32_t q = m >> shift;
         const uint32_t rem = m & ((1u << shift) - 1u), half = 1u << (shift - 1);
         if (rem > half || (rem == half && (q & 1u))) ++q;    // RNE
-        return (uint16_t)(sign | (q & 0x3FFu));
+        return (uint16_t)(sign | q);   // q == 0x400: rounded up to the smallest normal
     }
     return (uint16_t)sign;                                    // underflow → ±0
 }

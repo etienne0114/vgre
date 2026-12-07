@@ -543,8 +543,9 @@ struct VulkanKernel::Impl {
             size32.requiredSubgroupSize = 32;
             cpci.stage.pNext = &size32;
         }
-        if (d.vkCreateComputePipelines(d.device, 0, 1, &cpci, nullptr, &p->pipeline) != VK_SUCCESS) {
-            why = "vkCreateComputePipelines failed";
+        if (const VkResult vr = d.vkCreateComputePipelines(d.device, 0, 1, &cpci, nullptr, &p->pipeline);
+            vr != VK_SUCCESS) {
+            why = "vkCreateComputePipelines failed (VkResult " + std::to_string((int)vr) + ")";
             destroy(*p);
             return nullptr;
         }
@@ -653,7 +654,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         if (!resolve || !resolve(ptr, base, size))
             return decline("pointer argument " + std::to_string(i) + " is not a known device allocation");
         const size_t offBytes = (size_t)(static_cast<const uint8_t*>(ptr) - static_cast<const uint8_t*>(base));
-        if (offBytes % sp.bytes != 0) return decline("pointer argument " + std::to_string(i) + " is misaligned");
+        if (offBytes % sp.bytes != 0 || (sp.align && offBytes % sp.align != 0))
+            return decline("pointer argument " + std::to_string(i) + " is misaligned");
         if (offBytes / sp.bytes > 0xFFFFFFFFull) return decline("pointer offset exceeds 32 bits");
         const uint32_t elemOff = (uint32_t)(offBytes / sp.bytes);
         std::memcpy(pc.data() + sp.pcOffset, &elemOff, 4);

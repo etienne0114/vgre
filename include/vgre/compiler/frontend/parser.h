@@ -21,6 +21,11 @@ struct ParseResult {
 // Lex + parse `source` into a Module of kernels.
 ParseResult parse(const std::string& source);
 
+// Rewrite every scalar `__shared__` struct or `__half` variable `s` as a one-element
+// array (`s` → `s[0]` in every use), so tiers that implement `__shared__` arrays
+// of those types (the compiled tier, the PTX code generator) run them too.
+void lowerSharedScalarsToArrays(Module& m);
+
 }  // namespace frontend
 }  // namespace compiler
 }  // namespace vgre

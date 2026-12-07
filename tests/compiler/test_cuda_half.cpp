@@ -10,11 +10,13 @@
 #include "vgre/compiler/backend/backend_registry.h"
 #include "vgre/compiler/backend/execution_backend.h"
 #include "vgre/compiler/frontend/codegen.h"
+#include "vgre/compiler/cpu_cuda_fp16.h"
 #include "vgre/xla/half.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 using namespace vgre::compiler::frontend;
@@ -82,7 +84,33 @@ extern "C" __global__ void hlt(int* out, const __half* a, const __half* b, int n
     if (i < n) out[i] = __hlt(a[i], b[i]);
 })";
 
+// The codec against an independent conversion (scaled doubles, cpu_cuda_fp16.h) over
+// floats whose exponent is in or near half's range (every mantissa near a rounding
+// boundary or the top of a binade, a stride elsewhere), NaNs aside (the codec
+// canonicalises their payload). A value just below the smallest normal half used to
+// round to 0x0400 and then lose that bit, giving ±0.
+static void checkCodec() {
+    size_t bad = 0, n = 0;
+    for (uint32_t e = 90; e <= 160; ++e)
+        for (uint32_t m = 0; m < (1u << 23); m += (m >= 0x7F0000u || (m & 0x1FFFu) < 64u || (m & 0x1FFFu) > 0x1FC0u) ? 1u : 61u)
+            for (uint32_t sgn = 0; sgn < 2; ++sgn) {
+                const uint32_t bits = (sgn << 31) | (e << 23) | m;
+                float f;
+                std::memcpy(&f, &bits, 4);
+                const uint16_t a = f32_to_f16(f);
+                const uint16_t b = vgre_cuda::f32_to_f16_bits(f, vgre_cuda::FloatRounding::NearestEven);
+                ++n;
+                if (a != b && bad++ < 3) std::printf("  f32_to_f16(%08x) = %04x, expected %04x\n", bits, a, b);
+                const float back = f16_to_f32(b);
+                const uint16_t again = f32_to_f16(back);
+                if (again != b && bad++ < 3) std::printf("  round trip of %04x gives %04x\n", b, again);
+            }
+    std::printf("  f32->f16 codec: %zu values, %zu mismatches\n", n, bad);
+    CHECK(bad == 0, "f32_to_f16 rounds like an independent conversion");
+}
+
 int main() {
+    checkCodec();
     const int N = 96;
     std::vector<float> f(N);
     for (int i = 0; i < N; ++i) f[i] = (i - 48) * 0.3125f;   // exact in fp16 and fp32

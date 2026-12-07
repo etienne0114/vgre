@@ -72,7 +72,7 @@ enum Glsl : uint32_t {
     G_Cos = 14, G_Tan = 15, G_Asin = 16, G_Acos = 17, G_Atan = 18, G_Sinh = 19, G_Cosh = 20,
     G_Tanh = 21, G_Atan2 = 25, G_Pow = 26, G_Exp = 27, G_Log = 28, G_Exp2 = 29, G_Log2 = 30,
     G_Sqrt = 31, G_InverseSqrt = 32, G_UMin = 38, G_SMin = 39, G_UMax = 41, G_SMax = 42,
-    G_FClamp = 43, G_Fma = 50, G_NMin = 79, G_NMax = 80,
+    G_FClamp = 43, G_Fma = 50, G_Ldexp = 53, G_FindUMsb = 75, G_NMin = 79, G_NMax = 80,
 };
 
 struct Reject { std::string why; };
@@ -85,6 +85,14 @@ bool isInt(VK k) { return k == VK::I32 || k == VK::U32 || k == VK::I64 || k == V
 bool is64(VK k) { return k == VK::I64 || k == VK::U64 || k == VK::F64; }
 bool isSigned(VK k) { return k == VK::I32 || k == VK::I64; }
 uint32_t bytesOf(VK k) { return is64(k) ? 8u : 4u; }
+// The byte width of an 8/16-bit C scalar type (char, short, __half), else 0: such values
+// are held in 32-bit registers and wrapped (or rounded) to their width on every store.
+uint32_t narrowBytes(const Type& t) {
+    if (t.ptr != 0) return 0;
+    if (t.base == Type::Char) return 1;
+    if (t.base == Type::Short || t.base == Type::Half) return 2;
+    return 0;
+}
 // The integer kind that holds a float's bits (bits storage, float atomics).
 VK bitsKind(VK k) { return k == VK::F64 ? VK::U64 : VK::U32; }
 bool isFloat(VK k) { return k == VK::F32 || k == VK::F64; }
@@ -108,6 +116,8 @@ struct Var {
     std::shared_ptr<Var> base;   // Ptr: what it points into
     bool bits = false;     // F32 held as its 32-bit pattern (uint storage) — __shared__ floats,
                            // so float atomics can run on them as integer atomics
+    uint32_t narrow = 0;   // Buffer of char/short/__half: elements are packed 1/2-byte fields
+                           // of the buffer's 32-bit words
 };
 
 // A pointer value: an element offset into a buffer or array, and the C type it
@@ -115,11 +125,15 @@ struct Var {
 // 4-byte base); a struct element spans SLay::words of them.
 struct PtrVal { Var base; Val off; Type elem; };
 
-// A struct whose members are all 32-bit int/unsigned/float: member i is word i.
+// A struct as a run of 32-bit words (its size / 4, padding included): member i
+// starts at word woff[i]; a 64-bit member (wide) spans two words, an 8/16-bit or
+// __half member (nb = 1/2) is a field of its word at byte `byte`.
 struct SLay {
     std::string name;
     std::vector<std::string> names;
     std::vector<Type> types;
+    std::vector<uint32_t> woff, nb, byte;
+    std::vector<bool> wide;
     uint32_t words = 0;
     VK uniform = VK::U32;   // storage kind for a buffer of them: F32 when every member is float
 };
@@ -134,6 +148,9 @@ struct LRef {
     uint32_t bufVar = 0;   // storage buffer: its variable and the element index
     uint32_t bufIdx = 0;
     bool bits = false;     // the storage holds the F32 value's bits as a uint (see Var::bits)
+    uint32_t narrow = 0;   // a packed 1/2-byte field of the word at `ptr`, at bit `shift`
+    uint32_t shift = 0;    //   (a U32 value id)
+    uint32_t ptrHi = 0;    // a 64-bit struct member: its low word at `ptr`, high word here
 };
 
 // A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
@@ -440,17 +457,23 @@ public:
                 Type pointee = p.type; pointee.ptr = 0;
                 const VK ek = isStructType(pointee) ? layout(pointee).uniform : scalarKind(p.type, /*pointee=*/true);
                 if (ek == VK::Bool) reject("bool* parameters are not supported on the GPU tier");
+                const uint32_t nb = narrowBytes(pointee);   // char/short/__half: packed in 32-bit words
                 sp.buffer = true;
                 sp.binding = out.numBuffers++;
-                sp.bytes = bytesOf(ek);
+                sp.bytes = nb ? nb : bytesOf(ek);
+                if (isStructType(pointee)) {   // 64-bit members: their 64-bit words must be even words
+                    const SLay& L = layout(pointee);
+                    for (bool w : L.wide) if (w) sp.align = 8;
+                }
                 Var v;
                 v.kind = Var::Buffer;
                 v.sc = SC_StorageBuffer;
                 v.k = ek;
+                v.narrow = nb;
                 v.ctype = p.type; v.ctype.ptr = 0;
                 v.param = (int)i;
                 v.var = newId();
-                emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(ek)), v.var, SC_StorageBuffer});
+                emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(nb ? VK::U32 : ek)), v.var, SC_StorageBuffer});
                 emit(annots_, OpDecorate, {v.var, Dec_DescriptorSet, 0});
                 emit(annots_, OpDecorate, {v.var, Dec_Binding, sp.binding});
                 // Several pointer arguments may share one allocation (CUDA has no
@@ -470,19 +493,20 @@ public:
                 sp.pcOffset = pcBytes;
                 sp.bytes = 4 * L.words;   // the struct's bytes, copied as they are
                 structPushes.push_back({p.name, p.type, (uint32_t)pcMembers.size()});
-                for (uint32_t w = 0; w < L.words; ++w) {
-                    pcMembers.push_back(typeOf(storageKind(L.types[w])));
+                for (uint32_t w = 0; w < L.words; ++w) {   // raw words (members are read through the copy)
+                    pcMembers.push_back(tInt_);
                     pcOffsets.push_back(pcBytes);
                     pcBytes += 4;
                 }
             } else if (p.type.ptr == 0) {
                 const VK sk = scalarKind(p.type, false);
                 const uint32_t sz = bytesOf(sk);
+                const uint32_t nb = narrowBytes(p.type);   // 1/2 bytes from the host in a 32-bit slot
                 pcBytes = (pcBytes + sz - 1) / sz * sz;
                 sp.pcOffset = pcBytes;
-                sp.bytes = p.type.base == Type::Bool ? 1 : sz;
+                sp.bytes = p.type.base == Type::Bool ? 1 : nb ? nb : sz;
                 pushes.push_back({p.name, (int)i, (uint32_t)pcMembers.size(), sk, p.type});
-                pcMembers.push_back(typeOf(sk == VK::Bool ? VK::I32 : sk));
+                pcMembers.push_back(nb ? tInt_ : typeOf(sk == VK::Bool ? VK::I32 : sk));
                 pcOffsets.push_back(pcBytes);
                 pcBytes += sz;
             } else {
@@ -544,12 +568,13 @@ public:
             d.p = {v, {constU(0), VK::I32}, sp.t};
             d.lay = &L;
             for (uint32_t w = 0; w < L.words; ++w) {
-                const VK k = storageKind(L.types[w]);
                 const uint32_t pp = newId();
-                body(OpAccessChain, {pointer(SC_PushConstant, typeOf(k)), pp, pcVar_, constU(sp.member + w)});
+                body(OpAccessChain, {pointer(SC_PushConstant, tInt_), pp, pcVar_, constU(sp.member + w)});
                 const uint32_t id = newId();
-                body(OpLoad, {typeOf(k), id, pp});
-                store(memberRef(d, w), {id, k});
+                body(OpLoad, {tInt_, id, pp});
+                const uint32_t lp = newId();
+                body(OpAccessChain, {pointer(SC_Function, tInt_), lp, v.var, constU(w)});
+                body(OpStore, {lp, id});
             }
             fn_.scopes.back()[sp.name] = v;
         }
@@ -617,7 +642,7 @@ private:
     uint32_t tUvec2_ = 0;
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     bool usesI64Atomics_ = false;
-    std::map<uint32_t, uint32_t> uintAlias_;    // float buffer → its 32-bit integer view
+    std::map<uint64_t, uint32_t> uintAlias_;    // (buffer, 64-bit?) → its integer view
     FnState fn_;
 
     // ── Words ──────────────────────────────────────────────────────────────────
@@ -744,7 +769,8 @@ private:
     // C scalar type → value kind. `pointee`: classifying a pointer's element.
     VK scalarKind(const Type& t, bool pointee) {
         switch (t.base) {
-            case Type::Int: return t.isUnsigned ? VK::U32 : VK::I32;
+            case Type::Int: case Type::Char: case Type::Short: return t.isUnsigned ? VK::U32 : VK::I32;
+            case Type::Half: return VK::F32;   // the value, rounded to half precision on every store
             case Type::Long: i64Type(); return t.isUnsigned ? VK::U64 : VK::I64;
             case Type::Float: return VK::F32;
             case Type::Double: f64Type(); return VK::F64;
@@ -752,7 +778,7 @@ private:
             default: break;
         }
         reject(std::string(pointee ? "pointer element type" : "scalar type") +
-               " is not supported on the GPU tier (char/short/half)");
+               " is not supported on the GPU tier");
     }
     // The storage kind of a C object type (bool objects hold 0/1 in an int).
     VK storageKind(const Type& t) {
@@ -772,15 +798,29 @@ private:
         bool allFloat = !d->members.empty();
         for (size_t i = 0; i < d->members.size(); ++i) {
             const StructMember& m = d->members[i];
-            const bool ok32 = m.type.ptr == 0 && (m.type.base == Type::Int || m.type.base == Type::Float);
-            if (!ok32 || m.offset != (int)(4 * i))
-                reject("struct '" + d->name + "': only 32-bit int/unsigned/float members are supported on the GPU tier");
+            const Type& t = m.type;
+            const bool scalar = t.ptr == 0 && (t.base == Type::Int || t.base == Type::Float || t.base == Type::Long ||
+                                               t.base == Type::Double || narrowBytes(t));
+            if (!scalar)
+                reject("struct '" + d->name + "': member '" + m.name +
+                       "' is not an integer or floating-point scalar (not supported on the GPU tier)");
+            const uint32_t nb = narrowBytes(t);
+            const bool wide = !nb && is64(scalarKind(t, false));   // rejects 64-bit types the device lacks
+            const uint32_t align = nb ? nb : wide ? 8 : 4;
+            if (m.offset < 0 || m.offset % (int)align != 0)
+                reject("struct '" + d->name + "': member '" + m.name + "' is not naturally aligned");
             L.names.push_back(m.name);
-            L.types.push_back(m.type);
-            allFloat = allFloat && m.type.base == Type::Float;
+            L.types.push_back(t);
+            L.woff.push_back((uint32_t)m.offset / 4);
+            L.nb.push_back(nb);
+            L.byte.push_back((uint32_t)m.offset % 4);
+            L.wide.push_back(wide);
+            allFloat = allFloat && t.base == Type::Float;
         }
-        L.words = (uint32_t)d->members.size();
-        if (L.words == 0 || d->size != (int)(4 * L.words)) reject("struct '" + d->name + "' has padding (not supported on the GPU tier)");
+        if (d->members.empty() || d->size <= 0 || d->size % 4 != 0)
+            reject("struct '" + d->name + "': its size (" + std::to_string(d->size) +
+                   " bytes) is not a multiple of 4 (not supported on the GPU tier)");
+        L.words = (uint32_t)d->size / 4;
         L.uniform = allFloat ? VK::F32 : VK::U32;
         return lays_.emplace(t.structName, std::move(L)).first->second;
     }
@@ -789,6 +829,9 @@ private:
     // Make `r` (a word of `base`) the C object of type `t` it holds: the same kind,
     // or a float held as the bits of an integer word.
     void adapt(LRef& r, const Var& base, const Type& t) {
+        const uint32_t nbT = narrowBytes(t), nbB = narrowBytes(base.ctype);
+        if (nbT != nbB || (nbT && (t.base == Type::Half) != (base.ctype.base == Type::Half)))
+            reject("a pointer cast between 8/16-bit (or __half) and other data is not supported on the GPU tier");
         const VK k = storageKind(t);
         r.ctype = t;
         if (k == base.k && !base.bits) return;
@@ -832,6 +875,19 @@ private:
 
     // ── Values ─────────────────────────────────────────────────────────────────
     Val load(const LRef& r) {
+        if (r.ptrHi) {   // a 64-bit struct member: two 32-bit words, low first
+            const uint32_t lo = newId(), hi = newId();
+            body(OpLoad, {tInt_, lo, r.ptr});
+            body(OpLoad, {tInt_, hi, r.ptrHi});
+            return fromWords({{lo, VK::U32}, {hi, VK::U32}}, r.k);
+        }
+        if (r.narrow) {   // a packed field: shift it down, then widen (or decode the half)
+            const uint32_t w = newId();
+            body(OpLoad, {tInt_, w, r.ptr});
+            const Val f = bin(OpShiftRightLogical, VK::U32, w, r.shift);
+            if (r.ctype.base == Type::Half) return halfBitsToF32(bin(OpBitwiseAnd, VK::U32, f.id, constU(0xffff)));
+            return wrapNarrow(f, r.narrow, !r.ctype.isUnsigned);
+        }
         const uint32_t id = newId();
         if (r.bits) {
             body(OpLoad, {typeOf(bitsKind(r.k)), id, r.ptr});
@@ -841,6 +897,43 @@ private:
         return {id, r.k};
     }
     void store(const LRef& r, Val v) {
+        if (r.ptrHi) {
+            v = toCType(v, r.ctype, r.k);
+            const std::vector<Val> w = toWords(v);
+            body(OpStore, {r.ptr, w[0].id});
+            body(OpStore, {r.ptrHi, w[1].id});
+            if (r.bufParam >= 0) written_.insert(r.bufParam);
+            return;
+        }
+        if (r.narrow && r.sc == SC_Function) {   // private memory: no other thread shares the word
+            v = toCType(v, r.ctype, r.k);
+            const Val bits = r.ctype.base == Type::Half ? f32ToHalfBits(v)
+                                                         : bin(OpBitwiseAnd, VK::U32, conv(v, VK::U32).id,
+                                                               constU((1u << (8 * r.narrow)) - 1));
+            const Val mask = bin(OpShiftLeftLogical, VK::U32, constU((1u << (8 * r.narrow)) - 1), r.shift);
+            const uint32_t w = newId();
+            body(OpLoad, {tInt_, w, r.ptr});
+            const Val kept = bin(OpBitwiseAnd, VK::U32, w, un(OpNot, VK::U32, mask.id).id);
+            const Val nw = bin(OpBitwiseOr, VK::U32, kept.id, bin(OpShiftLeftLogical, VK::U32, bits.id, r.shift).id);
+            body(OpStore, {r.ptr, nw.id});
+            return;
+        }
+        if (r.narrow) {
+            // Neighbouring fields of the word may belong to other threads: clear and set
+            // this field's bits with two atomics, leaving the rest of the word alone.
+            v = toCType(v, r.ctype, r.k);
+            const Val bits = r.ctype.base == Type::Half ? f32ToHalfBits(v)
+                                                         : bin(OpBitwiseAnd, VK::U32, conv(v, VK::U32).id,
+                                                               constU((1u << (8 * r.narrow)) - 1));
+            const Val mask = bin(OpShiftLeftLogical, VK::U32, constU((1u << (8 * r.narrow)) - 1), r.shift);
+            const Val keep = un(OpNot, VK::U32, mask.id);
+            const Val put = bin(OpShiftLeftLogical, VK::U32, bits.id, r.shift);
+            const uint32_t scope = constU(Scope_Device), sem = constU(0);
+            body(OpAtomicAnd, {tInt_, newId(), r.ptr, scope, sem, keep.id});
+            body(OpAtomicOr, {tInt_, newId(), r.ptr, scope, sem, put.id});
+            if (r.bufParam >= 0) written_.insert(r.bufParam);
+            return;
+        }
         v = toCType(v, r.ctype, r.k);
         if (r.bits) v = un(OpBitcast, bitsKind(r.k), v.id);
         body(OpStore, {r.ptr, v.id});
@@ -881,16 +974,139 @@ private:
             if (is64(to)) return un(isSigned(v.k) ? OpSConvert : OpUConvert, to, v.id);   // widen by the source's sign
             return un(OpUConvert, to, v.id);                     // narrow: keep the low 32 bits
         }
+        if (isInt(v.k) && is64(v.k)) return int64ToFloat(v, to);
         if (isInt(v.k)) return un(isSigned(v.k) ? OpConvertSToF : OpConvertUToF, to, v.id);
         if (isInt(to)) return un(isSigned(to) ? OpConvertFToS : OpConvertFToU, to, v.id);
         return un(OpFConvert, to, v.id);                          // F32 <-> F64
     }
     Val truth(Val v) { return conv(v, VK::Bool); }
+    // A 64-bit integer to float or double, rounded to nearest even as C (and the CPU
+    // tiers) do. Drivers may lower OpConvert[SU]ToF on 64-bit integers by converting
+    // the two halves and adding them, which rounds twice (Mesa does); here the
+    // value's top mantissa bits are rounded in integer arithmetic and then scaled by
+    // a power of two, both exact.
+    Val int64ToFloat(Val v, VK to) {
+        const bool sgn = isSigned(v.k);
+        const uint32_t mant = to == VK::F64 ? 53 : 24;
+        Val a{v.id, VK::U64};
+        Val neg{};
+        if (sgn) {
+            neg = bin(OpSLessThan, VK::Bool, v.id, constOf(VK::I64, 0).id);
+            a = select(neg, bin(OpISub, VK::U64, constOf(VK::U64, 0).id, v.id), a);   // |v| (2^63 for INT64_MIN)
+        }
+        const Val lo = un(OpUConvert, VK::U32, a.id);
+        const Val hi = un(OpUConvert, VK::U32, bin(OpShiftRightLogical, VK::U64, a.id, constU(32)).id);
+        const Val hasHi = bin(OpINotEqual, VK::Bool, hi.id, constU(0));
+        const Val msb = select(hasHi, bin(OpIAdd, VK::I32, ext(G_FindUMsb, VK::I32, {hi.id}).id, constU(32)),
+                               ext(G_FindUMsb, VK::I32, {lo.id}));   // -1 for 0
+        // a value < 2^mant converts exactly as its two halves: hi · 2^32 + lo
+        auto exact = [&](Val x) {
+            const Val xl = un(OpUConvert, VK::U32, x.id);
+            const Val xh = un(OpUConvert, VK::U32, bin(OpShiftRightLogical, VK::U64, x.id, constU(32)).id);
+            const Val fl = un(OpConvertUToF, to, xl.id), fh = un(OpConvertUToF, to, xh.id);
+            return bin(OpFAdd, to, ext(G_Ldexp, to, {fh.id, constU(32)}).id, fl.id);
+        };
+        // otherwise keep `mant` bits: m = a >> sh, rounded to nearest even on the rest
+        const Val sh = ext(G_SMax, VK::I32, {bin(OpISub, VK::I32, msb.id, constU(mant - 1)).id, constU(1)});
+        const Val sh64 = un(OpSConvert, VK::U64, sh.id);
+        const Val m = bin(OpShiftRightLogical, VK::U64, a.id, sh.id);
+        const Val one = constOf(VK::U64, 1);
+        const Val rem = bin(OpBitwiseAnd, VK::U64, a.id,
+                            bin(OpISub, VK::U64, bin(OpShiftLeftLogical, VK::U64, one.id, sh64.id).id, one.id).id);
+        const Val half = bin(OpShiftLeftLogical, VK::U64, one.id, bin(OpISub, VK::U64, sh64.id, one.id).id);
+        const Val odd = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U64, m.id, one.id).id, constOf(VK::U64, 0).id);
+        const Val up = bin(OpLogicalOr, VK::Bool, bin(OpUGreaterThan, VK::Bool, rem.id, half.id).id,
+                           bin(OpLogicalAnd, VK::Bool, bin(OpIEqual, VK::Bool, rem.id, half.id).id, odd.id).id);
+        const Val mr = bin(OpIAdd, VK::U64, m.id, select(up, one, constOf(VK::U64, 0)).id);   // ≤ 2^mant: exact
+        const Val rounded = ext(G_Ldexp, to, {exact(mr).id, sh.id});
+        const Val small = bin(OpSLessThan, VK::Bool, msb.id, constU(mant));
+        Val r = select(small, exact(a), rounded);
+        if (sgn) r = select(neg, un(OpFNegate, to, r.id), r);
+        return r;
+    }
     // Convert to an object's C type: bool objects normalise to 0/1.
     Val toCType(Val v, const Type& ct, VK storage) {
         if (ct.ptr == 0 && ct.base == Type::Bool) return conv(truth(v), VK::I32);
+        if (ct.ptr == 0 && ct.base == Type::Half) return halfRound(conv(v, VK::F32));
+        if (const uint32_t nb = narrowBytes(ct)) return wrapNarrow(conv(v, storage), nb, !ct.isUnsigned);
         return conv(v, storage);
     }
+    // An 8/16-bit integer: the low bits of a 32-bit value, sign- or zero-extended.
+    Val wrapNarrow(Val v, uint32_t nb, bool sgn) {
+        const uint32_t sh = 32 - 8 * nb;
+        if (!sgn) return bin(OpBitwiseAnd, VK::U32, v.id, constU((1u << (8 * nb)) - 1));
+        const Val up = bin(OpShiftLeftLogical, VK::I32, v.id, constU(sh));
+        return bin(OpShiftRightArithmetic, VK::I32, up.id, constU(sh));
+    }
+    // IEEE binary16 ↔ binary32, bit-exact with the CPU tiers' codec (xla/half.h):
+    // round to nearest even, overflow to infinity, subnormals, NaN → 0x7e00-style.
+    Val f32ToHalfBits(Val f) {
+        auto U = [&](uint32_t c) { return Val{constU(c), VK::U32}; };
+        auto band = [&](Val a, uint32_t c) { return bin(OpBitwiseAnd, VK::U32, a.id, constU(c)); };
+        auto shr = [&](Val a, Val n) { return bin(OpShiftRightLogical, VK::U32, a.id, n.id); };
+        auto bor = [&](Val a, Val b) { return bin(OpBitwiseOr, VK::U32, a.id, b.id); };
+        auto add = [&](Val a, Val b) { return bin(OpIAdd, VK::U32, a.id, b.id); };
+        auto ugt = [&](Val a, Val b) { return bin(OpUGreaterThan, VK::Bool, a.id, b.id); };
+        auto ueq = [&](Val a, Val b) { return bin(OpIEqual, VK::Bool, a.id, b.id); };
+        auto land = [&](Val a, Val b) { return bin(OpLogicalAnd, VK::Bool, a.id, b.id); };
+        auto lor = [&](Val a, Val b) { return bin(OpLogicalOr, VK::Bool, a.id, b.id); };
+        auto b2u = [&](Val c) { return select(c, U(1), U(0)); };
+        const Val x = un(OpBitcast, VK::U32, conv(f, VK::F32).id);
+        const Val sign = band(shr(x, U(16)), 0x8000);
+        const Val E = band(shr(x, U(23)), 0xff);
+        const Val man = band(x, 0x7fffff);
+        const Val m = bor(man, U(0x800000));
+        // normal
+        const Val q = shr(m, U(13)), rem = band(m, 0x1fff);
+        const Val up = lor(ugt(rem, U(0x1000)), land(ueq(rem, U(0x1000)), ueq(band(q, 1), U(1))));
+        const Val q1 = add(q, b2u(up));
+        const Val he = bin(OpISub, VK::U32, E.id, constU(112));
+        const Val carry = ueq(band(q1, 0x800), U(0x800));
+        const Val q2 = select(carry, shr(q1, U(1)), q1);
+        const Val he2 = add(he, b2u(carry));
+        const Val inf = bor(sign, U(0x7c00));
+        const Val normal = select(bin(OpUGreaterThanEqual, VK::Bool, he2.id, constU(31)), inf,
+                                  bor(sign, bor(bin(OpShiftLeftLogical, VK::U32, he2.id, constU(10)), band(q2, 0x3ff))));
+        // subnormal: shift 14..24 for E 112..102
+        Val sh = bin(OpISub, VK::I32, constU(126), E.id);
+        sh = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {sh.id, constU(24)}).id, constU(14)});
+        const Val qs = shr(m, sh);
+        const Val rems = bin(OpBitwiseAnd, VK::U32, m.id,
+                             bin(OpISub, VK::U32, bin(OpShiftLeftLogical, VK::U32, constU(1), sh.id).id, constU(1)).id);
+        const Val halfs = bin(OpShiftLeftLogical, VK::U32, constU(1), bin(OpISub, VK::U32, sh.id, constU(1)).id);
+        const Val ups = lor(ugt(rems, halfs), land(ueq(rems, halfs), ueq(band(qs, 1), U(1))));
+        const Val sub = bor(sign, add(qs, b2u(ups)));
+        const Val nanInf = bor(inf, select(ueq(man, U(0)), U(0), U(0x200)));
+        Val r = select(bin(OpUGreaterThanEqual, VK::Bool, E.id, constU(102)), sub, sign);
+        r = select(bin(OpUGreaterThanEqual, VK::Bool, E.id, constU(113)), normal, r);
+        r = select(ugt(E, U(142)), inf, r);
+        return select(ueq(E, U(255)), nanInf, r);
+    }
+    Val halfBitsToF32(Val h) {
+        h = conv(h, VK::U32);
+        const Val sign = bin(OpShiftLeftLogical, VK::U32, bin(OpBitwiseAnd, VK::U32, h.id, constU(0x8000)).id, constU(16));
+        const Val e = bin(OpBitwiseAnd, VK::U32, bin(OpShiftRightLogical, VK::U32, h.id, constU(10)).id, constU(0x1f));
+        const Val man = bin(OpBitwiseAnd, VK::U32, h.id, constU(0x3ff));
+        const Val manHi = bin(OpShiftLeftLogical, VK::U32, man.id, constU(13));
+        const Val normal = bin(OpBitwiseOr, VK::U32, sign.id,
+                               bin(OpBitwiseOr, VK::U32, bin(OpShiftLeftLogical, VK::U32,
+                                                             bin(OpIAdd, VK::U32, e.id, constU(112)).id, constU(23)).id,
+                                   manHi.id).id);
+        // a NaN comes out quiet, as an IEEE format conversion (and the CPU tiers, which
+        // widen through double) make it
+        const Val quiet = select(bin(OpIEqual, VK::Bool, man.id, constU(0)), Val{constU(0), VK::U32},
+                                 Val{constU(0x400000), VK::U32});
+        const Val infNan = bin(OpBitwiseOr, VK::U32, sign.id,
+                               bin(OpBitwiseOr, VK::U32, constU(0x7f800000),
+                                   bin(OpBitwiseOr, VK::U32, manHi.id, quiet.id).id).id);
+        // zero / subnormal: man · 2^-24, exact in binary32 (a normal float)
+        const Val sf = bin(OpFMul, VK::F32, conv({man.id, VK::U32}, VK::F32).id, constF(5.9604644775390625e-8f));
+        const Val subBits = bin(OpBitwiseOr, VK::U32, un(OpBitcast, VK::U32, sf.id).id, sign.id);
+        Val r = select(bin(OpIEqual, VK::Bool, e.id, constU(31)), infNan, normal);
+        r = select(bin(OpIEqual, VK::Bool, e.id, constU(0)), subBits, r);
+        return un(OpBitcast, VK::F32, r.id);
+    }
+    Val halfRound(Val f) { return halfBitsToF32(f32ToHalfBits(f)); }
     static VK promote(VK k) { return k == VK::Bool ? VK::I32 : k; }
     static VK common(VK a, VK b) {
         a = promote(a); b = promote(b);
@@ -979,6 +1195,17 @@ private:
             const uint32_t off = newId();
             body(OpLoad, {tInt_, off, offPtr});
             idx = bin(OpIAdd, idx.k, idx.id, off);
+            if (v.narrow) {   // field (idx mod per-word) of word idx / per-word
+                const uint32_t lg = v.narrow == 1 ? 2 : 1;
+                const Val word = bin(OpShiftRightLogical, VK::U32, idx.id, constU(lg));
+                const Val slot = bin(OpBitwiseAnd, VK::U32, idx.id, constU((1u << lg) - 1));
+                r.shift = bin(OpIMul, VK::U32, slot.id, constU(8 * v.narrow)).id;
+                r.narrow = v.narrow;
+                r.ptr = newId();
+                body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), r.ptr, v.var, constU(0), word.id});
+                r.bufParam = v.param;
+                return r;   // no bufVar: no atomics or word views on packed fields
+            }
             r.ptr = newId();
             body(OpAccessChain, {pointer(SC_StorageBuffer, elemType), r.ptr, v.var, constU(0), idx.id});
             r.bufParam = v.param;
@@ -1065,8 +1292,31 @@ private:
         return l;
     }
     LRef memberRef(const SLoc& l, uint32_t i) {
-        LRef r = element(l.p.base, bin(OpIAdd, VK::I32, l.p.off.id, constU(i)));
-        adapt(r, l.p.base, l.lay->types[i]);
+        const SLay& L = *l.lay;
+        const Type& t = L.types[i];
+        const Val word = bin(OpIAdd, VK::I32, l.p.off.id, constU(L.woff[i]));
+        if (!L.nb[i] && !L.wide[i]) {
+            LRef r = element(l.p.base, word);
+            adapt(r, l.p.base, t);
+            return r;
+        }
+        // 8/16-bit and 64-bit members live in integer words
+        if (!l.p.base.bits && !isInt(l.p.base.k))
+            reject("struct '" + L.name + "' viewed over float memory (its 8/16/64-bit members need integer words)");
+        if (is64(l.p.base.k)) reject("struct '" + L.name + "' viewed over 64-bit memory is not supported on the GPU tier");
+        LRef r = element(l.p.base, word);
+        r.ctype = t;
+        r.k = storageKind(t);
+        r.bits = false;
+        if (L.nb[i]) {
+            r.narrow = L.nb[i];
+            r.shift = constU(8 * L.byte[i]);
+            r.bufVar = 0;   // no atomics on packed fields
+            return r;
+        }
+        const LRef hi = element(l.p.base, bin(OpIAdd, VK::I32, word.id, constU(1)));
+        r.ptrHi = hi.ptr;
+        if (r.bufVar) r.bufIdx = bin(OpShiftRightLogical, VK::U32, r.bufIdx, constU(1)).id;   // its 64-bit word
         return r;
     }
     uint32_t memberIndex(const SLay& L, const std::string& name) {
@@ -1093,15 +1343,15 @@ private:
         std::vector<Val> vals;
         if (src.kind == Expr::Call && src.str.rfind("make_", 0) == 0) {
             if (src.str.substr(5) != L.name) reject(src.str + " assigned to a '" + L.name + "'");
-            if (src.args.size() != L.words) reject(src.str + ": wrong number of arguments");
-            for (uint32_t i = 0; i < L.words; ++i) vals.push_back(rv(*src.args[i]));
+            if (src.args.size() != L.names.size()) reject(src.str + ": wrong number of arguments");
+            for (uint32_t i = 0; i < L.names.size(); ++i) vals.push_back(rv(*src.args[i]));
         } else {
             if (!isStructExpr(src)) reject("a non-struct value assigned to a '" + L.name + "'");
             const SLoc s = structLoc(src);
             if (s.lay->name != L.name) reject("a '" + s.lay->name + "' assigned to a '" + L.name + "'");
-            for (uint32_t i = 0; i < L.words; ++i) vals.push_back(load(memberRef(s, i)));
+            for (uint32_t i = 0; i < L.names.size(); ++i) vals.push_back(load(memberRef(s, i)));
         }
-        for (uint32_t i = 0; i < L.words; ++i) store(memberRef(dst, i), vals[i]);   // after every read (overlap)
+        for (uint32_t i = 0; i < L.names.size(); ++i) store(memberRef(dst, i), vals[i]);   // after every read (overlap)
     }
 
     // Is `e` a pointer-valued expression (decided without emitting code)?
@@ -1161,8 +1411,11 @@ private:
                         else if (isPointerExpr(o) && isStructType(pointee(o))) { l.p = ptrOf(o); l.lay = &layout(l.p.elem); }
                         else reject("the address of a scalar variable is not supported on the GPU tier");
                         const uint32_t m = memberIndex(*l.lay, t.str);
+                        if (l.lay->nb[m] || l.lay->wide[m])
+                            reject("the address of an 8/16-bit or 64-bit struct member ('" + t.str +
+                                   "') is not supported on the GPU tier");
                         PtrVal p = l.p;
-                        p.off = bin(OpIAdd, VK::I32, p.off.id, constU(m));
+                        p.off = bin(OpIAdd, VK::I32, p.off.id, constU(l.lay->woff[m]));
                         p.elem = l.lay->types[m];
                         return p;
                     }
@@ -1186,7 +1439,14 @@ private:
     void checkView(const Var& base, const Type& t) {
         if (isStructType(t)) {
             const SLay& L = layout(t);
-            for (const Type& m : L.types) { LRef r; r.k = base.k; adapt(r, base, m); }
+            for (size_t i = 0; i < L.types.size(); ++i) {
+                if (L.nb[i] || L.wide[i]) {
+                    if ((!base.bits && !isInt(base.k)) || is64(base.k) || base.narrow)
+                        reject("struct '" + L.name + "' viewed over memory of another element type");
+                    continue;
+                }
+                LRef r; r.k = base.k; adapt(r, base, L.types[i]);
+            }
             return;
         }
         LRef r; r.k = base.k;
@@ -1266,10 +1526,14 @@ private:
                 }
                 if (v->kind == Var::StructVar) reject("a struct value is used as a scalar");
                 if (v->kind == Var::PushScalar) {
+                    const uint32_t nb = narrowBytes(v->ctype);
+                    const uint32_t t = nb ? tInt_ : typeOf(v->k);
                     const uint32_t p = newId();
-                    body(OpAccessChain, {pointer(SC_PushConstant, typeOf(v->k)), p, pcVar_, constU(v->member)});
+                    body(OpAccessChain, {pointer(SC_PushConstant, t), p, pcVar_, constU(v->member)});
                     const uint32_t id = newId();
-                    body(OpLoad, {typeOf(v->k), id, p});
+                    body(OpLoad, {t, id, p});
+                    if (nb && v->ctype.base == Type::Half) return halfBitsToF32(bin(OpBitwiseAnd, VK::U32, id, constU(0xffff)));
+                    if (nb) return wrapNarrow({id, VK::U32}, nb, !v->ctype.isUnsigned);
                     return {id, v->k};
                 }
                 reject("'" + e.str + "' used as a pointer value (pointer arithmetic is not supported on the GPU tier)");
@@ -1293,8 +1557,7 @@ private:
                 if (t.ptr != 0) reject("pointer casts are not supported on the GPU tier");
                 if (t.base == Type::Void) { rv(*e.args[0]); return {0, VK::Void}; }
                 Val v = rv(*e.args[0]);
-                if (t.base == Type::Bool) return conv(truth(v), VK::I32);
-                return conv(v, scalarKind(t, false));
+                return toCType(v, t, scalarKind(t, false));   // bool → 0/1; 8/16-bit wrap; __half rounds
             }
             case Expr::Ternary: return ternary(e);
             case Expr::StrLit: reject("string literals (printf) are not supported on the GPU tier");
@@ -1537,6 +1800,7 @@ private:
             const Val a = conv(rv(*e.args[0]), VK::F32);
             return un(OpBitcast, n == "__float_as_int" ? VK::I32 : VK::U32, a.id);
         }
+        if (Val hv; halfIntrinsic(e, hv)) return hv;
         if (argc == 1 && n == "__double_as_longlong") {
             const Val a = conv(rv(*e.args[0]), VK::F64);
             return un(OpBitcast, VK::I64, a.id);
@@ -1573,6 +1837,60 @@ private:
         subgroupCaps_.insert(Cap_GroupNonUniform);
         if (cap) subgroupCaps_.insert(cap);
     }
+    // __half intrinsics: a __half value is held as the float it represents; each
+    // operation computes in float and rounds to half (as the CPU tiers do).
+    bool halfIntrinsic(const Expr& e, Val& out) {
+        const std::string& n = e.str;
+        const size_t argc = e.args.size();
+        auto A = [&](size_t i) { return conv(rv(*e.args[i]), VK::F32); };
+        if (argc == 1 && (n == "__float2half" || n == "__float2half_rn")) { out = halfRound(A(0)); return true; }
+        if (argc == 1 && n == "__half2float") { out = A(0); return true; }
+        static const std::map<std::string, uint16_t> kBin = {
+            {"__hadd", OpFAdd}, {"__hsub", OpFSub}, {"__hmul", OpFMul}, {"__hdiv", OpFDiv}};
+        if (auto it = kBin.find(n); it != kBin.end() && argc == 2) {
+            const Val a = A(0), b = A(1);
+            out = halfRound(bin(it->second, VK::F32, a.id, b.id));
+            return true;
+        }
+        if (argc == 2 && (n == "__hmax" || n == "__hmin")) {
+            const Val a = A(0), b = A(1);
+            out = halfRound(ext(n == "__hmax" ? G_NMax : G_NMin, VK::F32, {a.id, b.id}));
+            return true;
+        }
+        static const std::map<std::string, uint16_t> kCmp = {
+            {"__heq", OpFOrdEqual}, {"__hne", OpFUnordNotEqual}, {"__hlt", OpFOrdLessThan},
+            {"__hle", OpFOrdLessThanEqual}, {"__hgt", OpFOrdGreaterThan}, {"__hge", OpFOrdGreaterThanEqual}};
+        if (auto it = kCmp.find(n); it != kCmp.end() && argc == 2) {
+            const Val a = A(0), b = A(1);
+            out = conv(bin(it->second, VK::Bool, a.id, b.id), VK::I32);
+            return true;
+        }
+        if (argc == 3 && n == "__hfma") {
+            const Val a = A(0), b = A(1), c = A(2);
+            out = halfRound(ext(G_Fma, VK::F32, {a.id, b.id, c.id}));
+            return true;
+        }
+        if (argc != 1) return false;
+        static const std::map<std::string, uint32_t> kOne = {
+            {"hsqrt", G_Sqrt}, {"hrsqrt", G_InverseSqrt}, {"__habs", G_FAbs}, {"hceil", G_Ceil},
+            {"hfloor", G_Floor}, {"htrunc", G_Trunc}, {"hrint", G_RoundEven}, {"hexp2", G_Exp2},
+            {"hlog2", G_Log2}, {"hsin", G_Sin}, {"hcos", G_Cos}};
+        if (n == "__hneg") { out = halfRound(un(OpFNegate, VK::F32, A(0).id)); return true; }
+        if (n == "hrcp") { out = halfRound(bin(OpFDiv, VK::F32, constF(1.0f), A(0).id)); return true; }
+        if (auto it = kOne.find(n); it != kOne.end()) { out = halfRound(ext(it->second, VK::F32, {A(0).id})); return true; }
+        if (n == "hexp" || n == "hexp10") {   // exp2(x · log2 e) / exp2(x · log2 10), as the CPU tiers
+            const float k = n == "hexp" ? 1.4426950408889634f : 3.3219280948873623f;
+            out = halfRound(ext(G_Exp2, VK::F32, {bin(OpFMul, VK::F32, A(0).id, constF(k)).id}));
+            return true;
+        }
+        if (n == "hlog" || n == "hlog10") {   // log2(x) · ln 2 / log2(x) · log10 2
+            const float k = n == "hlog" ? 0.6931471805599453f : 0.3010299956639812f;
+            out = halfRound(bin(OpFMul, VK::F32, ext(G_Log2, VK::F32, {A(0).id}).id, constF(k)));
+            return true;
+        }
+        return false;
+    }
+
     // ── Warp emulation through workgroup memory ────────────────────────────────
     // Each exchange: barrier; every thread stores its value at its linear index;
     // barrier; then any lane of the thread's warp (32 consecutive linear ids) can be
@@ -1896,7 +2214,16 @@ private:
         if (it == kOps.end()) reject("'" + n + "' is not supported on the GPU tier");
         const int which = it->second;
         if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
-        const LRef r = address(*e.args[0]);
+        LRef r = address(*e.args[0]);
+        if (r.narrow || narrowBytes(r.ctype)) reject(n + " on 8/16-bit or __half data is not supported on the GPU tier");
+        if (r.ptrHi) {   // a 64-bit struct member: through the buffer's 64-bit view
+            if (!r.bufVar) reject(n + " on a 64-bit struct member outside global memory is not supported on the GPU tier");
+            need64Atomics(n, r);
+            r.ptr = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, typeOf(VK::U64)), r.ptr, uintView(r.bufVar, VK::F64), constU(0), r.bufIdx});
+            r.ptrHi = 0;
+            if (!isInt(r.k)) { r.bits = true; return floatAtomic(e, which, r); }   // a double: CAS on the bits at r.ptr
+        }
         if (!isInt(r.k)) return floatAtomic(e, which, r);
         if (is64(r.k)) need64Atomics(n, r);
         if (r.bufParam >= 0) written_.insert(r.bufParam);
@@ -1922,14 +2249,15 @@ private:
     // The same storage buffer seen as 32-bit words: a second variable on the
     // binding (both are Aliased), so float atomics can run on the bits.
     uint32_t uintView(uint32_t floatVar, VK fk) {
-        auto it = uintAlias_.find(floatVar);
+        const uint64_t key = (uint64_t)floatVar << 1 | (is64(fk) ? 1u : 0u);   // a 32- and a 64-bit view may coexist
+        auto it = uintAlias_.find(key);
         if (it != uintAlias_.end()) return it->second;
         const uint32_t v = newId();
         emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(bitsKind(fk))), v, SC_StorageBuffer});
         emit(annots_, OpDecorate, {v, Dec_DescriptorSet, 0});
         emit(annots_, OpDecorate, {v, Dec_Binding, bufBinding_.at(floatVar)});
         emit(annots_, OpDecorate, {v, Dec_Aliased});
-        uintAlias_[floatVar] = v;
+        uintAlias_[key] = v;
         return v;
     }
 

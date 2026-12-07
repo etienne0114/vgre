@@ -57,6 +57,7 @@ struct SpirvParam {
     uint32_t pcOffset = 0;   // scalar: its byte offset in the push-constant block;
                              // buffer: the byte offset of its element-offset word
     uint32_t bytes = 0;      // scalar: size; buffer: element size
+    uint32_t align = 0;      // buffer: required byte alignment of the pointer (0: `bytes`)
     bool written = false;    // buffer: the kernel may store to it
 };
 

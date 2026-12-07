@@ -98,6 +98,11 @@ struct TS {
     uint32_t* blkVote = nullptr;     // block-vote result [count, any, all], filled at __syncthreads_* release
     void* fiberArr = nullptr;        // base of the CTA's Fiber array (for __activemask's live-lane query)
     uint32_t nthreads = 0;           // threads in the block (bt)
+    // Arrays of structs live as bytes in real memory (so struct pointers, members,
+    // whole-struct copies and atomics use the ordinary memory paths): this thread's
+    // per-thread ones, and the block's __shared__ ones.
+    std::vector<uint8_t> localBytes;
+    uint8_t* sharedBytes = nullptr;
 };
 
 using ExprFn = std::function<Cell(TS&)>;
@@ -446,6 +451,7 @@ public:
                           Cell* dynShared) {
             ts.dynShared = dynShared; ts.dynCount = dynCount;
             ts.regs.resize(numSlots_);
+            if (localBytes_) ts.localBytes.assign(localBytes_, 0);
             ts.args = args;
             ts.tid[0] = t % block.x; ts.tid[1] = (t / block.x) % block.y; ts.tid[2] = t / (block.x * block.y);
             ts.ctaid[0] = cx; ts.ctaid[1] = cy; ts.ctaid[2] = cz;
@@ -497,6 +503,7 @@ public:
 #if VGRE_COOP_FIBERS
         const uint32_t nwarps = (bt + 31) / 32;
         std::vector<Cell> shared(sharedSlots_ ? sharedSlots_ : 1);
+        std::vector<uint64_t> sharedBytes((sharedBytes_ + 7) / 8 + 1, 0);   // 8-byte aligned
         std::vector<Cell> dynShared(dynCount > 0 ? (size_t)dynCount : 1);
         std::vector<Cell> shflPub(nwarps * 32), shflSnap(nwarps * 32);
         std::vector<uint32_t> shflActive(nwarps, 0);
@@ -517,6 +524,7 @@ public:
             ts[t].lintid = t; ts[t].shflPub = shflPub.data(); ts[t].shflSnap = shflSnap.data();
             ts[t].shflActive = shflActive.data(); ts[t].blkVote = blkVote;
             ts[t].fiberArr = fibers.data(); ts[t].nthreads = bt;
+            ts[t].sharedBytes = reinterpret_cast<uint8_t*>(sharedBytes.data());
             Fiber& f = fibers[t];
             f.body = &body_; f.ts = &ts[t];
 #if VGRE_COOP_WIN
@@ -607,6 +615,7 @@ public:
     std::vector<std::shared_ptr<StmtFn>> recBodies_;
     size_t numSlots_ = 0;
     size_t sharedSlots_ = 0;   // block-wide __shared__ Cell count
+    size_t localBytes_ = 0, sharedBytes_ = 0;   // per-thread / block-wide arrays of structs
     int dynSharedBytes_ = 0;   // element size of dynamic extern __shared__ (0: none)
     bool coop_ = false;        // uses __shared__/__syncthreads → fiber scheduler
 
@@ -633,7 +642,23 @@ struct Compiler {
     // — private to the thread, so no barriers/atomics are needed and these stay
     // on the fast tier. `dims` are the per-dimension sizes for row-major flatten.
     struct LocalArr { size_t base; Type elem; int size; std::vector<int> dims; bool isShared = false;
-                      bool isDyn = false; };   // isDyn: dynamic extern __shared__ (size from the launch)
+                      bool isDyn = false;      // isDyn: dynamic extern __shared__ (size from the launch)
+                      bool isBytes = false; }; // an array of structs: `base` is a byte offset into
+                                               // TS::localBytes / TS::sharedBytes
+    size_t localBytesNext = 0, sharedBytesNext = 0;
+    // Reserve `n` structs of type `t` in a byte area; false (after fail) if unknown.
+    bool reserveStructArray(const std::string& name, const Stmt& s, bool shared) {
+        const StructDef* def = findStruct(s.type.structName);
+        if (!def) { fail("unknown struct '" + s.type.structName + "'"); return false; }
+        if (s.arrayDims.size() > 1) { fail("multi-dimensional arrays of structs are not supported"); return false; }
+        size_t& next = shared ? sharedBytesNext : localBytesNext;
+        next = (next + 15) / 16 * 16;
+        LocalArr la{next, s.type, s.arraySize, std::vector<int>{s.arraySize}, shared};
+        la.isBytes = true;
+        arrays[name] = la;
+        next += (size_t)def->size * (size_t)s.arraySize;
+        return true;
+    }
     struct SharedScalar { size_t base; Type type; };
     std::unordered_map<std::string, SharedScalar> sharedScalars;   // `__shared__ T x;`
     Type dynSharedElem;            // element type of the dynamic extern __shared__ arrays
@@ -820,6 +845,7 @@ struct Compiler {
                     sharedNext += 1;
                     return;
                 }
+                if (s.type.isStruct() && s.type.ptr == 0) { reserveStructArray(s.name, s, true); return; }
                 size_t base = sharedNext;
                 sharedNext += (size_t)s.arraySize;
                 std::vector<int> dims = s.arrayDims.empty()
@@ -827,6 +853,7 @@ struct Compiler {
                 arrays[s.name] = LocalArr{base, s.type, s.arraySize, std::move(dims), true};
                 return;
             }
+            if (s.arraySize > 0 && s.type.isStruct() && s.type.ptr == 0) { reserveStructArray(s.name, s, false); return; }
             if (s.arraySize > 0) {
                 // Reserve a contiguous slot run for the per-thread local array.
                 size_t base = nextSlot;
@@ -886,6 +913,11 @@ struct Compiler {
                     if (auto ai = arrays.find(e.str); ai != arrays.end()) {
                         // The array as a pointer value: a cell-space address of element 0.
                         const LocalArr la = ai->second;
+                        if (la.isBytes) {   // an array of structs: its real address
+                            const size_t off = la.base;
+                            if (la.isShared) return [off](TS& ts) { return Cell::I((int64_t)(intptr_t)(ts.sharedBytes + off)); };
+                            return [off](TS& ts) { return Cell::I((int64_t)(intptr_t)(ts.localBytes.data() + off)); };
+                        }
                         const int eb = la.elem.isPointer() ? 8 : la.elem.elemBytes();
                         if (eb <= 0) { fail("a pointer to an array of structs is not supported"); return {}; }
                         const CellSpace sp = la.isDyn ? kSpaceDyn : la.isShared ? kSpaceShared : kSpaceRegs;
@@ -983,6 +1015,7 @@ struct Compiler {
         auto it = arrays.find(root->str);
         if (it == arrays.end()) return nullptr;
         const LocalArr& la = it->second;
+        if (la.isBytes) return nullptr;   // arrays of structs are addressed as memory
         if (idxs.size() != la.dims.size()) {
             fail("array '" + root->str + "' expects " + std::to_string(la.dims.size()) +
                  " index(es), got " + std::to_string(idxs.size()));
@@ -1844,7 +1877,10 @@ struct Compiler {
 
         rf->frameLo = nextSlot;
         for (auto& p : fn.params) { rf->pslots.push_back(declare(p.name, p.type)); rf->ptypes.push_back(p.type); }
+        const size_t lb0 = localBytesNext;
         for (auto& s : fn.body) { scan(*s); if (failed) break; }
+        // the frame saved around each recursive call is slots only
+        if (localBytesNext != lb0) fail("an array of structs in recursive __device__ function '" + fn.name + "' is not supported");
         rf->retSlot = nextSlot++;
         rf->frameHi = nextSlot;
         StmtFn body;
@@ -2328,10 +2364,19 @@ struct Compiler {
             if (fn == "fminf" || fn == "fmin") return [a, b](TS& ts) { return Cell::F(std::fmin(a(ts).asF(), b(ts).asF())); };
             if (fn == "fmaxf" || fn == "fmax") return [a, b](TS& ts) { return Cell::F(std::fmax(a(ts).asF(), b(ts).asF())); };
             if (fn == "powf"  || fn == "pow")  return [a, b](TS& ts) { return Cell::F(std::pow(a(ts).asF(), b(ts).asF())); };
-            if (fn == "min") return [a, b](TS& ts) { Cell x = a(ts), y = b(ts); bool fp = x.isFloat || y.isFloat;
-                return fp ? Cell::F(std::fmin(x.asF(), y.asF())) : Cell::I(std::min(x.asI(), y.asI())); };
-            if (fn == "max") return [a, b](TS& ts) { Cell x = a(ts), y = b(ts); bool fp = x.isFloat || y.isFloat;
-                return fp ? Cell::F(std::fmax(x.asF(), y.asF())) : Cell::I(std::max(x.asI(), y.asI())); };
+            if (fn == "min" || fn == "max") {
+                // integers compare in the arguments' common type: unsigned (a u64 at or above
+                // 2^63, or an int converted to unsigned) compares as unsigned
+                const Type ct = promoteT(estimateType(*e.args[0]), estimateType(*e.args[1]));
+                const bool mx = fn == "max", uns = ct.isUnsigned && !ct.isFloating();
+                return [a, b, ct, mx, uns](TS& ts) {
+                    Cell x = a(ts), y = b(ts);
+                    if (x.isFloat || y.isFloat) return Cell::F(mx ? std::fmax(x.asF(), y.asF()) : std::fmin(x.asF(), y.asF()));
+                    x = coerce(x, ct); y = coerce(y, ct);
+                    const bool lt = uns ? (uint64_t)x.asI() < (uint64_t)y.asI() : x.asI() < y.asI();
+                    return mx ? (lt ? y : x) : (lt ? x : y);
+                };
+            }
         } else if (e.args.size() == 3 && (fn == "fmaf" || fn == "fma")) {
             ExprFn a = compileExpr(*e.args[0]); ExprFn b = compileExpr(*e.args[1]); ExprFn c = compileExpr(*e.args[2]);
             if (failed) return {};
@@ -2633,7 +2678,9 @@ static std::unique_ptr<CompiledKernel> finishCompile(Compiler& c, const Kernel& 
     impl->numSlots_ = c.nextSlot;
     impl->sharedSlots_ = c.sharedNext;
     impl->dynSharedBytes_ = c.hasDynShared ? std::max(1, c.dynSharedElem.elemBytes()) : 0;
-    impl->coop_ = (c.sharedNext > 0 || c.hasBarrier || c.hasDynShared);   // fiber executor (every host)
+    impl->localBytes_ = c.localBytesNext;
+    impl->sharedBytes_ = c.sharedBytesNext;
+    impl->coop_ = (c.sharedNext > 0 || c.sharedBytesNext > 0 || c.hasBarrier || c.hasDynShared);   // fiber executor (every host)
     for (auto& kv : c.recFns_) impl->recBodies_.push_back(kv.second->body);   // own recursive bodies
     return impl;
 }
@@ -2650,6 +2697,7 @@ std::unique_ptr<CompiledKernel> CompiledKernel::compileSource(const std::string&
                                                              std::string& err) {
     ParseResult pr = parse(source);
     if (!pr.ok) { err = pr.error; return nullptr; }
+    lowerSharedScalarsToArrays(*pr.module);   // __shared__ struct / __half scalars → [1] arrays
     const Kernel* target = nullptr;
     if (!name.empty()) {
         for (auto& kp : pr.module->kernels) if (kp->name == name) { target = kp.get(); break; }

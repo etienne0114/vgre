@@ -375,7 +375,7 @@ struct Codegen {
                     if (failed) return {};
                     if (ma.ok) {
                         std::string d = fresh(classOf(ma.type));
-                        emit("ld." + std::string(ma.space == Space::Shared ? "shared." : "global.") +
+                        emit("ld." + std::string(spaceName(ma.space)) +
                              ldSuffix(ma.type) + " " + d + ", [" + ma.reg + "];");
                         return {d, ma.type};
                     }
@@ -386,7 +386,7 @@ struct Codegen {
                     if (failed) return {};
                     if (ma.ok) {
                         std::string d = fresh(classOf(ma.type));
-                        emit("ld." + std::string(ma.space == Space::Shared ? "shared." : "global.") +
+                        emit("ld." + std::string(spaceName(ma.space)) +
                              ldSuffix(ma.type) + " " + d + ", [" + ma.reg + "];");
                         return {d, ma.type};
                     }
@@ -644,6 +644,9 @@ struct Codegen {
 
     // The PTX memory-space prefix for a computed address ("shared.", "local." or
     // "global.") — used to build ld./st. mnemonics.
+    static const char* spaceName(Space s) {
+        return s == Space::Shared ? "shared." : s == Space::Local ? "local." : "global.";
+    }
     static std::string spacePrefix(const Addr& a) {
         return a.shared ? "shared." : a.local ? "local." : "global.";
     }
@@ -854,8 +857,16 @@ struct Codegen {
         // is a located error; `&global[i]` yields a 64-bit global address.)
         if (e.str == "&") {
             const Expr& operand = *e.args[0];
-            if (operand.kind != Expr::Index) { fail("'&' requires an array element (e.g. &a[i])"); return {}; }
-            Addr a = emitAddress(operand);
+            Addr a;
+            if (operand.kind == Expr::Member) {   // &p->f / &arr[i].f
+                if (!memberAddress(operand, a)) {
+                    if (!failed) fail("'&' of this member is unsupported (a struct pointer's or struct array element's member is)");
+                    return {};
+                }
+            } else {
+                if (operand.kind != Expr::Index) { fail("'&' requires an array element (e.g. &a[i]) or a struct member in memory"); return {}; }
+                a = emitAddress(operand);
+            }
             if (failed) return {};
             if (a.shared || a.local) return genericPointer(a);
             Type ptr = a.pointee; ptr.ptr += 1;
@@ -1089,11 +1100,10 @@ struct Codegen {
         if (!m) { fail("no member '." + field + "' in struct '" + et.structName + "'"); return r; }
         Addr a = emitAddress(obj);   // address of the struct element arr[i]
         if (failed) return r;
-        if (a.local) { fail("member access on a local struct array is unsupported"); return r; }
-        if (a.shared) {
+        if (a.shared || a.local) {   // a 32-bit window offset
             std::string addr = fresh(RC::R32);
             emit("add.s32 " + addr + ", " + a.reg + ", " + std::to_string(m->offset) + ";");
-            r.reg = addr; r.space = Space::Shared;
+            r.reg = addr; r.space = a.shared ? Space::Shared : Space::Local;
         } else {
             std::string addr = fresh(RC::RD64);
             emit("add.s64 " + addr + ", " + a.reg + ", " + std::to_string(m->offset) + ";");
@@ -1101,6 +1111,20 @@ struct Codegen {
         }
         r.type = m->type; r.ok = true;
         return r;
+    }
+
+    // The address of a struct member in memory (`p->f`, `arr[i].f`); false when
+    // `member` is neither (e.g. a member of a struct held in registers).
+    bool memberAddress(const Expr& member, Addr& out) {
+        MemberAddr ma = structPtrMember(*member.args[0], member.str);
+        if (failed) return false;
+        if (!ma.ok) { ma = structArrayMember(*member.args[0], member.str); if (failed) return false; }
+        if (!ma.ok) return false;
+        out.reg = ma.reg;
+        out.pointee = ma.type;
+        out.shared = ma.space == Space::Shared;
+        out.local = ma.space == Space::Local;
+        return true;
     }
 
     // Copy every member of a struct value (a local-struct or by-value param
@@ -1241,7 +1265,7 @@ struct Codegen {
         }
         return out;
     }
-    std::string memSpace(const MemberAddr& ma) { return ma.space == Space::Shared ? "shared." : "global."; }
+    std::string memSpace(const MemberAddr& ma) { return spaceName(ma.space); }
     // Load every member of a struct place into fresh registers.
     std::vector<std::string> loadStructPlace(const Expr& place, const StructDef* def) {
         std::vector<MemberAddr> mas = structPlaceMembers(place, def);
@@ -1373,7 +1397,7 @@ struct Codegen {
             MemberAddr ma = structPtrMember(*lhs.args[0], lhs.str);
             if (failed) return {};
             if (ma.ok) {
-                const std::string sp = ma.space == Space::Shared ? "shared." : "global.";
+                const std::string sp = spaceName(ma.space);
                 Val value;
                 if (op == "=") {
                     value = emitExpr(*e.args[1]);
@@ -1393,7 +1417,7 @@ struct Codegen {
             MemberAddr ma = structArrayMember(*lhs.args[0], lhs.str);
             if (failed) return {};
             if (ma.ok) {
-                const std::string sp = ma.space == Space::Shared ? "shared." : "global.";
+                const std::string sp = spaceName(ma.space);
                 Val value;
                 if (op == "=") {
                     value = emitExpr(*e.args[1]);
@@ -1445,6 +1469,9 @@ struct Codegen {
         if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
             a0.args[0]->kind == Expr::Index) {
             addr = emitAddress(*a0.args[0]);                       // &array[index]
+        } else if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
+                   a0.args[0]->kind == Expr::Member && memberAddress(*a0.args[0], addr)) {
+            // &p->f / &arr[i].f
         } else if (a0.kind == Expr::Unary && a0.str == "&" && !a0.args.empty() &&
                    a0.args[0]->kind == Expr::Ident) {
             // &sharedScalar — a block-wide `__shared__ T x;` cell.
@@ -1870,7 +1897,7 @@ struct Codegen {
         if (!p.type.isPointer()) { fail("'" + fn + "' requires a pointer argument"); return {}; }
         Type pointee = p.type; pointee.ptr -= 1;
         std::string d = fresh(classOf(pointee));
-        emit("ld." + std::string(p.space == Space::Shared ? "shared." : "global.") +
+        emit("ld." + std::string(spaceName(p.space)) +
              ldSuffix(pointee) + " " + d + ", [" + p.reg + "];");
         return {d, pointee};
     }
@@ -1894,7 +1921,7 @@ struct Codegen {
         Type pointee = p.type; pointee.ptr -= 1;
         Val v = coerce(emitExpr(*e.args[1]), pointee);
         if (failed) return {};
-        emit("st." + std::string(p.space == Space::Shared ? "shared." : "global.") +
+        emit("st." + std::string(spaceName(p.space)) +
              stSuffix(pointee) + " [" + p.reg + "], " + v.reg + ";");
         return {};
     }
@@ -2510,17 +2537,19 @@ struct Codegen {
                     return;
                 }
                 if (s.arraySize > 0) {
-                    int bytes = s.arraySize * s.type.elemBytes();
+                    // pointeeBytes: a struct element's size comes from the struct table
+                    // (elemBytes() is 0 for a struct, which declared a 0-byte array)
+                    int bytes = s.arraySize * pointeeBytes(s.type);
                     Type ptr = s.type; ptr.ptr = 1;   // the array decays to a pointer-to-element
                     const std::string sym = uniqueSym(s.name);   // hygienic PTX symbol
                     Val v; v.type = ptr;
                     if (s.isShared) {
                         // __shared__ T name[N]  ->  .shared .align 4 .b8 sym[N*sizeof(T)]
-                        sharedDecls += "\t.shared .align 4 .b8 " + sym + "[" + std::to_string(bytes) + "];\n";
+                        sharedDecls += "\t.shared .align 8 .b8 " + sym + "[" + std::to_string(bytes) + "];\n";
                         v.space = Space::Shared; v.sharedName = sym;
                     } else {
                         // T name[N]  ->  .local .align 4 .b8 sym[N*sizeof(T)] (per-thread scratch)
-                        localDecls += "\t.local .align 4 .b8 " + sym + "[" + std::to_string(bytes) + "];\n";
+                        localDecls += "\t.local .align 8 .b8 " + sym + "[" + std::to_string(bytes) + "];\n";
                         v.space = Space::Local; v.localName = sym;
                     }
                     vars[s.name] = v;
@@ -2843,6 +2872,7 @@ CodegenResult compileToPtx(const std::string& source, const std::string& name,
     CodegenResult r;
     ParseResult pr = parse(source);
     if (!pr.ok) { r.error = withSourceSnippet(source, pr.error); return r; }
+    lowerSharedScalarsToArrays(*pr.module);   // __shared__ struct / __half scalars → [1] arrays
     // Collect device-callable helpers (not __global__, not __host__-only) for
     // inlining, and pick the __global__ entry `name` (first __global__ if empty).
     std::unordered_map<std::string, const Kernel*> deviceFns;

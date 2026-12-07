@@ -1261,6 +1261,84 @@ ParseResult parse(const std::string& source) {
     return r;
 }
 
+namespace {
+// Scoped rewrite of the uses of one-element-array-lowered __shared__ scalars.
+struct SharedScalarLowering {
+    std::vector<std::set<std::string>> lowered;    // per scope: names that are lowered here
+    std::vector<std::set<std::string>> shadowed;   // per scope: other declarations of names
+
+    bool isLowered(const std::string& n) const {
+        for (size_t i = lowered.size(); i-- > 0;) {
+            if (lowered[i].count(n)) return true;
+            if (shadowed[i].count(n)) return false;
+        }
+        return false;
+    }
+    void expr(ExprPtr& e) {
+        if (!e) return;
+        if (e->kind == Expr::Ident && isLowered(e->str)) {
+            auto idx = std::make_unique<Expr>();
+            idx->kind = Expr::Index;
+            idx->line = e->line; idx->col = e->col;
+            auto zero = std::make_unique<Expr>();
+            zero->kind = Expr::IntLit;
+            zero->line = e->line; zero->col = e->col;
+            idx->args.push_back(std::move(e));
+            idx->args.push_back(std::move(zero));
+            e = std::move(idx);
+            return;
+        }
+        for (auto& a : e->args) expr(a);
+    }
+    void block(std::vector<StmtPtr>& b) {
+        lowered.emplace_back(); shadowed.emplace_back();
+        for (auto& s : b) stmt(*s);
+        lowered.pop_back(); shadowed.pop_back();
+    }
+    void stmt(Stmt& s) {
+        switch (s.kind) {
+            case Stmt::VarDecl:
+                expr(s.expr);
+                if (s.isShared && !s.isExternShared && s.arraySize == 0 && s.type.ptr == 0 &&
+                    (s.type.base == Type::Struct || s.type.base == Type::Half)) {
+                    s.arraySize = 1;
+                    s.arrayDims = {1};
+                    lowered.back().insert(s.name);
+                    shadowed.back().erase(s.name);
+                } else {
+                    shadowed.back().insert(s.name);
+                    lowered.back().erase(s.name);
+                }
+                return;
+            case Stmt::Block: block(s.body); return;
+            case Stmt::For: case Stmt::While: case Stmt::DoWhile: {
+                lowered.emplace_back(); shadowed.emplace_back();   // the for-init's scope
+                if (s.forInit) stmt(*s.forInit);
+                expr(s.forCond); expr(s.forIncr); expr(s.expr);
+                block(s.body);
+                lowered.pop_back(); shadowed.pop_back();
+                return;
+            }
+            default:
+                expr(s.expr); expr(s.forCond); expr(s.forIncr);
+                if (s.forInit) stmt(*s.forInit);
+                block(s.body);
+                block(s.elseBody);
+                return;
+        }
+    }
+};
+}  // namespace
+
+void lowerSharedScalarsToArrays(Module& m) {
+    for (auto& k : m.kernels) {
+        SharedScalarLowering l;
+        l.lowered.emplace_back(); l.shadowed.emplace_back();
+        for (const Param& p : k->params) l.shadowed.back().insert(p.name);
+        l.block(k->body);
+    }
+}
+
 }  // namespace frontend
 }  // namespace compiler
 }  // namespace vgre

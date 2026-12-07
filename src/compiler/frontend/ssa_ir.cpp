@@ -1082,6 +1082,10 @@ static SVal cmpop(const std::string& o, const SVal& A, const SVal& B) {
 static SVal mathfn(const std::string& fn, const SVal& a, const SVal* b, const SVal* c, const Type& rt) {
     if (fn == "min" || fn == "max") {
         if (rt.isFloating()) { double x = asF(a), y = asF(*b); return coerce(SF(fn=="min"?std::fmin(x,y):std::fmax(x,y)), rt); }
+        if (rt.isUnsigned) {   // unsigned compare (a u64 at or above 2^63 is not negative)
+            const uint64_t x = (uint64_t)a.i, y = (uint64_t)b->i;
+            return coerce(SI((int64_t)(fn=="min"?(x<y?x:y):(x>y?x:y))), rt);
+        }
         int64_t x = a.i, y = b->i; return coerce(SI(fn=="min"?(x<y?x:y):(x>y?x:y)), rt);
     }
     if (fn == "fminf" || fn == "fmin") return coerce(SF(std::fmin(asF(a), asF(*b))), rt);
@@ -1922,9 +1926,10 @@ struct X64Asm {
                     int mid = mathId(in.s); if (mid < 0) { bad(); return; }   // unknown intrinsic → evaluator fallback
                     ldX(0, in.a[0]); movImmReg(7, (uint32_t)mid); call((uint64_t)&vgre_ssa_m1);
                 } else if (in.a.size() == 2) {
-                    if (!in.ty.isFloating()) {   // integer min/max via cmov (signed, matching the evaluator's x<y?x:y)
+                    if (!in.ty.isFloating()) {   // integer min/max via cmov (signed or unsigned, as the evaluator)
                         ldG(0, in.a[0]); ldG(1, in.a[1]); cmpRR(0, 1);              // rax=a, rcx=b; flags = a-b
-                        cmov(in.s == "max" ? 0x4C : 0x4F, 0, 1);                   // max: cmovl (a<b→b); min: cmovg (a>b→b)
+                        // max: cmovl/cmovb (a<b→b); min: cmovg/cmova (a>b→b)
+                        cmov(in.s == "max" ? (in.ty.isUnsigned ? 0x42 : 0x4C) : (in.ty.isUnsigned ? 0x47 : 0x4F), 0, 1);
                         extRax(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
                     }
                     uint32_t op = (in.s == "fmax" || in.s == "fmaxf") ? 1u : (in.s == "pow" || in.s == "powf") ? 2u : 0u;
@@ -2266,9 +2271,10 @@ struct Arm64Asm {
                     int mid = mathId(in.s); if (mid < 0) { bad(); return; }
                     ldX(0, in.a[0]); movImm(0, (uint64_t)mid); call((uint64_t)&vgre_ssa_m1);
                 } else if (in.a.size() == 2) {
-                    if (!in.ty.isFloating()) {   // integer min/max via csel (signed, matching the evaluator)
+                    if (!in.ty.isFloating()) {   // integer min/max via csel (signed or unsigned, as the evaluator)
                         ldG(0, in.a[0]); ldG(1, in.a[1]); cmpRR(0, 1);
-                        cselC(0, 0, 1, in.s == "max" ? 10 : 13);   // max: ge (a>=b?a:b); min: le (a<=b?a:b)
+                        // max: ge/hs (a>=b?a:b); min: le/ls (a<=b?a:b)
+                        cselC(0, 0, 1, in.s == "max" ? (in.ty.isUnsigned ? 2 : 10) : (in.ty.isUnsigned ? 9 : 13));
                         extX0(valBytes(in.ty), in.ty.isUnsigned); stG(0, id); return;
                     }
                     uint64_t op = (in.s == "fmax" || in.s == "fmaxf") ? 1u : (in.s == "pow" || in.s == "powf") ? 2u : 0u;
@@ -2563,10 +2569,16 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
 #if VGRE_SSA_X64 || VGRE_SSA_ARM64
     prog->p_->coop = ssaIsCoop(prog->p_->fn);   // routes the native launch to the fiber scheduler
 #endif
+    // VGRE_SSA_NATIVE=0 (or n/f) keeps every program on the portable evaluator (tests
+    // run both: the evaluator is what a host without a native emitter executes).
+    const char* natEnv = std::getenv("VGRE_SSA_NATIVE");
+    const bool nativeOn = !natEnv || !*natEnv ||
+                          !(natEnv[0] == '0' || natEnv[0] == 'n' || natEnv[0] == 'N' || natEnv[0] == 'f' || natEnv[0] == 'F');
+    (void)nativeOn;
 #if VGRE_SSA_X64
     // Best-effort: emit native machine code. On any unsupported op the emitter bails
     // and launch() falls back to the (identical-semantics) evaluator.
-    {
+    if (nativeOn) {
         X64Asm asmb(prog->p_->fn);
         if (asmb.build() && !asmb.c.empty()) {
             size_t sz = ((asmb.c.size() + 4095) / 4096) * 4096;
@@ -2612,7 +2624,7 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
                                ? true   // default ON (HW-validated)
                                : !(armEnv[0] == '0' || armEnv[0] == 'n' || armEnv[0] == 'N' ||
                                    armEnv[0] == 'f' || armEnv[0] == 'F');
-    if (armNative) {
+    if (armNative && nativeOn) {
         Arm64Asm asmb(prog->p_->fn);
         if (asmb.build() && !asmb.c.empty()) {
             size_t sz = ((asmb.c.size() + 4095) / 4096) * 4096;
