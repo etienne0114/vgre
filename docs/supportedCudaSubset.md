@@ -246,7 +246,7 @@ its CPU tier.
 | locals, per-thread arrays, fixed-size `__shared__` arrays and scalars, `__syncthreads()`, `__threadfence()` | Function / Workgroup variables, `OpControlBarrier`, `OpMemoryBarrier` |
 | `if`, `for`, `while`, `do`-`while`, `switch`, `break`, `continue`, `return`, `&&`, `\|\|`, `?:` | structured control flow (`OpSelectionMerge`, `OpLoopMerge`, `OpSwitch`) |
 | integer `atomicAdd/Sub/Min/Max/And/Or/Xor/Exch/CAS` on buffers and shared memory | `OpAtomic*` |
-| `atomicAdd` / `atomicExch` on `float` in global memory (returning the old value) | a 32-bit view of the same buffer (a second Aliased variable on the binding): exchange of the bits, and add as an `OpAtomicCompareExchange` loop — no `VK_EXT_shader_atomic_float` needed |
+| `atomicAdd` / `atomicExch` on `float` in global or `__shared__` memory (returning the old value) | on the bits: a buffer gets a 32-bit view (a second Aliased variable on the binding), and `__shared__` floats are stored as their 32-bit patterns (loads and stores bitcast); exchange swaps the bits, add is an `OpAtomicCompareExchange` loop — no `VK_EXT_shader_atomic_float` needed |
 | `__device__` helpers with scalar parameters | SPIR-V functions |
 | pointer variables (`row = A + i*K`, `p += n`, `&p[i]`) | an element offset kept beside a fixed buffer or array |
 | float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
@@ -256,7 +256,7 @@ Pointer variables are supported as (buffer or array, element offset) pairs: `p =
 `&p[i]`, `p += n`, `++p`, `*(p + i)`, as long as a pointer keeps pointing into the same buffer.
 Rejected with a reason (the kernel then runs on the CPU tiers): a pointer re-pointed at a
 different buffer, pointer differences, structs and vector types, `char` /
-`short` / `long` / `__half`, float atomics on `__shared__` memory or on `double`, dynamic `extern __shared__`, multi-dimensional
+`short` / `long` / `__half`, float atomics on `double` or on per-thread variables, dynamic `extern __shared__`, multi-dimensional
 arrays, warp intrinsics, textures, `printf` and recursion. A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared
 memory or parameters exceed the device's limits. `test_vulkan_backend` compares every case

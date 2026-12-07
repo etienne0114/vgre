@@ -94,6 +94,8 @@ struct Var {
     int param = -1;        // Buffer / PushScalar: kernel parameter index
     uint32_t member = 0;   // PushScalar: member of the push-constant block
     std::shared_ptr<Var> base;   // Ptr: what it points into
+    bool bits = false;     // F32 held as its 32-bit pattern (uint storage) — __shared__ floats,
+                           // so float atomics can run on them as integer atomics
 };
 
 // A pointer value: an element offset into a buffer or array.
@@ -108,6 +110,7 @@ struct LRef {
     int bufParam = -1;     // storage buffer → kernel parameter (write tracking)
     uint32_t bufVar = 0;   // storage buffer: its variable and the element index
     uint32_t bufIdx = 0;
+    bool bits = false;     // the storage holds the F32 value's bits as a uint (see Var::bits)
 };
 
 // A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
@@ -450,11 +453,16 @@ private:
     // ── Values ─────────────────────────────────────────────────────────────────
     Val load(const LRef& r) {
         const uint32_t id = newId();
+        if (r.bits) {
+            body(OpLoad, {tInt_, id, r.ptr});
+            return un(OpBitcast, VK::F32, id);
+        }
         body(OpLoad, {typeOf(r.k), id, r.ptr});
         return {id, r.k};
     }
     void store(const LRef& r, Val v) {
         v = toCType(v, r.ctype, r.k);
+        if (r.bits) v = un(OpBitcast, VK::U32, v.id);
         body(OpStore, {r.ptr, v.id});
         if (r.bufParam >= 0) written_.insert(r.bufParam);
     }
@@ -571,7 +579,8 @@ private:
         r.k = v.k;
         r.ctype = v.ctype;
         r.sc = v.sc;
-        const uint32_t elemType = typeOf(v.k);
+        r.bits = v.bits;
+        const uint32_t elemType = v.bits ? tInt_ : typeOf(v.k);
         if (v.kind == Var::Buffer) {
             const uint32_t offPtr = newId();
             body(OpAccessChain, {pointer(SC_PushConstant, tInt_), offPtr, pcVar_, constU(v.member)});
@@ -664,7 +673,7 @@ private:
         if (e.kind == Expr::Ident) {
             const Var* v = lookup(e.str);
             if (!v) reject("unknown identifier '" + e.str + "'");
-            if (v->kind == Var::Scalar) { LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; return r; }
+            if (v->kind == Var::Scalar) { LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits; return r; }
             if (v->kind == Var::PushScalar) reject("kernel parameters are read-only on the GPU tier");
             reject("'" + e.str + "' is not assignable as a scalar");
         }
@@ -725,7 +734,7 @@ private:
                     reject("unknown identifier '" + e.str + "'");
                 }
                 if (v->kind == Var::Scalar) {
-                    LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc;
+                    LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits;
                     return load(r);
                 }
                 if (v->kind == Var::PushScalar) {
@@ -1058,11 +1067,14 @@ private:
         const std::string& n = e.str;
         if (r.k != VK::F32) reject(n + " on double needs 64-bit atomics (not on the GPU tier)");
         if (which != 0 && which != 7) reject(n + " is not defined for float (CUDA has atomicAdd/atomicExch)");
-        if (!r.bufVar) reject(n + " on a float in __shared__ memory is not supported on the GPU tier");
+        if (!r.bufVar && !r.bits) reject(n + " on a float in per-thread memory is not supported on the GPU tier");
         if (r.bufParam >= 0) written_.insert(r.bufParam);
-        const uint32_t scope = constU(Scope_Device), sem = constU(0);
-        const uint32_t up = newId();
-        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), up, uintView(r.bufVar), constU(0), r.bufIdx});
+        const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device), sem = constU(0);
+        uint32_t up = r.ptr;   // a __shared__ float is already uint storage
+        if (!r.bits) {
+            up = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), up, uintView(r.bufVar), constU(0), r.bufIdx});
+        }
         const Val v = conv(rv(*e.args[1]), VK::F32);
         if (which == 7) {
             const Val vb = un(OpBitcast, VK::U32, v.id);
@@ -1240,7 +1252,8 @@ private:
         Var v;
         v.k = storageKind(s.type);
         v.ctype = s.type;
-        const uint32_t elem = typeOf(v.k);
+        v.bits = s.isShared && v.k == VK::F32;   // a shared float is stored as its bits (float atomics)
+        const uint32_t elem = v.bits ? tInt_ : typeOf(v.k);
         const bool isArray = s.arraySize > 0;
         const uint32_t objType = isArray ? arrayType(elem, (uint32_t)s.arraySize) : elem;
         v.kind = isArray ? Var::Array : Var::Scalar;

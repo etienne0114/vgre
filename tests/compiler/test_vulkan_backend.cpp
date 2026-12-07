@@ -229,6 +229,42 @@ extern "C" __global__ void fatomic(float* hist, float* olds, float* xs, const in
         c.order = {0, 1, 2, 3, -1};
         runCase(c);                                  // exact: all sums are integers or halves
     }
+    {   // float atomics on __shared__ memory: a per-block histogram (old values), a shared
+        // scalar, an offset pointer into the shared array, an exchange — plus ordinary
+        // shared float loads/stores, which share the same uint-bits storage
+        Case c;
+        c.name = "sfatomic";
+        c.src = R"(
+extern "C" __global__ void sfatomic(float* out, float* olds, const int* bin, int n) {
+  __shared__ float h[10];
+  __shared__ float tot;
+  __shared__ float x;
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t < 10) h[t] = 0.0f;
+  if (t == 0) { tot = 0.0f; x = 1.0f; }
+  __syncthreads();
+  if (i < n) {
+    float b = atomicAdd(&h[bin[i] & 7], (float)(bin[i] % 5) - 1.0f);
+    olds[i] = b == floorf(b) ? 1.0f : 0.0f;
+    atomicAdd(&tot, 0.5f);
+    float* hp = h + 8;
+    atomicAdd(hp + 1, 0.25f);
+  }
+  if (t == 5) atomicExch(&x, 7.5f + x);
+  __syncthreads();
+  if (t < 10) atomicAdd(&out[t], h[t] * 2.0f);
+  if (t == 0) { atomicAdd(&out[10], tot); out[11 + blockIdx.x] = x; }
+})";
+        const int n = 20000;
+        const int blocks = (n + 127) / 128;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        c.bufs = {std::vector<uint32_t>(11 + blocks, 0), std::vector<uint32_t>(n, 0), ints(n, rng, 0, 1000)};
+        c.isFloat = {true, true, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, -1};
+        runCase(c);                                  // exact: every sum is a multiple of 0.25
+    }
     {   // switch: shared case blocks, fall-through, default in the middle, return,
         // and continue/break through a switch nested in a loop
         Case c;

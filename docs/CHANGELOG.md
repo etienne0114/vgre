@@ -4,6 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Float atomics on `__shared__` memory on the GPU tier
+
+- Vulkan tier: `atomicAdd` / `atomicExch` on `__shared__` floats (array elements, scalars,
+  and through a pointer into a shared array). Workgroup variables cannot be aliased like
+  storage buffers, so a `__shared__` float is now stored as its 32-bit pattern: ordinary
+  loads and stores bitcast, and the atomics run on the bits (exchange, and add as a
+  workgroup-scope compare-and-swap loop). `test_vulkan_backend` case `sfatomic` — a
+  contended per-block histogram with old values, a shared scalar, an offset pointer and an
+  exchange — is exact against the compiled tier on the Intel Iris Xe GPU and lavapipe; a
+  non-atomic read-modify-write mutation fails it. Float atomics on `double` or per-thread
+  variables are still rejected (the kernel runs on the CPU tiers).
+
 ## 2026-12-07 — Float atomics on the GPU tier; indexed-store, mixed-type, early-return and pointer-arithmetic fixes
 
 - Vulkan tier: `atomicAdd` and `atomicExch` on `float` in global memory. The buffer gets
