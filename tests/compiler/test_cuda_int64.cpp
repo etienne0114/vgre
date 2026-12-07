@@ -77,13 +77,17 @@ static const char* kTiers[] = {"compiled", "ssa", "interpreter"};
     switch (x) { case 0x100000001LL: sw += 100; break; case 1: sw += 200; break; default: break; } \
     long long acc = 0;                                                                    \
     for (long long k = 0; k < (x & 7); ++k) acc += k * x;                                 \
-    long long ax = x < 0 ? -x : x;                                                        \
+    long long ax = x < 0 ? (long long)(0ull - (unsigned long long)x) : x;                 \
     o[i] = y; o[n + i] = narrow + un; o[2 * n + i] = sw + acc;                            \
     o[3 * n + i] = ax % 1000 + (x != 0) * 10 + (q > 0xFFFFFFFFull) * 100 + (q >= 0x8000000000000000ull) * 1000 \
                    + (q < us) * 10000 + (q <= 5ull) * 100000 + (long long)((double)q * 1e-9) * 1000000; \
     u[i] = q; u[n + i] = ~q ^ (q << 7); u[2 * n + i] = q >> 60;                           \
     u[3 * n + i] = (unsigned long long)bi * 3u + (unsigned long long)(unsigned)bi + ~bi + (bi >> (us & 7ull));
 
+// The host reference must wrap on signed overflow as the device tiers do (CUDA's
+// integers wrap); -fwrapv is set for this file, and |x| of INT64_MIN — whose
+// `x < 0 ? -x : x` an optimiser may fold to a non-negative value — is negated
+// through unsigned arithmetic.
 static void hostInt64(int i, long long* o, unsigned long long* u, const long long* a, const int* b, int n,
                       long long s, unsigned long long us) {
     INT64_BODY

@@ -1418,6 +1418,10 @@ set_tests_properties(CompiledStoreOnce PROPERTIES TIMEOUT 30)
 # 64-bit integers, 64-bit switches, ~, and 64-bit/float warp matches on every CPU tier.
 add_executable(test_cuda_int64 compiler/test_cuda_int64.cpp)
 target_link_libraries(test_cuda_int64 PRIVATE vgre Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # the host reference wraps on signed overflow, as the device tiers do
+    target_compile_options(test_cuda_int64 PRIVATE -fwrapv)
+endif()
 add_test(NAME CudaInt64 COMMAND test_cuda_int64)
 set_tests_properties(CudaInt64 PROPERTIES TIMEOUT 60)
 
