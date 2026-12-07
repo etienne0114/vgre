@@ -64,6 +64,7 @@ public:
     struct Impl;
 
 private:
+    friend bool warpLanesLinear(const Extent& block, std::string& why);
     explicit VulkanKernel(std::unique_ptr<Impl> impl);
     std::unique_ptr<Impl> impl_;
 };

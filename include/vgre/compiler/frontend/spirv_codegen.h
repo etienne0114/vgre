@@ -12,13 +12,15 @@
 //   * threadIdx / blockIdx → LocalInvocationId / WorkgroupId (+ chunk base),
 //     blockDim → the compile-time LocalSize, gridDim → the push constants;
 //   * fixed-size __shared__ arrays/scalars → Workgroup variables,
-//     __syncthreads() → OpControlBarrier, integer atomics → OpAtomic*;
+//     __syncthreads() → OpControlBarrier, integer atomics → OpAtomic*, float
+//     atomics → compare-and-swap on the bits, warp intrinsics → subgroup
+//     operations (when SpirvTarget::subgroups);
 //   * locals, per-thread arrays, full structured control flow (if / for /
 //     while / do-while / break / continue / return, short-circuit && || and ?:),
 //     __device__ helpers with scalar parameters → SPIR-V functions, and the
 //     float math library → GLSL.std.450.
 // Anything outside that subset (pointer arithmetic, structs, 64-bit integers,
-// dynamic shared memory, printf, textures, warp intrinsics, …) is rejected with
+// dynamic shared memory, printf, textures, …) is rejected with
 // a reason, and the caller keeps the kernel on the CPU execution tiers.
 #ifndef VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H
 #define VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H
@@ -42,6 +44,8 @@ constexpr uint32_t kSpirvPcUserOffset = 24;
 struct SpirvTarget {
     Extent block;            // the launch's block shape → LocalSize
     bool float64 = false;    // the device supports shaderFloat64
+    bool subgroups = false;  // warp intrinsics may lower to 32-wide subgroup operations
+    std::string subgroupWhy; // why not, when !subgroups
 };
 
 struct SpirvParam {
@@ -58,6 +62,7 @@ struct SpirvKernel {
     std::vector<SpirvParam> params;   // one per kernel parameter
     uint32_t numBuffers = 0;
     uint32_t pushConstantBytes = 0;
+    bool usesSubgroups = false;       // warp intrinsics → subgroup operations
     uint32_t sharedBytes = 0;         // static __shared__ footprint
     bool usesFloat64 = false;
 };

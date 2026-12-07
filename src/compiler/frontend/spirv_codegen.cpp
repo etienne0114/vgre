@@ -52,14 +52,19 @@ enum Op : uint16_t {
     OpAtomicOr = 241, OpAtomicXor = 242, OpLoopMerge = 246, OpSelectionMerge = 247,
     OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpSwitch = 251,
+    OpGroupNonUniformBallot = 339, OpGroupNonUniformShuffle = 345, OpGroupNonUniformIAdd = 349,
+    OpGroupNonUniformSMin = 353, OpGroupNonUniformUMin = 354, OpGroupNonUniformSMax = 356,
+    OpGroupNonUniformUMax = 357, OpGroupNonUniformBitwiseAnd = 359, OpGroupNonUniformBitwiseOr = 360,
+    OpGroupNonUniformBitwiseXor = 361,
 };
 enum : uint32_t {
     SC_Input = 1, SC_Workgroup = 4, SC_Function = 7, SC_PushConstant = 9, SC_StorageBuffer = 12,
     Dec_Block = 2, Dec_ArrayStride = 6, Dec_Aliased = 20, Dec_BuiltIn = 11, Dec_Binding = 33,
     Dec_DescriptorSet = 34, Dec_Offset = 35,
-    BuiltIn_WorkgroupId = 26, BuiltIn_LocalInvocationId = 27,
-    Cap_Shader = 1, Cap_Float64 = 10,
-    Scope_Device = 1, Scope_Workgroup = 2,
+    BuiltIn_WorkgroupId = 26, BuiltIn_LocalInvocationId = 27, BuiltIn_SubgroupLocalInvocationId = 41,
+    Cap_Shader = 1, Cap_Float64 = 10, Cap_GroupNonUniform = 61, Cap_GroupNonUniformArithmetic = 63,
+    Cap_GroupNonUniformBallot = 64, Cap_GroupNonUniformShuffle = 65,
+    Scope_Device = 1, Scope_Workgroup = 2, Scope_Subgroup = 3, GroupOp_Reduce = 0,
     Sem_AcqRel = 0x8, Sem_Uniform = 0x40, Sem_Workgroup = 0x100,
 };
 enum Glsl : uint32_t {
@@ -244,6 +249,7 @@ public:
         w = {0x07230203u, 0x00010300u, 0u, 0u /* bound */, 0u};
         emit(w, OpCapability, {Cap_Shader});
         if (usesF64_) emit(w, OpCapability, {Cap_Float64});
+        for (uint32_t cap : subgroupCaps_) emit(w, OpCapability, {cap});
         {
             std::vector<uint32_t> ops = {glsl_};
             appendString(ops, "GLSL.std.450");
@@ -255,6 +261,7 @@ public:
             appendString(ops, "main");
             ops.push_back(localId_);
             ops.push_back(groupId_);
+            if (laneVar_) ops.push_back(laneVar_);
             emitv(w, OpEntryPoint, ops);
         }
         emit(w, OpExecutionMode, {mainId, 17 /*LocalSize*/, target_.block.x, target_.block.y, target_.block.z});
@@ -267,6 +274,7 @@ public:
             if (out.params[i].buffer) out.params[i].written = written_.count((int)i) != 0;
         out.sharedBytes = sharedBytes_;
         out.usesFloat64 = usesF64_;
+        out.usesSubgroups = !subgroupCaps_.empty();
     }
 
 private:
@@ -286,6 +294,8 @@ private:
     std::set<int> written_;
     uint32_t sharedBytes_ = 0;
     bool usesF64_ = false;
+    std::set<uint32_t> subgroupCaps_;            // GroupNonUniform* capabilities used
+    uint32_t laneVar_ = 0, tUvec4_ = 0;          // SubgroupLocalInvocationId; ballot's uvec4
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     std::map<uint32_t, uint32_t> uintAlias_;    // float buffer → its 32-bit integer view
     FnState fn_;
@@ -722,6 +732,7 @@ private:
     Val rv(const Expr& e) {
         switch (e.kind) {
             case Expr::IntLit:
+                if (e.u32) return {constU((uint32_t)e.ival), VK::U32};
                 if (e.wide) reject("64-bit integer literals are not supported on the GPU tier");
                 return {constU((uint32_t)e.ival), VK::I32};
             case Expr::FloatLit:
@@ -917,6 +928,7 @@ private:
             return {0, VK::Void};
         }
         if (n.rfind("atomic", 0) == 0) return atomic(e);
+        if (Val w; warpIntrinsic(e, w)) return w;
 
         // A __device__ helper defined in the module.
         for (const auto& kp : mod_.kernels)
@@ -1013,6 +1025,184 @@ private:
             return conv(a, VK::F32);
         }
         reject("call to '" + n + "' is not supported on the GPU tier");
+    }
+
+    // ── Warp intrinsics → subgroup operations ──────────────────────────────────
+    // The device runs 32-wide subgroups whose lanes are the CUDA warp's lanes (the
+    // runtime checks both before it accepts such a kernel), so each intrinsic maps
+    // onto the CPU tiers' semantics: an inactive or out-of-segment source lane
+    // gives the caller's own value, and mask arguments restrict ballots, votes,
+    // reductions and matches to the named lanes.
+    void needSubgroups(uint32_t cap) {
+        if (!target_.subgroups)
+            reject("warp intrinsics need 32-wide subgroups: " +
+                   (target_.subgroupWhy.empty() ? std::string("not available on this device") : target_.subgroupWhy));
+        subgroupCaps_.insert(Cap_GroupNonUniform);
+        if (cap) subgroupCaps_.insert(cap);
+    }
+    Val lane() {
+        if (!laneVar_) {
+            laneVar_ = newId();
+            emit(globals_, OpVariable, {pointer(SC_Input, tInt_), laneVar_, SC_Input});
+            emit(annots_, OpDecorate, {laneVar_, Dec_BuiltIn, BuiltIn_SubgroupLocalInvocationId});
+        }
+        const uint32_t id = newId();
+        body(OpLoad, {tInt_, id, laneVar_});
+        return {id, VK::I32};
+    }
+    // The 32-bit ballot of `pred` over the subgroup's active lanes.
+    Val ballot(Val pred) {
+        needSubgroups(Cap_GroupNonUniformBallot);
+        if (!tUvec4_) { tUvec4_ = newId(); emit(globals_, OpTypeVector, {tUvec4_, tInt_, 4}); }
+        const uint32_t v = newId();
+        body(OpGroupNonUniformBallot, {tUvec4_, v, constU(Scope_Subgroup), truth(pred).id});
+        const uint32_t x = newId();
+        body(OpCompositeExtract, {tInt_, x, v, 0});
+        return {x, VK::U32};
+    }
+    Val bit(Val mask, Val l) {   // (mask >> l) & 1 != 0
+        const Val sh = bin(OpShiftRightLogical, VK::U32, conv(mask, VK::U32).id, l.id);
+        return bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, sh.id, constU(1)).id, constU(0));
+    }
+    Val select(Val c, Val a, Val b) {
+        const uint32_t id = newId();
+        body(OpSelect, {typeOf(a.k), id, c.id, a.id, b.id});
+        return {id, a.k};
+    }
+    Val shuffleRaw(Val v, Val src) {   // v from lane `src` (must be active)
+        needSubgroups(Cap_GroupNonUniformShuffle);
+        const uint32_t id = newId();
+        body(OpGroupNonUniformShuffle, {typeOf(v.k), id, constU(Scope_Subgroup), v.id, src.id});
+        return {id, v.k};
+    }
+
+    bool warpIntrinsic(const Expr& e, Val& out) {
+        const std::string& n = e.str;
+        const size_t argc = e.args.size();
+        auto arg = [&](size_t i, VK k) { return conv(rv(*e.args[i]), k); };
+        static const std::map<std::string, int> kShfl = {
+            {"__shfl_sync", 0}, {"__shfl_up_sync", 1}, {"__shfl_down_sync", 2}, {"__shfl_xor_sync", 3}};
+        if (auto it = kShfl.find(n); it != kShfl.end()) {
+            if (argc != 3 && argc != 4) reject(n + ": wrong number of arguments");
+            needSubgroups(Cap_GroupNonUniformShuffle);
+            (void)rv(*e.args[0]);                              // the mask (lanes must be active)
+            Val v = rv(*e.args[1]);
+            if (v.k == VK::Bool) v = conv(v, VK::I32);
+            const Val b = arg(2, VK::I32);
+            Val w = argc == 4 ? arg(3, VK::I32) : Val{constU(32), VK::I32};
+            // width outside 1..32 → 32 (as the CPU tiers)
+            const Val wOk = bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThan, VK::Bool, w.id, constU(0)).id,
+                                bin(OpSLessThanEqual, VK::Bool, w.id, constU(32)).id);
+            w = select(wOk, w, {constU(32), VK::I32});
+            const Val ln = lane();
+            const Val inSub = bin(OpSRem, VK::I32, ln.id, w.id);
+            const Val base = bin(OpISub, VK::I32, ln.id, inSub.id);
+            Val srcSub, own = {constBool(false), VK::Bool};
+            switch (it->second) {
+                case 0: srcSub = bin(OpSRem, VK::I32, b.id, w.id); break;
+                case 1: srcSub = bin(OpISub, VK::I32, inSub.id, b.id);
+                        own = bin(OpSLessThan, VK::Bool, srcSub.id, constU(0)); break;
+                case 2: srcSub = bin(OpIAdd, VK::I32, inSub.id, b.id);
+                        own = bin(OpSGreaterThanEqual, VK::Bool, srcSub.id, w.id); break;
+                default: srcSub = bin(OpBitwiseXor, VK::I32, inSub.id, b.id);
+                         own = bin(OpSGreaterThanEqual, VK::Bool, srcSub.id, w.id); break;
+            }
+            const Val src = bin(OpIAdd, VK::I32, base.id, srcSub.id);
+            const Val inRange = bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, src.id, constU(0)).id,
+                                    bin(OpSLessThan, VK::Bool, src.id, constU(32)).id);
+            const Val active = ballot({constBool(true), VK::Bool});
+            // a lane id in 0..31 for the bit test even when src is out of range
+            const Val srcC = bin(OpBitwiseAnd, VK::I32, src.id, constU(31));
+            Val ok = bin(OpLogicalAnd, VK::Bool, inRange.id, bit(active, srcC).id);
+            ok = bin(OpLogicalAnd, VK::Bool, ok.id, un(OpLogicalNot, VK::Bool, own.id).id);
+            const Val got = shuffleRaw(v, select(ok, srcC, ln));
+            out = select(ok, got, v);
+            return true;
+        }
+        if (n == "__ballot_sync" || n == "__any_sync" || n == "__all_sync") {
+            if (argc != 2) reject(n + ": wrong number of arguments");
+            const Val m = arg(0, VK::U32);
+            const Val bl = bin(OpBitwiseAnd, VK::U32, ballot(rv(*e.args[1])).id, m.id);
+            if (n == "__ballot_sync") { out = bl; return true; }
+            Val r;
+            if (n == "__any_sync") r = bin(OpINotEqual, VK::Bool, bl.id, constU(0));
+            else {
+                const Val act = bin(OpBitwiseAnd, VK::U32, ballot({constBool(true), VK::Bool}).id, m.id);
+                r = bin(OpIEqual, VK::Bool, bl.id, act.id);
+            }
+            out = conv(r, VK::I32);
+            return true;
+        }
+        if (n == "__activemask" && argc == 0) { out = ballot({constBool(true), VK::Bool}); return true; }
+        if (n == "__syncwarp" && argc <= 1) {
+            needSubgroups(0);
+            if (argc) (void)rv(*e.args[0]);
+            body(OpControlBarrier, {constU(Scope_Subgroup), constU(Scope_Subgroup),
+                                    constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
+            out = {0, VK::Void};
+            return true;
+        }
+        static const std::map<std::string, int> kRed = {
+            {"__reduce_add_sync", 0}, {"__reduce_min_sync", 1}, {"__reduce_max_sync", 2},
+            {"__reduce_and_sync", 3}, {"__reduce_or_sync", 4}, {"__reduce_xor_sync", 5}};
+        if (auto it = kRed.find(n); it != kRed.end()) {
+            if (argc != 2) reject(n + ": wrong number of arguments");
+            needSubgroups(Cap_GroupNonUniformArithmetic);
+            const Val m = arg(0, VK::U32);
+            Val v = rv(*e.args[1]);
+            if (isFloat(v.k)) reject(n + " takes an integer value");
+            v = conv(v, v.k == VK::U32 ? VK::U32 : VK::I32);
+            const bool sgn = v.k == VK::I32;
+            const int op = it->second;
+            // lanes outside the mask contribute the operation's identity
+            uint32_t ident = 0;
+            if (op == 1) ident = sgn ? 0x7fffffffu : 0xffffffffu;
+            else if (op == 2) ident = sgn ? 0x80000000u : 0u;
+            else if (op == 3) ident = 0xffffffffu;
+            const Val mine = select(bit(m, lane()), v, {constU(ident), v.k});
+            static const uint16_t kOp[] = {OpGroupNonUniformIAdd, OpGroupNonUniformSMin, OpGroupNonUniformSMax,
+                                           OpGroupNonUniformBitwiseAnd, OpGroupNonUniformBitwiseOr,
+                                           OpGroupNonUniformBitwiseXor};
+            uint16_t sop = kOp[op];
+            if (!sgn && op == 1) sop = OpGroupNonUniformUMin;
+            if (!sgn && op == 2) sop = OpGroupNonUniformUMax;
+            const uint32_t id = newId();
+            body(sop, {tInt_, id, constU(Scope_Subgroup), GroupOp_Reduce, mine.id});
+            out = {id, v.k};
+            return true;
+        }
+        if (n == "__match_any_sync" || n == "__match_all_sync") {
+            const bool all = n == "__match_all_sync";
+            if (argc != (all ? 3u : 2u)) reject(n + ": wrong number of arguments");
+            needSubgroups(Cap_GroupNonUniformShuffle);
+            const Val m = arg(0, VK::U32);
+            Val v = rv(*e.args[1]);
+            if (isFloat(v.k)) v = un(OpBitcast, VK::U32, conv(v, VK::F32).id);   // compares the 32-bit pattern
+            v = conv(v, VK::U32);
+            const Val part = bin(OpBitwiseAnd, VK::U32, ballot({constBool(true), VK::Bool}).id, m.id);
+            // same = OR over lanes l of (part bit l && v@l == v) << l — 32 shuffles
+            const uint32_t acc = localVar(tInt_);
+            body(OpStore, {acc, constU(0)});
+            for (uint32_t l = 0; l < 32; ++l) {
+                const Val other = shuffleRaw(v, {constU(l), VK::I32});
+                const Val eq = bin(OpLogicalAnd, VK::Bool, bit(part, {constU(l), VK::I32}).id,
+                                   bin(OpIEqual, VK::Bool, other.id, v.id).id);
+                const uint32_t cur = newId();
+                body(OpLoad, {tInt_, cur, acc});
+                const Val add = select(eq, {constU(1u << l), VK::U32}, {constU(0), VK::U32});
+                body(OpStore, {acc, bin(OpBitwiseOr, VK::U32, cur, add.id).id});
+            }
+            const uint32_t same = newId();
+            body(OpLoad, {tInt_, same, acc});
+            if (!all) { out = {same, VK::U32}; return true; }
+            const Val allSame = bin(OpIEqual, VK::Bool, same, part.id);
+            const Expr& pe = *e.args[2];
+            if (pe.kind != Expr::Unary || pe.str != "&") reject(n + ": the predicate argument must be &variable");
+            store(lv(*pe.args[0]), conv(allSame, VK::I32));
+            out = select(allSame, part, {constU(0), VK::U32});
+            return true;
+        }
+        return false;
     }
 
     Val atomic(const Expr& e) {

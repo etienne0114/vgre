@@ -75,6 +75,8 @@ struct Expr {
     int64_t     ival = 0;   // IntLit
     double      fval = 0;   // FloatLit
     bool        wide = false;  // IntLit: 64-bit (long); FloatLit: 64-bit (double)
+    bool        u32 = false;   // IntLit: C types it `unsigned int` (u-suffixed or hex/octal,
+                               // fits 32 bits, no l suffix) — e.g. the 0xffffffffu warp mask
     std::string str;        // Ident name / Member field / Call callee / operator spelling
     Type        castType;   // Cast: the target type
     std::vector<TemplateArg> targs;   // Call: explicit template args `foo<float,4>(...)`

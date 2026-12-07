@@ -610,8 +610,14 @@ struct Parser {
                 const std::string txt = advance().text;
                 e->ival = static_cast<int64_t>(std::strtoll(txt.c_str(), nullptr, 0));
                 // `long` if it carries an l/L suffix or doesn't fit in 32 bits.
-                e->wide = txt.find_first_of("lL") != std::string::npos ||
-                          e->ival > 2147483647LL || e->ival < -2147483648LL;
+                const bool lSuffix = txt.find_first_of("lL") != std::string::npos;
+                e->wide = lSuffix || e->ival > 2147483647LL || e->ival < -2147483648LL;
+                // C: an int literal that does not fit `int` is `unsigned int` when it is
+                // u-suffixed or written in hex/octal and fits 32 bits.
+                const bool nonDecimal = txt.size() > 1 && txt[0] == '0';
+                const bool uSuffix = txt.find_first_of("uU") != std::string::npos;
+                e->u32 = !lSuffix && e->ival >= 0 && e->ival <= 0xffffffffLL &&
+                         (uSuffix || (nonDecimal && e->ival > 2147483647LL));
                 return e;
             }
             case TokenKind::FloatLiteral: {
@@ -1036,7 +1042,7 @@ struct Parser {
 ExprPtr cloneExpr(const Expr& e) {
     auto n = std::make_unique<Expr>();
     n->kind = e.kind; n->line = e.line; n->col = e.col;
-    n->ival = e.ival; n->fval = e.fval; n->wide = e.wide;
+    n->ival = e.ival; n->fval = e.fval; n->wide = e.wide; n->u32 = e.u32;
     n->str = e.str; n->castType = e.castType; n->targs = e.targs;
     for (const auto& a : e.args) n->args.push_back(cloneExpr(*a));
     return n;

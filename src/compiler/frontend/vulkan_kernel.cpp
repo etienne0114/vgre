@@ -37,6 +37,12 @@ struct Device {
     VkPhysicalDeviceLimits limits{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool float64 = false;
+    // Warp intrinsics run as subgroup operations when the device has 32-wide
+    // subgroups in compute shaders — by default, or by requesting 32 through
+    // VK_EXT_subgroup_size_control (requireSize32). `warpWhy` says why not.
+    bool warp = false;
+    bool requireSize32 = false;
+    std::string warpWhy = "the device reports no subgroup properties";
     VkCommandPool pool = 0;
     std::mutex mu;   // queue, command pool and descriptor work are externally synchronised
 
@@ -49,6 +55,8 @@ struct Device {
     VGRE_VK_FN(vkEnumeratePhysicalDevices)
     VGRE_VK_FN(vkGetPhysicalDeviceProperties)
     VGRE_VK_FN(vkGetPhysicalDeviceFeatures)
+    VGRE_VK_FN(vkGetPhysicalDeviceProperties2)
+    VGRE_VK_FN(vkGetPhysicalDeviceFeatures2)
     VGRE_VK_FN(vkGetPhysicalDeviceQueueFamilyProperties)
     VGRE_VK_FN(vkGetPhysicalDeviceMemoryProperties)
     VGRE_VK_FN(vkEnumerateDeviceExtensionProperties)
@@ -93,6 +101,55 @@ struct Device {
 #undef VGRE_VK_FN
 
     bool fail(const std::string& why) { description = why; ok = false; return false; }
+
+    // Decide whether warp intrinsics can run as subgroup operations: compute
+    // shaders need basic/vote/ballot/shuffle/arithmetic subgroup operations and a
+    // subgroup size of exactly 32 (CUDA's warp). Returns true when the size has to
+    // be requested through VK_EXT_subgroup_size_control (enable it on the device).
+    bool probeSubgroups(bool sizeControlExt) {
+        if (!vkGetPhysicalDeviceProperties2) return false;
+        VkPhysicalDeviceSubgroupProperties sg{};
+        sg.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceSubgroupSizeControlPropertiesEXT sc{};
+        sc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT;
+        if (sizeControlExt) sg.pNext = &sc;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &sg;
+        vkGetPhysicalDeviceProperties2(physical, &p2);
+        const VkFlags need = VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_VOTE_BIT |
+                             VK_SUBGROUP_FEATURE_ARITHMETIC_BIT | VK_SUBGROUP_FEATURE_BALLOT_BIT |
+                             VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+        if (!(sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) || (sg.supportedOperations & need) != need) {
+            warpWhy = "the device lacks subgroup vote/ballot/shuffle/arithmetic operations in compute shaders";
+            return false;
+        }
+        // Request 32 explicitly whenever the device can: drivers whose subgroupSize is
+        // 32 may still compile a compute shader narrower (Intel's runs 16-wide
+        // without the request — the lane probe in warpLanesLinear caught it).
+        if (sizeControlExt && vkGetPhysicalDeviceFeatures2) {
+            VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sf{};
+            sf.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+            VkPhysicalDeviceFeatures2 f2{};
+            f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            f2.pNext = &sf;
+            vkGetPhysicalDeviceFeatures2(physical, &f2);
+            if (sf.subgroupSizeControl && (sc.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) &&
+                sc.minSubgroupSize <= 32 && sc.maxSubgroupSize >= 32) {
+                warp = true;
+                requireSize32 = true;
+                warpWhy.clear();
+                return true;
+            }
+        }
+        if (sg.subgroupSize == 32) {   // no size control: the default size (checked per block shape)
+            warp = true;
+            warpWhy.clear();
+            return false;
+        }
+        warpWhy = "the device's subgroups are " + std::to_string(sg.subgroupSize) + " wide, not 32";
+        return false;
+    }
 
     bool init() {
         const char* override = std::getenv("VGRE_VULKAN_LOADER");
@@ -180,6 +237,11 @@ struct Device {
         VGRE_VK_INST(vkCreateDevice)
         VGRE_VK_INST(vkGetDeviceProcAddr)
 #undef VGRE_VK_INST
+        // Vulkan 1.1 core, optional here: without them warp intrinsics stay on the CPU.
+        vkGetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceProperties2"));
+        vkGetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
+            vkGetInstanceProcAddr(instance, "vkGetPhysicalDeviceFeatures2"));
 
         uint32_t count = 0;
         if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || count == 0)
@@ -229,14 +291,24 @@ struct Device {
         enabled.shaderFloat64 = supported.shaderFloat64;
 
         std::vector<const char*> devExts;
+        bool sizeControlExt = false;
         {
             uint32_t n = 0;
             vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, nullptr);
             std::vector<VkExtensionProperties> props(n);
             if (n) vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, props.data());
-            for (const auto& p : props)   // required whenever the device exposes it
+            for (const auto& p : props) {   // required whenever the device exposes it
                 if (!std::strcmp(p.extensionName, "VK_KHR_portability_subset"))
                     devExts.push_back("VK_KHR_portability_subset");
+                if (!std::strcmp(p.extensionName, "VK_EXT_subgroup_size_control")) sizeControlExt = true;
+            }
+        }
+        VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sizeFeat{};
+        sizeFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT;
+        const bool enableSizeControl = probeSubgroups(sizeControlExt);
+        if (enableSizeControl) {
+            devExts.push_back("VK_EXT_subgroup_size_control");
+            sizeFeat.subgroupSizeControl = 1;
         }
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo qci{};
@@ -251,6 +323,7 @@ struct Device {
         dci.enabledExtensionCount = (uint32_t)devExts.size();
         dci.ppEnabledExtensionNames = devExts.empty() ? nullptr : devExts.data();
         dci.pEnabledFeatures = &enabled;
+        if (enableSizeControl) dci.pNext = &sizeFeat;
         if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return fail("vkCreateDevice failed");
 
 #define VGRE_VK_DEV(name) \
@@ -347,9 +420,16 @@ struct Pipeline {
 
 }  // namespace
 
+// Do the device's subgroups hold the CUDA warps of a `block`-shaped work group —
+// lane l of warp w is the thread with linear index 32·w + l? Vulkan leaves the
+// assignment of invocations to subgroups to the implementation, so this runs a
+// probe kernel once per block shape and caches the answer.
+bool warpLanesLinear(const Extent& block, std::string& why);
+
 struct VulkanKernel::Impl {
     std::unique_ptr<Module> module;
     const Kernel* kernel = nullptr;
+    bool laneProbe = false;   // this is the lane-layout probe itself
     std::mutex mu;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::unique_ptr<Pipeline>> pipelines;
 
@@ -363,7 +443,10 @@ struct VulkanKernel::Impl {
         SpirvTarget t;
         t.block = block;
         t.float64 = d.float64;
+        t.subgroups = d.warp;
+        t.subgroupWhy = d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
+        if (p->spirv.usesSubgroups && !laneProbe && !warpLanesLinear(block, why)) return nullptr;
         if (p->spirv.pushConstantBytes > d.limits.maxPushConstantsSize) {
             why = "kernel parameters exceed the device's push-constant space";
             return nullptr;
@@ -416,6 +499,12 @@ struct VulkanKernel::Impl {
         cpci.stage.module = p->module;
         cpci.stage.pName = "main";
         cpci.layout = p->layout;
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT size32{};
+        if (p->spirv.usesSubgroups && d.requireSize32) {   // run this pipeline with 32-wide subgroups
+            size32.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT;
+            size32.requiredSubgroupSize = 32;
+            cpci.stage.pNext = &size32;
+        }
         if (d.vkCreateComputePipelines(d.device, 0, 1, &cpci, nullptr, &p->pipeline) != VK_SUCCESS) {
             why = "vkCreateComputePipelines failed";
             destroy(*p);
@@ -470,6 +559,8 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     SpirvTarget t;
     t.block = {64, 1, 1};
     t.float64 = d.float64;
+    t.subgroups = d.warp;
+    t.subgroupWhy = d.warpWhy;
     SpirvKernel probe;
     if (!emitSpirv(*impl->module, *impl->kernel, t, probe, err)) return nullptr;
     return std::unique_ptr<VulkanKernel>(new VulkanKernel(std::move(impl)));
@@ -683,6 +774,60 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     cleanup();
     if (!ok) return decline(reason);
     return true;
+}
+
+}  // namespace frontend
+}  // namespace compiler
+}  // namespace vgre
+
+namespace vgre {
+namespace compiler {
+namespace frontend {
+
+bool warpLanesLinear(const Extent& block, std::string& why) {
+    static std::mutex mu;
+    static std::map<std::tuple<uint32_t, uint32_t, uint32_t>, bool> known;
+    static std::unique_ptr<VulkanKernel> probe;
+    static std::string probeErr;
+    std::lock_guard<std::mutex> lock(mu);
+    const auto key = std::make_tuple(block.x, block.y, block.z);
+    auto it = known.find(key);
+    if (it == known.end()) {
+        if (!probe && probeErr.empty()) {
+            static const char* kSrc = R"(
+extern "C" __global__ void vgre_warp_lane_probe(int* out) {
+  int me = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
+  out[2 * me] = __shfl_sync(0xffffffffu, me, me & 31);
+  out[2 * me + 1] = __shfl_sync(0xffffffffu, me, 0);
+})";
+            probe = VulkanKernel::compileSource(kSrc, "vgre_warp_lane_probe", probeErr);
+            if (probe) probe->impl_->laneProbe = true;
+            else if (probeErr.empty()) probeErr = "the warp lane probe did not compile";
+        }
+        bool linear = false;
+        if (probe) {
+            const size_t n = (size_t)block.x * block.y * block.z;
+            std::vector<int> out(2 * n, -1);
+            int* op = out.data();
+            void* args[] = {&op};
+            auto resolve = [&](const void* p, const void*& base, size_t& bytes) {
+                if (p != out.data()) return false;
+                base = out.data(); bytes = out.size() * sizeof(int); return true;
+            };
+            std::string r;
+            if (probe->launch(Extent{1, 1, 1}, block, args, 1, resolve, &r)) {
+                linear = true;
+                for (size_t t = 0; t < n && linear; ++t)
+                    linear = out[2 * t] == (int)t && out[2 * t + 1] == (int)(t & ~(size_t)31);
+            } else {
+                probeErr = "the warp lane probe did not run: " + r;
+            }
+        }
+        if (!probe) { why = "warp intrinsics: " + probeErr; return false; }
+        it = known.emplace(key, linear).first;
+    }
+    if (!it->second) why = "the device's subgroups do not hold CUDA warps (lanes 32·w … 32·w+31) for this block shape";
+    return it->second;
 }
 
 }  // namespace frontend

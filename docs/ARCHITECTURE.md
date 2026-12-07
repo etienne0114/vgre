@@ -80,10 +80,12 @@ with the fastest tier that accepts it, falling through on rejection:
 **Vulkan GPU tier (opt-in, `VGRE_EXEC_BACKEND=vulkan`).** `spirv_codegen.cpp` lowers the AST to
 a SPIR-V 1.3 compute shader (structured control flow, storage buffers per pointer argument,
 push constants for scalars and the launch geometry, Workgroup memory and barriers, integer
-atomics, GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
+atomics and float atomics as compare-and-swap on the bits, warp intrinsics as 32-wide subgroup
+operations, GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
 at run time against an in-tree declaration of the Vulkan ABI (`vulkan_abi.h`, checked against
 the Khronos headers by `VulkanAbiLayout`). A kernel keeps its CPU tier as well: launches the
-GPU cannot run faithfully (no device, unknown pointers, over-limit shapes) run there without
+GPU cannot run faithfully (no device, unknown pointers, over-limit shapes, warp kernels where a
+probe finds the device's subgroups are not CUDA warps for that block shape) run there without
 any memory having been touched. Each launch copies the argument allocations to host-visible
 GPU memory and back. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go

@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Warp intrinsics on the GPU tier (subgroup operations)
+
+- Vulkan tier: `__shfl_sync` / `__shfl_up_sync` / `__shfl_down_sync` / `__shfl_xor_sync`
+  (sub-warp `width`, and the legacy `__shfl*` forms), `__ballot_sync`, `__any_sync`,
+  `__all_sync`, `__activemask`, `__syncwarp`, `__reduce_{add,min,max,and,or,xor}_sync` and
+  `__match_any_sync` / `__match_all_sync` lower to `OpGroupNonUniform*` operations, with the
+  CPU tiers' rules for inactive or out-of-segment source lanes and for masks.
+- Device side: the subgroup properties are read through `vkGetPhysicalDeviceProperties2`,
+  and the subgroup size is requested as 32 with `VK_EXT_subgroup_size_control` when the
+  device can. That request matters: the Intel Iris Xe reports a subgroup size of 32 but ran
+  compute shaders 16 wide without it. Vulkan does not say which invocations form a
+  subgroup, so a probe kernel checks once per block shape that lane l of subgroup w is
+  thread 32·w + l (CUDA's warp layout) before a warp kernel runs; otherwise the launch
+  declines and the kernel runs on the CPU. Devices without 32-wide subgroups (lavapipe is 8
+  wide) decline warp kernels with that reason.
+- C literal typing on this tier: `0xffffffffu` (and any u-suffixed or hex/octal literal that
+  fits 32 bits) is `unsigned int`, not a rejected 64-bit literal. The parser records this
+  (`Expr::u32`).
+- `test_vulkan_backend` case `warp`: 24 results per thread covering every intrinsic,
+  divergent branches with partial masks, out-of-range lanes, a float warp sum and a
+  warp-then-shared block reduction, on 128×1, 16×8, 48×1 (partial warp) and 32×3 blocks —
+  exact against the compiled tier on the Intel GPU; on lavapipe it checks the decline reason.
+  Mutations (no own-value fallback, unmasked reductions, unmasked ballots) each fail all four
+  shapes. The in-tree Vulkan ABI gains the five structures involved, checked against the
+  Khronos headers by `VulkanAbiLayout`.
+
 ## 2026-12-07 — Float atomics on `__shared__` memory on the GPU tier
 
 - Vulkan tier: `atomicAdd` / `atomicExch` on `__shared__` floats (array elements, scalars,

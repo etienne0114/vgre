@@ -77,6 +77,12 @@ enum : int32_t {
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42,
     VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 = 1000059000,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES = 1000094000,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES_EXT = 1000225000,
+    VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT = 1000225001,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT = 1000225002,
 };
 enum : uint32_t {
     VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
@@ -105,6 +111,11 @@ enum : uint32_t {
     VK_ACCESS_HOST_READ_BIT = 0x2000,
     VK_ACCESS_HOST_WRITE_BIT = 0x4000,
     VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR = 0x1,
+    VK_SUBGROUP_FEATURE_BASIC_BIT = 0x1,
+    VK_SUBGROUP_FEATURE_VOTE_BIT = 0x2,
+    VK_SUBGROUP_FEATURE_ARITHMETIC_BIT = 0x4,
+    VK_SUBGROUP_FEATURE_BALLOT_BIT = 0x8,
+    VK_SUBGROUP_FEATURE_SHUFFLE_BIT = 0x10,
 };
 
 struct VkAllocationCallbacks;           // always passed as nullptr
@@ -437,6 +448,45 @@ struct VkPipelineShaderStageCreateInfo {
     const char*                         pName;
     const VkSpecializationInfo*         pSpecializationInfo;
 };
+// Vulkan 1.1 core: subgroup properties (through vkGetPhysicalDeviceProperties2).
+struct VkPhysicalDeviceProperties2 {
+    VkStructureType               sType;
+    void*                         pNext;
+    VkPhysicalDeviceProperties    properties;
+};
+struct VkPhysicalDeviceFeatures2 {
+    VkStructureType             sType;
+    void*                       pNext;
+    VkPhysicalDeviceFeatures    features;
+};
+struct VkPhysicalDeviceSubgroupProperties {
+    VkStructureType       sType;
+    void*                 pNext;
+    uint32_t              subgroupSize;
+    VkShaderStageFlags    supportedStages;
+    VkFlags               supportedOperations;
+    VkBool32              quadOperationsInAllStages;
+};
+// VK_EXT_subgroup_size_control (core in Vulkan 1.3).
+struct VkPhysicalDeviceSubgroupSizeControlPropertiesEXT {
+    VkStructureType       sType;
+    void*                 pNext;
+    uint32_t              minSubgroupSize;
+    uint32_t              maxSubgroupSize;
+    uint32_t              maxComputeWorkgroupSubgroups;
+    VkShaderStageFlags    requiredSubgroupSizeStages;
+};
+struct VkPhysicalDeviceSubgroupSizeControlFeaturesEXT {
+    VkStructureType    sType;
+    void*              pNext;
+    VkBool32           subgroupSizeControl;
+    VkBool32           computeFullSubgroups;
+};
+struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT {
+    VkStructureType    sType;
+    void*              pNext;
+    uint32_t           requiredSubgroupSize;
+};
 struct VkComputePipelineCreateInfo {
     VkStructureType                    sType;
     const void*                        pNext;
@@ -538,6 +588,8 @@ typedef VkResult (VGRE_VKAPI* PFN_vkCreateInstance)(const VkInstanceCreateInfo*,
 typedef void (VGRE_VKAPI* PFN_vkDestroyInstance)(VkInstance, const VkAllocationCallbacks*);
 typedef VkResult (VGRE_VKAPI* PFN_vkEnumeratePhysicalDevices)(VkInstance, uint32_t*, VkPhysicalDevice*);
 typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceProperties)(VkPhysicalDevice, VkPhysicalDeviceProperties*);
+typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceProperties2)(VkPhysicalDevice, VkPhysicalDeviceProperties2*);
+typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceFeatures2)(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
 typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceFeatures)(VkPhysicalDevice, VkPhysicalDeviceFeatures*);
 typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceQueueFamilyProperties)(VkPhysicalDevice, uint32_t*, VkQueueFamilyProperties*);
 typedef void (VGRE_VKAPI* PFN_vkGetPhysicalDeviceMemoryProperties)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties*);

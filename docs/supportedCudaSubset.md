@@ -251,15 +251,18 @@ its CPU tier.
 | pointer variables (`row = A + i*K`, `p += n`, `&p[i]`) | an element offset kept beside a fixed buffer or array |
 | float math (`sqrtf`, `expf`, `logf`, `sinf`, `powf`, `tanhf`, `fmaf`, `fminf`, `rsqrtf`, `floorf`, …, the `__expf`-style fast forms, `min`/`max`/`abs`, `__float2int_r*`) | GLSL.std.450 |
 | `__float_as_int`/`__float_as_uint`/`__int_as_float`/`__uint_as_float` | `OpBitcast` |
+| warp intrinsics: `__shfl_sync`/`_up`/`_down`/`_xor` (with sub-warp `width`; legacy `__shfl*` too), `__ballot_sync`, `__any_sync`, `__all_sync`, `__activemask`, `__syncwarp`, `__reduce_{add,min,max,and,or,xor}_sync`, `__match_any_sync`, `__match_all_sync` — on devices with 32-wide subgroups | `OpGroupNonUniform*` (ballot, shuffle, arithmetic reduce) with the CPU tiers' rules: an inactive or out-of-segment source lane gives the caller's own value; masks restrict ballots, votes, reductions (other lanes contribute the identity) and matches. The subgroup size is requested as 32 through `VK_EXT_subgroup_size_control` where available, and a probe kernel checks once per block shape that subgroup lanes are the CUDA warp's lanes (thread 32·w + l) before such a kernel runs |
 
 Pointer variables are supported as (buffer or array, element offset) pairs: `p = A + i*K`,
 `&p[i]`, `p += n`, `++p`, `*(p + i)`, as long as a pointer keeps pointing into the same buffer.
 Rejected with a reason (the kernel then runs on the CPU tiers): a pointer re-pointed at a
 different buffer, pointer differences, structs and vector types, `char` /
 `short` / `long` / `__half`, float atomics on `double` or on per-thread variables, dynamic `extern __shared__`, multi-dimensional
-arrays, warp intrinsics, textures, `printf` and recursion. A launch is also run on the CPU
+arrays, textures, `printf` and recursion; warp intrinsics on devices without 32-wide subgroups
+(lavapipe's are 8 wide). A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared
-memory or parameters exceed the device's limits. `test_vulkan_backend` compares every case
+memory or parameters exceed the device's limits. Unsigned literals such as `0xffffffffu` are
+`unsigned int` (32-bit) on this tier, as in C. `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris
 Xe GPU and on lavapipe.
 

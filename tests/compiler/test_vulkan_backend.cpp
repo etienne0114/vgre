@@ -265,6 +265,92 @@ extern "C" __global__ void sfatomic(float* out, float* olds, const int* bin, int
         c.order = {0, 1, 2, -1};
         runCase(c);                                  // exact: every sum is a multiple of 0.25
     }
+    {   // warp intrinsics as subgroup operations: shuffles (idx/up/down/xor, sub-warp
+        // widths, divergent and out-of-range sources), ballot/any/all with partial
+        // masks and divergent predicates, reductions (signed/unsigned, masked),
+        // match_any/all, activemask, syncwarp, a legacy __shfl_down, and a
+        // warp-reduce-then-shared block sum — on 1-D, 2-D and partial-warp blocks
+        const char* src = R"(
+extern "C" __global__ void warp(int* o, float* f, const int* a, const float* x, int n) {
+  int t = threadIdx.x + blockDim.x * threadIdx.y;
+  int nt = blockDim.x * blockDim.y;
+  int i = blockIdx.x * nt + t;
+  int lane = t & 31;
+  int v = i < n ? a[i] : -1;
+  float fv = i < n ? x[i] : 0.0f;
+  int* r = o + 24 * i;
+  r[0] = __shfl_sync(0xffffffffu, v, (lane * 7 + 3) & 31);
+  r[1] = __shfl_up_sync(0xffffffffu, v, 3);
+  r[2] = __shfl_down_sync(0xffffffffu, v, 5, 16);
+  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8);
+  r[4] = __shfl_sync(0xffffffffu, v, 40);
+  r[5] = (int)__ballot_sync(0xffffffffu, v > 500);
+  r[6] = (int)__ballot_sync(0x0f0f0f0fu, (v & 1) == 0);
+  r[7] = __any_sync(0xffffffffu, v > 990);
+  r[8] = __all_sync(0x000000ffu, v >= 0);
+  r[9] = __reduce_add_sync(0xffffffffu, v);
+  r[10] = __reduce_min_sync(0xffffffffu, v - 500);
+  r[11] = (int)__reduce_max_sync(0xffff0000u, (unsigned)v);
+  r[12] = __reduce_and_sync(0xffffffffu, v | 0x100);
+  r[13] = __reduce_or_sync(0x0000ffffu, v);
+  r[14] = __reduce_xor_sync(0xffffffffu, v);
+  r[15] = (int)__match_any_sync(0xffffffffu, v & 3);
+  int pred = -1;
+  r[16] = (int)__match_all_sync(0xffffffffu, lane < 64 ? 7 : v, &pred);
+  r[17] = pred;
+  r[18] = (int)__activemask();
+  if (lane < 16) {
+    r[19] = __shfl_sync(0x0000ffffu, v, (lane + 1) & 15);
+    r[20] = (int)__ballot_sync(0x0000ffffu, v > 300);
+  } else {
+    r[19] = __shfl_xor_sync(0xffff0000u, v, 1);
+    r[20] = __reduce_add_sync(0xffff0000u, v);
+  }
+  __syncwarp();
+  r[21] = __shfl_down(v, 1);
+  float s = fv;
+  for (int d = 16; d > 0; d >>= 1) s += __shfl_down_sync(0xffffffffu, s, d);
+  r[22] = lane == 0 ? (int)(s * 8.0f) : 0;
+  r[23] = __shfl_xor_sync(0xffffffffu, (int)(fv * 64.0f), 31);
+  __shared__ float part[32];
+  if (lane == 0) part[t >> 5] = s;
+  __syncthreads();
+  if (t == 0) {
+    float tot = 0.0f;
+    for (int w = 0; w < (nt + 31) / 32; ++w) tot += part[w];
+    f[blockIdx.x] = tot;
+  }
+})";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "warp", err);
+        if (!gk) {
+            // Only a device without 32-wide subgroups may decline, and it must say why.
+            CHECK(err.find("32-wide subgroups") != std::string::npos, "warp: declined for the wrong reason: " + err);
+            std::printf("warp         declined on this device: %s\n", err.c_str());
+        } else {
+            const fe::Extent shapes[] = {{128, 1, 1}, {16, 8, 1}, {48, 1, 1}, {32, 3, 1}};
+            for (const fe::Extent& b : shapes) {
+                Case c;
+                c.name = "warp";
+                c.src = src;
+                const int nt = (int)(b.x * b.y);
+                const int blocks = 5;
+                const int n = blocks * nt - 7;        // the last threads read no input
+                c.block = b;
+                c.grid = {(uint32_t)blocks, 1, 1};
+                // values in 0..999 with repeats, so match_any finds groups
+                c.bufs = {std::vector<uint32_t>((size_t)24 * blocks * nt, 0), std::vector<uint32_t>(blocks, 0),
+                          ints((size_t)blocks * nt, rng, 0, 999), floats((size_t)blocks * nt, rng, -4.0f, 4.0f)};
+                // floats on a 1/64 grid: warp sums are exact in any order
+                for (auto& w : c.bufs[3]) { float q; std::memcpy(&q, &w, 4); q = std::round(q * 64.0f) / 64.0f; std::memcpy(&w, &q, 4); }
+                c.isFloat = {false, true, false, true};
+                c.scalars = {scalar(n)};
+                c.order = {0, 1, 2, 3, -1};
+                std::printf("  block %ux%u: ", b.x, b.y);
+                runCase(c);
+            }
+        }
+    }
     {   // switch: shared case blocks, fall-through, default in the middle, return,
         // and continue/break through a switch nested in a loop
         Case c;
