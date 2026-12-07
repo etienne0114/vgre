@@ -11,8 +11,10 @@
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/common/device_printf.h"
 #include "vgre/core/runtime_engine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1260,6 +1262,79 @@ extern "C" __global__ void halfcodec(float* hf, __half* fh, const __half* all, c
         c.order = {0, 1, 2, 3, -1, -2};
         runCase(c);
     }
+    {   // device printf: every argument type (int, unsigned, char/short, long long, float,
+        // __half, a string literal), the returned argument count, a call in a helper and
+        // in a loop; the GPU's records (in device order) must be the CPU tier's lines.
+        // Then a small buffer: whole records are kept, the rest dropped, none cut.
+        const char* src = R"(
+__device__ void note(int i, float x) { printf("note %d %.3f\n", i, x); }
+extern "C" __global__ void pf(int* r, const float* x, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  unsigned u = 0xF0000000u + i; long long big = -1234567890123LL * i; short sh = (short)(i * 1000);
+  int k = printf("i=%d u=%u x=%08x big=%lld ubig=%llu f=%g e=%.4e c=%c sh=%hd s=%s h=%f\n", i, u, u, big,
+                 (unsigned long long)big, x[i], x[i] * 1e10f, 'A' + i % 26, sh, "lit", __half2float(__float2half(x[i])));
+  r[i] = k;
+  if (i % 7 == 0) note(i, x[i]);
+  for (int j = 0; j < i % 3; ++j) printf("loop %d.%d\n", i, j);
+})";
+        const int n = 300;
+        std::vector<float> x(n);
+        std::uniform_real_distribution<float> U(-100, 100);
+        for (auto& v : x) v = U(rng);
+        auto runTier = [&](bool gpu, std::vector<std::string>& lines, std::vector<int>& r) {
+            lines.clear();
+            r.assign(n, -1);
+            vgre::common::setDevicePrintfSink([&](const std::string& t) { lines.push_back(t); });
+            std::string err;
+            int nn = n;
+            int* pr = r.data();
+            const float* px = x.data();
+            void* a[] = {&pr, &px, &nn};
+            bool ok;
+            if (gpu) {
+                auto k = fe::VulkanKernel::compileSource(src, "pf", err);
+                CHECK(k != nullptr, "printf kernel on the GPU tier: " + err);
+                Arena arena;
+                arena.add(r.data(), r.size() * 4);
+                arena.add(x.data(), x.size() * 4);
+                std::string why;
+                ok = k && k->launch({(n + 63) / 64, 1, 1}, {64, 1, 1}, a, 3, arena.resolver(), &why);
+                CHECK(ok, "printf GPU launch: " + why);
+            } else {
+                auto k = fe::CompiledKernel::compileSource(src, "pf", err);
+                ok = k && k->launch({(n + 63) / 64, 1, 1}, {64, 1, 1}, a, 3);
+                CHECK(ok, "printf CPU launch: " + err);
+            }
+            vgre::common::setDevicePrintfSink({});
+        };
+        std::vector<std::string> gl, cl;
+        std::vector<int> gr, cr;
+        runTier(true, gl, gr);
+        runTier(false, cl, cr);
+        std::vector<std::string> gs = gl, cs = cl;
+        std::sort(gs.begin(), gs.end());
+        std::sort(cs.begin(), cs.end());
+        std::printf("printf       %zu GPU lines, %zu CPU lines, %s\n", gl.size(), cl.size(), gs == cs ? "same" : "DIFFERENT");
+        if (gs != cs && !gs.empty() && !cs.empty()) std::printf("  e.g. gpu: %s  cpu: %s", gs[0].c_str(), cs[0].c_str());
+        CHECK(gs == cs && gr == cr, "printf: the GPU's lines and return values are the CPU tier's");
+        // per thread, its lines keep program order (each thread's records are reserved in order)
+        bool ordered = true;
+        for (int i = 0; i < n && ordered; ++i) {
+            int last = -1;
+            for (size_t l = 0; l < gl.size(); ++l) {
+                int a, b;
+                if (std::sscanf(gl[l].c_str(), "loop %d.%d", &a, &b) == 2 && a == i) { ordered &= b == last + 1; last = b; }
+            }
+        }
+        CHECK(ordered, "printf: one thread's lines in program order");
+        setEnv("VGRE_VULKAN_PRINTF_BYTES", "4096");
+        runTier(true, gl, gr);
+        setEnv("VGRE_VULKAN_PRINTF_BYTES", nullptr);
+        bool whole = true;
+        for (const auto& l : gl) whole &= std::find(cl.begin(), cl.end(), l) != cl.end();
+        std::printf("printf       a 4 KiB buffer kept %zu whole lines of %zu\n", gl.size(), cl.size());
+        CHECK(whole && !gl.empty() && gl.size() < cl.size(), "printf: a full buffer keeps whole records only");
+    }
     {   // double precision, where the device has shaderFloat64
         const char* src = "extern \"C\" __global__ void daxpy(double a, const double* x, double* y, int n) {"
                           " int i = blockIdx.x * blockDim.x + threadIdx.x;"
@@ -1336,8 +1411,8 @@ extern "C" __global__ void halfcodec(float* hf, __half* fh, const __half* all, c
               "a pointer re-pointed at another buffer is rejected");
         CHECK(!err.empty(), "rejection carries a reason");
         CHECK(!fe::VulkanKernel::compileSource(
-                  "extern \"C\" __global__ void k(int* a) { printf(\"%d\\n\", a[0]); }", "k", err),
-              "printf is rejected");
+                  "extern \"C\" __global__ void k(int* a) { printf(\"%p\\n\", a); }", "k", err),
+              "printf of a pointer (a GPU buffer offset, not an address) is rejected");
     }
 
     {   // Engine route: VGRE_EXEC_BACKEND=vulkan registers the GPU tier and runs launches on it.

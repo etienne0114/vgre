@@ -50,7 +50,7 @@ enum Op : uint16_t {
     OpAtomicCompareExchange = 230, OpAtomicIAdd = 234, OpAtomicISub = 235, OpAtomicSMin = 236,
     OpAtomicUMin = 237, OpAtomicSMax = 238, OpAtomicUMax = 239, OpAtomicAnd = 240,
     OpAtomicOr = 241, OpAtomicXor = 242, OpLoopMerge = 246, OpSelectionMerge = 247,
-    OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
+    OpArrayLength = 68, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpSwitch = 251,
     OpGroupNonUniformBallot = 339, OpGroupNonUniformShuffle = 345, OpGroupNonUniformIAdd = 349,
     OpGroupNonUniformSMin = 353, OpGroupNonUniformUMin = 354, OpGroupNonUniformSMax = 356,
@@ -435,6 +435,7 @@ public:
     Emitter(const Module& m, const SpirvTarget& t) : mod_(m), target_(t) {}
 
     void run(const Kernel& k, SpirvKernel& out) {
+        out_ = &out;
         if (target_.block.x == 0 || target_.block.y == 0 || target_.block.z == 0)
             reject("empty block shape");
         if (!k.tparams.empty()) reject("uninstantiated template kernel");
@@ -619,6 +620,7 @@ public:
             if (out.params[i].buffer) out.params[i].written = written_.count((int)i) != 0;
         out.sharedBytes = sharedBytes_;
         out.usesFloat64 = usesF64_;
+        out.printfBinding = printfBinding_;
         out.usesSubgroups = !subgroupCaps_.empty();
     }
 
@@ -648,6 +650,9 @@ private:
     uint32_t tUvec2_ = 0;
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     bool usesI64Atomics_ = false;
+    SpirvKernel* out_ = nullptr;
+    int printfBinding_ = -1;
+    uint32_t printfVar_ = 0;
     std::map<uint64_t, uint32_t> uintAlias_;    // (buffer, 64-bit?) → its integer view
     FnState fn_;
 
@@ -1754,6 +1759,7 @@ private:
     Val call(const Expr& e) {
         const std::string& n = e.str;
         const size_t argc = e.args.size();
+        if (n == "printf") return printfCall(e);
         if (n == "__syncthreads") {
             body(OpControlBarrier, {constU(Scope_Workgroup), constU(Scope_Workgroup),
                                     constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
@@ -1941,6 +1947,74 @@ private:
             return true;
         }
         return false;
+    }
+
+    // Device printf: one record per call — reserve its words with an atomic add on
+    // the buffer's word count, then write the call index and the argument words
+    // (dropped whole when the buffer is full, as CUDA drops output past its FIFO).
+    Val printfCall(const Expr& e) {
+        if (e.args.empty() || e.args[0]->kind != Expr::StrLit)
+            reject("printf needs a string-literal format as its first argument");
+        SpirvKernel::PrintfCall pc;
+        pc.fmt = e.args[0]->str;
+        std::vector<Val> words;
+        for (size_t i = 1; i < e.args.size(); ++i) {
+            const Expr& a = *e.args[i];
+            if (a.kind == Expr::StrLit) {   // "%s" of a literal: known on the host
+                pc.kinds.push_back(7);
+                pc.literals.push_back(a.str);
+                continue;
+            }
+            if (isPointerExpr(a)) reject("printf of a pointer is not supported on the GPU tier");
+            Val v = rv(a);
+            if (v.k == VK::Bool) v = conv(v, VK::I32);
+            switch (v.k) {
+                case VK::I32: pc.kinds.push_back(0); words.push_back(v); break;
+                case VK::U32: pc.kinds.push_back(1); words.push_back(v); break;
+                case VK::F32: pc.kinds.push_back(4); words.push_back(un(OpBitcast, VK::U32, v.id)); break;
+                case VK::I64: case VK::U64: case VK::F64: {
+                    pc.kinds.push_back(v.k == VK::I64 ? 2 : v.k == VK::U64 ? 3 : 6);
+                    for (const Val& w : toWords(v)) words.push_back(w);
+                    break;
+                }
+                default: reject("printf argument of an unsupported type on the GPU tier");
+            }
+        }
+        if (printfBinding_ < 0) {
+            printfBinding_ = (int)out_->numBuffers++;
+            printfVar_ = newId();
+            emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), printfVar_, SC_StorageBuffer});
+            emit(annots_, OpDecorate, {printfVar_, Dec_DescriptorSet, 0});
+            emit(annots_, OpDecorate, {printfVar_, Dec_Binding, (uint32_t)printfBinding_});
+        }
+        const uint32_t callIdx = (uint32_t)out_->printfs.size();
+        const size_t nargs = pc.kinds.size();
+        out_->printfs.push_back(std::move(pc));
+        auto slotPtr = [&](uint32_t idx) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), p, printfVar_, constU(0), idx});
+            return p;
+        };
+        const uint32_t n = (uint32_t)words.size() + 1;
+        const uint32_t base = newId();
+        body(OpAtomicIAdd, {tInt_, base, slotPtr(constU(0)), constU(Scope_Device), constU(0), constU(n)});
+        // room: words 1 .. capacity-1 hold records (the buffer's word count is a push-free
+        // spec: the host sizes it, and the record must end inside it)
+        const uint32_t lenId = newId();
+        body(OpArrayLength, {tInt_, lenId, printfVar_, 0});
+        const Val end = bin(OpIAdd, VK::U32, base, constU(n + 1));   // +1: word 0 is the count
+        const Val fits = bin(OpULessThanEqual, VK::Bool, end.id, lenId);
+        const uint32_t write = newId(), merge = newId();
+        body(OpSelectionMerge, {merge, 0});
+        body(OpBranchConditional, {fits.id, write, merge});
+        label(write);
+        const Val first = bin(OpIAdd, VK::U32, base, constU(1));
+        body(OpStore, {slotPtr(first.id), constU(callIdx)});
+        for (size_t j = 0; j < words.size(); ++j)
+            body(OpStore, {slotPtr(bin(OpIAdd, VK::U32, first.id, constU((uint32_t)j + 1)).id), words[j].id});
+        branch(merge);
+        label(merge);
+        return {constU((uint32_t)nargs), VK::I32};   // CUDA's printf returns the argument count
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────

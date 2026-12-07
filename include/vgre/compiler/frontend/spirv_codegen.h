@@ -69,6 +69,19 @@ struct SpirvKernel {
     bool usesSubgroups = false;       // warp intrinsics → subgroup operations
     uint32_t sharedBytes = 0;         // static __shared__ footprint
     bool usesFloat64 = false;
+    // Device printf: calls append records to an extra storage buffer at `printfBinding`
+    // (word 0 the word count, then per record its call index and argument words, in the
+    // order the device's atomic gave them); the launch formats them on the host.
+    struct PrintfCall {
+        std::string fmt;
+        // per argument: 0 int, 1 unsigned, 2 long long, 3 unsigned long long, 4 float (its
+        // bits, widened to double on the host), 6 double, 7 a string literal (index into
+        // `literals`, no words)
+        std::vector<uint8_t> kinds;
+        std::vector<std::string> literals;
+    };
+    std::vector<PrintfCall> printfs;
+    int printfBinding = -1;
 };
 
 // Lower kernel `k` of module `m`. On failure returns false with `err` naming the

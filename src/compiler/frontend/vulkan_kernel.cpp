@@ -3,6 +3,7 @@
 // point is resolved at run time against the in-tree ABI (vulkan_abi.h).
 
 #include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/common/device_printf.h"
 
 #include "vgre/common/os_backend.h"
 #include "vgre/compiler/frontend/parser.h"
@@ -608,6 +609,50 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     return std::unique_ptr<VulkanKernel>(new VulkanKernel(std::move(impl)));
 }
 
+// The device printf buffer's size: VGRE_VULKAN_PRINTF_BYTES, default 1 MiB (CUDA's
+// default cudaLimitPrintfFifoSize); output past it is dropped, as on CUDA.
+static size_t printfBufferBytes() {
+    size_t bytes = 1u << 20;
+    if (const char* e = std::getenv("VGRE_VULKAN_PRINTF_BYTES"); e && *e) {
+        const unsigned long long v = std::strtoull(e, nullptr, 10);
+        if (v >= 64) bytes = (size_t)v;
+    }
+    return bytes / 4 * 4;
+}
+
+// Format the printf records a launch left, in the order the device reserved them.
+static void emitPrintfRecords(const SpirvKernel& sk, const std::vector<uint32_t>& w) {
+    using common::PrintfArg;
+    const size_t used = std::min<size_t>(w[0], w.size() - 1);
+    size_t i = 1;
+    while (i < used + 1) {
+        const uint32_t call = w[i++];
+        if (call >= sk.printfs.size()) break;   // a record cut off by the full buffer
+        const SpirvKernel::PrintfCall& pc = sk.printfs[call];
+        std::vector<PrintfArg> args;
+        size_t lit = 0;
+        bool complete = true;
+        for (uint8_t k : pc.kinds) {
+            const size_t need = k == 7 ? 0 : (k == 2 || k == 3 || k == 6) ? 2 : 1;
+            if (i + need > used + 1) { complete = false; break; }
+            uint64_t v = need ? w[i] : 0;
+            if (need == 2) v |= (uint64_t)w[i + 1] << 32;
+            i += need;
+            switch (k) {
+                case 0: args.push_back(PrintfArg::i32((int32_t)v)); break;
+                case 1: args.push_back(PrintfArg::u32((uint32_t)v)); break;
+                case 2: args.push_back(PrintfArg::i64((int64_t)v)); break;
+                case 3: args.push_back(PrintfArg::u64(v)); break;
+                case 4: { float f; const uint32_t b = (uint32_t)v; std::memcpy(&f, &b, 4); args.push_back(PrintfArg::f64(f)); break; }
+                case 6: { double d; std::memcpy(&d, &v, 8); args.push_back(PrintfArg::f64(d)); break; }
+                default: args.push_back(PrintfArg::ptr((uint64_t)(uintptr_t)pc.literals[lit++].c_str())); break;
+            }
+        }
+        if (!complete) break;
+        common::devicePrintf(pc.fmt, args.data(), args.size());
+    }
+}
+
 bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
                           const RangeResolver& resolve, std::string* why) {
     std::string reason;
@@ -671,6 +716,17 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         }
         bufs[slot].written |= sp.written;
         bindingBuf[sp.binding] = slot;
+    }
+    // Device printf: a zeroed record buffer (word 0 counts the words the calls reserved).
+    std::vector<uint32_t> printfWords;
+    if (sk.printfBinding >= 0) {
+        printfWords.assign(printfBufferBytes() / 4, 0);
+        Buf pb;
+        pb.host = reinterpret_cast<uint8_t*>(printfWords.data());
+        pb.bytes = printfWords.size() * 4;
+        pb.written = true;
+        bindingBuf[(size_t)sk.printfBinding] = bufs.size();
+        bufs.push_back(pb);
     }
 
     std::lock_guard<std::mutex> lock(d.mu);
@@ -816,6 +872,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     } while (false);
     cleanup();
     if (!ok) return decline(reason);
+    if (!printfWords.empty()) emitPrintfRecords(sk, printfWords);
     return true;
 }
 

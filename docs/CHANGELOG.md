@@ -4,6 +4,21 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-07 — Device `printf` on the GPU tier
+
+- Vulkan tier: `printf` runs on the GPU. Each call reserves its words in a record buffer with
+  an atomic add (word 0 counts them) and writes its call index and argument words — 32-bit
+  integers, 64-bit integers and doubles as two words, floats as their bits (widened to double
+  on the host, exactly), string literals for `%s` known statically; the host formats the
+  records after the launch with the CPU tiers' formatter (`device_printf.h`), in the order the
+  device reserved them, so one thread's lines keep program order. The buffer is 1 MiB
+  (`VGRE_VULKAN_PRINTF_BYTES`); a record that does not fit is dropped whole. `printf` returns
+  the argument count, as in CUDA; a pointer argument is rejected (on the GPU it is an offset
+  into a buffer). Test: a kernel printing every argument type from the kernel, a helper and a
+  loop gives exactly the compiled tier's 643 lines and return values on the Intel Iris Xe and
+  lavapipe; with a 4 KiB buffer only whole lines appear. Mutations caught: the two words of a
+  64-bit argument swapped, every record decoded as the first call.
+
 ## 2026-12-07 — Structs of any size on the GPU tier
 
 - Vulkan tier: structs whose size is not a multiple of 4 bytes — `char2`, `uchar3`, `short3`,
