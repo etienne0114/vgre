@@ -4,6 +4,17 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — 64-bit values in loops on Apple GPUs
+
+- Vulkan tier: per-thread 64-bit variables (`long long`, `unsigned long long`, `double` locals,
+  per-thread arrays, `__device__` parameters) are stored as pairs of 32-bit words and bitcast at
+  each load and store. On the macOS runner's Apple GPU (MoltenVK → Metal) every kernel that
+  carried a 64-bit value around a loop failed pipeline creation ("Compilation failed", no
+  diagnostic; the generated Metal source was valid), and the compiler service then failed all
+  later pipelines. Found by splitting the 64-bit test into per-construct kernels with MoltenVK's
+  Metal-source logging on CI; the loop variants (`i64loop`, `i64ctr`, `i64acc`, `i64while`)
+  are kept as test cases.
+
 ## 2026-12-08 — Layered, cubemap and LOD texture fetches on the GPU tier
 
 - Vulkan tier: `tex1DLayered`, `tex2DLayered`, `texCubemap`, `texCubemapLayered`, and

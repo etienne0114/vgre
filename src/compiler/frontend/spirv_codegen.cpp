@@ -119,6 +119,9 @@ struct Var {
                            // so float atomics can run on them as integer atomics
     uint32_t narrow = 0;   // Buffer of char/short/__half: elements are packed 1/2-byte fields
                            // of the buffer's 32-bit words
+    bool pair = false;     // a 64-bit per-thread value stored as two 32-bit words (uvec2):
+                           // Apple's Metal compiler (MoltenVK) fails on 64-bit values
+                           // carried around loops, 32-bit pairs it compiles
 };
 
 // A pointer value: an element offset into a buffer or array, and the C type it
@@ -157,6 +160,7 @@ struct LRef {
     uint32_t narrow = 0;   // a packed 1/2-byte field of the word at `ptr`, at bit `shift`
     uint32_t shift = 0;    //   (a U32 value id)
     uint32_t ptrHi = 0;    // a 64-bit struct member: its low word at `ptr`, high word here
+    bool pair = false;     // storage is a uvec2 holding the 64-bit value's words (Var::pair)
 };
 
 // A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
@@ -963,6 +967,11 @@ private:
 
     // ── Values ─────────────────────────────────────────────────────────────────
     Val load(const LRef& r) {
+        if (r.pair) {
+            const uint32_t w = newId();
+            body(OpLoad, {uvec2(), w, r.ptr});
+            return un(OpBitcast, r.k, w);
+        }
         if (r.ptrHi) {   // a 64-bit struct member: two 32-bit words, low first
             const uint32_t lo = newId(), hi = newId();
             body(OpLoad, {tInt_, lo, r.ptr});
@@ -985,6 +994,14 @@ private:
         return {id, r.k};
     }
     void store(const LRef& r, Val v) {
+        if (r.pair) {
+            v = toCType(v, r.ctype, r.k);
+            const uint32_t w = newId();
+            body(OpBitcast, {uvec2(), w, v.id});
+            body(OpStore, {r.ptr, w});
+            if (r.bufParam >= 0) written_.insert(r.bufParam);
+            return;
+        }
         if (r.ptrHi) {
             v = toCType(v, r.ctype, r.k);
             const std::vector<Val> w = toWords(v);
@@ -1299,7 +1316,8 @@ private:
         r.ctype = v.ctype;
         r.sc = v.sc;
         r.bits = v.bits;
-        const uint32_t elemType = v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
+        r.pair = v.pair;
+        const uint32_t elemType = v.pair ? uvec2() : v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
         if (v.kind == Var::Buffer) {
             const uint32_t offPtr = newId();
             body(OpAccessChain, {pointer(SC_PushConstant, tInt_), offPtr, pcVar_, constU(v.member)});
@@ -1589,7 +1607,7 @@ private:
         if (e.kind == Expr::Ident) {
             const Var* v = lookup(e.str);
             if (!v) reject("unknown identifier '" + e.str + "'");
-            if (v->kind == Var::Scalar) { LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits; return r; }
+            if (v->kind == Var::Scalar) { LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits; r.pair = v->pair; return r; }
             if (v->kind == Var::PushScalar) reject("kernel parameters are read-only on the GPU tier");
             reject("'" + e.str + "' is not assignable as a scalar");
         }
@@ -1654,7 +1672,7 @@ private:
                     reject("unknown identifier '" + e.str + "'");
                 }
                 if (v->kind == Var::Scalar) {
-                    LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits;
+                    LRef r; r.ptr = v->var; r.k = v->k; r.ctype = v->ctype; r.sc = v->sc; r.bits = v->bits; r.pair = v->pair;
                     return load(r);
                 }
                 if (v->kind == Var::StructVar) reject("a struct value is used as a scalar");
@@ -3081,8 +3099,15 @@ private:
             v.kind = Var::Scalar;
             v.k = storageKind(h.params[i].type);
             v.ctype = h.params[i].type;
-            v.var = localVar(typeOf(v.k));
-            body(OpStore, {v.var, pids[i]});
+            v.pair = is64(v.k);
+            v.var = localVar(v.pair ? uvec2() : typeOf(v.k));
+            if (v.pair) {
+                const uint32_t w = newId();
+                body(OpBitcast, {uvec2(), w, pids[i]});
+                body(OpStore, {v.var, w});
+            } else {
+                body(OpStore, {v.var, pids[i]});
+            }
             fn_.scopes.back()[h.params[i].name] = v;
         }
         helpers_[h.name] = hf;   // visible before the body (calls are resolved by name)
@@ -3202,7 +3227,8 @@ private:
         v.ctype = s.type;
         // a shared float (and, with 64-bit integers, a shared double) is stored as its bits (float atomics)
         v.bits = s.isShared && (v.k == VK::F32 || (v.k == VK::F64 && target_.int64));
-        const uint32_t elem = v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
+        v.pair = !s.isShared && is64(v.k);   // per-thread 64-bit values as word pairs (see Var::pair)
+        const uint32_t elem = v.pair ? uvec2() : v.bits ? typeOf(bitsKind(v.k)) : typeOf(v.k);
         const bool isArray = s.arraySize > 0;
         const uint32_t objType = isArray ? arrayType(elem, (uint32_t)s.arraySize) : elem;
         v.kind = isArray ? Var::Array : Var::Scalar;
@@ -3217,7 +3243,7 @@ private:
             v.var = localVar(objType);
             if (s.expr) {
                 if (isArray) reject("array initialisers are not supported on the GPU tier");
-                LRef r; r.ptr = v.var; r.k = v.k; r.ctype = v.ctype;
+                LRef r; r.ptr = v.var; r.k = v.k; r.ctype = v.ctype; r.pair = v.pair;
                 store(r, rv(*s.expr));
             }
         }
