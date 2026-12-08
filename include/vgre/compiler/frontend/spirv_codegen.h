@@ -48,10 +48,12 @@ struct SpirvTarget {
     bool atomic64 = false;   // 64-bit integer atomics on storage buffers (shaderBufferInt64Atomics)
     bool atomic64Shared = false;   // … and on __shared__ memory (shaderSharedInt64Atomics)
     bool subgroups = false;  // warp intrinsics may lower to 32-wide subgroup operations
-    // An Apple GPU through MoltenVK: its Metal compiler fails pipeline creation for 64-bit
-    // integer arithmetic inside loops (and then fails later pipelines too), so such kernels
-    // are declined to the CPU tiers before any pipeline is attempted.
-    bool appleMetal = false;
+    // 64-bit integers as pairs of 32-bit words (uvec2: low, high) with every operation in
+    // 32-bit arithmetic — on Apple GPUs (MoltenVK: Metal's compiler fails pipelines with
+    // 64-bit integer arithmetic inside loops, and then later pipelines too), on devices
+    // without shaderInt64, or when forced (VGRE_VULKAN_INT64_EMULATION=1). Same memory
+    // layout; 64-bit atomics need native 64-bit integers.
+    bool int64Emulated = false;
     // Exact-math mode (automatic GPU selection): accept only kernels whose GPU results are
     // bit-identical to the CPU tiers' — IEEE +, −, × (never contracted into a fused
     // multiply-add), exact conversions and integer operations; decline division, square

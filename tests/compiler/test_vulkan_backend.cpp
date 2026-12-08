@@ -478,7 +478,7 @@ extern "C" __global__ void warpemu(int* o, float* f, long long* w, const int* a,
             c.isFloat = {false, true, false, false, true};
             c.scalars = {scalar(n)};
             c.order = {0, 1, 2, 3, 4, -1};
-            c.mayDecline = {"shaderInt64"};
+            c.mayDecline = {};
             std::printf("  block %ux%u: ", b.x, b.y);
             runCase(c);
         }
@@ -797,6 +797,7 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
             {"i64minmax", R"(
   long long y = x ^ ((long long)bi << 29);
   o[i] = max(x, y) - min(x, (long long)bi);
+  o[n + i] = abs(x >> 1) + abs(y >> 2);
   u[i] = max((unsigned long long)x, (unsigned long long)y) - min((unsigned long long)x, 7ull);)"},
             {"i64switch", R"(
   long long sw = 0;
@@ -832,6 +833,13 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
   double d = (double)x, e = (double)(unsigned long long)x;   // rounded to 53 bits, to nearest even
   o[i] = (long long)(d * 0.25); u[i] = (unsigned long long)(e * 0.5);
   o[n + i] = (long long)(double)(x >> 9) - (x >> 9);)"},
+            {"i64div", R"(
+  long long y = (x >> (bi & 31)) | 1;
+  if (bi & 64) y = -y;
+  unsigned long long q = (unsigned long long)x;
+  unsigned long long d = (q >> (bi & 7)) | ((unsigned long long)(bi & 1) << 63) | 1;
+  o[i] = x / y; o[n + i] = x % y; o[2 * n + i] = x / (long long)(bi | 1) + x % (long long)(bi | 1);
+  u[i] = q / d; u[n + i] = q % d; u[2 * n + i] = q / ((unsigned long long)(unsigned)bi | 1);)"},
             {"i64push", R"(
   o[i] = s * bi + x; u[i] = us ^ (unsigned long long)x;)"}};
         const int n = 3000;
@@ -857,8 +865,9 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
             c.isFloat = {false, false, false, false};
             c.scalars = {scalar(n), scalar((long long)-0x123456789abcLL), scalar(0xF00000000000000Full)};
             c.order = {0, 1, 2, 3, -1, -2, -3};
-            // shaderFloat64: i64double only; Apple's Metal compiler: the loop cases on MoltenVK
-            c.mayDecline = {"shaderInt64", "shaderFloat64", "Apple's Metal compiler"};
+            // shaderFloat64: i64double only (64-bit integers themselves run on every device:
+            // emulated with 32-bit pairs where shaderInt64 is missing)
+            c.mayDecline = {"shaderFloat64"};
             runCase(c);
         }
     }
@@ -891,7 +900,7 @@ extern "C" __global__ void i64atomic(unsigned long long* cnt, long long* mm, uns
         c.isFloat = {false, false, false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, 2, 3, -1};
-        c.mayDecline = {"shaderInt64", "shaderBufferInt64Atomics"};
+        c.mayDecline = {"shaderBufferInt64Atomics"};
         runCase(c);
     }
     {   // 64-bit integer atomics on __shared__ memory (shaderSharedInt64Atomics)
@@ -923,7 +932,7 @@ extern "C" __global__ void si64atomic(unsigned long long* out, const long long* 
         c.isFloat = {false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, -1};
-        c.mayDecline = {"shaderInt64", "shaderSharedInt64Atomics"};
+        c.mayDecline = {"shaderSharedInt64Atomics"};
         runCase(c);
     }
     {   // double atomics as 64-bit compare-and-swap on the bits, in global and __shared__
@@ -962,7 +971,7 @@ extern "C" __global__ void datomic(double* s, long long* bits, const int* b, int
         c.isFloat = {false, false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, 2, -1};
-        c.mayDecline = {"shaderFloat64", "shaderInt64", "Int64Atomics"};
+        c.mayDecline = {"shaderFloat64", "Int64Atomics"};
         runCase(c);
     }
     {   // 64-bit warp shuffles (two 32-bit shuffles) and a 64-bit __match_any_sync whose
@@ -989,7 +998,7 @@ extern "C" __global__ void i64warp(long long* o, unsigned* m, const long long* a
         c.isFloat = {false, false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, 2, -1};
-        c.mayDecline = {"shaderInt64", "32-wide subgroups"};
+        c.mayDecline = {"32-wide subgroups"};
         runCase(c);
     }
     {   // 8- and 16-bit integers: packed buffer elements written by neighbouring threads
@@ -1158,7 +1167,7 @@ extern "C" __global__ void mixstruct(Rec* recs, Pad* pads, Big* bigs, uchar4* px
         c.isFloat = {false, false, false, false};
         c.scalars = {qb, scalar(n)};
         c.order = {0, 1, 2, 3, -1, -2};
-        c.mayDecline = {"shaderInt64"};
+        c.mayDecline = {};
         runCase(c);
     }
     {   // structs whose size is not a multiple of 4 bytes (uchar3, char2, short3, a 6-byte
@@ -1233,7 +1242,7 @@ extern "C" __global__ void structatom(Big* bigs, const long long* v, int n) {
         c.isFloat = {false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, -1};
-        c.mayDecline = {"shaderInt64", "shaderBufferInt64Atomics"};
+        c.mayDecline = {"shaderBufferInt64Atomics"};
         runCase(c);
     }
     {   // a struct with a double member (shaderFloat64) and a double atomic on it
@@ -1262,7 +1271,7 @@ extern "C" __global__ void dstruct(DS* a, int n) {
         c.isFloat = {false};
         c.scalars = {scalar(n)};
         c.order = {0, -1};
-        c.mayDecline = {"shaderFloat64", "shaderInt64", "Int64Atomics"};
+        c.mayDecline = {"shaderFloat64", "Int64Atomics"};
         runCase(c);
     }
     {   // atomics on 8/16-bit or __half data are declined with a reason (the CPU tiers
@@ -1884,27 +1893,38 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
                   "disjoint per-thread elements through overlapping pointers");
         }
     }
-    {   // On an Apple GPU (MoltenVK) 64-bit integer arithmetic inside a loop is declined at
-        // compile time (Metal's compiler fails such pipelines, then later ones); outside a
-        // loop, or on other devices, it compiles
-        auto emitFor = [](const char* src, bool apple, std::string& err) {
+    {   // Emulated 64-bit integers (Apple GPUs, devices without shaderInt64): the SPIR-V
+        // declares no 64-bit integer type and no Int64 capability — loops included — and
+        // compiles even for a device without shaderInt64; 64-bit atomics are declined
+        auto emitFor = [](const char* src, bool emulate, fe::SpirvKernel& sk, std::string& err) {
             auto pr = fe::parse(src);
             if (!pr.ok) { err = pr.error; return false; }
             fe::SpirvTarget t;
             t.block = {64, 1, 1};
-            t.int64 = true;
-            t.appleMetal = apple;
-            fe::SpirvKernel sk;
+            t.int64 = !emulate;
+            t.int64Emulated = emulate;
             return fe::emitSpirv(*pr.module, *pr.module->kernels.front(), t, sk, err);
         };
+        // OpTypeInt 64 (opcode 21, width word 64) / OpCapability Int64 (17, 11) in the words
+        auto has64 = [](const fe::SpirvKernel& sk) {
+            for (size_t i = 5; i < sk.words.size();) {
+                const uint32_t op = sk.words[i] & 0xffff, len = sk.words[i] >> 16;
+                if (len == 0) break;
+                if (op == 21 && i + 2 < sk.words.size() && sk.words[i + 2] == 64) return true;
+                if (op == 17 && i + 1 < sk.words.size() && sk.words[i + 1] == 11) return true;
+                i += len;
+            }
+            return false;
+        };
         const char* loop = "extern \"C\" __global__ void k(long long* o, int n) {"
-                           " long long a = 0; for (int i = 0; i < n; ++i) a += (long long)i * 3; o[0] = a; }";
-        const char* noLoop = "extern \"C\" __global__ void k(long long* o, int n) { o[0] = (long long)n * 3 + 1; }";
+                           " long long a = 0; for (int i = 0; i < n; ++i) a += (long long)i * 3 / (n | 1); o[0] = a >> 2; }";
+        const char* atom = "extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); }";
+        fe::SpirvKernel native, emulated, at;
         std::string e1, e2, e3;
-        CHECK(!emitFor(loop, true, e1) && e1.find("Apple's Metal compiler") != std::string::npos,
-              "Apple GPU: a 64-bit loop is declined: " + e1);
-        CHECK(emitFor(loop, false, e2), "other GPUs: a 64-bit loop compiles: " + e2);
-        CHECK(emitFor(noLoop, true, e3), "Apple GPU: 64-bit arithmetic outside a loop compiles: " + e3);
+        CHECK(emitFor(loop, false, native, e1) && has64(native), "native: 64-bit integer types: " + e1);
+        CHECK(emitFor(loop, true, emulated, e2) && !has64(emulated), "emulated: no 64-bit integer type or capability: " + e2);
+        CHECK(!emitFor(atom, true, at, e3) && e3.find("shaderBufferInt64Atomics") != std::string::npos,
+              "emulated: a 64-bit atomic is declined: " + e3);
     }
     {   // Kernels outside the GPU subset are rejected with a reason.
         std::string err;

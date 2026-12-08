@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — 64-bit integers on every GPU (emulated as 32-bit pairs)
+
+- `long long` / `unsigned long long` now run on the Vulkan tier on every device. Where the
+  device has no `shaderInt64`, and on Apple GPUs (Metal's compiler failed 64-bit integer
+  arithmetic inside loops, so such kernels used to stay on the CPU), a 64-bit integer is a
+  `uvec2` of its low and high words — the same bytes in buffers, push constants and shared
+  memory — and every operation is lowered to 32-bit arithmetic: add/subtract with carry,
+  multiply from 16-bit partial products, shifts (amount modulo 64, never a 32-bit shift by 32),
+  signed/unsigned comparisons, min/max/abs, conversions to and from float/double, and division
+  and remainder as a 64-step shift-and-subtract loop with C's truncation and remainder sign.
+  The SPIR-V then declares no 64-bit integer type or `Int64` capability. 64-bit atomics need
+  native 64-bit integers and are declined there (to the CPU tiers).
+  `VGRE_VULKAN_INT64_EMULATION=1` forces the emulation on any device: the new
+  `VulkanBackendInt64Emulated` test runs the whole Vulkan suite that way on every CI lane. New
+  case `i64div` (divisors up to 2^64 − 1, negative divisors, remainders) and `abs` on 64-bit.
+  Bit for bit against the CPU tiers on lavapipe and the Iris Xe; mutations caught (18): no
+  carry, no borrow, no partial-product carry, a missing cross product, wrong shifts by ≥ 32 or
+  without the spilled bits, logical instead of arithmetic fill, unsigned high-word compare,
+  low-word-only equality, remainder sign, no subtraction / 63 steps in division, float→int
+  below 1 and sign, sign- vs zero-extension, min/max swapped, `abs` without negation.
+
 ## 2026-12-08 — Exact division and square root on every GPU
 
 - Exact-math float division and `sqrtf` no longer need `shaderFloat64`: they are computed on

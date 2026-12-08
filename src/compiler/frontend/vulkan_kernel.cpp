@@ -40,7 +40,7 @@ struct Device {
     VkPhysicalDeviceLimits limits{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool float64 = false;
-    bool apple = false;        // an Apple GPU (MoltenVK): see SpirvTarget::appleMetal
+    bool apple = false;        // an Apple GPU (MoltenVK): see SpirvTarget::int64Emulated
     bool hardware = false;     // a GPU, not a CPU implementation (lavapipe)
     bool floatControls = false, denormPreserve32 = false, signedZeroInfNan32 = false;   // VK_KHR_shader_float_controls
     bool int64 = false;
@@ -486,6 +486,14 @@ static bool forceWarpEmulation() {
     return e && *e && std::strcmp(e, "0") != 0;
 }
 
+// 64-bit integers as 32-bit pairs: on Apple GPUs (Metal's compiler fails 64-bit integer
+// loops), on devices without shaderInt64, or with VGRE_VULKAN_INT64_EMULATION=1 (to test
+// the emulation on any device).
+static bool int64Emulated(bool apple, bool int64) {
+    const char* e = std::getenv("VGRE_VULKAN_INT64_EMULATION");
+    return apple || !int64 || (e && *e && std::strcmp(e, "0") != 0);
+}
+
 static bool subnormalsKept();   // below: reported or measured subnormal preservation
 
 struct VulkanKernel::Impl {
@@ -509,7 +517,7 @@ struct VulkanKernel::Impl {
         t.int64 = d.int64;
         t.atomic64 = d.atomic64;
         t.atomic64Shared = d.atomic64Shared;
-        t.appleMetal = d.apple;
+        t.int64Emulated = int64Emulated(d.apple, d.int64);
         t.exactMath = exactMath;
         t.floatControls = d.floatControls;
         t.denormPreserve32 = d.denormPreserve32;
@@ -711,7 +719,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.int64 = d.int64;
     t.atomic64 = d.atomic64;
     t.atomic64Shared = d.atomic64Shared;
-    t.appleMetal = d.apple;
+    t.int64Emulated = int64Emulated(d.apple, d.int64);
     t.exactMath = exactMath;
     t.floatControls = d.floatControls;
     t.denormPreserve32 = d.denormPreserve32;

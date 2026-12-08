@@ -2911,6 +2911,11 @@ add_executable(test_vulkan_backend compiler/test_vulkan_backend.cpp)
 target_link_libraries(test_vulkan_backend PRIVATE vgre Threads::Threads)
 add_test(NAME VulkanBackend COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackend PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
+# The same tests with 64-bit integers emulated as 32-bit pairs (as on Apple GPUs and
+# devices without shaderInt64), on whatever device the lane has.
+add_test(NAME VulkanBackendInt64Emulated COMMAND test_vulkan_backend)
+set_tests_properties(VulkanBackendInt64Emulated PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600
+                     ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1")
 
 # break / continue / do-while / switch on the compiled tier == the interpreter.
 add_executable(test_compiled_control_flow compiler/test_compiled_control_flow.cpp)

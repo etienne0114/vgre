@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <unordered_set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -739,8 +740,8 @@ private:
     struct TexParam { uint32_t var = 0, member = 0; int param = -1; };
     std::map<std::string, TexParam> texParams_, surfParams_;
     SpirvKernel* out_ = nullptr;
-    int inLoop_ = 0;
-    const Expr* discarded_ = nullptr;   // the expression statement being emitted   // statically inside a loop (header, condition or body)
+    const Expr* discarded_ = nullptr;   // the expression statement being emitted
+    std::unordered_set<uint32_t> wideIds_;   // values that are emulated 64-bit integers (uvec2)
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
     std::map<uint64_t, uint32_t> uintAlias_;    // (buffer, 64-bit?) → its integer view
@@ -764,8 +765,14 @@ private:
             ops.push_back(word);
         }
     }
-    void body(uint16_t op, std::initializer_list<uint32_t> ops) { emit(fn_.body, op, ops); }
-    void bodyv(uint16_t op, const std::vector<uint32_t>& ops) { emitv(fn_.body, op, ops); }
+    void body(uint16_t op, std::initializer_list<uint32_t> ops) {
+        if (tUvec2_ && ops.size() >= 2 && *ops.begin() == tUvec2_) wideIds_.insert(*(ops.begin() + 1));
+        emit(fn_.body, op, ops);
+    }
+    void bodyv(uint16_t op, const std::vector<uint32_t>& ops) {
+        if (tUvec2_ && ops.size() >= 2 && ops[0] == tUvec2_) wideIds_.insert(ops[1]);
+        emitv(fn_.body, op, ops);
+    }
 
     // ── Types and constants ────────────────────────────────────────────────────
     uint32_t f64Type() {
@@ -775,6 +782,7 @@ private:
         return tF64_;
     }
     uint32_t i64Type() {
+        if (target_.int64Emulated) return uvec2();   // low and high 32-bit words
         if (!target_.int64) reject("64-bit integers need a device with shaderInt64");
         if (!tI64_) { tI64_ = newId(); emit(globals_, OpTypeInt, {tI64_, 64, 0}); }
         return tI64_;
@@ -839,6 +847,14 @@ private:
         auto key = std::make_pair(type, bits);
         auto it = consts_.find(key);
         if (it != consts_.end()) return it->second;
+        if (wide && type == tUvec2_ && tUvec2_) {   // an emulated 64-bit integer: two words
+            const uint32_t l = constU((uint32_t)bits), h = constU((uint32_t)(bits >> 32));
+            const uint32_t id = newId();
+            emit(globals_, 44 /*OpConstantComposite*/, {type, id, l, h});
+            wideIds_.insert(id);
+            consts_[key] = id;
+            return id;
+        }
         const uint32_t id = newId();
         if (wide) emit(globals_, OpConstant, {type, id, (uint32_t)bits, (uint32_t)(bits >> 32)});
         else emit(globals_, OpConstant, {type, id, (uint32_t)bits});
@@ -1047,6 +1063,7 @@ private:
         if (r.bufParam >= 0) written_.insert(r.bufParam);
     }
     Val un(uint16_t op, VK k, uint32_t a) {
+        if (target_.int64Emulated && (wide(a) || (isInt(k) && is64(k)))) return un64(op, k, a);
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a});
         // exact math: float conversions and negation must not be folded or re-associated
@@ -1056,8 +1073,8 @@ private:
         return {id, k};
     }
     Val bin(uint16_t op, VK k, uint32_t a, uint32_t b) {
-        if (target_.appleMetal && inLoop_ > 0 && isInt(k) && is64(k))
-            reject("64-bit integer arithmetic inside a loop fails Apple's Metal compiler (MoltenVK)");
+        if (target_.int64Emulated && (wide(a) || (isInt(k) && is64(k)))) return bin64(op, k, a, b);
+        if (wide(b)) b = word64(b, 0).id;   // a 32-bit value shifted by a 64-bit amount
         if (target_.exactMath && k == VK::F32 && op == OpFDiv)
             return divExact({a, VK::F32}, {b, VK::F32});
         if (target_.exactMath && isFloat(k) && !target_.subnormalsKept)
@@ -1076,6 +1093,7 @@ private:
     Val ext(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
         if (target_.exactMath && inst == G_Sqrt && k == VK::F32)
             return sqrtExact({*args.begin(), VK::F32});
+        if (target_.int64Emulated && isInt(k) && is64(k)) return ext64(inst, k, args);
         if (target_.exactMath) {   // GLSL.std.450 functions that are exact
             static const std::set<uint32_t> kExact = {G_RoundEven, G_Trunc, G_FAbs, G_SAbs, G_Floor, G_Ceil,
                                                       G_UMin, G_SMin, G_UMax, G_SMax, G_FClamp, G_NMin, G_NMax,
@@ -1096,11 +1114,7 @@ private:
             if (isFloat(v.k)) return bin(OpFUnordNotEqual, VK::Bool, v.id, constOf(v.k, 0).id);
             return bin(OpINotEqual, VK::Bool, v.id, constOf(v.k, 0).id);
         }
-        if (v.k == VK::Bool) {
-            const uint32_t id = newId();
-            body(OpSelect, {typeOf(to), id, v.id, constOf(to, 1).id, constOf(to, 0).id});
-            return {id, to};
-        }
+        if (v.k == VK::Bool) return select(v, constOf(to, 1), constOf(to, 0));
         if (isInt(v.k) && isInt(to)) {
             if (is64(v.k) == is64(to)) return {v.id, to};       // same width: the same SPIR-V type
             if (is64(to)) return un(isSigned(v.k) ? OpSConvert : OpUConvert, to, v.id);   // widen by the source's sign
@@ -1108,6 +1122,7 @@ private:
         }
         if (isInt(v.k) && is64(v.k)) return int64ToFloat(v, to);
         if (isInt(v.k)) return un(isSigned(v.k) ? OpConvertSToF : OpConvertUToF, to, v.id);
+        if (isInt(to) && is64(to) && target_.int64Emulated) return floatTo64(v, to);
         if (isInt(to)) return un(isSigned(to) ? OpConvertFToS : OpConvertFToU, to, v.id);
         // (exact math marks it NoContraction in un(): lavapipe's NIR folded an unmarked
         // f2f64(f2f32(q)) back to q, breaking exact division)
@@ -1158,6 +1173,250 @@ private:
         if (sgn) r = select(neg, un(OpFNegate, to, r.id), r);
         return r;
     }
+    // ── 64-bit integers as 32-bit pairs (SpirvTarget::int64Emulated) ──────────
+    // A value is a uvec2 (low word, high word) — the bytes of a 64-bit integer, so buffers,
+    // push constants and shared memory keep their layout. Bitwise operations and loads /
+    // stores run on the vector; everything else is lowered here to 32-bit arithmetic.
+    bool wide(uint32_t id) const { return target_.int64Emulated && wideIds_.count(id) != 0; }
+    Val word64(uint32_t v, uint32_t c) {
+        const uint32_t id = newId();
+        body(OpCompositeExtract, {tInt_, id, v, c});
+        return {id, VK::U32};
+    }
+    Val pack64(Val lo, Val hi, VK k) {
+        const uint32_t id = newId();
+        body(OpCompositeConstruct, {uvec2(), id, lo.id, hi.id});
+        return {id, k};
+    }
+    Val u32op(uint16_t op, Val a, Val b) { return bin(op, VK::U32, a.id, b.id); }
+    Val u32c(uint32_t v) { return {constU(v), VK::U32}; }
+    Val boolTo32(Val c) { return select(c, u32c(1), u32c(0)); }
+    Val add64(Val a, Val b, VK k) {
+        const Val al = word64(a.id, 0), bl = word64(b.id, 0);
+        const Val lo = u32op(OpIAdd, al, bl);
+        const Val carry = boolTo32(bin(OpULessThan, VK::Bool, lo.id, al.id));
+        const Val hi = u32op(OpIAdd, u32op(OpIAdd, word64(a.id, 1), word64(b.id, 1)), carry);
+        return pack64(lo, hi, k);
+    }
+    Val sub64(Val a, Val b, VK k) {
+        const Val al = word64(a.id, 0), bl = word64(b.id, 0);
+        const Val borrow = boolTo32(bin(OpULessThan, VK::Bool, al.id, bl.id));
+        const Val hi = u32op(OpISub, u32op(OpISub, word64(a.id, 1), word64(b.id, 1)), borrow);
+        return pack64(u32op(OpISub, al, bl), hi, k);
+    }
+    // The high 32 bits of a 32 × 32-bit product, from 16-bit halves.
+    Val mulHi32(Val a, Val b) {
+        const Val m16 = u32c(0xffffu), s16 = u32c(16);
+        const Val a0 = u32op(OpBitwiseAnd, a, m16), a1 = u32op(OpShiftRightLogical, a, s16);
+        const Val b0 = u32op(OpBitwiseAnd, b, m16), b1 = u32op(OpShiftRightLogical, b, s16);
+        const Val p00 = u32op(OpIMul, a0, b0), p01 = u32op(OpIMul, a0, b1);
+        const Val p10 = u32op(OpIMul, a1, b0), p11 = u32op(OpIMul, a1, b1);
+        const Val mid = u32op(OpIAdd, u32op(OpIAdd, u32op(OpShiftRightLogical, p00, s16), u32op(OpBitwiseAnd, p01, m16)),
+                              u32op(OpBitwiseAnd, p10, m16));
+        return u32op(OpIAdd, u32op(OpIAdd, p11, u32op(OpShiftRightLogical, p01, s16)),
+                     u32op(OpIAdd, u32op(OpShiftRightLogical, p10, s16), u32op(OpShiftRightLogical, mid, s16)));
+    }
+    Val mul64(Val a, Val b, VK k) {
+        const Val al = word64(a.id, 0), ah = word64(a.id, 1), bl = word64(b.id, 0), bh = word64(b.id, 1);
+        const Val hi = u32op(OpIAdd, mulHi32(al, bl), u32op(OpIAdd, u32op(OpIMul, al, bh), u32op(OpIMul, ah, bl)));
+        return pack64(u32op(OpIMul, al, bl), hi, k);
+    }
+    // Shifts by s (taken modulo 64, as x86 does); no 32-bit shift by 32 or more is emitted.
+    Val shift64(uint16_t op, Val v, Val s, VK k) {
+        s = u32op(OpBitwiseAnd, s, u32c(63));
+        const Val t = u32op(OpBitwiseAnd, s, u32c(31));
+        const Val big = bin(OpUGreaterThanEqual, VK::Bool, s.id, constU(32));
+        const Val zeroT = bin(OpIEqual, VK::Bool, t.id, constU(0));
+        const Val back = u32op(OpBitwiseAnd, u32op(OpISub, u32c(32), t), u32c(31));   // 32 − t (unused when t = 0)
+        const Val lo = word64(v.id, 0), hi = word64(v.id, 1);
+        Val nlo, nhi;
+        if (op == OpShiftLeftLogical) {
+            const Val spill = select(zeroT, u32c(0), u32op(OpShiftRightLogical, lo, back));
+            nlo = select(big, u32c(0), u32op(OpShiftLeftLogical, lo, t));
+            nhi = select(big, u32op(OpShiftLeftLogical, lo, t), u32op(OpBitwiseOr, u32op(OpShiftLeftLogical, hi, t), spill));
+        } else {
+            const bool arith = op == OpShiftRightArithmetic;
+            const uint16_t sr = arith ? OpShiftRightArithmetic : OpShiftRightLogical;
+            const Val spill = select(zeroT, u32c(0), u32op(OpShiftLeftLogical, hi, back));
+            const Val fill = arith ? u32op(OpShiftRightArithmetic, hi, u32c(31)) : u32c(0);
+            nhi = select(big, fill, u32op(sr, hi, t));
+            nlo = select(big, u32op(sr, hi, t), u32op(OpBitwiseOr, u32op(OpShiftRightLogical, lo, t), spill));
+        }
+        return pack64(nlo, nhi, k);
+    }
+    Val eq64(Val a, Val b) {
+        return bin(OpLogicalAnd, VK::Bool, bin(OpIEqual, VK::Bool, word64(a.id, 0).id, word64(b.id, 0).id).id,
+                   bin(OpIEqual, VK::Bool, word64(a.id, 1).id, word64(b.id, 1).id).id);
+    }
+    Val lt64(Val a, Val b, bool sgn) {   // a < b
+        const Val ah = word64(a.id, 1), bh = word64(b.id, 1);
+        const Val hiLt = bin(sgn ? OpSLessThan : OpULessThan, VK::Bool, ah.id, bh.id);
+        const Val hiEq = bin(OpIEqual, VK::Bool, ah.id, bh.id);
+        const Val loLt = bin(OpULessThan, VK::Bool, word64(a.id, 0).id, word64(b.id, 0).id);
+        return bin(OpLogicalOr, VK::Bool, hiLt.id, bin(OpLogicalAnd, VK::Bool, hiEq.id, loLt.id).id);
+    }
+    Val not1(Val c) { return un(OpLogicalNot, VK::Bool, c.id); }
+    Val neg64(Val v) { return sub64(constOf(v.k, 0), v, v.k); }
+    // Unsigned 64-bit division: 64 steps of shift-and-subtract in a loop (a divisor of 0
+    // gives all-ones and the dividend, as no hardware traps here).
+    void udivmod64(Val n, Val d, Val& q, Val& r) {
+        const uint32_t nVar = localVar(uvec2()), qVar = localVar(uvec2()), rVar = localVar(uvec2()), iVar = localVar(tInt_);
+        const Val zero = constOf(VK::U64, 0);
+        body(OpStore, {nVar, n.id});
+        body(OpStore, {qVar, zero.id});
+        body(OpStore, {rVar, zero.id});
+        body(OpStore, {iVar, constU(0)});
+        const uint32_t header = newId(), condL = newId(), bodyL = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(condL);
+        label(condL);
+        const uint32_t i = newId();
+        body(OpLoad, {tInt_, i, iVar});
+        body(OpBranchConditional, {bin(OpULessThan, VK::Bool, i, constU(64)).id, bodyL, merge});
+        label(bodyL);
+        {
+            auto load = [&](uint32_t var) { const uint32_t id = newId(); body(OpLoad, {uvec2(), id, var}); return Val{id, VK::U64}; };
+            const Val nv = load(nVar), qv = load(qVar), rv0 = load(rVar);
+            const Val one = u32c(1);
+            // r < 2^63 before each shift: it is a prefix of n shorter than 64 bits, or what
+            // is left after subtracting d — and d ≤ r < 2^64 only at the last step
+            const Val top = u32op(OpShiftRightLogical, word64(nv.id, 1), u32c(31));          // n's top bit
+            Val rs = shift64(OpShiftLeftLogical, rv0, one, VK::U64);
+            rs = pack64(u32op(OpBitwiseOr, word64(rs.id, 0), top), word64(rs.id, 1), VK::U64);
+            const Val take = not1(lt64(rs, d, false));
+            const Val rn = select(take, sub64(rs, d, VK::U64), rs);
+            const Val qs = shift64(OpShiftLeftLogical, qv, one, VK::U64);
+            const Val qn = pack64(u32op(OpBitwiseOr, word64(qs.id, 0), boolTo32(take)), word64(qs.id, 1), VK::U64);
+            body(OpStore, {nVar, shift64(OpShiftLeftLogical, nv, one, VK::U64).id});
+            body(OpStore, {qVar, qn.id});
+            body(OpStore, {rVar, rn.id});
+        }
+        branch(cont);
+        label(cont);
+        body(OpStore, {iVar, bin(OpIAdd, VK::U32, i, constU(1)).id});
+        branch(header);
+        label(merge);
+        const uint32_t qi = newId(), ri = newId();
+        body(OpLoad, {uvec2(), qi, qVar});
+        body(OpLoad, {uvec2(), ri, rVar});
+        q = {qi, VK::U64};
+        r = {ri, VK::U64};
+    }
+    Val divmod64(uint16_t op, Val a, Val b, VK k) {
+        const bool sgn = op == OpSDiv || op == OpSRem;
+        Val na{}, nb{};
+        if (sgn) {   // C: the quotient truncates toward zero, the remainder takes a's sign
+            na = bin(OpSLessThan, VK::Bool, word64(a.id, 1).id, constU(0));
+            nb = bin(OpSLessThan, VK::Bool, word64(b.id, 1).id, constU(0));
+            a = select(na, neg64(Val{a.id, VK::U64}), Val{a.id, VK::U64});
+            b = select(nb, neg64(Val{b.id, VK::U64}), Val{b.id, VK::U64});
+        }
+        Val q, r;
+        udivmod64({a.id, VK::U64}, {b.id, VK::U64}, q, r);
+        Val res = (op == OpSDiv || op == OpUDiv) ? q : r;
+        if (sgn) {
+            const Val flip = op == OpSDiv ? bin(OpLogicalNotEqual, VK::Bool, na.id, nb.id) : na;
+            res = select(flip, neg64(res), res);
+        }
+        return {res.id, k};
+    }
+    Val bin64(uint16_t op, VK k, uint32_t a, uint32_t b) {
+        const Val A{a, VK::U64}, B{b, VK::U64};
+        switch (op) {
+            case OpIAdd: return add64(A, B, k);
+            case OpISub: return sub64(A, B, k);
+            case OpIMul: return mul64(A, B, k);
+            case OpUDiv: case OpSDiv: case OpUMod: case OpSRem: return divmod64(op, A, B, k);
+            case OpShiftLeftLogical: case OpShiftRightLogical: case OpShiftRightArithmetic:
+                return shift64(op, A, wide(b) ? word64(b, 0) : Val{b, VK::U32}, k);
+            case OpBitwiseAnd: case OpBitwiseOr: case OpBitwiseXor: {   // componentwise on the pair
+                const uint32_t id = newId();
+                body(op, {uvec2(), id, a, b});
+                return {id, k};
+            }
+            case OpIEqual: return eq64(A, B);
+            case OpINotEqual: return not1(eq64(A, B));
+            case OpULessThan: return lt64(A, B, false);
+            case OpSLessThan: return lt64(A, B, true);
+            case OpUGreaterThan: return lt64(B, A, false);
+            case OpSGreaterThan: return lt64(B, A, true);
+            case OpULessThanEqual: return not1(lt64(B, A, false));
+            case OpSLessThanEqual: return not1(lt64(B, A, true));
+            case OpUGreaterThanEqual: return not1(lt64(A, B, false));
+            case OpSGreaterThanEqual: return not1(lt64(A, B, true));
+            default: break;
+        }
+        reject("a 64-bit integer operation (SPIR-V opcode " + std::to_string(op) + ") has no 32-bit emulation");
+    }
+    // A float or double, truncated toward zero, to a 64-bit integer (in range, as C requires).
+    Val floatTo64(Val f, VK k) {
+        const bool dbl = f.k == VK::F64;
+        Val hiW, loW;
+        if (dbl) {
+            const uint32_t vec = newId();
+            body(OpBitcast, {uvec2(), vec, f.id});
+            loW = word64(vec, 0);
+            hiW = word64(vec, 1);
+        } else {
+            hiW = un(OpBitcast, VK::U32, f.id);
+        }
+        const uint32_t mbits = dbl ? 52 : 23, bias = dbl ? 1023 : 127;
+        const Val e = u32op(OpBitwiseAnd, u32op(OpShiftRightLogical, hiW, u32c(dbl ? 20 : 23)), u32c(dbl ? 0x7ff : 0xff));
+        const Val neg = bin(OpINotEqual, VK::Bool, u32op(OpShiftRightLogical, hiW, u32c(31)).id, constU(0));
+        const Val mhi = dbl ? u32op(OpBitwiseOr, u32op(OpBitwiseAnd, hiW, u32c(0xfffff)), u32c(0x100000)) : u32c(0);
+        const Val mlo = dbl ? loW : u32op(OpBitwiseOr, u32op(OpBitwiseAnd, hiW, u32c(0x7fffff)), u32c(0x800000));
+        const Val m = pack64(mlo, mhi, VK::U64);
+        // |f| = m · 2^(e − bias − mbits)
+        const Val sh = bin(OpISub, VK::I32, e.id, constU(bias + mbits));
+        const Val left = bin(OpSGreaterThanEqual, VK::Bool, sh.id, constU(0));
+        const Val l = shift64(OpShiftLeftLogical, m, sh, VK::U64);
+        const Val rsh = bin(OpISub, VK::I32, constU(0), sh.id);
+        const Val r = shift64(OpShiftRightLogical, m, rsh, VK::U64);
+        Val mag = select(left, l, r);
+        // below 1 (including zero and subnormals): 0; the right shift would wrap past 63
+        mag = select(bin(OpULessThan, VK::Bool, e.id, constU(bias)), constOf(VK::U64, 0), mag);
+        if (isSigned(k)) mag = select(neg, neg64(mag), mag);
+        return {mag.id, k};
+    }
+    Val un64(uint16_t op, VK k, uint32_t a) {
+        switch (op) {
+            case OpSConvert: case OpUConvert:
+                if (wide(a)) return is64(k) ? Val{a, k} : Val{word64(a, 0).id, k};   // narrow: the low word
+                // widen a 32-bit value: sign- or zero-extend
+                return pack64({a, VK::U32}, op == OpSConvert ? u32op(OpShiftRightArithmetic, {a, VK::U32}, u32c(31)) : u32c(0), k);
+            case OpSNegate: return neg64({a, k});
+            case OpNot: {
+                const uint32_t id = newId();
+                body(OpNot, {uvec2(), id, a});
+                return {id, k};
+            }
+            case OpBitcast: {   // double ↔ 64-bit integer: the same 64 bits
+                const uint32_t id = newId();
+                body(OpBitcast, {typeOf(k), id, a});
+                return {id, k};
+            }
+            default: break;
+        }
+        reject("a 64-bit integer conversion (SPIR-V opcode " + std::to_string(op) + ") has no 32-bit emulation");
+    }
+    Val ext64(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
+        std::vector<uint32_t> v(args);
+        const Val a{v[0], k};
+        switch (inst) {
+            case G_SAbs: return select(bin(OpSLessThan, VK::Bool, word64(a.id, 1).id, constU(0)), neg64(a), a);
+            case G_SMin: case G_UMin: case G_SMax: case G_UMax: {
+                const Val b{v[1], k};
+                const bool sgn = inst == G_SMin || inst == G_SMax, mn = inst == G_SMin || inst == G_UMin;
+                const Val lt = lt64(a, b, sgn);
+                return mn ? select(lt, a, b) : select(lt, b, a);
+            }
+            default: break;
+        }
+        reject("a 64-bit integer function (GLSL.std.450 " + std::to_string(inst) + ") has no 32-bit emulation");
+    }
+
     // Convert to an object's C type: bool objects normalise to 0/1.
     Val toCType(Val v, const Type& ct, VK storage) {
         if (ct.ptr == 0 && ct.base == Type::Bool) return conv(truth(v), VK::I32);
@@ -3046,6 +3305,7 @@ private:
         if (!tUvec2_) { tUvec2_ = newId(); emit(globals_, OpTypeVector, {tUvec2_, tInt_, 2}); }
         return tUvec2_;
     }
+    uint32_t tBvec2_ = 0;
     std::vector<Val> toWords(Val v) {
         if (v.k == VK::Bool) v = conv(v, VK::U32);
         if (v.k == VK::F32) return {un(OpBitcast, VK::U32, v.id)};
@@ -3161,8 +3421,14 @@ private:
         return bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, sh.id, constU(1)).id, constU(0));
     }
     Val select(Val c, Val a, Val b) {
+        uint32_t cond = c.id;
+        if (wide(a.id)) {   // SPIR-V 1.3: a vector select takes a vector condition
+            if (!tBvec2_) { tBvec2_ = newId(); emit(globals_, OpTypeVector, {tBvec2_, tBool_, 2}); }
+            cond = newId();
+            body(OpCompositeConstruct, {tBvec2_, cond, c.id, c.id});
+        }
         const uint32_t id = newId();
-        body(OpSelect, {typeOf(a.k), id, c.id, a.id, b.id});
+        body(OpSelect, {typeOf(a.k), id, cond, a.id, b.id});
         return {id, a.k};
     }
     Val shuffleRaw(Val v, Val src) {   // v from lane `src` (must be active)
@@ -3448,6 +3714,10 @@ private:
     // A 64-bit atomic on `r`'s memory: the device must support it there.
     void need64Atomics(const std::string& n, const LRef& r) {
         const bool shared = r.sc == SC_Workgroup;
+        if (target_.int64Emulated)
+            reject(n + " on 64-bit data needs native 64-bit integers with " +
+                   (shared ? "shaderSharedInt64Atomics" : "shaderBufferInt64Atomics") +
+                   " (64-bit integers are emulated with 32-bit pairs on this device)");
         if (shared ? !target_.atomic64Shared : !target_.atomic64)
             reject(n + " on 64-bit data in " + (shared ? "__shared__" : "global") +
                    " memory needs a device with " + (shared ? "shaderSharedInt64Atomics" : "shaderBufferInt64Atomics"));
@@ -3546,7 +3816,7 @@ private:
             case Stmt::VarDecl: declare(s); return;
             case Stmt::If: ifStmt(s); return;
             case Stmt::For: case Stmt::While: forStmt(s); return;
-            case Stmt::DoWhile: { LoopDepth inLoop(inLoop_); doWhile(s); return; }
+            case Stmt::DoWhile: doWhile(s); return;
             case Stmt::Break: {
                 if (fn_.loops.empty()) reject("break outside a loop or switch");
                 fn_.loops.back().breakUsed = true;
@@ -3673,11 +3943,9 @@ private:
         if (reach) label(merge); else deadLabel(merge);
     }
 
-    struct LoopDepth { int& d; explicit LoopDepth(int& x) : d(x) { ++d; } ~LoopDepth() { --d; } };
     void forStmt(const Stmt& s) {
         fn_.scopes.emplace_back();   // the init declaration's scope
         if (s.kind == Stmt::For && s.forInit) stmt(*s.forInit);
-        LoopDepth inLoop(inLoop_);
         const Expr* cond = s.kind == Stmt::For ? s.forCond.get() : s.expr.get();
         const uint32_t header = newId(), condL = newId(), bodyL = newId(), cont = newId(), merge = newId();
         branch(header);
