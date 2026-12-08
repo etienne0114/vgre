@@ -62,7 +62,7 @@ Chronological record of notable changes. The current state of the project is in
   `TextureManager::tex*Chan` (float channels of a multi-channel float texture, the value as
   channel 0 of other textures, 0 past the channels; 1D and 3D the nearest texel, 2D also a
   float bilinear blend). Test: 48 combinations of 4/2/1-channel textures, address mode, filter
-  and coordinate kind agree with the compiled tier exactly on the Intel Iris Xe and lavapipe.
+  and coordinate kind agree with the compiled tier on the Intel Iris Xe and lavapipe — point sampling exactly, the float bilinear blend within float's error (the CPU tier's multiply-adds are fused by aarch64 GCC and clang-cl, which CI showed as 1-ulp differences).
   Mutations caught: every channel read at channel 0, channels past the texel's not zero, the
   2D blend ignored.
 

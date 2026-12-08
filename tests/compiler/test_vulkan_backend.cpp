@@ -1520,7 +1520,13 @@ extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                 c.isFloat = {true, true};
                 c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)t3), scalar(n)};
                 c.order = {-1, -2, -3, 0, 1, -4};
-                c.cmp = Cmp::Exact;   // both blend in float with the same operations
+                // point sampling is exact; the float bilinear blend agrees up to how the host
+                // compiler contracts the CPU tier's multiply-adds (aarch64 GCC and clang-cl fuse
+                // them; the GPU does not): within float's error of the largest texel
+                float vmax = std::fabs(desc.borderColor);
+                for (auto* dv : {&d1, &d2, &d3}) for (float v : *dv) vmax = std::max(vmax, std::fabs(v));
+                g_absTol = 8.0f * 6e-8f * vmax;
+                c.cmp = linear ? Cmp::Abs : Cmp::Exact;
                 const int before = g_fail;
                 runCase(c);
                 ++vcombos;
