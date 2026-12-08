@@ -687,6 +687,35 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     texels.reserve((size_t)numArgs);
     for (int i = 0; i < numArgs; ++i) {
         const SpirvParam& sp = sk.params[(size_t)i];
+        if (sp.surface) {   // a surface object: its descriptor and its (writable) elements
+            std::memcpy(pc.data() + sp.pcOffset, args[i], 8);
+            uint64_t handle = 0;
+            std::memcpy(&handle, args[i], 8);
+            core::SurfaceObject surf;
+            if (!core::TextureManager::instance().surfaceObject(handle, surf) || !surf.data)
+                return decline("surface argument " + std::to_string(i) + " is not a known surface");
+            if (surf.elementType == core::TextureElementType::FLOAT64)
+                return decline("double-precision surfaces run on the CPU tiers");
+            const size_t want = surf.elementType == core::TextureElementType::FP16 ||
+                                        surf.elementType == core::TextureElementType::INT16 ||
+                                        surf.elementType == core::TextureElementType::UINT16 ? 2
+                                : surf.elementType == core::TextureElementType::INT8 ||
+                                        surf.elementType == core::TextureElementType::UINT8 ? 1 : 4;
+            if (surf.elementSize != want) return decline("a surface whose element size is not its type's runs on the CPU tiers");
+            if (surf.width > 0x7fffffffu / std::max<size_t>(1, surf.height * surf.elementSize))
+                return decline("a surface larger than 2 GiB runs on the CPU tiers");
+            const uint32_t words[4] = {(uint32_t)surf.width, (uint32_t)surf.height, (uint32_t)surf.elementSize,
+                                       (uint32_t)surf.elementType};
+            std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
+            Buf sb;
+            sb.host = static_cast<uint8_t*>(surf.data);
+            sb.bytes = surf.width * surf.height * surf.elementSize;
+            sb.written = sp.written;
+            if (sb.bytes > L.maxStorageBufferRange) return decline("a surface exceeds maxStorageBufferRange");
+            bindingBuf[sp.texBinding] = bufs.size();
+            bufs.push_back(sb);
+            continue;
+        }
         if (sp.texture) {   // a sampled texture object: its descriptor and texels
             std::memcpy(pc.data() + sp.pcOffset, args[i], 8);
             uint64_t handle = 0;

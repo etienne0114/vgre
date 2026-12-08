@@ -1531,6 +1531,66 @@ extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             }
             std::printf("texture      %zu vector-fetch channel/mode/filter/coordinate combinations, %zu failing\n", vcombos, vbad);
         }
+        {   // surfaces: surf2Dread<float> of every element type (inside and outside the
+            // surface: 0), surf2Dwrite of in-range values (half rounds to nearest even,
+            // integers truncate) by neighbouring threads into sub-word elements, writes
+            // outside the surface ignored
+            using vgre::core::SurfaceId;
+            const char* ssrc = R"(
+extern "C" __global__ void sf(cudaSurfaceObject_t src, cudaSurfaceObject_t dst, float* out, int w, int h, int uns, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  int x = i % (w + 4) - 2, y = i / (w + 4) - 2;   // a 2-element margin outside the surface
+  out[i] = surf2Dread<float>(src, x, y);
+  float v = uns ? (float)((i * 37) % 200) + 0.75f : (float)((i * 37) % 200) - 100.25f;
+  if (uns == 2) v = (float)i * 0.3333f - 50.0f;   // float / half surfaces: fractions
+  if (uns == 3) v = (float)i * 2.0e7f + 0.5f;      // unsigned 32-bit: up to 3.7e9 (≥ 2^31)
+  surf2Dwrite(v, dst, x, y);
+})";
+            const int SW = 13, SH = 7, sn = (SW + 4) * (SH + 4);
+            size_t sbad = 0, scombos = 0;
+            for (TextureElementType ty : types) {
+                size_t es;
+                std::vector<uint8_t> a = texelsOf(ty, (size_t)SW * SH, es), b = texelsOf(ty, (size_t)SW * SH, es);
+                std::vector<uint8_t> a2 = a, b2 = b;
+                SurfaceId sa = 0, sb = 0, sa2 = 0, sb2 = 0;
+                TextureManager::instance().createSurface(sa, a.data(), SW, SH, es, ty);
+                TextureManager::instance().createSurface(sb, b.data(), SW, SH, es, ty);
+                TextureManager::instance().createSurface(sa2, a2.data(), SW, SH, es, ty);
+                TextureManager::instance().createSurface(sb2, b2.data(), SW, SH, es, ty);
+                const int uns = ty == TextureElementType::FLOAT32 || ty == TextureElementType::FP16 ? 2
+                                : ty == TextureElementType::UINT32 ? 3
+                                : ty == TextureElementType::UINT8 || ty == TextureElementType::UINT16 ? 1 : 0;
+                std::string err;
+                auto gk = fe::VulkanKernel::compileSource(ssrc, "sf", err);
+                auto ck = fe::CompiledKernel::compileSource(ssrc, "sf", err);
+                CHECK(gk && ck, "surface kernel compiles: " + err);
+                if (!gk || !ck) break;
+                std::vector<float> og(sn, -1.0f), oc(sn, -2.0f);
+                Arena arena;
+                arena.add(og.data(), og.size() * 4);
+                int ww = SW, hh = SH, un = uns, nn = sn;
+                unsigned long long ha = sa, hb = sb, ha2 = sa2, hb2 = sb2;
+                float* pg = og.data();
+                float* pcp = oc.data();
+                void* ga[] = {&ha, &hb, &pg, &ww, &hh, &un, &nn};
+                void* ca[] = {&ha2, &hb2, &pcp, &ww, &hh, &un, &nn};
+                std::string why;
+                CHECK(gk->launch({(uint32_t)((sn + 63) / 64), 1, 1}, {64, 1, 1}, ga, 7, arena.resolver(), &why), "surface GPU launch: " + why);
+                CHECK(ck->launch({(uint32_t)((sn + 63) / 64), 1, 1}, {64, 1, 1}, ca, 7), "surface CPU launch");
+                bool same = std::memcmp(og.data(), oc.data(), og.size() * 4) == 0 && b == b2 && a == a2;
+                if (!same) {
+                    for (int i = 0; i < sn && i < 100000; ++i)
+                        if (std::memcmp(&og[i], &oc[i], 4)) { std::printf("  surface type %d read [%d]: gpu %g cpu %g\n", (int)ty, i, og[i], oc[i]); break; }
+                    for (size_t k = 0; k < b.size(); ++k)
+                        if (b[k] != b2[k]) { std::printf("  surface type %d write byte %zu: gpu %02x cpu %02x\n", (int)ty, k, b[k], b2[k]); break; }
+                }
+                ++scombos;
+                sbad += !same;
+                for (SurfaceId id : {sa, sb, sa2, sb2}) TextureManager::instance().destroySurface(id);
+            }
+            std::printf("texture      %zu surface element types, %zu failing\n", scombos, sbad);
+            CHECK(sbad == 0 && scombos == 8, "surfaces: GPU reads and writes == CPU tier");
+        }
         {   // cubic filtering stays on the CPU: the launch is declined, memory untouched
             TextureDescriptor desc;
             desc.filterMode = TextureFilterMode::CUBIC;

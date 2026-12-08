@@ -458,11 +458,34 @@ public:
         struct StructPush { std::string name; Type t; uint32_t member; };
         std::vector<StructPush> structPushes;   // by-value struct params: one word per member
         const std::set<std::string> texNames = textureParams(k);
-        struct TexPush { std::string name; uint32_t member; uint32_t binding; };
-        std::vector<TexPush> texPushes;
+        const std::set<std::string> surfNames = surfaceParams(k);
+        struct TexPush { std::string name; uint32_t member; uint32_t binding; int param = -1; };
+        std::vector<TexPush> texPushes, surfPushes;
         for (size_t i = 0; i < k.params.size(); ++i) {
             const Param& p = k.params[i];
             SpirvParam& sp = out.params[i];
+            if (surfNames.count(p.name)) {   // a surface object: handle + descriptor + elements
+                if (texNames.count(p.name)) reject("'" + p.name + "' is used as both a texture and a surface");
+                if (!(p.type.ptr == 0 && p.type.base == Type::Long))
+                    reject("surface '" + p.name + "' must be a cudaSurfaceObject_t parameter");
+                pcBytes = (pcBytes + 7) / 8 * 8;
+                sp.pcOffset = pcBytes;
+                sp.bytes = 8;
+                pushes.push_back({p.name, (int)i, (uint32_t)pcMembers.size(), VK::U64, p.type});
+                pcMembers.push_back(i64Type());
+                pcOffsets.push_back(pcBytes);
+                pcBytes += 8;
+                sp.surface = true;
+                sp.texBinding = out.numBuffers++;
+                sp.texPcOffset = pcBytes;
+                surfPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding, (int)i});
+                for (int w = 0; w < 4; ++w) {
+                    pcMembers.push_back(tInt_);
+                    pcOffsets.push_back(pcBytes);
+                    pcBytes += 4;
+                }
+                continue;
+            }
             if (texNames.count(p.name)) {   // a sampled texture object: handle + descriptor + texels
                 if (!(p.type.ptr == 0 && p.type.base == Type::Long))
                     reject("texture '" + p.name + "' must be a cudaTextureObject_t parameter");
@@ -557,6 +580,17 @@ public:
         }
         pcVar_ = newId();
         emit(globals_, OpVariable, {pointer(SC_PushConstant, pcStruct), pcVar_, SC_PushConstant});
+        for (const auto& tp : surfPushes) {
+            TexParam t;
+            t.member = tp.member;
+            t.param = tp.param;
+            t.var = newId();
+            emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), t.var, SC_StorageBuffer});
+            emit(annots_, OpDecorate, {t.var, Dec_DescriptorSet, 0});
+            emit(annots_, OpDecorate, {t.var, Dec_Binding, tp.binding});
+            emit(annots_, OpDecorate, {t.var, Dec_Aliased});
+            surfParams_[tp.name] = t;
+        }
         for (const auto& tp : texPushes) {
             TexParam t;
             t.member = tp.member;
@@ -651,7 +685,7 @@ public:
         w[3] = nextId_;
 
         for (size_t i = 0; i < out.params.size(); ++i)
-            if (out.params[i].buffer) out.params[i].written = written_.count((int)i) != 0;
+            if (out.params[i].buffer || out.params[i].surface) out.params[i].written = written_.count((int)i) != 0;
         out.sharedBytes = sharedBytes_;
         out.usesFloat64 = usesF64_;
         out.printfBinding = printfBinding_;
@@ -684,8 +718,8 @@ private:
     uint32_t tUvec2_ = 0;
     std::map<uint32_t, uint32_t> bufBinding_;   // buffer variable → descriptor binding
     bool usesI64Atomics_ = false;
-    struct TexParam { uint32_t var = 0, member = 0; };
-    std::map<std::string, TexParam> texParams_;
+    struct TexParam { uint32_t var = 0, member = 0; int param = -1; };
+    std::map<std::string, TexParam> texParams_, surfParams_;
     SpirvKernel* out_ = nullptr;
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
@@ -1802,6 +1836,10 @@ private:
         const size_t argc = e.args.size();
         if (n == "printf") return printfCall(e);
         if (isTextureFetchName(n)) return textureFetch(e);
+        static const std::set<std::string> kSurf = {"surf1Dread", "surf1Dwrite", "surf2Dread", "surf2Dwrite",
+                                                    "surf3Dread", "surf3Dwrite", "surf1DLayeredread", "surf1DLayeredwrite",
+                                                    "surf2DLayeredread", "surf2DLayeredwrite", "surfCubemapread", "surfCubemapwrite"};
+        if (kSurf.count(n)) return surfaceAccess(e);
         if (n == "__syncthreads") {
             body(OpControlBarrier, {constU(Scope_Workgroup), constU(Scope_Workgroup),
                                     constU(Sem_AcqRel | Sem_Workgroup | Sem_Uniform)});
@@ -2065,6 +2103,105 @@ private:
         return n.rfind("tex", 0) == 0 && (n == "tex1D" || n == "tex2D" || n == "tex3D" || n == "tex1Dfetch" ||
                                           n == "tex2DLod" || n == "tex1DLayered" || n == "tex2DLayered" ||
                                           n == "tex2DLayeredLod" || n == "texCubemap" || n == "texCubemapLayered");
+    }
+    // Kernel parameters passed straight to surf2Dread (first argument) / surf2Dwrite (second).
+    std::set<std::string> surfaceParams(const Kernel& k) {
+        std::set<std::string> params, out;
+        for (const Param& p : k.params) params.insert(p.name);
+        std::function<void(const Expr&)> ex = [&](const Expr& e) {
+            if (e.kind == Expr::Call && (e.str == "surf2Dread" || e.str == "surf2Dwrite")) {
+                const size_t a = e.str == "surf2Dread" ? 0 : 1;
+                if (e.args.size() > a && e.args[a]->kind == Expr::Ident && params.count(e.args[a]->str))
+                    out.insert(e.args[a]->str);
+            }
+            for (const auto& a : e.args) if (a) ex(*a);
+        };
+        std::function<void(const Stmt&)> st = [&](const Stmt& s) {
+            if (s.expr) ex(*s.expr);
+            if (s.forCond) ex(*s.forCond);
+            if (s.forIncr) ex(*s.forIncr);
+            if (s.forInit) st(*s.forInit);
+            for (const auto& c : s.body) st(*c);
+            for (const auto& c : s.elseBody) st(*c);
+        };
+        for (const auto& s : k.body) st(*s);
+        return out;
+    }
+    // surf2Dread<float>(s, x, y) / surf2Dwrite(v, s, x, y), as TextureManager: element
+    // (x, y) of a width × height surface, converted from / to float by its element type;
+    // outside the surface a read gives 0 and a write does nothing.
+    Val surfaceAccess(const Expr& e) {
+        const std::string& n = e.str;
+        const bool write = n == "surf2Dwrite";
+        if (!write && n != "surf2Dread") reject(n + " is not supported on the GPU tier (surf2Dread / surf2Dwrite are)");
+        if (e.args.size() != (write ? 4u : 3u)) reject(n + ": wrong number of arguments");
+        const Expr& h = *e.args[write ? 1 : 0];
+        if (h.kind != Expr::Ident || !surfParams_.count(h.str)) reject(n + ": the surface must be a kernel parameter on the GPU tier");
+        if (!write && !e.targs.empty() && !(e.targs[0].isType && e.targs[0].type.ptr == 0 && e.targs[0].type.base == Type::Float))
+            reject("surf2Dread<…> other than <float> is not supported on the GPU tier");
+        const TexParam& t = surfParams_.at(h.str);
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        const Val value = write ? conv(rv(*e.args[0]), VK::F32) : Val{};
+        const Val x = conv(rv(*e.args[write ? 2 : 1]), VK::I32), y = conv(rv(*e.args[write ? 3 : 2]), VK::I32);
+        const Val w = pw(0), hh = pw(1), esize = pw(2), type = pw(3);
+        auto ieq = [&](Val a, uint32_t c) { return bin(OpIEqual, VK::Bool, a.id, constU(c)); };
+        const Val inside = bin(OpLogicalAnd, VK::Bool,
+            bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, x.id, constU(0)).id,
+                bin(OpSLessThan, VK::Bool, x.id, w.id).id).id,
+            bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, y.id, constU(0)).id,
+                bin(OpSLessThan, VK::Bool, y.id, hh.id).id).id);
+        const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, y.id, w.id).id, x.id);
+        const Val byte = select(inside, bin(OpIMul, VK::U32, lin.id, esize.id), Val{constU(0), VK::U32});
+        const Val word = bin(OpShiftRightLogical, VK::U32, byte.id, constU(2));
+        const Val sh = bin(OpIMul, VK::U32, bin(OpBitwiseAnd, VK::U32, byte.id, constU(3)).id, constU(8));
+        const uint32_t wp = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), wp, t.var, constU(0), word.id});
+        if (!write) {
+            const uint32_t wv = newId();
+            body(OpLoad, {tInt_, wv, wp});
+            const Val f = bin(OpShiftRightLogical, VK::U32, wv, sh.id);
+            const Val u16 = bin(OpBitwiseAnd, VK::U32, f.id, constU(0xffff)), u8 = bin(OpBitwiseAnd, VK::U32, f.id, constU(0xff));
+            Val v = un(OpBitcast, VK::F32, wv);
+            const std::pair<uint32_t, Val> byType[] = {
+                {2, halfBitsToF32(u16)}, {3, un(OpConvertSToF, VK::F32, wrapNarrow(f, 1, true).id)},
+                {4, un(OpConvertSToF, VK::F32, wrapNarrow(f, 2, true).id)}, {5, un(OpConvertSToF, VK::F32, wv)},
+                {6, un(OpConvertUToF, VK::F32, u8.id)}, {7, un(OpConvertUToF, VK::F32, u16.id)},
+                {8, un(OpConvertUToF, VK::F32, wv)}};
+            for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
+            return select(inside, v, Val{constF(0.0f), VK::F32});
+        }
+        if (t.param >= 0) written_.insert(t.param);
+        // float → the element's bits: half rounds to nearest even; integers truncate toward
+        // zero through a 32-bit integer (as the host's static_cast does for in-range values),
+        // unsigned 32-bit values at or above 2^31 convert unsigned
+        const Val asInt = un(OpConvertFToS, VK::I32, value.id);
+        const Val big = bin(OpFOrdGreaterThanEqual, VK::Bool, value.id, constF(2147483648.0f));
+        const Val asU32 = select(big, un(OpConvertFToU, VK::U32, value.id), Val{asInt.id, VK::U32});
+        Val bits = un(OpBitcast, VK::U32, value.id);
+        bits = select(ieq(type, 2), f32ToHalfBits(value), bits);
+        for (uint32_t ty : {3u, 4u, 5u, 6u, 7u}) bits = select(ieq(type, ty), Val{asInt.id, VK::U32}, bits);
+        bits = select(ieq(type, 8), asU32, bits);
+        // the element's mask within its word (a whole word for 4-byte elements)
+        const Val fieldMask = select(bin(OpUGreaterThanEqual, VK::Bool, esize.id, constU(4)), Val{constU(0xffffffffu), VK::U32},
+                                     select(ieq(esize, 2), Val{constU(0xffffu), VK::U32}, Val{constU(0xffu), VK::U32}));
+        const Val mask = bin(OpShiftLeftLogical, VK::U32, fieldMask.id, sh.id);
+        const Val put = bin(OpShiftLeftLogical, VK::U32, bin(OpBitwiseAnd, VK::U32, bits.id, fieldMask.id).id, sh.id);
+        const uint32_t doW = newId(), merge = newId();
+        body(OpSelectionMerge, {merge, 0});
+        body(OpBranchConditional, {inside.id, doW, merge});
+        label(doW);
+        const uint32_t scope = constU(Scope_Device), sem = constU(0);
+        body(OpAtomicAnd, {tInt_, newId(), wp, scope, sem, un(OpNot, VK::U32, mask.id).id});
+        body(OpAtomicOr, {tInt_, newId(), wp, scope, sem, put.id});
+        branch(merge);
+        label(merge);
+        return {constU(0), VK::I32};
     }
     // Kernel parameters passed straight to a texture fetch.
     std::set<std::string> textureParams(const Kernel& k) {

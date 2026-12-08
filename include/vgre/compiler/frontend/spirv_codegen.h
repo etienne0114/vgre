@@ -63,6 +63,10 @@ struct SpirvParam {
     // words at `texPcOffset`: width, height, depth, element size, element type, address
     // mode, filter, flags (bit 0 normalized coordinates) — then the border colour's bits.
     bool texture = false;
+    // A surface object (cudaSurfaceObject_t) the kernel reads or writes: its elements are
+    // bound at `texBinding` (copied back when `written`) and its descriptor fills 4 push
+    // words at `texPcOffset`: width, height, element size, element type.
+    bool surface = false;
     uint32_t texBinding = 0;
     uint32_t texPcOffset = 0;
     bool written = false;    // buffer: the kernel may store to it

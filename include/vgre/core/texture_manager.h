@@ -247,6 +247,8 @@ public:
   // elements of elementSize bytes from data + offsetInBytes), for a backend that
   // samples it elsewhere (the Vulkan tier uploads the bytes). False if unknown or empty.
   bool snapshotTexture(TextureId id, TextureObject &obj, std::vector<uint8_t> &bytes) const;
+  // A surface's descriptor (its data pointer is the writable memory); false if unknown.
+  bool surfaceObject(SurfaceId id, SurfaceObject &obj) const;
 
   // ── Singleton ────────────────────────────────────────────────────────────
   static TextureManager &instance();

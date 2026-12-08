@@ -465,6 +465,14 @@ bool TextureManager::snapshotTexture(TextureId id, TextureObject &obj, std::vect
   return true;
 }
 
+bool TextureManager::surfaceObject(SurfaceId id, SurfaceObject &obj) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto it = surfaces_.find(id);
+  if (it == surfaces_.end()) return false;
+  obj = it->second;
+  return true;
+}
+
 bool TextureManager::getTextureInfo(TextureId id, TextureInfo &out) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = textures_.find(id);

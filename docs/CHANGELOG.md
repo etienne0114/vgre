@@ -4,6 +4,19 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Surfaces on the GPU tier
+
+- Vulkan tier: `surf2Dread<float>` and `surf2Dwrite` on a `cudaSurfaceObject_t` kernel
+  parameter run on the GPU for every element type but `double`: the surface's memory is bound
+  directly (copied back when the kernel writes it), elements convert as `TextureManager` (half
+  rounds to nearest even, integers truncate toward zero, unsigned 32-bit values ≥ 2^31
+  convert unsigned), sub-word elements written by neighbouring threads use the atomic and/or
+  pair, reads outside the surface give 0 and writes there do nothing. Test: every element type,
+  reads and writes inside and in a 2-element margin around a 13×7 surface, byte-identical to
+  the compiled tier on the Intel Iris Xe and lavapipe. Mutations caught: the field not cleared
+  before it is set, reads and writes outside not ignored, half truncated, large unsigned values
+  converted signed.
+
 ## 2026-12-08 — FP16 textures and surfaces decode zeros, subnormals and infinities
 
 - `TextureManager` decoded FP16 texels and surface elements with a local converter that treated
