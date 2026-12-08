@@ -58,6 +58,13 @@ Chronological record of notable changes. The current state of the project is in
   the compiled tier on lavapipe and (256, without `double`) on the Intel Iris Xe; without
   `shaderFloat64` a `double` texture is declined. Mutations caught: a wrong cubic weight, the
   anisotropy clamped to 2, no sRGB decoding, `double` texels misread, anisotropic tex1D not cubic.
+- The cubic and anisotropic paths run in structured branches for their filter only (the
+  anisotropic samples in a loop): computing every path in every thread made `VulkanBackend`
+  time out (600 s) on the Windows and macOS runners. The test also compiles each kernel once
+  across its texture combinations (lavapipe: 50 s → 13 s), and keeps infinite halves out of
+  cubic/anisotropic textures — whether an infinite texel times a weight that rounds to 0 gives
+  NaN or infinity depends on whether the host compiler fuses the CPU tier's multiply-adds
+  (aarch64 GCC does).
 
 ## 2026-12-08 — 64-bit integer loops on Apple GPUs stay on the CPU
 
