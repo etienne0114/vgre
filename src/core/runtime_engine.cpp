@@ -325,6 +325,9 @@ VGREResult RuntimeEngine::shutdown(bool isProcessExit) {
   kernelIRCache_.clear();
   kernelFnAddrMap_.clear();
   pendingKernels_.clear();
+  // Kernel ids restart at 1 after a shutdown: a kept backend kernel would answer a new
+  // registration's id with the previous kernel's code.
+  backendKernels_.clear();
   kernelNames_.clear();
   warnedSyncthreads_.clear();
   captureState_.clear();
@@ -538,6 +541,7 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
     backendKernels_[id] = std::move(bk);
   } else {
     // Asynchronous JIT pipelining: translation starts in the background now.
+    backendKernels_.erase(id);   // never a stale backend kernel under this id
     pendingKernels_[id] = translator_->prepare(kernelIRCache_[id]);
   }
 #else

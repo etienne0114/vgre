@@ -1051,11 +1051,8 @@ private:
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a});
         // exact math: float conversions and negation must not be folded or re-associated
-        // (not on Apple GPUs: the macOS runner's dense-layer test went wrong with these marked;
-        // Metal has no NIR-style folding to guard against)
-        if (target_.exactMath && !target_.appleMetal &&
-            (op == OpConvertFToU || op == OpConvertFToS || op == OpConvertSToF ||
-             op == OpConvertUToF || op == OpFConvert || op == OpFNegate))
+        if (target_.exactMath && (op == OpConvertFToU || op == OpConvertFToS || op == OpConvertSToF ||
+                                  op == OpConvertUToF || op == OpFConvert || op == OpFNegate))
             emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }
@@ -1064,8 +1061,8 @@ private:
             reject("64-bit integer arithmetic inside a loop fails Apple's Metal compiler (MoltenVK)");
         if (target_.exactMath && k == VK::F32 && op == OpFDiv && target_.float64 && !rawDiv_)
             return divExact({a, VK::F32}, {b, VK::F32});
-        if (target_.exactMath && isFloat(k) && !(target_.floatControls && target_.denormPreserve32))
-            reject("this device may flush float subnormals (no shaderDenormPreserveFloat32): float arithmetic is not exact (exact-math mode)");
+        if (target_.exactMath && isFloat(k) && !target_.subnormalsKept)
+            reject("this device flushes float subnormals (not reported kept, and the probe saw them flushed): float arithmetic is not exact (exact-math mode)");
         if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem) && !rawDiv_)
             reject("floating-point division is not exact on Vulkan without shaderFloat64 (exact-math mode)");
         const uint32_t id = newId();
@@ -1073,7 +1070,7 @@ private:
         // exact math: float arithmetic and comparisons are "exact" (NoContraction → NIR's exact
         // flag): never fused, re-associated, or rewritten in a NaN-unsafe way
         if (target_.exactMath && ((isFloat(k) && (op == OpFAdd || op == OpFSub || op == OpFMul)) ||
-                                  (!target_.appleMetal && op >= OpFOrdEqual && op <= 191 /*OpFUnordGreaterThanEqual*/)))
+                                  (op >= OpFOrdEqual && op <= 191 /*OpFUnordGreaterThanEqual*/)))
             emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }

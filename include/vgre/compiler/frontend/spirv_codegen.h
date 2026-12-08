@@ -63,6 +63,10 @@ struct SpirvTarget {
     // when a shader asks. Exact-math kernels ask; a device that flushes subnormals
     // cannot run their float arithmetic exactly (they are declined).
     bool floatControls = false, denormPreserve32 = false, signedZeroInfNan32 = false;
+    // Exact float arithmetic is possible: subnormals are kept (reported and requested, or
+    // measured on the device by a probe kernel). Without it exact-math kernels run no float
+    // arithmetic on the GPU.
+    bool subnormalsKept = false;
 };
 
 struct SpirvParam {

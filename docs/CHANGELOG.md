@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Subnormal probe; stale GPU kernels after re-initialisation
+
+- A device that does not report `shaderDenormPreserveFloat32` is now *measured*: once per
+  process a probe kernel multiplies, adds and subtracts subnormal and near-normal operands in
+  exact mode and compares every result with the host's, bit for bit; exact float arithmetic
+  runs there only if all match. Linux lavapipe (keeps subnormals, does not report it) passes;
+  Windows lavapipe (flushes them) is declined — replacing an environment hook that assumed it.
+- Fixed: GPU (backend) kernels survived `vgre_shutdown`, and kernel ids restart at 1, so a new
+  session's kernel could run the previous session's GPU code under the same id (macOS CI:
+  TensorFlowIntegration's dense layer, max error 39, with automatic GPU selection on
+  MoltenVK). Shutdown now clears them and a JIT registration never keeps a stale one; the
+  Vulkan test re-initialises and checks a second session's kernel. The earlier Apple-only
+  `NoContraction` gating, a wrong guess at this failure, is reverted.
+
 ## 2026-12-08 — Exact-math mode: kept subnormals, correctly rounded division and sqrt
 
 - Exact-math GPU kernels now ask the device to keep float subnormals and IEEE ±0/Inf/NaN
@@ -21,9 +35,8 @@ Chronological record of notable changes. The current state of the project is in
   folded `f64(f32(q))` back to `q`, which silently skipped the rounding. Test: the same 262 144
   pairs divided and square-rooted, bit for bit, on lavapipe — with the approximate results
   deliberately perturbed by 2^−30 (`VGRE_VULKAN_TEST_PERTURB_DIV`, a testing hook) so the
-  correction is exercised although lavapipe's double division is already correctly rounded,
-  and `VGRE_VULKAN_ASSUME_DENORM_PRESERVE` (honoured only on a CPU implementation, which keeps
-  subnormals without advertising it). Mutations caught: no ties-to-even, no overflow rule, no
+  correction is exercised although lavapipe's double division is already correctly rounded.
+  Mutations caught: no ties-to-even, no overflow rule, no
   correction, no square-root nudge, unmarked conversions, no `DenormPreserve`. (Division by
   zero is natively correct on lavapipe, so its special case is not distinguishable there.)
 

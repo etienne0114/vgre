@@ -12,6 +12,7 @@
 #include "vgre/compiler/frontend/vulkan_abi.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -354,13 +355,6 @@ struct Device {
             p2.pNext = &fc;
             vkGetPhysicalDeviceProperties2(physical, &p2);
             denormPreserve32 = fc.shaderDenormPreserveFloat32 != 0;
-            // Testing hook: a CPU implementation (lavapipe on Linux) computes with the host's
-            // IEEE floats and keeps subnormals although it does not advertise it (on Windows
-            // it flushes them: the hook must not be set there); the test sets
-            // VGRE_VULKAN_ASSUME_DENORM_PRESERVE=1 to exercise exact-math division there.
-            // Ignored on GPUs, where only the device's own report counts.
-            if (const char* e = std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE"); e && e[0] == '1' && p2.properties.deviceType == 4 /*CPU*/)
-                denormPreserve32 = true;
             signedZeroInfNan32 = fc.shaderSignedZeroInfNanPreserveFloat32 != 0;
             devExts.push_back("VK_KHR_shader_float_controls");
             floatControls = true;
@@ -492,6 +486,8 @@ static bool forceWarpEmulation() {
     return e && *e && std::strcmp(e, "0") != 0;
 }
 
+static bool subnormalsKept();   // below: reported or measured subnormal preservation
+
 struct VulkanKernel::Impl {
     std::unique_ptr<Module> module;
     const Kernel* kernel = nullptr;
@@ -517,6 +513,7 @@ struct VulkanKernel::Impl {
         t.exactMath = exactMath;
         t.floatControls = d.floatControls;
         t.denormPreserve32 = d.denormPreserve32;
+        t.subnormalsKept = exactMath && subnormalsKept();
         t.signedZeroInfNan32 = d.signedZeroInfNan32;
         t.subgroups = d.warp && !forceWarpEmulation();
         t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
@@ -627,6 +624,68 @@ bool VulkanKernel::deviceAvailable(std::string* description) {
     return d.ok;
 }
 
+// Whether exact-math kernels can keep float subnormals on this device: reported
+// (shaderDenormPreserveFloat32: the kernels request DenormPreserve), or else measured —
+// a probe kernel computes products, sums and differences whose operands
+// or results are subnormal, and every result must be the host's IEEE result bit for
+// bit (lavapipe on Linux keeps subnormals without reporting it; on Windows it flushes
+// them, and the probe sees that). Measured once per process.
+static std::atomic<int> g_subnormalProbe{0};   // > 0 while the probe itself compiles / runs
+static bool subnormalsKept() {
+    Device& d = device();
+    if (!d.ok) return false;
+    if (d.floatControls && d.denormPreserve32) return true;
+    if (g_subnormalProbe.load() > 0) return true;   // the probe's own compile: measure, don't decline
+    static std::once_flag once;
+    static bool kept = false;
+    std::call_once(once, [] {
+        ++g_subnormalProbe;
+        static const char* kSrc = R"(
+extern "C" __global__ void vgre_subnormal_probe(float* o, const float* a, const float* b, int n) {
+  int i = threadIdx.x; if (i >= n) return;
+  o[i] = a[i] * b[i]; o[n + i] = a[i] + b[i]; o[2 * n + i] = a[i] - b[i];
+})";
+        std::string err;
+        auto k = VulkanKernel::compileSource(kSrc, "vgre_subnormal_probe", err, /*exactMath=*/true);
+        if (k) {
+            // subnormal operands and results across the whole subnormal range, and specials
+            std::vector<float> a, b;
+            for (int e = 0; e < 23; ++e) {
+                const uint32_t sub = (1u << e) | (e ? 1u : 0u);
+                float s, t;
+                std::memcpy(&s, &sub, 4);
+                const uint32_t tb = 0x00800000u | sub;   // just above the smallest normal
+                std::memcpy(&t, &tb, 4);
+                a.insert(a.end(), {s, t, 0.5f, s, -s, 1.0f});
+                b.insert(b.end(), {1.0f, 1.5f, s, 0x1p-126f, t, s});
+            }
+            const int n = (int)a.size();
+            std::vector<float> o((size_t)3 * n, 7.0f);
+            float* po = o.data();
+            const float* pa = a.data();
+            const float* pb = b.data();
+            int nn = n;
+            void* args[] = {&po, &pa, &pb, &nn};
+            auto resolve = [&](const void* p, const void*& base, size_t& bytes) {
+                for (auto* v : {&o, &a, &b})
+                    if (p == v->data()) { base = v->data(); bytes = v->size() * 4; return true; }
+                return false;
+            };
+            std::string why;
+            if (k->launch(Extent{1, 1, 1}, Extent{(uint32_t)n, 1, 1}, args, 4, resolve, &why)) {
+                kept = true;
+                for (int i = 0; i < n && kept; ++i) {
+                    volatile float x = a[i], y = b[i];
+                    const float want[3] = {x * y, x + y, x - y};
+                    for (int q = 0; q < 3; ++q) kept &= std::memcmp(&o[(size_t)q * n + i], &want[q], 4) == 0;
+                }
+            }
+        }
+        --g_subnormalProbe;
+    });
+    return kept;
+}
+
 bool VulkanKernel::deviceIsHardware() {
     Device& d = device();
     return d.ok && d.hardware;
@@ -656,6 +715,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.exactMath = exactMath;
     t.floatControls = d.floatControls;
     t.denormPreserve32 = d.denormPreserve32;
+    t.subnormalsKept = exactMath && subnormalsKept();
     t.signedZeroInfNan32 = d.signedZeroInfNan32;
     t.subgroups = d.warp && !forceWarpEmulation();
     t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;

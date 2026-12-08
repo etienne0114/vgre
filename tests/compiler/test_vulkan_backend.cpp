@@ -182,13 +182,6 @@ int main() {
     // (errors and warnings only: info-level logging of every shader conversion overflows
     // the CI log, which then loses the test's own summary)
     if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
-    // lavapipe keeps float subnormals without advertising it: let exact-math division and
-    // sqrt run there (honoured only on a CPU implementation; GPUs report for themselves)
-#if !defined(_WIN32)   // lavapipe on Windows flushes subnormals (the CI's Windows lane showed it)
-#if !defined(_WIN32)   // lavapipe on Windows flushes subnormals (CI showed it): no assumption there
-    if (!std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE")) setEnv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE", "1");
-#endif
-#endif
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
@@ -2130,6 +2123,30 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             vgre_free(dx);
             vgre_free(dz);
             vgre_free(dy);
+        }
+        vgre_shutdown();
+        // A new session restarts kernel ids at 1: a kernel registered now must run its own
+        // code, not a backend kernel the previous session kept under that id (an atomic's
+        // returned value keeps this one off the GPU tier — in an LLVM build on the JIT)
+        CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init (second session)");
+        const char* second = "extern \"C\" __global__ void au_second(int* y, int* c, int n) {"
+                             " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = atomicAdd(c, 0) + 2 * i; }";
+        uint64_t k4 = 0;
+        CHECK(vgre_register_kernel("au_second", second, &k4) == VGRE_SUCCESS, "register (second session)");
+        void *sy = nullptr, *sc = nullptr;
+        CHECK(vgre_malloc(&sy, 1000 * 4) == VGRE_SUCCESS && vgre_malloc(&sc, 4) == VGRE_SUCCESS, "malloc (second session)");
+        if (sy && sc) {
+            *(int*)sc = 0;
+            int nn = 1000;
+            void* args[] = {&sy, &sc, &nn};
+            uint32_t grid[3] = {4, 1, 1}, block[3] = {256, 1, 1};
+            CHECK(vgre_launch_kernel(k4, grid, block, args, 3, 0, 0) == VGRE_SUCCESS, "launch (second session)");
+            vgre_synchronize();
+            bool ok = true;
+            for (int i = 0; i < 1000; ++i) ok &= ((int*)sy)[i] == 2 * i;
+            CHECK(ok, "a kernel registered after a shutdown runs its own code (no stale backend kernel)");
+            vgre_free(sy);
+            vgre_free(sc);
         }
         vgre_shutdown();
         setEnv("VGRE_EXEC_BACKEND", nullptr);
