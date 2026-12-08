@@ -500,7 +500,7 @@ public:
                 sp.texBinding = out.numBuffers++;
                 sp.texPcOffset = pcBytes;
                 texPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding, (int)i});
-                for (int w = 0; w < 10; ++w) {
+                for (int w = 0; w < 11; ++w) {
                     pcMembers.push_back(tInt_);
                     pcOffsets.push_back(pcBytes);
                     pcBytes += 4;
@@ -2290,10 +2290,40 @@ private:
         const Val vI32 = un(OpConvertSToF, VK::F32, word);
         const Val vU8 = un(OpConvertUToF, VK::F32, u8.id), vU16 = un(OpConvertUToF, VK::F32, u16.id);
         const Val vU32 = un(OpConvertUToF, VK::F32, word);
-        // TextureElementType: FLOAT32, FLOAT64 (declined at launch), FP16, INT8, INT16, INT32, UINT8, UINT16, UINT32
+        // TextureElementType: FLOAT32, FLOAT64 (where the device has shaderFloat64; else
+        // declined at launch), FP16, INT8, INT16, INT32, UINT8, UINT16, UINT32
         Val v = vF32;
+        if (target_.float64) {   // a double texel: its two words, rounded to float
+            const uint32_t wp2 = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), wp2, t.var, constU(0),
+                                 bin(OpIAdd, VK::U32, bin(OpShiftRightLogical, VK::U32, safeByte.id, constU(2)).id, constU(1)).id});
+            const uint32_t hiW = newId();
+            body(OpLoad, {tInt_, hiW, wp2});
+            const Val d = fromWords({{word, VK::U32}, {hiW, VK::U32}}, VK::F64);
+            v = select(ieq(type, 1), conv(d, VK::F32), v);
+        }
         const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
         for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
+        if (channel < 0) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
+            auto pw = [&](uint32_t i) {
+                const uint32_t p = newId();
+                body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+                const uint32_t id = newId();
+                body(OpLoad, {tInt_, id, p});
+                return Val{id, VK::I32};
+            };
+            const Val srgb = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(2)).id, constU(0));
+            auto decode = [&](Val raw, float scale) {
+                const Val x = bin(OpFDiv, VK::F32, raw.id, constF(scale));
+                const Val low = bin(OpFDiv, VK::F32, x.id, constF(12.92f));
+                const Val high = ext(G_Pow, VK::F32, {bin(OpFDiv, VK::F32, bin(OpFAdd, VK::F32, x.id, constF(0.055f)).id,
+                                                          constF(1.055f)).id, constF(2.4f)});
+                const Val lin = select(bin(OpFOrdLessThanEqual, VK::Bool, x.id, constF(0.04045f)), low, high);
+                return bin(OpFMul, VK::F32, lin.id, constF(scale));
+            };
+            v = select(bin(OpLogicalAnd, VK::Bool, srgb.id, ieq(type, 6).id), decode(vU8, 255.0f), v);
+            v = select(bin(OpLogicalAnd, VK::Bool, srgb.id, ieq(type, 7).id), decode(vU16, 65535.0f), v);
+        }
         if (channel > 0) {   // FLOAT32 with more than `channel` channels, else 0
             const Val has = bin(OpLogicalAnd, VK::Bool, ieq(type, 0).id,
                                 bin(OpUGreaterThan, VK::Bool, esize.id, constU(4u * (uint32_t)channel)).id);
@@ -2599,7 +2629,81 @@ private:
             lin = dims == 2 ? plane(0) : lerp(plane(0), plane(1), fr[2]);
         }
         lin = conv(lin, VK::F32);
-        return select(bin(OpIEqual, VK::Bool, filter.id, constU(0)), point, lin);   // POINT = 0, LINEAR = 1
+        Val result = select(bin(OpIEqual, VK::Bool, filter.id, constU(0)), point, lin);   // POINT = 0, LINEAR = 1
+        if (dims == 3) return result;   // tex3D: point, else trilinear (TextureManager::tex3D)
+        // CUBIC (2), and ANISOTROPIC (3): TextureManager's Catmull-Rom (tex1D: also for
+        // anisotropic) and, for tex2D, its multi-sample average of bilinear samples
+        auto fmul = [&](Val a, Val b) { const Val r = bin(OpFMul, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto fadd = [&](Val a, Val b) { const Val r = bin(OpFAdd, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto fsub = [&](Val a, Val b) { const Val r = bin(OpFSub, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto F = [&](float v) { return Val{constF(v), VK::F32}; };
+        auto cubicWeight = [&](Val x) {   // (3|x|³ − 5|x|² + 2)/2 on [0,1), (−|x|³ + 5|x|² − 8|x| + 4)/2 on [1,2)
+            // the C expressions' evaluation order: 3·ax·ax·ax is ((3·ax)·ax)·ax, sums left to
+            // right (a different order rounds differently — and an infinite texel times a
+            // weight of 0 rather than a tiny one gives NaN instead of infinity)
+            const Val ax = ext(G_FAbs, VK::F32, {x.id});
+            const Val nax = un(OpFNegate, VK::F32, ax.id);
+            const Val w0 = fmul(fadd(fsub(fmul(fmul(fmul(F(3.0f), ax), ax), ax), fmul(fmul(F(5.0f), ax), ax)), F(2.0f)), F(0.5f));
+            const Val w1 = fmul(fadd(fsub(fadd(fmul(fmul(nax, ax), ax), fmul(fmul(F(5.0f), ax), ax)), fmul(F(8.0f), ax)), F(4.0f)), F(0.5f));
+            return select(bin(OpFOrdLessThan, VK::Bool, ax.id, constF(1.0f)), w0,
+                          select(bin(OpFOrdLessThan, VK::Bool, ax.id, constF(2.0f)), w1, F(0.0f)));
+        };
+        auto dmul = [&](Val a, Val b) { const Val r = bin(OpFMul, bk, conv(a, bk).id, conv(b, bk).id); noContract(r); return r; };
+        auto dadd = [&](Val a, Val b) { const Val r = bin(OpFAdd, bk, conv(a, bk).id, conv(b, bk).id); noContract(r); return r; };
+        auto plus = [&](Val i, int d) { return bin(OpIAdd, VK::I32, i.id, constU((uint32_t)d)); };
+        Val cubic;
+        if (dims == 1) {
+            Val sum{};
+            for (int dx = -1; dx <= 2; ++dx) {
+                const Val term = dmul(texel(t, plus(i0[0], dx), zero, zero), cubicWeight(fsub(fr[0], F((float)dx))));
+                sum = sum.id ? dadd(sum, term) : term;
+            }
+            cubic = conv(sum, VK::F32);
+            return select(bin(OpUGreaterThanEqual, VK::Bool, filter.id, constU(2)), cubic, result);
+        }
+        {
+            Val res{};
+            for (int dy = -1; dy <= 2; ++dy) {
+                Val row = constOf(bk, 0.0);
+                const Val wy = cubicWeight(fsub(fr[1], F((float)dy)));
+                for (int dx = -1; dx <= 2; ++dx)
+                    row = dadd(row, dmul(texel(t, plus(i0[0], dx), plus(i0[1], dy), zero), cubicWeight(fsub(fr[0], F((float)dx)))));
+                const Val term = dmul(row, wy);
+                res = res.id ? dadd(res, term) : dadd(constOf(bk, 0.0), term);
+            }
+            cubic = conv(res, VK::F32);
+        }
+        // anisotropic: N = clamp(maxAnisotropy, 1, 16) bilinear samples along x and along y,
+        // spaced 1/N texel apart around (sx, sy), averaged (N = 1: plain bilinear)
+        auto bilinear = [&](Val bx, Val by) {
+            const Val fx = fsub(bx, F(0.5f)), fy = fsub(by, F(0.5f));
+            const Val x0 = ifloor(fx), y0 = ifloor(fy);
+            const Val frX = fsub(fx, un(OpConvertSToF, VK::F32, x0.id)), frY = fsub(fy, un(OpConvertSToF, VK::F32, y0.id));
+            auto tx = [&](int dx, int dy) { return texel(t, plus(x0, dx), plus(y0, dy), zero); };
+            return lerp(lerp(tx(0, 0), tx(1, 0), frX), lerp(tx(0, 1), tx(1, 1), frX), frY);
+        };
+        const Val N = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {pw(10).id, constU(16)}).id, constU(1)});
+        const Val Nd = un(OpConvertSToF, bk, N.id);
+        const Val step = bin(OpFDiv, bk, constOf(bk, 1.0).id, Nd.id);
+        auto start = [&](Val sc) {   // sc − 0.5·step·(N − 1)
+            const Val half = dmul(dmul(constOf(bk, 0.5), step), bin(OpFSub, bk, Nd.id, constOf(bk, 1.0).id));
+            const Val r = bin(OpFSub, bk, conv(sc, bk).id, half.id);
+            noContract(r);
+            return r;
+        };
+        const Val sxs = start(c[0]), sys = start(c[1]);
+        Val accX = constOf(bk, 0.0), accY = constOf(bk, 0.0);
+        for (int k = 0; k < 16; ++k) {
+            const Val on = bin(OpSLessThan, VK::Bool, constU((uint32_t)k), N.id);
+            const Val off = dmul(step, Val{constOf(bk, (double)k).id, bk});
+            const Val px = conv(dadd(sxs, off), VK::F32), py = conv(dadd(sys, off), VK::F32);
+            accX = select(on, dadd(accX, bilinear(px, c[1])), accX);
+            accY = select(on, dadd(accY, bilinear(c[0], py)), accY);
+        }
+        const Val avg = conv(bin(OpFDiv, bk, dadd(accX, accY).id, dmul(constOf(bk, 2.0), Nd).id), VK::F32);
+        const Val aniso = select(bin(OpIEqual, VK::Bool, N.id, constU(1)), conv(bilinear(c[0], c[1]), VK::F32), avg);
+        result = select(bin(OpIEqual, VK::Bool, filter.id, constU(2)), cubic, result);
+        return select(bin(OpIEqual, VK::Bool, filter.id, constU(3)), aniso, result);
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────

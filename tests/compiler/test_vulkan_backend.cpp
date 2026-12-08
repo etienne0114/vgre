@@ -1384,10 +1384,14 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
         // raw texel bytes for an element type
         auto texelsOf = [&](TextureElementType ty, size_t count, size_t& esize) {
             esize = ty == TextureElementType::FP16 || ty == TextureElementType::INT16 || ty == TextureElementType::UINT16 ? 2
-                    : ty == TextureElementType::INT8 || ty == TextureElementType::UINT8 ? 1 : 4;
+                    : ty == TextureElementType::INT8 || ty == TextureElementType::UINT8 ? 1
+                    : ty == TextureElementType::FLOAT64 ? 8 : 4;
             std::vector<uint8_t> b(count * esize);
             for (size_t k = 0; k < count; ++k) {
-                if (ty == TextureElementType::FLOAT32) {
+                if (ty == TextureElementType::FLOAT64) {
+                    const double dv = std::uniform_real_distribution<double>(-50, 50)(tr);
+                    std::memcpy(&b[k * 8], &dv, 8);
+                } else if (ty == TextureElementType::FLOAT32) {
                     const float f = std::uniform_real_distribution<float>(-50, 50)(tr);
                     std::memcpy(&b[k * 4], &f, 4);
                 } else if (ty == TextureElementType::FP16) {
@@ -1411,13 +1415,29 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
         const int n = 700;
         std::vector<uint32_t> coords(3 * n);
         size_t combos = 0, bad = 0;
-        for (int combo = 0; combo < 8 * 4 * 2 * 2; ++combo) {
-            const TextureElementType ty = types[combo % 8];
-            const TextureAddressMode am = modes[(combo / 8) % 4];
-            const bool linear = (combo / 32) % 2, norm = combo / 64;
+        // every element type (double where the device has it), address mode, filter (point,
+        // linear, cubic, anisotropic with 1–7 samples), coordinate kind; sRGB decoding on
+        // half of the 8/16-bit unsigned textures
+        const TextureElementType ttypes[] = {TextureElementType::FLOAT32, TextureElementType::FP16, TextureElementType::INT8,
+                                             TextureElementType::INT16, TextureElementType::INT32, TextureElementType::UINT8,
+                                             TextureElementType::UINT16, TextureElementType::UINT32, TextureElementType::FLOAT64};
+        const TextureFilterMode filters[] = {TextureFilterMode::POINT, TextureFilterMode::LINEAR, TextureFilterMode::CUBIC,
+                                             TextureFilterMode::ANISOTROPIC};
+        std::string devName;
+        fe::VulkanKernel::deviceAvailable(&devName);
+        const bool fp64 = fe::VulkanKernel::compileSource(
+            "extern \"C\" __global__ void d(double* a) { a[0] = a[0] * 2.0; }", "d", devName) != nullptr;
+        for (int combo = 0; combo < 9 * 4 * 4 * 2; ++combo) {
+            const TextureElementType ty = ttypes[combo % 9];
+            if (ty == TextureElementType::FLOAT64 && !fp64) continue;
+            const TextureAddressMode am = modes[(combo / 9) % 4];
+            const TextureFilterMode fm = filters[(combo / 36) % 4];
+            const bool linear = fm != TextureFilterMode::POINT, norm = combo / 144;
             TextureDescriptor desc;
             desc.addressMode = am;
-            desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+            desc.filterMode = fm;
+            desc.maxAnisotropy = 1 + (unsigned)(combo % 7);
+            desc.srgbDecode = (combo / 9) % 2 && (ty == TextureElementType::UINT8 || ty == TextureElementType::UINT16);
             desc.elementType = ty;
             desc.normalizedCoords = norm;
             desc.borderColor = -7.25f;
@@ -1454,6 +1474,7 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                     float v;
                     switch (ty) {
                         case TextureElementType::FLOAT32: std::memcpy(&v, &(*dv)[k * 4], 4); break;
+                        case TextureElementType::FLOAT64: { double q; std::memcpy(&q, &(*dv)[k * 8], 8); v = (float)q; break; }
                         case TextureElementType::FP16: { uint16_t h; std::memcpy(&h, &(*dv)[k * 2], 2); v = vgre::xla::f16_to_f32(h); break; }
                         case TextureElementType::INT8: v = (float)(int8_t)(*dv)[k]; break;
                         case TextureElementType::UINT8: v = (float)(*dv)[k]; break;
@@ -1465,8 +1486,9 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                     if (std::isfinite(v)) maxAbs = std::max(maxAbs, std::fabs(v));
                 }
             }
-            g_absTol = 8.0f * 6e-8f * maxAbs;
-            c.cmp = linear ? Cmp::Abs : Cmp::Exact;
+            // cubic and anisotropic sum up to 16 / 32 weighted samples; sRGB uses a float pow
+            g_absTol = (fm == TextureFilterMode::LINEAR ? 8.0f : 64.0f) * 6e-8f * maxAbs;
+            c.cmp = linear || desc.srgbDecode ? Cmp::Abs : Cmp::Exact;
             const int before = g_fail;
             runCase(c);
             ++combos;
@@ -1476,6 +1498,7 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             TextureManager::instance().destroyTexture(t3);
         }
         std::printf("texture      %zu type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+        CHECK(bad == 0, "texture combinations");
         {   // vector fetches (TextureManager::tex*Chan): float4 / float2 / int4 from float4,
             // float2 and scalar textures — 1D and 3D nearest, 2D nearest or float bilinear
             const char* vsrc = R"(
@@ -1699,12 +1722,13 @@ extern "C" __global__ void tl(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                 TextureManager::instance().destroyTexture(tm);
             }
         }
-        {   // cubic filtering stays on the CPU: the launch is declined, memory untouched
+        {   // without shaderFloat64 a double texture is declined, memory untouched (with it, the
+            // combinations above sample double textures)
             TextureDescriptor desc;
-            desc.filterMode = TextureFilterMode::CUBIC;
-            std::vector<float> img((size_t)W * H * D, 1.0f);
+            desc.elementType = TextureElementType::FLOAT64;
+            std::vector<double> img((size_t)W * H * D, 1.0);
             vgre::core::TextureId tc = 0;
-            TextureManager::instance().createTexture3D(tc, img.data(), W, H, D, 4, desc);
+            TextureManager::instance().createTexture3D(tc, img.data(), W, H, D, 8, desc);
             std::string err;
             auto gk = fe::VulkanKernel::compileSource(src, "tx", err);
             std::vector<float> out((size_t)4 * n, 5.0f), cxs((size_t)3 * n, 0.5f);
@@ -1718,8 +1742,9 @@ extern "C" __global__ void tl(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             void* a[] = {&h, &h, &h, &po, &pc, &nn};
             std::string why;
             const bool ran = gk && gk->launch({1, 1, 1}, {64, 1, 1}, a, 6, arena.resolver(), &why);
-            CHECK(!ran && why.find("cubic") != std::string::npos && out[0] == 5.0f,
-                  "a cubic-filtered texture is declined to the CPU tiers: " + why);
+            if (fp64) CHECK(ran, "a double texture runs where the device has shaderFloat64: " + why);
+            else CHECK(!ran && why.find("shaderFloat64") != std::string::npos && out[0] == 5.0f,
+                       "a double texture is declined to the CPU tiers without shaderFloat64: " + why);
             TextureManager::instance().destroyTexture(tc);
         }
     }

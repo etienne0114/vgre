@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Cubic, anisotropic, sRGB and double textures on the GPU tier
+
+- Vulkan tier: textures with cubic (Catmull-Rom) or anisotropic filtering, sRGB decoding and
+  `double` texels (where the device has `shaderFloat64`) run on the GPU as `TextureManager`
+  samples them: cubic sums 4 (1D) / 16 (2D) taps with the same weights evaluated in the same
+  order (a different order made a weight exactly 0 instead of tiny, turning an infinite texel's
+  contribution into NaN on lavapipe), anisotropic averages `maxAnisotropy` bilinear samples along
+  each axis (tex1D treats it as cubic and tex3D as trilinear, as `TextureManager` does), sRGB
+  decodes 8/16-bit unsigned texels with a float `pow`. Test: 288 combinations of element type
+  (now with `double`), address mode, filter, anisotropy 1–7, sRGB and coordinate kind agree with
+  the compiled tier on lavapipe and (256, without `double`) on the Intel Iris Xe; without
+  `shaderFloat64` a `double` texture is declined. Mutations caught: a wrong cubic weight, the
+  anisotropy clamped to 2, no sRGB decoding, `double` texels misread, anisotropic tex1D not cubic.
+
 ## 2026-12-08 — 64-bit integer loops on Apple GPUs stay on the CPU
 
 - VGRE asks MoltenVK for precise Metal math (`MVK_CONFIG_FAST_MATH_ENABLED=0`, unless the

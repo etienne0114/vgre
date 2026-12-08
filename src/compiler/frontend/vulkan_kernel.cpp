@@ -740,11 +740,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
                 return decline("texture argument " + std::to_string(i) + " is not a known texture");
             using core::TextureElementType;
             using core::TextureFilterMode;
-            if (tex.desc.filterMode != TextureFilterMode::POINT && tex.desc.filterMode != TextureFilterMode::LINEAR)
-                return decline("cubic / anisotropic texture filtering runs on the CPU tiers");
-            if (tex.desc.elementType == TextureElementType::FLOAT64)
-                return decline("double-precision textures run on the CPU tiers");
-            if (tex.desc.srgbDecode) return decline("sRGB-decoded textures run on the CPU tiers");
+            if (tex.desc.elementType == TextureElementType::FLOAT64 && !d.float64)
+                return decline("double-precision textures need a device with shaderFloat64");
             if (!tex.width || !tex.height || !tex.depth || tex.elementSize == 0)
                 return decline("an empty texture runs on the CPU tiers");
             if (tex.width > 0x7fffffffu / std::max<size_t>(1, tex.height * tex.depth * tex.elementSize))
@@ -753,10 +750,11 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             uint32_t bb;
             std::memcpy(&bb, &border, 4);
             if (sp.texLod && tex.mips > 1) return decline("a mipmapped texture sampled at a LOD runs on the CPU tiers");
-            const uint32_t words[10] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
+            const uint32_t flags = (tex.desc.normalizedCoords ? 1u : 0u) | (tex.desc.srgbDecode ? 2u : 0u);
+            const uint32_t words[11] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
                                         (uint32_t)tex.elementSize, (uint32_t)tex.desc.elementType,
                                         (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
-                                        tex.desc.normalizedCoords ? 1u : 0u, bb, std::max(1u, tex.layers)};
+                                        flags, bb, std::max(1u, tex.layers), tex.desc.maxAnisotropy};
             std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
             Buf tb;
             tb.host = texels.back().data();
