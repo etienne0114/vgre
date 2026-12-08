@@ -156,7 +156,7 @@ static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
 int main() {
     // MoltenVK: report shader-conversion / pipeline errors (they explain a failed launch);
     // set before the first Vulkan call, which reads it
-    if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
+    if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "3");
     // … and the generated Metal source with the compiler's message when a pipeline fails
     if (!std::getenv("MVK_CONFIG_DEBUG")) setEnv("MVK_CONFIG_DEBUG", "1");
     std::string dev;
@@ -783,6 +783,18 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
             {"i64loop", R"(
   long long acc = 0;
   for (long long k = 0; k < (x & 7); ++k) acc += k * x;
+  o[i] = acc;)"},
+            {"i64ctr", R"(
+  int acc = 0;
+  for (long long k = 0; k < (x & 7); ++k) acc += (int)k * bi;
+  o[i] = acc;)"},
+            {"i64acc", R"(
+  long long acc = 0;
+  for (int k = 0; k < (int)(x & 7); ++k) acc += (long long)k * x;
+  o[i] = acc;)"},
+            {"i64while", R"(
+  long long acc = x, k = x & 7;
+  while (k > 0) { acc ^= acc << 3; --k; }
   o[i] = acc;)"},
             {"i64float", R"(
   float f = (float)(x >> 20);
