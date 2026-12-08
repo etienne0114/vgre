@@ -1051,8 +1051,11 @@ private:
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a});
         // exact math: float conversions and negation must not be folded or re-associated
-        if (target_.exactMath && (op == OpConvertFToU || op == OpConvertFToS || op == OpConvertSToF ||
-                                  op == OpConvertUToF || op == OpFConvert || op == OpFNegate))
+        // (not on Apple GPUs: the macOS runner's dense-layer test went wrong with these marked;
+        // Metal has no NIR-style folding to guard against)
+        if (target_.exactMath && !target_.appleMetal &&
+            (op == OpConvertFToU || op == OpConvertFToS || op == OpConvertSToF ||
+             op == OpConvertUToF || op == OpFConvert || op == OpFNegate))
             emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }
@@ -1070,7 +1073,7 @@ private:
         // exact math: float arithmetic and comparisons are "exact" (NoContraction → NIR's exact
         // flag): never fused, re-associated, or rewritten in a NaN-unsafe way
         if (target_.exactMath && ((isFloat(k) && (op == OpFAdd || op == OpFSub || op == OpFMul)) ||
-                                  (op >= OpFOrdEqual && op <= 191 /*OpFUnordGreaterThanEqual*/)))
+                                  (!target_.appleMetal && op >= OpFOrdEqual && op <= 191 /*OpFUnordGreaterThanEqual*/)))
             emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }

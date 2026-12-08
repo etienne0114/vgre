@@ -184,7 +184,11 @@ int main() {
     if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
     // lavapipe keeps float subnormals without advertising it: let exact-math division and
     // sqrt run there (honoured only on a CPU implementation; GPUs report for themselves)
+#if !defined(_WIN32)   // lavapipe on Windows flushes subnormals (the CI's Windows lane showed it)
+#if !defined(_WIN32)   // lavapipe on Windows flushes subnormals (CI showed it): no assumption there
     if (!std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE")) setEnv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE", "1");
+#endif
+#endif
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());

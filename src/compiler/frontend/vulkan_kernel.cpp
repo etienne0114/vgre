@@ -354,8 +354,9 @@ struct Device {
             p2.pNext = &fc;
             vkGetPhysicalDeviceProperties2(physical, &p2);
             denormPreserve32 = fc.shaderDenormPreserveFloat32 != 0;
-            // Testing hook: a CPU implementation (lavapipe) computes with the host's IEEE
-            // floats and keeps subnormals although it does not advertise it; the test sets
+            // Testing hook: a CPU implementation (lavapipe on Linux) computes with the host's
+            // IEEE floats and keeps subnormals although it does not advertise it (on Windows
+            // it flushes them: the hook must not be set there); the test sets
             // VGRE_VULKAN_ASSUME_DENORM_PRESERVE=1 to exercise exact-math division there.
             // Ignored on GPUs, where only the device's own report counts.
             if (const char* e = std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE"); e && e[0] == '1' && p2.properties.deviceType == 4 /*CPU*/)
