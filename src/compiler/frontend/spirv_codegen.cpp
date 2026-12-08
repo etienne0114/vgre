@@ -1433,6 +1433,11 @@ private:
             if (src.str.substr(5) != L.name) reject(src.str + " assigned to a '" + L.name + "'");
             if (src.args.size() != L.names.size()) reject(src.str + ": wrong number of arguments");
             for (uint32_t i = 0; i < L.names.size(); ++i) vals.push_back(rv(*src.args[i]));
+        } else if (src.kind == Expr::Call && isTextureFetchName(src.str)) {   // V v = tex2D<V>(…)
+            if (!src.targs.empty() && !(src.targs[0].isType && src.targs[0].type.base == Type::Struct &&
+                                        src.targs[0].type.structName == L.name))
+                reject(src.str + ": the fetched type is not '" + L.name + "'");
+            vals = textureFetchVec(src, L);
         } else {
             if (!isStructExpr(src)) reject("a non-struct value assigned to a '" + L.name + "'");
             const SLoc s = structLoc(src);
@@ -2085,7 +2090,9 @@ private:
     // The texture's texel (x, y, z) after its address mode, as float: TextureManager::
     // sampleTexel (border colour outside a BORDER texture, element types as
     // readElementValue: integers converted exactly, half decoded).
-    Val texel(const TexParam& t, Val x, Val y, Val z) {
+    // channel ≥ 0: TextureManager::sampleTexelChan — float channel `channel` of a FLOAT32
+    // texel (0 past its channels), the value for channel 0 of other types, else 0.
+    Val texel(const TexParam& t, Val x, Val y, Val z, int channel = -1) {
         auto pw = [&](uint32_t i) {
             const uint32_t p = newId();
             body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
@@ -2120,7 +2127,9 @@ private:
         const Val rx = addr(x, w, outside), ry = addr(y, h, outside), rz = addr(z, d, outside);
         const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, bin(OpIAdd, VK::I32,
                                      bin(OpIMul, VK::I32, rz.id, h.id).id, ry.id).id, w.id).id, rx.id);
-        const Val byte = bin(OpIMul, VK::U32, lin.id, esize.id);
+        Val byte = bin(OpIMul, VK::U32, lin.id, esize.id);
+        if (channel > 0)   // a float channel's bytes (only FLOAT32 texels have channels)
+            byte = bin(OpIAdd, VK::U32, byte.id, constU(4u * (uint32_t)channel));
         // stay inside the uploaded texels for the outside (border) case
         const Val safeByte = select(outside, Val{constU(0), VK::U32}, byte);
         const uint32_t wp = newId();
@@ -2142,7 +2151,70 @@ private:
         Val v = vF32;
         const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
         for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
+        if (channel > 0) {   // FLOAT32 with more than `channel` channels, else 0
+            const Val has = bin(OpLogicalAnd, VK::Bool, ieq(type, 0).id,
+                                bin(OpUGreaterThan, VK::Bool, esize.id, constU(4u * (uint32_t)channel)).id);
+            v = select(has, vF32, Val{constF(0.0f), VK::F32});
+        }
         return select(outside, un(OpBitcast, VK::F32, border.id), v);
+    }
+    // `V v = tex1D/2D/3D<V>(t, …)` (a float2/float4/int4… fetch): each member is the
+    // TextureManager::tex*Chan channel — 1D and 3D sample the nearest texel, 2D blends
+    // the 4 neighbours in float under linear filtering.
+    std::vector<Val> textureFetchVec(const Expr& e, const SLay& L) {
+        const std::string& n = e.str;
+        if (e.args.empty() || e.args[0]->kind != Expr::Ident || !texParams_.count(e.args[0]->str))
+            reject(n + ": the texture must be a kernel parameter on the GPU tier");
+        const size_t want = n == "tex1D" ? 2 : n == "tex2D" ? 3 : n == "tex3D" ? 4 : 0;
+        if (!want) reject(n + "<" + L.name + "> is not supported on the GPU tier (tex1D/2D/3D are)");
+        if (e.args.size() != want) reject(n + ": wrong number of arguments");
+        const TexParam& t = texParams_.at(e.args[0]->str);
+        const uint32_t dims = (uint32_t)want - 1;
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        Val c[3];
+        for (uint32_t i = 0; i < dims; ++i) c[i] = conv(rv(*e.args[1 + i]), VK::F32);
+        const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(1)).id, constU(0));
+        for (uint32_t i = 0; i < dims; ++i)
+            c[i] = select(norm, bin(OpFMul, VK::F32, c[i].id, un(OpConvertSToF, VK::F32, pw(i).id).id), c[i]);
+        auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
+        const Val zero{constU(0), VK::I32};
+        Val pi[3] = {zero, zero, zero};
+        for (uint32_t i = 0; i < dims; ++i) pi[i] = ifloor(c[i]);
+        Val i0[2] = {zero, zero}, fr[2];
+        if (dims == 2)
+            for (uint32_t i = 0; i < 2; ++i) {
+                const Val fc = bin(OpFSub, VK::F32, c[i].id, constF(0.5f));
+                i0[i] = ifloor(fc);
+                fr[i] = bin(OpFSub, VK::F32, fc.id, un(OpConvertSToF, VK::F32, i0[i].id).id);
+            }
+        const Val linear = bin(OpIEqual, VK::Bool, pw(6).id, constU(1));
+        std::vector<Val> vals;
+        for (uint32_t m = 0; m < L.names.size(); ++m) {
+            Val v = texel(t, pi[0], pi[1], pi[2], (int)m);
+            if (dims == 2) {   // float bilinear, as tex2DChan
+                auto at = [&](uint32_t dx, uint32_t dy) {
+                    return texel(t, dx ? bin(OpIAdd, VK::I32, i0[0].id, constU(1)) : i0[0],
+                                 dy ? bin(OpIAdd, VK::I32, i0[1].id, constU(1)) : i0[1], zero, (int)m);
+                };
+                auto lerp = [&](Val a, Val b, Val f) {
+                    const Val l = bin(OpFMul, VK::F32, a.id, bin(OpFSub, VK::F32, constF(1.0f), f.id).id);
+                    const Val r = bin(OpFMul, VK::F32, b.id, f.id);
+                    const Val sum = bin(OpFAdd, VK::F32, l.id, r.id);
+                    noContract(l); noContract(r); noContract(sum);
+                    return sum;
+                };
+                const Val bl = lerp(lerp(at(0, 0), at(1, 0), fr[0]), lerp(at(0, 1), at(1, 1), fr[0]), fr[1]);
+                v = select(linear, bl, v);
+            }
+            vals.push_back(v);
+        }
+        return vals;
     }
     Val textureFetch(const Expr& e) {
         const std::string& n = e.str;

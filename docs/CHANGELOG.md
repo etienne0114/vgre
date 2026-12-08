@@ -4,6 +4,17 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Vector texture fetches on the GPU tier
+
+- Vulkan tier: `float4 v = tex2D<float4>(t, x, y)` and the `tex1D` / `tex3D` forms, into any
+  float or int vector type, read each member from a texel channel exactly as
+  `TextureManager::tex*Chan` (float channels of a multi-channel float texture, the value as
+  channel 0 of other textures, 0 past the channels; 1D and 3D the nearest texel, 2D also a
+  float bilinear blend). Test: 48 combinations of 4/2/1-channel textures, address mode, filter
+  and coordinate kind agree with the compiled tier exactly on the Intel Iris Xe and lavapipe.
+  Mutations caught: every channel read at channel 0, channels past the texel's not zero, the
+  2D blend ignored.
+
 ## 2026-12-08 — Textures on the GPU tier
 
 - Vulkan tier: `tex1Dfetch`, `tex1D`, `tex2D` (`tex2D<float>`) and `tex3D` on a

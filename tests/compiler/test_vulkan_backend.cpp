@@ -1468,6 +1468,64 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             TextureManager::instance().destroyTexture(t3);
         }
         std::printf("texture      %zu type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+        {   // vector fetches (TextureManager::tex*Chan): float4 / float2 / int4 from float4,
+            // float2 and scalar textures — 1D and 3D nearest, 2D nearest or float bilinear
+            const char* vsrc = R"(
+extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t t3,
+                              float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], z = cx[2 * n + i];
+  float4 a = tex1D<float4>(t1, x);
+  float4 b = tex2D<float4>(t2, x, y);
+  float2 c = tex3D<float2>(t3, x, y, z);
+  int4 d = tex2D<int4>(t2, x, y);
+  out[i] = a.x; out[n + i] = a.y; out[2 * n + i] = a.w;
+  out[3 * n + i] = b.x; out[4 * n + i] = b.y; out[5 * n + i] = b.z; out[6 * n + i] = b.w;
+  out[7 * n + i] = c.x; out[8 * n + i] = c.y; out[9 * n + i] = (float)(d.x + d.z);
+})";
+            size_t vbad = 0, vcombos = 0;
+            for (int combo = 0; combo < 3 * 4 * 2 * 2; ++combo) {
+                const int chans = combo % 3 == 0 ? 4 : combo % 3 == 1 ? 2 : 1;   // texel float channels
+                const TextureAddressMode am = modes[(combo / 3) % 4];
+                const bool linear = (combo / 12) % 2, norm = combo / 24;
+                TextureDescriptor desc;
+                desc.addressMode = am;
+                desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+                desc.normalizedCoords = norm;
+                desc.borderColor = 3.5f;
+                std::uniform_real_distribution<float> U(-20, 20);
+                std::vector<float> d1((size_t)W * chans), d2((size_t)W * H * chans), d3((size_t)W * H * D * chans);
+                for (auto* dv : {&d1, &d2, &d3}) for (auto& v : *dv) v = U(tr);
+                vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
+                TextureManager::instance().createTexture(t1, d1.data(), W, 1, 4 * chans, desc);
+                TextureManager::instance().createTexture(t2, d2.data(), W, H, 4 * chans, desc);
+                TextureManager::instance().createTexture3D(t3, d3.data(), W, H, D, 4 * chans, desc);
+                for (int i = 0; i < n; ++i)
+                    for (int a = 0; a < 3; ++a) {
+                        const float span = norm ? 1.0f : (float)(a == 0 ? W : a == 1 ? H : D);
+                        const float v = std::uniform_real_distribution<float>(-span, 2.0f * span)(tr);
+                        std::memcpy(&coords[(size_t)a * n + i], &v, 4);
+                    }
+                Case c;
+                c.name = "tv";
+                c.src = vsrc;
+                c.block = {64, 1, 1};
+                c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+                c.bufs = {std::vector<uint32_t>((size_t)10 * n, 0), coords};
+                c.isFloat = {true, true};
+                c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)t3), scalar(n)};
+                c.order = {-1, -2, -3, 0, 1, -4};
+                c.cmp = Cmp::Exact;   // both blend in float with the same operations
+                const int before = g_fail;
+                runCase(c);
+                ++vcombos;
+                vbad += g_fail != before;
+                TextureManager::instance().destroyTexture(t1);
+                TextureManager::instance().destroyTexture(t2);
+                TextureManager::instance().destroyTexture(t3);
+            }
+            std::printf("texture      %zu vector-fetch channel/mode/filter/coordinate combinations, %zu failing\n", vcombos, vbad);
+        }
         {   // cubic filtering stays on the CPU: the launch is declined, memory untouched
             TextureDescriptor desc;
             desc.filterMode = TextureFilterMode::CUBIC;
