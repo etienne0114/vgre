@@ -24,6 +24,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -76,9 +78,26 @@ struct Case {
     std::vector<std::string> mayDecline;
 };
 
+// Compiled kernels by source and name: the texture tests run one kernel over many
+// textures, and compiling its (large) shader once keeps the test fast on slow drivers.
+struct KernelCache {
+    std::map<std::string, std::shared_ptr<fe::VulkanKernel>> gpu;
+    std::map<std::string, std::shared_ptr<fe::CompiledKernel>> cpu;
+    std::map<std::string, std::string> gpuErr;
+};
+static KernelCache& kernelCache() { static KernelCache k; return k; }
+
 static void runCase(Case& c) {
     std::string err;
-    auto gk = fe::VulkanKernel::compileSource(c.src, c.name, err);
+    const std::string key = c.name + "\n" + c.src;
+    KernelCache& kc = kernelCache();
+    if (!kc.gpu.count(key)) {
+        std::string e;
+        kc.gpu[key] = fe::VulkanKernel::compileSource(c.src, c.name, e);
+        kc.gpuErr[key] = e;
+    }
+    std::shared_ptr<fe::VulkanKernel> gk = kc.gpu[key];
+    err = kc.gpuErr[key];
     if (!gk)
         for (const std::string& why : c.mayDecline)
             if (err.find(why) != std::string::npos) {
@@ -86,7 +105,8 @@ static void runCase(Case& c) {
                 return;
             }
     CHECK(gk != nullptr, c.name + ": GPU tier accepts the kernel: " + err);
-    auto ck = fe::CompiledKernel::compileSource(c.src, c.name, err);
+    if (!kc.cpu.count(key)) kc.cpu[key] = fe::CompiledKernel::compileSource(c.src, c.name, err);
+    std::shared_ptr<fe::CompiledKernel> ck = kc.cpu[key];
     CHECK(ck != nullptr, c.name + ": compiled tier: " + err);
     if (!gk || !ck) return;
     std::vector<std::vector<uint32_t>> g = c.bufs, h = c.bufs;
@@ -1382,6 +1402,10 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
         const int W = 13, H = 9, D = 5;
         std::mt19937 tr(41);
         // raw texel bytes for an element type
+        // finiteOnly: no infinite halves — under cubic and anisotropic filtering an infinite
+        // texel times a weight the host compiler rounds to 0 (unfused) or to a tiny value
+        // (fused multiply-adds, e.g. aarch64 GCC) gives NaN or infinity on the CPU tier
+        bool finiteOnly = false;
         auto texelsOf = [&](TextureElementType ty, size_t count, size_t& esize) {
             esize = ty == TextureElementType::FP16 || ty == TextureElementType::INT16 || ty == TextureElementType::UINT16 ? 2
                     : ty == TextureElementType::INT8 || ty == TextureElementType::UINT8 ? 1
@@ -1399,7 +1423,7 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                     // normal or an infinity (NaN would make the linear blends incomparable)
                     static const uint16_t kSpecial[] = {0x0000, 0x8000, 0x0001, 0x03ff, 0x8200, 0x0400, 0x7c00, 0xfc00};
                     uint16_t h = (uint16_t)(((tr() & 1u) << 15) | (0x2000u + tr() % 0x4000u));
-                    if (k % 7 == 3) h = kSpecial[tr() % 8];
+                    if (k % 7 == 3) h = kSpecial[tr() % (finiteOnly ? 6 : 8)];   // the last two are ±inf
                     std::memcpy(&b[k * 2], &h, 2);
                 } else {
                     for (size_t j = 0; j < esize; ++j) b[k * esize + j] = (uint8_t)tr();
@@ -1442,7 +1466,9 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             desc.normalizedCoords = norm;
             desc.borderColor = -7.25f;
             size_t es;
+            finiteOnly = fm == TextureFilterMode::CUBIC || fm == TextureFilterMode::ANISOTROPIC;
             auto d1 = texelsOf(ty, W, es), d2 = texelsOf(ty, (size_t)W * H, es), d3 = texelsOf(ty, (size_t)W * H * D, es);
+            finiteOnly = false;
             vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
             CHECK(TextureManager::instance().createTexture(t1, d1.data(), W, 1, es, desc) == vgre::VGREResult::SUCCESS &&
                   TextureManager::instance().createTexture(t2, d2.data(), W, H, es, desc) == vgre::VGREResult::SUCCESS &&

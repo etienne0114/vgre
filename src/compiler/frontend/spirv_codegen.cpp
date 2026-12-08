@@ -2768,17 +2768,34 @@ private:
         auto dmul = [&](Val a, Val b) { const Val r = bin(OpFMul, bk, conv(a, bk).id, conv(b, bk).id); noContract(r); return r; };
         auto dadd = [&](Val a, Val b) { const Val r = bin(OpFAdd, bk, conv(a, bk).id, conv(b, bk).id); noContract(r); return r; };
         auto plus = [&](Val i, int d) { return bin(OpIAdd, VK::I32, i.id, constU((uint32_t)d)); };
-        Val cubic;
-        if (dims == 1) {
+        // The cubic and anisotropic paths run only for their filter (structured branches
+        // over a result variable): every thread computing all of them made the shaders slow.
+        const uint32_t resVar = localVar(tF32_);
+        body(OpStore, {resVar, result.id});
+        auto onlyIf = [&](Val cond, const std::function<void()>& emitBody) {
+            const uint32_t yes = newId(), merge = newId();
+            body(OpSelectionMerge, {merge, 0});
+            body(OpBranchConditional, {cond.id, yes, merge});
+            label(yes);
+            emitBody();
+            branch(merge);
+            label(merge);
+        };
+        auto cubic1D = [&] {
             Val sum{};
             for (int dx = -1; dx <= 2; ++dx) {
                 const Val term = dmul(texel(t, plus(i0[0], dx), zero, zero), cubicWeight(fsub(fr[0], F((float)dx))));
                 sum = sum.id ? dadd(sum, term) : term;
             }
-            cubic = conv(sum, VK::F32);
-            return select(bin(OpUGreaterThanEqual, VK::Bool, filter.id, constU(2)), cubic, result);
+            body(OpStore, {resVar, conv(sum, VK::F32).id});
+        };
+        if (dims == 1) {   // tex1D: anisotropic is cubic too
+            onlyIf(bin(OpUGreaterThanEqual, VK::Bool, filter.id, constU(2)), cubic1D);
+            const uint32_t r = newId();
+            body(OpLoad, {tF32_, r, resVar});
+            return {r, VK::F32};
         }
-        {
+        onlyIf(bin(OpIEqual, VK::Bool, filter.id, constU(2)), [&] {
             Val res{};
             for (int dy = -1; dy <= 2; ++dy) {
                 Val row = constOf(bk, 0.0);
@@ -2788,39 +2805,66 @@ private:
                 const Val term = dmul(row, wy);
                 res = res.id ? dadd(res, term) : dadd(constOf(bk, 0.0), term);
             }
-            cubic = conv(res, VK::F32);
-        }
+            body(OpStore, {resVar, conv(res, VK::F32).id});
+        });
         // anisotropic: N = clamp(maxAnisotropy, 1, 16) bilinear samples along x and along y,
-        // spaced 1/N texel apart around (sx, sy), averaged (N = 1: plain bilinear)
-        auto bilinear = [&](Val bx, Val by) {
-            const Val fx = fsub(bx, F(0.5f)), fy = fsub(by, F(0.5f));
-            const Val x0 = ifloor(fx), y0 = ifloor(fy);
-            const Val frX = fsub(fx, un(OpConvertSToF, VK::F32, x0.id)), frY = fsub(fy, un(OpConvertSToF, VK::F32, y0.id));
-            auto tx = [&](int dx, int dy) { return texel(t, plus(x0, dx), plus(y0, dy), zero); };
-            return lerp(lerp(tx(0, 0), tx(1, 0), frX), lerp(tx(0, 1), tx(1, 1), frX), frY);
-        };
-        const Val N = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {pw(10).id, constU(16)}).id, constU(1)});
-        const Val Nd = un(OpConvertSToF, bk, N.id);
-        const Val step = bin(OpFDiv, bk, constOf(bk, 1.0).id, Nd.id);
-        auto start = [&](Val sc) {   // sc − 0.5·step·(N − 1)
-            const Val half = dmul(dmul(constOf(bk, 0.5), step), bin(OpFSub, bk, Nd.id, constOf(bk, 1.0).id));
-            const Val r = bin(OpFSub, bk, conv(sc, bk).id, half.id);
-            noContract(r);
-            return r;
-        };
-        const Val sxs = start(c[0]), sys = start(c[1]);
-        Val accX = constOf(bk, 0.0), accY = constOf(bk, 0.0);
-        for (int k = 0; k < 16; ++k) {
-            const Val on = bin(OpSLessThan, VK::Bool, constU((uint32_t)k), N.id);
-            const Val off = dmul(step, Val{constOf(bk, (double)k).id, bk});
-            const Val px = conv(dadd(sxs, off), VK::F32), py = conv(dadd(sys, off), VK::F32);
-            accX = select(on, dadd(accX, bilinear(px, c[1])), accX);
-            accY = select(on, dadd(accY, bilinear(c[0], py)), accY);
-        }
-        const Val avg = conv(bin(OpFDiv, bk, dadd(accX, accY).id, dmul(constOf(bk, 2.0), Nd).id), VK::F32);
-        const Val aniso = select(bin(OpIEqual, VK::Bool, N.id, constU(1)), conv(bilinear(c[0], c[1]), VK::F32), avg);
-        result = select(bin(OpIEqual, VK::Bool, filter.id, constU(2)), cubic, result);
-        return select(bin(OpIEqual, VK::Bool, filter.id, constU(3)), aniso, result);
+        // spaced 1/N texel apart around (sx, sy), averaged (N = 1: plain bilinear) — a loop
+        onlyIf(bin(OpIEqual, VK::Bool, filter.id, constU(3)), [&] {
+            auto bilinear = [&](Val bx, Val by) {
+                const Val fx = fsub(bx, F(0.5f)), fy = fsub(by, F(0.5f));
+                const Val x0 = ifloor(fx), y0 = ifloor(fy);
+                const Val frX = fsub(fx, un(OpConvertSToF, VK::F32, x0.id)), frY = fsub(fy, un(OpConvertSToF, VK::F32, y0.id));
+                auto tx = [&](int dx, int dy) { return texel(t, plus(x0, dx), plus(y0, dy), zero); };
+                return lerp(lerp(tx(0, 0), tx(1, 0), frX), lerp(tx(0, 1), tx(1, 1), frX), frY);
+            };
+            const Val N = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {pw(10).id, constU(16)}).id, constU(1)});
+            const Val Nd = un(OpConvertSToF, bk, N.id);
+            const Val step = bin(OpFDiv, bk, constOf(bk, 1.0).id, Nd.id);
+            auto start = [&](Val sc) {   // sc − 0.5·step·(N − 1)
+                const Val half = dmul(dmul(constOf(bk, 0.5), step), bin(OpFSub, bk, Nd.id, constOf(bk, 1.0).id));
+                const Val r = bin(OpFSub, bk, conv(sc, bk).id, half.id);
+                noContract(r);
+                return r;
+            };
+            const Val sxs = start(c[0]), sys = start(c[1]);
+            const uint32_t kVar = localVar(tInt_), axVar = localVar(typeOf(bk)), ayVar = localVar(typeOf(bk));
+            body(OpStore, {kVar, constU(0)});
+            body(OpStore, {axVar, constOf(bk, 0.0).id});
+            body(OpStore, {ayVar, constOf(bk, 0.0).id});
+            const uint32_t header = newId(), condL = newId(), bodyL = newId(), cont = newId(), merge = newId();
+            branch(header);
+            label(header);
+            body(OpLoopMerge, {merge, cont, 0});
+            branch(condL);
+            label(condL);
+            const uint32_t k = newId();
+            body(OpLoad, {tInt_, k, kVar});
+            body(OpBranchConditional, {bin(OpSLessThan, VK::Bool, k, N.id).id, bodyL, merge});
+            label(bodyL);
+            {
+                const Val off = dmul(step, un(OpConvertSToF, bk, k));
+                const Val px = conv(dadd(sxs, off), VK::F32), py = conv(dadd(sys, off), VK::F32);
+                const uint32_t ax = newId(), ay = newId();
+                body(OpLoad, {typeOf(bk), ax, axVar});
+                body(OpLoad, {typeOf(bk), ay, ayVar});
+                body(OpStore, {axVar, dadd(Val{ax, bk}, bilinear(px, c[1])).id});
+                body(OpStore, {ayVar, dadd(Val{ay, bk}, bilinear(c[0], py)).id});
+            }
+            branch(cont);
+            label(cont);
+            body(OpStore, {kVar, bin(OpIAdd, VK::I32, k, constU(1)).id});
+            branch(header);
+            label(merge);
+            const uint32_t ax = newId(), ay = newId();
+            body(OpLoad, {typeOf(bk), ax, axVar});
+            body(OpLoad, {typeOf(bk), ay, ayVar});
+            const Val avg = conv(bin(OpFDiv, bk, dadd(Val{ax, bk}, Val{ay, bk}).id, dmul(constOf(bk, 2.0), Nd).id), VK::F32);
+            const Val aniso = select(bin(OpIEqual, VK::Bool, N.id, constU(1)), conv(bilinear(c[0], c[1]), VK::F32), avg);
+            body(OpStore, {resVar, aniso.id});
+        });
+        const uint32_t r = newId();
+        body(OpLoad, {tF32_, r, resVar});
+        return {r, VK::F32};
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────
