@@ -39,6 +39,7 @@ struct Device {
     VkPhysicalDeviceLimits limits{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool float64 = false;
+    bool apple = false;        // an Apple GPU (MoltenVK): see SpirvTarget::appleMetal
     bool int64 = false;
     bool atomic64 = false, atomic64Shared = false;   // VK_KHR_shader_atomic_int64
     // Warp intrinsics run as subgroup operations when the device has 32-wide
@@ -398,6 +399,7 @@ struct Device {
         if (vkCreateCommandPool(device, &pci, nullptr, &pool) != VK_SUCCESS) return fail("vkCreateCommandPool failed");
 
         static const char* kTypes[] = {"other", "integrated GPU", "discrete GPU", "virtual GPU", "CPU"};
+        apple = pick->props.vendorID == 0x106B;   // Apple (MoltenVK on Metal)
         description = std::string(pick->props.deviceName) + " (" +
                       (pick->props.deviceType <= 4 ? kTypes[pick->props.deviceType] : "other") + ")";
         ok = true;
@@ -475,6 +477,7 @@ struct VulkanKernel::Impl {
         t.int64 = d.int64;
         t.atomic64 = d.atomic64;
         t.atomic64Shared = d.atomic64Shared;
+        t.appleMetal = d.apple;
         t.subgroups = d.warp && !forceWarpEmulation();
         t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
@@ -603,6 +606,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.int64 = d.int64;
     t.atomic64 = d.atomic64;
     t.atomic64Shared = d.atomic64Shared;
+    t.appleMetal = d.apple;
     t.subgroups = d.warp && !forceWarpEmulation();
     t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
     SpirvKernel probe;

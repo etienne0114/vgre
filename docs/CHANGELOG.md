@@ -4,16 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
-## 2026-12-08 — 64-bit values in loops on Apple GPUs
+## 2026-12-08 — 64-bit integer loops on Apple GPUs stay on the CPU
 
-- Vulkan tier: per-thread 64-bit variables (`long long`, `unsigned long long`, `double` locals,
-  per-thread arrays, `__device__` parameters) are stored as pairs of 32-bit words and bitcast at
-  each load and store. On the macOS runner's Apple GPU (MoltenVK → Metal) every kernel that
-  carried a 64-bit value around a loop failed pipeline creation ("Compilation failed", no
-  diagnostic; the generated Metal source was valid), and the compiler service then failed all
-  later pipelines. Found by splitting the 64-bit test into per-construct kernels with MoltenVK's
-  Metal-source logging on CI; the loop variants (`i64loop`, `i64ctr`, `i64acc`, `i64while`)
-  are kept as test cases.
+- On the macOS runner's Apple GPU (MoltenVK → Metal), every kernel with 64-bit integer
+  arithmetic inside a loop fails pipeline creation ("Compilation failed", no diagnostic; the
+  generated Metal source is valid) — a 64-bit counter, a 64-bit accumulator with a 32-bit
+  counter, a 64-bit `while` — and after a few such failures the Metal compiler fails every later
+  pipeline of the process. Storing 64-bit per-thread values as 32-bit word pairs did not help
+  (tried and reverted). The Vulkan tier now declines such kernels on Apple GPUs (vendor 0x106B)
+  at compile time, before any pipeline is attempted, so they run on the CPU tiers and the rest
+  of the process keeps the GPU. Found by splitting the 64-bit test into per-construct kernels
+  (`i64loop`, `i64ctr`, `i64acc`, `i64while`, which stay) and logging MoltenVK's Metal source on
+  CI.
 
 ## 2026-12-08 — Layered, cubemap and LOD texture fetches on the GPU tier
 

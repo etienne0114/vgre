@@ -48,6 +48,10 @@ struct SpirvTarget {
     bool atomic64 = false;   // 64-bit integer atomics on storage buffers (shaderBufferInt64Atomics)
     bool atomic64Shared = false;   // … and on __shared__ memory (shaderSharedInt64Atomics)
     bool subgroups = false;  // warp intrinsics may lower to 32-wide subgroup operations
+    // An Apple GPU through MoltenVK: its Metal compiler fails pipeline creation for 64-bit
+    // integer arithmetic inside loops (and then fails later pipelines too), so such kernels
+    // are declined to the CPU tiers before any pipeline is attempted.
+    bool appleMetal = false;
     std::string subgroupWhy; // why not, when !subgroups
 };
 

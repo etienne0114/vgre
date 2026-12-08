@@ -11,6 +11,8 @@
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/compiler/frontend/spirv_codegen.h"
+#include "vgre/compiler/frontend/parser.h"
 #include "vgre/common/device_printf.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/core/texture_manager.h"
@@ -835,7 +837,8 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
             c.isFloat = {false, false, false, false};
             c.scalars = {scalar(n), scalar((long long)-0x123456789abcLL), scalar(0xF00000000000000Full)};
             c.order = {0, 1, 2, 3, -1, -2, -3};
-            c.mayDecline = {"shaderInt64", "shaderFloat64"};   // shaderFloat64: i64double only
+            // shaderFloat64: i64double only; Apple's Metal compiler: the loop cases on MoltenVK
+            c.mayDecline = {"shaderInt64", "shaderFloat64", "Apple's Metal compiler"};
             runCase(c);
         }
     }
@@ -1786,6 +1789,28 @@ extern "C" __global__ void tl(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
             CHECK(buf[0] == 3.0f && buf[31] == 3.0f && buf[32] == 4.0f && buf[63] == 4.0f && buf[64] == 1.0f,
                   "disjoint per-thread elements through overlapping pointers");
         }
+    }
+    {   // On an Apple GPU (MoltenVK) 64-bit integer arithmetic inside a loop is declined at
+        // compile time (Metal's compiler fails such pipelines, then later ones); outside a
+        // loop, or on other devices, it compiles
+        auto emitFor = [](const char* src, bool apple, std::string& err) {
+            auto pr = fe::parse(src);
+            if (!pr.ok) { err = pr.error; return false; }
+            fe::SpirvTarget t;
+            t.block = {64, 1, 1};
+            t.int64 = true;
+            t.appleMetal = apple;
+            fe::SpirvKernel sk;
+            return fe::emitSpirv(*pr.module, *pr.module->kernels.front(), t, sk, err);
+        };
+        const char* loop = "extern \"C\" __global__ void k(long long* o, int n) {"
+                           " long long a = 0; for (int i = 0; i < n; ++i) a += (long long)i * 3; o[0] = a; }";
+        const char* noLoop = "extern \"C\" __global__ void k(long long* o, int n) { o[0] = (long long)n * 3 + 1; }";
+        std::string e1, e2, e3;
+        CHECK(!emitFor(loop, true, e1) && e1.find("Apple's Metal compiler") != std::string::npos,
+              "Apple GPU: a 64-bit loop is declined: " + e1);
+        CHECK(emitFor(loop, false, e2), "other GPUs: a 64-bit loop compiles: " + e2);
+        CHECK(emitFor(noLoop, true, e3), "Apple GPU: 64-bit arithmetic outside a loop compiles: " + e3);
     }
     {   // Kernels outside the GPU subset are rejected with a reason.
         std::string err;
