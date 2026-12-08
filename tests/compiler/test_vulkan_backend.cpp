@@ -840,6 +840,12 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
   unsigned long long d = (q >> (bi & 7)) | ((unsigned long long)(bi & 1) << 63) | 1;
   o[i] = x / y; o[n + i] = x % y; o[2 * n + i] = x / (long long)(bi | 1) + x % (long long)(bi | 1);
   u[i] = q / d; u[n + i] = q % d; u[2 * n + i] = q / ((unsigned long long)(unsigned)bi | 1);)"},
+            {"i64lit", R"(
+  int xi = (int)x; int sh = bi & 31;
+  o[i] = (xi < 5u) + (long long)(xi / 3u) * 4 + (long long)(xi % 7u) + (long long)(xi * 0x80000000);
+  o[n + i] = ((long long)x < 0x8000000000000000ull) + (long long)(0xffffffff00000000ull >> sh);
+  o[2 * n + i] = (long long)(0xffffffffffffffffull / (unsigned long long)(xi | 1)) + (-1 < 0u) + (-1 < (unsigned)0);
+  u[i] = 18446744073709551615ull % (unsigned long long)(sh + 3) + (0x80000000 >> 4) + (4294967295 + xi);)"},
             {"i64push", R"(
   o[i] = s * bi + x; u[i] = us ^ (unsigned long long)x;)"}};
         const int n = 3000;
@@ -902,6 +908,67 @@ extern "C" __global__ void i64atomic(unsigned long long* cnt, long long* mm, uns
         c.order = {0, 1, 2, 3, -1};
         c.mayDecline = {"shaderBufferInt64Atomics"};
         runCase(c);
+    }
+    {   // 64-bit add/sub/and/or/xor atomics used as statements: native, or with emulated
+        // 64-bit integers as two 32-bit atomics (carries and borrows into the high word) —
+        // on global memory, on a 64-bit struct member, and (second kernel) on __shared__
+        struct Part { const char* name; const char* src; const char* need; };
+        static const Part kSplit[] = {
+            {"i64split", R"(
+struct Acc { int tag; unsigned long long v; };
+extern "C" __global__ void i64split(unsigned long long* g, long long* s, Acc* st, const long long* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  long long x = a[i];
+  atomicAdd(&g[0], (unsigned long long)x);
+  atomicAdd(&g[1], (unsigned long long)(x & 0xffffffff));
+  atomicAdd(&g[1], ((unsigned long long)x >> 32) << 32);   // low word 0: no carry
+  atomicSub(&g[2], (unsigned long long)x >> 3);
+  atomicOr(&g[3], 1ull << (x & 63));
+  atomicAnd(&g[4], ~(1ull << ((x >> 6) & 63)));
+  atomicXor(&g[5], (unsigned long long)x);
+  atomicAdd(&s[i & 3], x >> 7);
+  atomicSub(&s[4 + (i & 1)], x);
+  atomicAdd(&st[i & 1].v, (unsigned long long)x);
+})", "shaderBufferInt64Atomics"},
+            {"si64split", R"(
+extern "C" __global__ void si64split(unsigned long long* out, const long long* a, int n) {
+  __shared__ unsigned long long acc[4];
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t < 4) acc[t] = t == 2 ? ~0ull : 0x00000000ffffffffull * t;
+  __syncthreads();
+  if (i < n) {
+    atomicAdd(&acc[0], (unsigned long long)a[i]);
+    atomicSub(&acc[1], (unsigned long long)a[i] >> 1);
+    atomicAnd(&acc[2], ~(1ull << (a[i] & 63)));
+    atomicXor(&acc[3], (unsigned long long)a[i]);
+  }
+  __syncthreads();
+  if (t < 4) out[4 * blockIdx.x + t] = acc[t];
+})", "shaderSharedInt64Atomics"}};
+        const int n = 5000;
+        std::mt19937_64 r64(21);
+        std::vector<uint64_t> a(n);
+        for (int i = 0; i < n; ++i) a[i] = i % 4 == 0 ? ~0ull - (r64() & 0xffff) : r64();   // carries in every word
+        for (const Part& part : kSplit) {
+            Case c;
+            c.name = part.name;
+            c.src = part.src;
+            const int blocks = (n + 127) / 128;
+            c.block = {128, 1, 1};
+            c.grid = {(uint32_t)blocks, 1, 1};
+            if (c.name == "i64split") {
+                c.bufs = {words64({1, 0xffffffffull, 5, 0, ~0ull, 0}), words64({0, ~0ull, 7, 0, 0, 0}),
+                          words64({3, 0xfffffffffull, 4, 0}), words64(a)};
+                c.order = {0, 1, 2, 3, -1};
+            } else {
+                c.bufs = {std::vector<uint32_t>((size_t)2 * 4 * blocks, 0), words64(a)};
+                c.order = {0, 1, -1};
+            }
+            c.isFloat.assign(c.bufs.size(), false);
+            c.scalars = {scalar(n)};
+            c.mayDecline = {part.need};
+            runCase(c);
+        }
     }
     {   // 64-bit integer atomics on __shared__ memory (shaderSharedInt64Atomics)
         Case c;
@@ -1919,12 +1986,17 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         const char* loop = "extern \"C\" __global__ void k(long long* o, int n) {"
                            " long long a = 0; for (int i = 0; i < n; ++i) a += (long long)i * 3 / (n | 1); o[0] = a >> 2; }";
         const char* atom = "extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); }";
-        fe::SpirvKernel native, emulated, at;
-        std::string e1, e2, e3;
+        const char* atomMax = "extern \"C\" __global__ void k(unsigned long long* o) { atomicMax(o, 1ull); }";
+        const char* atomOld = "extern \"C\" __global__ void k(unsigned long long* o) { o[1] = atomicAdd(o, 1ull); }";
+        fe::SpirvKernel native, emulated, at, am, ao;
+        std::string e1, e2, e3, e4, e5;
         CHECK(emitFor(loop, false, native, e1) && has64(native), "native: 64-bit integer types: " + e1);
         CHECK(emitFor(loop, true, emulated, e2) && !has64(emulated), "emulated: no 64-bit integer type or capability: " + e2);
-        CHECK(!emitFor(atom, true, at, e3) && e3.find("shaderBufferInt64Atomics") != std::string::npos,
-              "emulated: a 64-bit atomic is declined: " + e3);
+        CHECK(emitFor(atom, true, at, e3) && !has64(at), "emulated: a 64-bit atomicAdd statement is two 32-bit atomics: " + e3);
+        CHECK(!emitFor(atomMax, true, am, e4) && e4.find("shaderBufferInt64Atomics") != std::string::npos,
+              "emulated: a 64-bit atomicMax is declined: " + e4);
+        CHECK(!emitFor(atomOld, true, ao, e5) && e5.find("not one atomic snapshot") != std::string::npos,
+              "emulated: a 64-bit atomic's old value is declined: " + e5);
     }
     {   // Kernels outside the GPU subset are rejected with a reason.
         std::string err;

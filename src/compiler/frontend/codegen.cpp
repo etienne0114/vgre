@@ -323,14 +323,14 @@ struct Codegen {
         }
         switch (e.kind) {
             case Expr::IntLit: {
-                if (e.wide || e.ival > 2147483647LL || e.ival < -2147483648LL) {
+                if (e.wide) {
                     std::string d = fresh(RC::RD64);
                     emit("mov.u64 " + d + ", " + std::to_string(e.ival) + ";");
-                    return {d, longType()};
+                    return {d, intLiteralType(e)};
                 }
                 std::string d = fresh(RC::R32);
                 emit("mov.u32 " + d + ", " + std::to_string(e.ival) + ";");
-                return {d, intType()};
+                return {d, intLiteralType(e)};
             }
             case Expr::FloatLit: {
                 if (e.wide) {
@@ -436,8 +436,7 @@ struct Codegen {
     Type estimateType(const Expr& e) {
         switch (e.kind) {
             case Expr::FloatLit: return e.wide ? doubleType() : floatType();
-            case Expr::IntLit:
-                return (e.wide || e.ival > 2147483647LL || e.ival < -2147483648LL) ? longType() : intType();
+            case Expr::IntLit: return intLiteralType(e);
             case Expr::Ident: { auto it = vars.find(e.str); return it != vars.end() ? it->second.type : intType(); }
             case Expr::Member: {
                 const Expr& obj = *e.args[0];
@@ -524,17 +523,19 @@ struct Codegen {
     // integer. Critically, every operation wraps to its result width — a 32-bit
     // subexpression wraps at 32 bits — so the folded value matches the runtime's
     // 32-bit ops (e.g. `(big << 3) >> 10` overflows int32 exactly as at runtime).
-    static bool constEval(const Expr& e, int64_t& out, bool& wide) {
+    static bool constEval(const Expr& e, int64_t& out, bool& wide, bool valueOnly = false) {
         switch (e.kind) {
             case Expr::IntLit:
+                if ((e.u32 || e.u64) && !valueOnly) return false;   // signed folding only
                 out = e.ival;
-                wide = e.wide || e.ival > 2147483647LL || e.ival < -2147483648LL;
+                wide = e.wide;
                 return true;
             case Expr::Cast: {
                 const Type& ct = e.castType;
                 if (ct.isFloating() || ct.base == Type::Half || ct.isPointer() || ct.isStruct())
                     return false;   // not an integer constant
-                int64_t v; bool vw; if (!constEval(*e.args[0], v, vw)) return false;
+                if (ct.isUnsigned && !valueOnly) return false;   // signed folding only
+                int64_t v; bool vw; if (!constEval(*e.args[0], v, vw, valueOnly)) return false;
                 switch (ct.base) {   // narrow to the cast's integer width
                     case Type::Bool:  out = (v != 0); wide = false; break;
                     case Type::Char:  out = ct.isUnsigned ? (int64_t)(uint8_t)v  : (int64_t)(int8_t)v;  wide = false; break;
@@ -545,11 +546,11 @@ struct Codegen {
                 return true;
             }
             case Expr::Ternary: {
-                int64_t c; bool cw; if (!constEval(*e.args[0], c, cw)) return false;
-                return constEval(c ? *e.args[1] : *e.args[2], out, wide);
+                int64_t c; bool cw; if (!constEval(*e.args[0], c, cw, valueOnly)) return false;
+                return constEval(c ? *e.args[1] : *e.args[2], out, wide, valueOnly);
             }
             case Expr::Unary: {
-                int64_t v; bool vw; if (!constEval(*e.args[0], v, vw)) return false;
+                int64_t v; bool vw; if (!constEval(*e.args[0], v, vw, valueOnly)) return false;
                 if (e.str == "!") { out = !v; wide = false; return true; }
                 wide = vw;
                 if (e.str == "-")      out = wrapTo((int64_t)(0u - (uint64_t)v), wide);
@@ -560,7 +561,7 @@ struct Codegen {
             }
             case Expr::Binary: {
                 int64_t a, b; bool aw, bw;
-                if (!constEval(*e.args[0], a, aw) || !constEval(*e.args[1], b, bw)) return false;
+                if (!constEval(*e.args[0], a, aw, valueOnly) || !constEval(*e.args[1], b, bw, valueOnly)) return false;
                 const std::string& o = e.str;
                 // Comparisons and logical operators produce an int 0/1.
                 wide = false;
@@ -2713,7 +2714,7 @@ struct Codegen {
                         labels[i] = label();
                         line = s.body[i]->line; col = s.body[i]->col;
                         bool cw;
-                        if (!constEval(*s.body[i]->expr, caseVal[i], cw)) { fail("case label must be a constant integer"); return; }
+                        if (!constEval(*s.body[i]->expr, caseVal[i], cw, /*valueOnly=*/true)) { fail("case label must be a constant integer"); return; }
                         if (!wide) caseVal[i] = (int32_t)caseVal[i];   // the label converts to the selector's type
                         if (!seen.insert(caseVal[i]).second) { fail("duplicate case label '" + std::to_string(caseVal[i]) + "'"); return; }
                     } else if (s.body[i]->kind == Stmt::Default) {

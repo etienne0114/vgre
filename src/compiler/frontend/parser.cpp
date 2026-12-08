@@ -530,7 +530,7 @@ struct Parser {
                     a.isType = true;
                 } else if (at(TokenKind::IntLiteral)) {           // non-type constant `foo<4>()`
                     a.isType = false;
-                    a.value = (int64_t)std::strtoll(advance().text.c_str(), nullptr, 0);
+                    a.value = (int64_t)std::strtoull(advance().text.c_str(), nullptr, 0);
                 } else { pos = save; out.clear(); return false; }
                 out.push_back(std::move(a));
                 if (!accept(TokenKind::Comma)) break;
@@ -622,16 +622,19 @@ struct Parser {
             case TokenKind::IntLiteral: {
                 auto e = mkExpr(Expr::IntLit);
                 const std::string txt = advance().text;
-                e->ival = static_cast<int64_t>(std::strtoll(txt.c_str(), nullptr, 0));
-                // `long` if it carries an l/L suffix or doesn't fit in 32 bits.
+                // C's literal typing (64-bit long): the first of int, unsigned int (hex/octal
+                // or u-suffixed only), long long, unsigned long long (hex/octal or
+                // u-suffixed, or a decimal beyond long long) that holds the value; an l/L
+                // suffix skips the 32-bit types
+                const unsigned long long v = std::strtoull(txt.c_str(), nullptr, 0);
+                e->ival = static_cast<int64_t>(v);
                 const bool lSuffix = txt.find_first_of("lL") != std::string::npos;
-                e->wide = lSuffix || e->ival > 2147483647LL || e->ival < -2147483648LL;
-                // C: an int literal that does not fit `int` is `unsigned int` when it is
-                // u-suffixed or written in hex/octal and fits 32 bits.
                 const bool nonDecimal = txt.size() > 1 && txt[0] == '0';
                 const bool uSuffix = txt.find_first_of("uU") != std::string::npos;
-                e->u32 = !lSuffix && e->ival >= 0 && e->ival <= 0xffffffffLL &&
-                         (uSuffix || (nonDecimal && e->ival > 2147483647LL));
+                const bool fitsInt = !lSuffix && !uSuffix && v <= 0x7fffffffull;
+                e->u32 = !lSuffix && v <= 0xffffffffull && !fitsInt && (uSuffix || nonDecimal);
+                e->wide = !fitsInt && !e->u32;
+                e->u64 = e->wide && (uSuffix || v > 0x7fffffffffffffffull);
                 return e;
             }
             case TokenKind::FloatLiteral: {
@@ -1056,7 +1059,7 @@ struct Parser {
 ExprPtr cloneExpr(const Expr& e) {
     auto n = std::make_unique<Expr>();
     n->kind = e.kind; n->line = e.line; n->col = e.col;
-    n->ival = e.ival; n->fval = e.fval; n->wide = e.wide; n->u32 = e.u32;
+    n->ival = e.ival; n->fval = e.fval; n->wide = e.wide; n->u32 = e.u32; n->u64 = e.u64;
     n->str = e.str; n->castType = e.castType; n->targs = e.targs;
     for (const auto& a : e.args) n->args.push_back(cloneExpr(*a));
     return n;
@@ -1117,7 +1120,7 @@ struct Instantiator {
         substType(e.castType, tmap);
         if (e.kind == Expr::Ident) {                     // non-type parameter → its constant
             auto it = vmap.find(e.str);
-            if (it != vmap.end()) { e.kind = Expr::IntLit; e.ival = it->second; e.wide = false; e.str.clear(); }
+            if (it != vmap.end()) { e.kind = Expr::IntLit; e.ival = it->second; e.wide = it->second != (int64_t)(int32_t)it->second; e.u32 = e.u64 = false; e.str.clear(); }
         }
         for (auto& ta : e.targs) if (ta.isType) substType(ta.type, tmap);
         for (auto& a : e.args) substExpr(*a, tmap, vmap);
@@ -1136,7 +1139,7 @@ struct Instantiator {
     // Best-effort type of a caller argument expression, for template deduction.
     Type typeOfExpr(const Expr& e, const std::unordered_map<std::string, Type>& sym) {
         switch (e.kind) {
-            case Expr::IntLit:   { Type t; t.base = e.wide ? Type::Long : Type::Int; return t; }
+            case Expr::IntLit:   return intLiteralType(e);
             case Expr::FloatLit: { Type t; t.base = e.wide ? Type::Double : Type::Float; return t; }
             case Expr::Ident:    { auto it = sym.find(e.str); return it != sym.end() ? it->second : Type{}; }
             case Expr::Index:    { Type b = e.args.empty() ? Type{} : typeOfExpr(*e.args[0], sym); if (b.ptr > 0) b.ptr--; return b; }

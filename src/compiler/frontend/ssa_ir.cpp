@@ -309,7 +309,7 @@ struct Lowerer {
     // Type of an expression (mirrors the compiled tier's estimateType for the subset).
     Type typeOf(const Expr& e) {
         switch (e.kind) {
-            case Expr::IntLit:   { Type t; t.base = e.wide ? Type::Long : Type::Int; return t; }
+            case Expr::IntLit:   return intLiteralType(e);
             case Expr::FloatLit: return scalar(e.wide ? Type::Double : Type::Float);
             case Expr::Ident: { auto it = vtype.find(mangle(e.str)); return it != vtype.end() ? it->second : scalar(Type::Int); }
             case Expr::Index: {
@@ -696,7 +696,7 @@ struct Lowerer {
             Inst r; r.op = Op::Bin; r.s = o; r.ty = pt; r.a = {p, off};
             return emit(std::move(r));
         }
-        if (arith || isCmp) {
+        if (arith || isCmp || (intBit && o != "<<" && o != ">>")) {   // (shifts: the left operand's type)
             const Type ct = promoteT(ta, tb);
             if (!ct.isPointer() && !ta.isPointer() && !tb.isPointer() &&
                 (ta.isFloating() != tb.isFloating() || ta.base != tb.base || ta.isUnsigned != tb.isUnsigned)) {

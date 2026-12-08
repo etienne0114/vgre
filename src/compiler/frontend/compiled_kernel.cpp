@@ -1054,8 +1054,7 @@ struct Compiler {
     Type estimateType(const Expr& e) {
         switch (e.kind) {
             case Expr::FloatLit: return scalar(e.wide ? Type::Double : Type::Float);
-            case Expr::IntLit:
-                return scalar((e.wide || e.ival > 2147483647LL || e.ival < -2147483648LL) ? Type::Long : Type::Int);
+            case Expr::IntLit: return intLiteralType(e);
             case Expr::Ident: {
                 auto it = vtype.find(e.str);
                 if (it != vtype.end()) return it->second;

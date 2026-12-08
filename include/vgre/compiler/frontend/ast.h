@@ -77,6 +77,8 @@ struct Expr {
     bool        wide = false;  // IntLit: 64-bit (long); FloatLit: 64-bit (double)
     bool        u32 = false;   // IntLit: C types it `unsigned int` (u-suffixed or hex/octal,
                                // fits 32 bits, no l suffix) — e.g. the 0xffffffffu warp mask
+    bool        u64 = false;   // IntLit: C types it `unsigned long long` (u-suffixed, or hex/
+                               // octal, or beyond `long long`, and wider than 32 bits)
     std::string str;        // Ident name / Member field / Call callee / operator spelling
     Type        castType;   // Cast: the target type
     std::vector<TemplateArg> targs;   // Call: explicit template args `foo<float,4>(...)`
@@ -88,6 +90,15 @@ struct Expr {
     // StrLit: str=the decoded bytes (escapes resolved, adjacent literals joined);
     //         only valid as the format argument of device printf.
 };
+
+// The C type of an integer literal (set by the parser: int, unsigned int, long long or
+// unsigned long long by its value, base and suffixes) — every tier types it this way.
+inline Type intLiteralType(const Expr& e) {
+    Type t;
+    t.base = e.wide ? Type::Long : Type::Int;
+    t.isUnsigned = e.u32 || e.u64;
+    return t;
+}
 using ExprPtr = std::unique_ptr<Expr>;
 
 // ── Statements ────────────────────────────────────────────────────────────────

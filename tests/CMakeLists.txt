@@ -2917,6 +2917,11 @@ add_test(NAME VulkanBackendInt64Emulated COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackendInt64Emulated PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600
                      ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1")
 
+# Integer literal types (int / unsigned / long long / unsigned long long) as C, every CPU tier.
+add_executable(test_int_literal_types compiler/test_int_literal_types.cpp)
+target_link_libraries(test_int_literal_types PRIVATE vgre Threads::Threads)
+add_test(NAME IntLiteralTypes COMMAND test_int_literal_types)
+
 # break / continue / do-while / switch on the compiled tier == the interpreter.
 add_executable(test_compiled_control_flow compiler/test_compiled_control_flow.cpp)
 target_link_libraries(test_compiled_control_flow PRIVATE vgre Threads::Threads)

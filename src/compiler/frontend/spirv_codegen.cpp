@@ -1947,7 +1947,7 @@ private:
         switch (e.kind) {
             case Expr::IntLit:
                 if (e.u32) return {constU((uint32_t)e.ival), VK::U32};
-                if (e.wide) return {constBits(i64Type(), (uint64_t)e.ival, true), VK::I64};
+                if (e.wide) return {constBits(i64Type(), (uint64_t)e.ival, true), e.u64 ? VK::U64 : VK::I64};
                 return {constU((uint32_t)e.ival), VK::I32};
             case Expr::FloatLit:
                 if (e.wide) return {constD(e.fval), VK::F64};
@@ -3613,6 +3613,7 @@ private:
         if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
         LRef r = address(*e.args[0]);
         if (r.narrow || narrowBytes(r.ctype)) reject(n + " on 8/16-bit or __half data is not supported on the GPU tier");
+        if (target_.int64Emulated && isInt(r.k) && is64(r.k)) return splitAtomic64(e, which, r);
         if (r.ptrHi) {   // a 64-bit struct member: through the buffer's 64-bit view
             if (!r.bufVar) reject(n + " on a 64-bit struct member outside global memory is not supported on the GPU tier");
             need64Atomics(n, r);
@@ -3641,6 +3642,56 @@ private:
         if (!isSigned(r.k) && which == 3) op = OpAtomicUMax;
         body(op, {t, id, r.ptr, scope, sem, v.id});
         return {id, r.k};
+    }
+
+    // A 64-bit integer atomic on emulated 64-bit integers, as two 32-bit atomics on its
+    // words: add (sub) carries (borrows) into the high word what its own low-word update
+    // carried, so the words end up holding the exact 64-bit result whatever the order;
+    // and/or/xor act on each word. The old value would not be one atomic snapshot, so the
+    // call must be a statement of its own; min/max/exchange/compare-and-swap need native
+    // 64-bit atomics. (Plain loads of the location while other threads update it may see
+    // one word updated and not the other.)
+    Val splitAtomic64(const Expr& e, int which, LRef& r) {
+        const std::string& n = e.str;
+        const std::string need = r.sc == SC_Workgroup ? "shaderSharedInt64Atomics" : "shaderBufferInt64Atomics";
+        if (which == 2 || which == 3 || which == 7 || which == 8)
+            reject(n + " on 64-bit data needs native 64-bit integers with " + need +
+                   " (64-bit integers are emulated with 32-bit pairs on this device)");
+        if (discarded_ != &e)
+            reject(n + "'s old value on emulated 64-bit integers is not one atomic snapshot: use it as a statement, or a device"
+                   " with native 64-bit integers and " + need);
+        uint32_t lo = r.ptr, hi = r.ptrHi;
+        if (!hi) {
+            lo = newId();
+            hi = newId();
+            body(OpAccessChain, {pointer(r.sc, tInt_), lo, r.ptr, constU(0)});
+            body(OpAccessChain, {pointer(r.sc, tInt_), hi, r.ptr, constU(1)});
+        }
+        if (r.bufParam >= 0) written_.insert(r.bufParam);
+        const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device);
+        const uint32_t sem = constU(0);
+        const Val v = conv(rv(*e.args[1]), r.k);
+        const Val vlo = word64(v.id, 0), vhi = word64(v.id, 1);
+        auto at = [&](uint16_t op, uint32_t ptr, Val x) {
+            const uint32_t id = newId();
+            body(op, {tInt_, id, ptr, scope, sem, x.id});
+            return Val{id, VK::U32};
+        };
+        Val oldLo, oldHi;
+        if (which == 0) {
+            oldLo = at(OpAtomicIAdd, lo, vlo);
+            const Val carry = boolTo32(bin(OpULessThan, VK::Bool, u32op(OpIAdd, oldLo, vlo).id, oldLo.id));
+            oldHi = at(OpAtomicIAdd, hi, u32op(OpIAdd, vhi, carry));
+        } else if (which == 1) {
+            oldLo = at(OpAtomicISub, lo, vlo);
+            const Val borrow = boolTo32(bin(OpULessThan, VK::Bool, oldLo.id, vlo.id));
+            oldHi = at(OpAtomicISub, hi, u32op(OpIAdd, vhi, borrow));
+        } else {
+            const uint16_t op = which == 4 ? OpAtomicAnd : which == 5 ? OpAtomicOr : OpAtomicXor;
+            oldLo = at(op, lo, vlo);
+            oldHi = at(op, hi, vhi);
+        }
+        return pack64(oldLo, oldHi, r.k);   // (a statement: never read)
     }
 
     // The same storage buffer seen as 32-bit words: a second variable on the

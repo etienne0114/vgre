@@ -266,7 +266,7 @@ Pointer variables are supported as (buffer or array, element offset) pairs: `p =
 Rejected with a reason (the kernel then runs on the CPU tiers): a pointer re-pointed at a
 different buffer, pointer differences, structs with pointer or nested-struct members, structs whose size is not a multiple of 4 bytes but that have a 32/64-bit member, the address of an 8/16/64-bit struct member, atomics on `char` / `short` /
 `__half` data (the CPU tiers have none either), 64-bit atomics without native 64-bit integers and
-the matching `shaderBuffer`/`shaderSharedInt64Atomics`, float atomics on per-thread variables, dynamic `extern __shared__`, multi-dimensional
+the matching `shaderBuffer`/`shaderSharedInt64Atomics` (except `atomicAdd`/`Sub`/`And`/`Or`/`Xor` whose old value is unused: two 32-bit atomics), float atomics on per-thread variables, dynamic `extern __shared__`, multi-dimensional
 arrays, LOD fetches of mipmapped textures, 1D / 3D / layered surfaces, a texture handle that is not a kernel parameter, and recursion; warp intrinsics in per-thread control flow on devices
 without 32-wide subgroups (the reason names the first such call and its line). A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared

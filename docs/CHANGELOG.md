@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Integer literal types as C on every tier; split 64-bit atomics
+
+- Fixed: integer literals beyond `long long` (`0x8000000000000000ull`,
+  `18446744073709551615ull`) were read with `strtoll`, which saturates — every tier got
+  `0x7fffffffffffffff`. Literals now get C's type by value, base and suffix (int, unsigned
+  int, long long, unsigned long long), and every tier uses it: the compiled tier, the PTX
+  interpreter and the SSA tier typed `5u` / `0xffffffff` as signed (so `x < 5u`, `x / 3u`,
+  `x % 7u` with a negative `x` differed from C), and the PTX codegen's constant folder
+  folded unsigned comparisons with signed semantics (`-1 < 0u` gave 1). Also fixed on the
+  SSA tier: `%`, `&`, `|`, `^` did not convert a signed operand to the unsigned common type.
+  The native x86-64 JIT (signed 32-bit only) now leaves kernels with unsigned or 64-bit
+  literals to the other tiers. New test `IntLiteralTypes`: 22 expressions × 311 inputs on
+  the compiled, interpreter and SSA tiers against the host C++ compiler (each of the four
+  fixes reverted alone fails it); Vulkan case `i64lit`, native and emulated.
+- Where 64-bit integers are emulated, `atomicAdd` / `atomicSub` / `atomicAnd` / `atomicOr` /
+  `atomicXor` used as statements now run on the GPU as two 32-bit atomics: add (sub) passes
+  the carry (borrow) of its own low-word update to the high word, so the words end exact in
+  any order; the old value is not one atomic snapshot, so kernels that use it (and 64-bit
+  min/max/exchange/CAS) stay on the CPU tiers. New cases `i64split` (global memory and a
+  64-bit struct member) and `si64split` (`__shared__`) — the latter now runs on the Iris Xe,
+  which has no native shared 64-bit atomics. Mutations caught: no carry, no borrow, carry
+  as ≤ (after adding a low-word-zero addend — which exposed the literal bug above), high
+  word ignored.
+
 ## 2026-12-08 — 64-bit integers on every GPU (emulated as 32-bit pairs)
 
 - `long long` / `unsigned long long` now run on the Vulkan tier on every device. Where the

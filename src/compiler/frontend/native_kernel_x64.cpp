@@ -381,6 +381,7 @@ struct Lowerer {
                 asm_.movImmEax(bits); asm_.movdXmmFromEax(0); return;
             }
             case Expr::IntLit: {   // an int literal used in a float context → its float value
+                if (e.wide) { fail("native: a 64-bit integer literal"); return; }
                 float f = (float)e.ival; uint32_t bits; std::memcpy(&bits, &f, 4);
                 asm_.movImmEax(bits); asm_.movdXmmFromEax(0); return;
             }
@@ -575,7 +576,8 @@ struct Lowerer {
         // cast that nests int eval inside float eval never aliases a live slot.
         if (evalSlot(depth) > 120) { fail("native: expression too deep"); return; }
         switch (e.kind) {
-            case Expr::IntLit: {
+            case Expr::IntLit: {   // (signed 32-bit arithmetic only: unsigned / 64-bit literals go to the other tiers)
+                if (e.wide || e.u32) { fail("native: an unsigned or 64-bit integer literal"); return; }
                 asm_.movImmEax((uint32_t)(int32_t)e.ival); return;
             }
             case Expr::Ident: {    // the induction var `i`, an int local, or a scalar `int` param
