@@ -422,6 +422,11 @@ VGREResult RuntimeEngine::launchBackendByName(const std::string &name, const dim
                                recordProfile);
 }
 
+bool RuntimeEngine::autoGpuSelection() { return autoGpu(); }
+bool RuntimeEngine::backendKernelHasAutoGpu(const std::shared_ptr<BackendKernel> &bk) {
+    return bk && bk->vulkan && bk->autoSelect;
+}
+
 int64_t RuntimeEngine::backendKernelGpuLaunchesByName(const std::string &name) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto nit = kernelNames_.find(name);

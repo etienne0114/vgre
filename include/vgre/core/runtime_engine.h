@@ -132,6 +132,8 @@ public:
   // Launches of `name` that ran on the GPU tier, and whether it has an automatically
   // selected (exact-math) GPU tier; -1 if `name` is not a from-source backend kernel.
   int64_t backendKernelGpuLaunchesByName(const std::string &name);
+  // Automatic GPU selection is on (VGRE_EXEC_BACKEND=auto, or unset with a hardware GPU).
+  static bool autoGpuSelection();
   int backendKernelAutoGpuByName(const std::string &name);
 
   // True for a raw PTX module (".version" + ".target" + an ".entry"), which runs
@@ -431,6 +433,7 @@ private:
                                                    const std::string &source);
   std::shared_ptr<BackendKernel> makeCpuBackendKernel(const std::string &name,
                                                       const std::string &source);
+  static bool backendKernelHasAutoGpu(const std::shared_ptr<BackendKernel> &bk);
   VGREResult launchBackendKernel(const std::shared_ptr<BackendKernel> &bk,
                                  const dim3 &gridDim, const dim3 &blockDim,
                                  void **args, size_t sharedMem,

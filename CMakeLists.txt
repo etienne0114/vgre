@@ -1341,6 +1341,12 @@ if(_HAVE_AVX2_FMA)
 endif()
 
 add_library(vgre_cudart SHARED ${_VGRE_CUDART_SOURCES})
+# The CUDA-runtime shim links the same static LLVM: keep it private there too, or a
+# Mesa Vulkan driver (libLLVM.so.N) loaded later — the GPU tier now opens one by
+# default on a hardware GPU — binds its static constructors to ours and crashes.
+if(DEFINED _vgre_llvm_exclude)
+    target_link_options(vgre_cudart PRIVATE "LINKER:--exclude-libs=${_vgre_llvm_exclude}")
+endif()
 
 target_sources(vgre_cudart PRIVATE
     $<TARGET_OBJECTS:vgre_common>

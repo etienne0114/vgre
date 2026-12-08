@@ -63,9 +63,9 @@ bool backendModeActive() {
     return true;
 #else
     std::string m = modeName();
-    // "vulkan" is handled by the engine itself (RuntimeEngine::registerKernel),
+    // "vulkan" and "auto" are handled by the engine itself (RuntimeEngine::registerKernel),
     // which pairs the GPU tier with a CPU tier and the LLVM JIT as last resort.
-    return !m.empty() && m != "jit" && m != "llvm" && m != "vulkan";
+    return !m.empty() && m != "jit" && m != "llvm" && m != "vulkan" && m != "auto";
 #endif
 }
 

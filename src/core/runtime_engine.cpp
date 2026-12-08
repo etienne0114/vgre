@@ -522,6 +522,12 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
     // VGRE_EXEC_BACKEND=vulkan: the GPU tier plus its from-scratch CPU tier; a
     // kernel outside the front-end's subset still gets the LLVM JIT below.
     vulkanBk = makeBackendKernel(name, source);
+  } else if (!isPtxModuleSource(source) && autoGpuSelection()) {
+    // Automatic GPU selection: a kernel with an exact-math GPU tier runs on it or on
+    // its from-scratch CPU tier, whichever is measured faster (both bit-identical to
+    // the LLVM JIT); any other kernel keeps the LLVM JIT.
+    auto bk = makeBackendKernel(name, source);
+    if (backendKernelHasAutoGpu(bk)) vulkanBk = std::move(bk);
   }
   if (vulkanBk) {
     backendKernels_[id] = std::move(vulkanBk);

@@ -23,6 +23,13 @@ Chronological record of notable changes. The current state of the project is in
   Mutations caught: division accepted, atomics' returned values accepted, no CPU measurement
   first. (`NoContraction` cannot be checked on the local GPUs, which do not fuse unmarked
   multiply-adds either.)
+- In an LLVM build the engine pairs such a kernel with its from-scratch CPU tier (bit-identical
+  to the LLVM JIT) instead of the JIT; other kernels keep the JIT. `VGRE_EXEC_BACKEND=auto` is
+  routed to the engine, not the C API's CPU-only dispatcher.
+- `libvgre_cudart` now hides its statically linked LLVM like `libvgre` (`--exclude-libs`): with
+  the GPU tier opened by default, a Mesa Vulkan driver (linked to the system libLLVM) loaded into
+  a process using the CUDA-runtime shim bound its static constructors to our LLVM 18 and crashed
+  at load (MetricsServer, CuptiHwCounters and HIPRuntimeLayer on this machine).
 
 ## 2026-12-08 — Mipmapped LOD fetches on the GPU tier
 

@@ -1928,7 +1928,7 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         // exact kernel gets an exact-math GPU tier; per launch size the first launch runs on
         // the CPU, the second on the GPU, later ones on the faster — every result bit-identical.
         // An inexact kernel (a division, sqrtf) or one using an atomic's returned value stays
-        // on the CPU tiers.
+        // on the CPU tiers (0), or in an LLVM build on the LLVM JIT (not a backend kernel: -1).
         setEnv("VGRE_EXEC_BACKEND", "auto");
         CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init (auto)");
         auto& eng = vgre::core::RuntimeEngine::instance();
@@ -1947,9 +1947,9 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
               vgre_register_kernel("au_slot", order, &k3) == VGRE_SUCCESS &&
               vgre_register_kernel("au_sqrt", inexact2, &k3) == VGRE_SUCCESS, "register (auto)");
         CHECK(eng.backendKernelAutoGpuByName("au_exact") == 1, "auto: the exact kernel has a GPU tier");
-        CHECK(eng.backendKernelAutoGpuByName("au_div") == 0, "auto: a float division stays on the CPU tiers");
-        CHECK(eng.backendKernelAutoGpuByName("au_sqrt") == 0, "auto: sqrtf stays on the CPU tiers");
-        CHECK(eng.backendKernelAutoGpuByName("au_slot") == 0, "auto: an atomic's returned value keeps the CPU tiers");
+        CHECK(eng.backendKernelAutoGpuByName("au_div") <= 0, "auto: a float division stays on the CPU tiers");
+        CHECK(eng.backendKernelAutoGpuByName("au_sqrt") <= 0, "auto: sqrtf stays on the CPU tiers");
+        CHECK(eng.backendKernelAutoGpuByName("au_slot") <= 0, "auto: an atomic's returned value keeps the CPU tiers");
         const int n = 300000;
         void *dx = nullptr, *dz = nullptr, *dy = nullptr;
         CHECK(vgre_malloc(&dx, n * 4) == VGRE_SUCCESS && vgre_malloc(&dz, n * 4) == VGRE_SUCCESS &&
