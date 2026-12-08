@@ -1,4 +1,5 @@
 #include "vgre/core/texture_manager.h"
+#include "vgre/xla/half.h"
 #include "vgre/common/logger.h"
 
 #include <algorithm>
@@ -298,28 +299,10 @@ static double srgbToLinear(double v) {
 }
 
 // ── Type-aware element read ───────────────────────────────────────────────────
-// Helper function to convert FP16 (half precision) to float
-static float halfToFloat(uint16_t h) {
-    uint32_t sign = (h & 0x8000) << 16;
-    int32_t exponent = ((h >> 10) & 0x1F) - 15 + 127;
-    uint32_t mantissa = (h & 0x3FF) << 13;
-    
-    if (exponent <= 0) {
-        // Zero or subnormal
-        if (exponent < -10) return *reinterpret_cast<float*>(&sign); // Zero
-        mantissa |= 0x40000000; // Add implicit bit
-        mantissa >>= (1 - exponent);
-        exponent = 0;
-    } else if (exponent >= 255) {
-        // Infinity or NaN
-        if (mantissa == 0) mantissa = 0x7F800000; // Infinity
-        else mantissa = 0x7FC00000; // NaN
-        exponent = 255;
-    }
-    
-    uint32_t result = sign | (exponent << 23) | mantissa;
-    return *reinterpret_cast<float*>(&result);
-}
+// FP16 texels decode with the shared IEEE binary16 codec (zeros, subnormals,
+// infinities and NaN included; the previous local decoder mapped exponent field 0
+// and 31 as if they were normal, e.g. +0 to 2^-15).
+static float halfToFloat(uint16_t h) { return vgre::xla::f16_to_f32(h); }
 
 double TextureManager::readElementValue(const TextureObject &tex, size_t linearIndex) const {
   const uint8_t *base = static_cast<const uint8_t *>(tex.data);

@@ -4,6 +4,16 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — FP16 textures and surfaces decode zeros, subnormals and infinities
+
+- `TextureManager` decoded FP16 texels and surface elements with a local converter that treated
+  exponent fields 0 and 31 as normal numbers: `+0` read back as 2^-15, subnormals as values near
+  2^-15, infinity as 131008. Its surface encoder truncated instead of rounding to nearest even
+  and wrote 70000 as a NaN (`0x7fff`). Both now use the shared IEEE binary16 codec
+  (`xla/half.h`). `test_cuda_texture` checks FP16 surface writes and reads and zero/subnormal/
+  infinite texels against the codec; the Vulkan texture test's FP16 textures now include zeros,
+  subnormals, the smallest normal and infinities (the old decoder fails both).
+
 ## 2026-12-08 — Vector texture fetches on the GPU tier
 
 - Vulkan tier: `float4 v = tex2D<float4>(t, x, y)` and the `tex1D` / `tex3D` forms, into any

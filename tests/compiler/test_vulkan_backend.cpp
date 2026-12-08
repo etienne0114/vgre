@@ -51,7 +51,8 @@ enum class Cmp { Exact, Tight, Loose, Half, Abs };
 static float g_absTol = 0.0f;   // Cmp::Abs: an absolute bound (set by the case)
 static bool close(float g, float c, Cmp m) {
     if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
-    if (m == Cmp::Exact) return g == c;
+    if (g == c) return true;   // also equal infinities
+    if (m == Cmp::Exact) return false;
     if (m == Cmp::Abs) return std::fabs(g - c) <= g_absTol;
     // Half: one fp16 ulp (2^-10 relative), for values rounded to half after a
     // float function whose last float bit may differ between the tiers
@@ -1387,7 +1388,11 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                     const float f = std::uniform_real_distribution<float>(-50, 50)(tr);
                     std::memcpy(&b[k * 4], &f, 4);
                 } else if (ty == TextureElementType::FP16) {
-                    const uint16_t h = (uint16_t)(((tr() & 1u) << 15) | (0x2000u + tr() % 0x4000u));
+                    // mostly normal halves, and every 7th a zero, subnormal, the smallest
+                    // normal or an infinity (NaN would make the linear blends incomparable)
+                    static const uint16_t kSpecial[] = {0x0000, 0x8000, 0x0001, 0x03ff, 0x8200, 0x0400, 0x7c00, 0xfc00};
+                    uint16_t h = (uint16_t)(((tr() & 1u) << 15) | (0x2000u + tr() % 0x4000u));
+                    if (k % 7 == 3) h = kSpecial[tr() % 8];
                     std::memcpy(&b[k * 2], &h, 2);
                 } else {
                     for (size_t j = 0; j < esize; ++j) b[k * esize + j] = (uint8_t)tr();
@@ -1454,7 +1459,7 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                         case TextureElementType::INT32: { int32_t q; std::memcpy(&q, &(*dv)[k * 4], 4); v = (float)q; break; }
                         default: { uint32_t q; std::memcpy(&q, &(*dv)[k * 4], 4); v = (float)q; break; }
                     }
-                    maxAbs = std::max(maxAbs, std::fabs(v));
+                    if (std::isfinite(v)) maxAbs = std::max(maxAbs, std::fabs(v));
                 }
             }
             g_absTol = 8.0f * 6e-8f * maxAbs;

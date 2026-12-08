@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include "vgre/xla/half.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -399,6 +400,41 @@ extern "C" __global__ void s(cudaSurfaceObject_t surf, const float* in, int w, i
         }
     }
 
+    {   // FP16 surfaces and textures use the IEEE binary16 codec: round to nearest even on
+        // write, exact decode of zeros, subnormals and infinities on read (the old local
+        // codec truncated, flushed subnormals and decoded +0 as 2^-15)
+        std::vector<uint16_t> hb(8, 0);
+        vgre::core::SurfaceId hs = 0;
+        TextureManager::instance().createSurface(hs, hb.data(), 8, 1, 2, vgre::core::TextureElementType::FP16);
+        const float vals[8] = {1.0f / 3.0f, 6.0e-8f, 70000.0f, -0.0f, 1.0f + 1.0f / 2048.0f, 3.0e-5f, -2.5f, 65504.0f};
+        int bad = 0;
+        for (int i = 0; i < 8; ++i) {
+            TextureManager::instance().surf2Dwrite(hs, vals[i], i, 0);
+            const uint16_t want = vgre::xla::f32_to_f16(vals[i]);
+            float back = -1.0f;
+            TextureManager::instance().surf2Dread(hs, back, i, 0);
+            const float wantBack = vgre::xla::f16_to_f32(want);
+            if (hb[i] != want || std::memcmp(&back, &wantBack, 4) != 0) {
+                std::printf("  fp16 surface %g: bits %04x want %04x, read %g want %g\n", vals[i], hb[i], want, back, wantBack);
+                ++bad;
+            }
+        }
+        TextureManager::instance().destroySurface(hs);
+        // a texture of +0, a subnormal and +inf halves samples to their values
+        const uint16_t th[3] = {0x0000, 0x0001, 0x7c00};
+        TextureDescriptor hd;
+        hd.elementType = vgre::core::TextureElementType::FP16;
+        vgre::core::TextureId ht = 0;
+        TextureManager::instance().createTexture(ht, th, 3, 1, 2, hd);
+        for (int i = 0; i < 3; ++i) {
+            const float v = TextureManager::instance().tex1Dfetch(ht, i);
+            const float want = vgre::xla::f16_to_f32(th[i]);
+            if (std::memcmp(&v, &want, 4) != 0) { std::printf("  fp16 texel %04x: %g want %g\n", th[i], v, want); ++bad; }
+        }
+        TextureManager::instance().destroyTexture(ht);
+        if (bad) { std::printf("FAIL: fp16 surface/texture codec (%d)\n", bad); ++g_fail; }
+        else std::printf("  fp16 surface round-to-nearest-even writes and exact texel/surface decodes\n");
+    }
     if (g_fail == 0) std::printf("PASS: texture/surface intrinsics run on the compiled tier == interpreter == TextureManager\n");
     else std::printf("FAILED: %d check(s)\n", g_fail);
     return g_fail == 0 ? 0 : 1;
