@@ -40,6 +40,7 @@ struct Device {
     VkPhysicalDeviceMemoryProperties memory{};
     bool float64 = false;
     bool apple = false;        // an Apple GPU (MoltenVK): see SpirvTarget::appleMetal
+    bool hardware = false;     // a GPU, not a CPU implementation (lavapipe)
     bool int64 = false;
     bool atomic64 = false, atomic64Shared = false;   // VK_KHR_shader_atomic_int64
     // Warp intrinsics run as subgroup operations when the device has 32-wide
@@ -410,6 +411,7 @@ struct Device {
 
         static const char* kTypes[] = {"other", "integrated GPU", "discrete GPU", "virtual GPU", "CPU"};
         apple = pick->props.vendorID == 0x106B;   // Apple (MoltenVK on Metal)
+        hardware = pick->props.deviceType >= 1 && pick->props.deviceType <= 3;   // integrated / discrete / virtual GPU
         description = std::string(pick->props.deviceName) + " (" +
                       (pick->props.deviceType <= 4 ? kTypes[pick->props.deviceType] : "other") + ")";
         ok = true;
@@ -471,6 +473,7 @@ struct VulkanKernel::Impl {
     std::unique_ptr<Module> module;
     const Kernel* kernel = nullptr;
     bool laneProbe = false;   // this is the lane-layout probe itself
+    bool exactMath = false;   // compiled in exact-math mode (SpirvTarget::exactMath)
     std::mutex mu;
     std::map<std::tuple<uint32_t, uint32_t, uint32_t>, std::unique_ptr<Pipeline>> pipelines;
 
@@ -488,6 +491,7 @@ struct VulkanKernel::Impl {
         t.atomic64 = d.atomic64;
         t.atomic64Shared = d.atomic64Shared;
         t.appleMetal = d.apple;
+        t.exactMath = exactMath;
         t.subgroups = d.warp && !forceWarpEmulation();
         t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
@@ -597,9 +601,14 @@ bool VulkanKernel::deviceAvailable(std::string* description) {
     return d.ok;
 }
 
+bool VulkanKernel::deviceIsHardware() {
+    Device& d = device();
+    return d.ok && d.hardware;
+}
+
 std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& source,
                                                           const std::string& name,
-                                                          std::string& err) {
+                                                          std::string& err, bool exactMath) {
     Device& d = device();
     if (!d.ok) { err = "no Vulkan device: " + d.description; return nullptr; }
     ParseResult pr = parse(source);
@@ -609,6 +618,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
         if ((name.empty() && kp->isGlobal) || kp->name == name) { impl->kernel = kp.get(); break; }
     if (!impl->kernel) { err = "kernel not found"; return nullptr; }
     impl->module = std::move(pr.module);
+    impl->exactMath = exactMath;
     // The GPU subset does not depend on the block shape: check it once now.
     SpirvTarget t;
     t.block = {64, 1, 1};
@@ -617,6 +627,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.atomic64 = d.atomic64;
     t.atomic64Shared = d.atomic64Shared;
     t.appleMetal = d.apple;
+    t.exactMath = exactMath;
     t.subgroups = d.warp && !forceWarpEmulation();
     t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
     SpirvKernel probe;
@@ -740,6 +751,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
                 return decline("texture argument " + std::to_string(i) + " is not a known texture");
             using core::TextureElementType;
             using core::TextureFilterMode;
+            if (sk.exactMath && (tex.desc.filterMode != core::TextureFilterMode::POINT || tex.desc.srgbDecode))
+                return decline("filtered or sRGB texture sampling is not exact on Vulkan (exact-math mode)");
             if (tex.desc.elementType == TextureElementType::FLOAT64 && !d.float64)
                 return decline("double-precision textures need a device with shaderFloat64");
             if (!tex.width || !tex.height || !tex.depth || tex.elementSize == 0)

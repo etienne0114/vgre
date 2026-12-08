@@ -4,6 +4,26 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Automatic GPU selection (default on a hardware GPU)
+
+- Kernels are now placed on the GPU automatically when that cannot change their results: with
+  `VGRE_EXEC_BACKEND` unset and a hardware Vulkan GPU present (or `VGRE_EXEC_BACKEND=auto` on
+  any Vulkan device), each from-source kernel is also compiled for the GPU in **exact-math
+  mode**, which accepts only code whose GPU results are bit-identical to the CPU tiers' — IEEE
+  +, −, × marked `NoContraction` (never fused into a multiply-add), exact conversions, integer,
+  warp and shared-memory code, point texture fetches — and declines float division, square
+  roots, transcendental and fused functions, float atomics, atomics whose returned value is
+  used (their values depend on thread order), `printf` (line order) and filtered or sRGB
+  textures. Per launch size (log2 of the thread count) the first launch runs on the CPU tiers
+  and the second on the GPU, both timed; later launches use the faster. Any explicit
+  `VGRE_EXEC_BACKEND` (`vulkan` forces the GPU tier as before; `native`, `ssa`, `compiled`,
+  `interp`, `cpu`) turns it off. Test: through the engine, an exact kernel's four launches are
+  bit-identical to the IEEE result (launch 1 on the CPU, launch 2 on the GPU), while a division,
+  `sqrtf`, and an atomic whose value indexes memory each keep their kernel on the CPU tiers.
+  Mutations caught: division accepted, atomics' returned values accepted, no CPU measurement
+  first. (`NoContraction` cannot be checked on the local GPUs, which do not fuse unmarked
+  multiply-adds either.)
+
 ## 2026-12-08 — Mipmapped LOD fetches on the GPU tier
 
 - Vulkan tier: `tex2DLod` on a mipmapped texture and `tex2DLayeredLod` on a mipmapped layered

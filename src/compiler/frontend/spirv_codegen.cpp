@@ -690,6 +690,7 @@ public:
         out.sharedBytes = sharedBytes_;
         out.usesFloat64 = usesF64_;
         out.printfBinding = printfBinding_;
+        out.exactMath = target_.exactMath;
         out.usesSubgroups = !subgroupCaps_.empty();
     }
 
@@ -722,7 +723,8 @@ private:
     struct TexParam { uint32_t var = 0, member = 0; int param = -1; };
     std::map<std::string, TexParam> texParams_, surfParams_;
     SpirvKernel* out_ = nullptr;
-    int inLoop_ = 0;   // statically inside a loop (header, condition or body)
+    int inLoop_ = 0;
+    const Expr* discarded_ = nullptr;   // the expression statement being emitted   // statically inside a loop (header, condition or body)
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
     std::map<uint64_t, uint32_t> uintAlias_;    // (buffer, 64-bit?) → its integer view
@@ -1036,11 +1038,21 @@ private:
     Val bin(uint16_t op, VK k, uint32_t a, uint32_t b) {
         if (target_.appleMetal && inLoop_ > 0 && isInt(k) && is64(k))
             reject("64-bit integer arithmetic inside a loop fails Apple's Metal compiler (MoltenVK)");
+        if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem))
+            reject("floating-point division is not exact on Vulkan (exact-math mode)");
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a, b});
+        if (target_.exactMath && isFloat(k) && (op == OpFAdd || op == OpFSub || op == OpFMul))
+            emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }
     Val ext(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
+        if (target_.exactMath) {   // GLSL.std.450 functions that are exact
+            static const std::set<uint32_t> kExact = {G_RoundEven, G_Trunc, G_FAbs, G_SAbs, G_Floor, G_Ceil,
+                                                      G_UMin, G_SMin, G_UMax, G_SMax, G_FClamp, G_NMin, G_NMax,
+                                                      G_Ldexp, G_FindUMsb};
+            if (!kExact.count(inst)) reject("a math function that is not exact on Vulkan (exact-math mode)");
+        }
         const uint32_t id = newId();
         std::vector<uint32_t> ops = {typeOf(k), id, glsl_, inst};
         ops.insert(ops.end(), args.begin(), args.end());
@@ -1838,7 +1850,10 @@ private:
     Val call(const Expr& e) {
         const std::string& n = e.str;
         const size_t argc = e.args.size();
-        if (n == "printf") return printfCall(e);
+        if (n == "printf") {
+            if (target_.exactMath) reject("printf's line order differs from the CPU tiers' (exact-math mode)");
+            return printfCall(e);
+        }
         if (isTextureFetchName(n)) return textureFetch(e);
         static const std::set<std::string> kSurf = {"surf1Dread", "surf1Dwrite", "surf2Dread", "surf2Dwrite",
                                                     "surf3Dread", "surf3Dwrite", "surf1DLayeredread", "surf1DLayeredwrite",
@@ -2298,7 +2313,7 @@ private:
         }
         const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
         for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
-        if (channel < 0) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
+        if (channel < 0 && !target_.exactMath) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
             auto pw = [&](uint32_t i) { return texWord(t, i); };
             const Val srgb = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(2)).id, constU(0));
             auto decode = [&](Val raw, float scale) {
@@ -2580,6 +2595,7 @@ private:
     // declined at launch, when a LOD fetch samples it).
     Val layeredFetch(const Expr& e) {
         const std::string& n = e.str;
+        if (target_.exactMath) reject(n + " blends or divides inexactly on Vulkan (exact-math mode)");
         const size_t want = n == "tex1DLayered" ? 3 : n == "tex2DLayered" ? 4 : n == "texCubemap" ? 4
                           : n == "texCubemapLayered" ? 5 : n == "tex2DLod" ? 4 : 5;
         if (e.args.size() != want) reject(n + ": wrong number of arguments");
@@ -2731,7 +2747,7 @@ private:
         }
         lin = conv(lin, VK::F32);
         Val result = select(bin(OpIEqual, VK::Bool, filter.id, constU(0)), point, lin);   // POINT = 0, LINEAR = 1
-        if (dims == 3) return result;   // tex3D: point, else trilinear (TextureManager::tex3D)
+        if (dims == 3 || target_.exactMath) return result;   // exact mode: the launch declines other filters   // tex3D: point, else trilinear (TextureManager::tex3D)
         // CUBIC (2), and ANISOTROPIC (3): TextureManager's Catmull-Rom (tex1D: also for
         // anisotropic) and, for tex2D, its multi-sample average of bilinear samples
         auto fmul = [&](Val a, Val b) { const Val r = bin(OpFMul, VK::F32, a.id, b.id); noContract(r); return r; };
@@ -3122,6 +3138,8 @@ private:
     }
 
     Val atomic(const Expr& e) {
+        if (target_.exactMath && discarded_ != &e)
+            reject(e.str + "'s returned value depends on thread order (exact-math mode)");
         const std::string& n = e.str;
         static const std::map<std::string, int> kOps = {
             {"atomicAdd", 0}, {"atomicSub", 1}, {"atomicMin", 2}, {"atomicMax", 3}, {"atomicAnd", 4},
@@ -3182,6 +3200,7 @@ private:
     // VK_EXT_shader_atomic_float, available on every Vulkan device).
     Val floatAtomic(const Expr& e, int which, const LRef& r) {
         const std::string& n = e.str;
+        if (target_.exactMath) reject(n + " on floating point depends on thread order (exact-math mode)");
         if (which != 0 && which != 7) reject(n + " is not defined for floating point (CUDA has atomicAdd/atomicExch)");
         if (!r.bufVar && !r.bits) reject(n + " on a float in per-thread memory is not supported on the GPU tier");
         const VK fk = r.k, bk = bitsKind(fk);
@@ -3320,7 +3339,13 @@ private:
                 else stmts(s.body);
                 return;
             }
-            case Stmt::ExprStmt: if (s.expr) rv(*s.expr); return;
+            case Stmt::ExprStmt:
+                if (s.expr) {   // a call whose value is discarded (an atomic's old value unused)
+                    discarded_ = s.expr.get();
+                    rv(*s.expr);
+                    discarded_ = nullptr;
+                }
+                return;
             case Stmt::VarDecl: declare(s); return;
             case Stmt::If: ifStmt(s); return;
             case Stmt::For: case Stmt::While: forStmt(s); return;

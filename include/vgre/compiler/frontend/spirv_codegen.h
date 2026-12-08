@@ -52,6 +52,12 @@ struct SpirvTarget {
     // integer arithmetic inside loops (and then fails later pipelines too), so such kernels
     // are declined to the CPU tiers before any pipeline is attempted.
     bool appleMetal = false;
+    // Exact-math mode (automatic GPU selection): accept only kernels whose GPU results are
+    // bit-identical to the CPU tiers' — IEEE +, −, × (never contracted into a fused
+    // multiply-add), exact conversions and integer operations; decline division, square
+    // roots, transcendental and fused functions, float atomics, atomics whose returned
+    // value is used (thread order), printf (line order), and non-point texture sampling.
+    bool exactMath = false;
     std::string subgroupWhy; // why not, when !subgroups
 };
 
@@ -97,6 +103,7 @@ struct SpirvKernel {
         std::vector<std::string> literals;
     };
     std::vector<PrintfCall> printfs;
+    bool exactMath = false;           // compiled in exact-math mode (launch declines inexact textures)
     int printfBinding = -1;
 };
 

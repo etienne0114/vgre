@@ -50,7 +50,11 @@ public:
     // when there is no device or the kernel is outside the GPU subset.
     static std::unique_ptr<VulkanKernel> compileSource(const std::string& source,
                                                        const std::string& name,
-                                                       std::string& err);
+                                                       std::string& err, bool exactMath = false);
+
+    // The selected device is real hardware (a discrete, integrated or virtual GPU — not a
+    // CPU implementation such as lavapipe).
+    static bool deviceIsHardware();
 
     ~VulkanKernel();
 

@@ -1924,6 +1924,69 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         vgre_shutdown();
     }
 
+    {   // Automatic GPU selection (VGRE_EXEC_BACKEND=auto here; unset, on a hardware GPU): an
+        // exact kernel gets an exact-math GPU tier; per launch size the first launch runs on
+        // the CPU, the second on the GPU, later ones on the faster — every result bit-identical.
+        // An inexact kernel (a division, sqrtf) or one using an atomic's returned value stays
+        // on the CPU tiers.
+        setEnv("VGRE_EXEC_BACKEND", "auto");
+        CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init (auto)");
+        auto& eng = vgre::core::RuntimeEngine::instance();
+        const char* exact = "extern \"C\" __global__ void au_exact(float* y, const float* x, const float* z, int n) {"
+                            " int i = blockIdx.x * blockDim.x + threadIdx.x;"
+                            " if (i < n) y[i] = x[i] * z[i] + x[i] * 3.0f - z[i] * x[i] * 0.5f; }";
+        const char* inexact = "extern \"C\" __global__ void au_div(float* y, const float* x, const float* z, int n) {"
+                              " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = x[i] / z[i]; }";
+        const char* inexact2 = "extern \"C\" __global__ void au_sqrt(float* y, const float* x, const float* z, int n) {"
+                               " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = sqrtf(x[i]) + z[i]; }";
+        const char* order = "extern \"C\" __global__ void au_slot(int* c, int* y, const float* x, const float* z, int n) {"
+                            " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[atomicAdd(c, 1)] = i; }";
+        uint64_t k1 = 0, k2 = 0, k3 = 0;
+        CHECK(vgre_register_kernel("au_exact", exact, &k1) == VGRE_SUCCESS &&
+              vgre_register_kernel("au_div", inexact, &k2) == VGRE_SUCCESS &&
+              vgre_register_kernel("au_slot", order, &k3) == VGRE_SUCCESS &&
+              vgre_register_kernel("au_sqrt", inexact2, &k3) == VGRE_SUCCESS, "register (auto)");
+        CHECK(eng.backendKernelAutoGpuByName("au_exact") == 1, "auto: the exact kernel has a GPU tier");
+        CHECK(eng.backendKernelAutoGpuByName("au_div") == 0, "auto: a float division stays on the CPU tiers");
+        CHECK(eng.backendKernelAutoGpuByName("au_sqrt") == 0, "auto: sqrtf stays on the CPU tiers");
+        CHECK(eng.backendKernelAutoGpuByName("au_slot") == 0, "auto: an atomic's returned value keeps the CPU tiers");
+        const int n = 300000;
+        void *dx = nullptr, *dz = nullptr, *dy = nullptr;
+        CHECK(vgre_malloc(&dx, n * 4) == VGRE_SUCCESS && vgre_malloc(&dz, n * 4) == VGRE_SUCCESS &&
+              vgre_malloc(&dy, n * 4) == VGRE_SUCCESS, "malloc (auto)");
+        if (dx && dz && dy) {
+            std::uniform_real_distribution<float> U(-1000, 1000);
+            for (int i = 0; i < n; ++i) { ((float*)dx)[i] = U(rng); ((float*)dz)[i] = U(rng); }
+            std::vector<float> ref(n);
+            for (int i = 0; i < n; ++i) {   // the IEEE float result, each operation rounded
+                const float xv = ((float*)dx)[i], zv = ((float*)dz)[i];
+                volatile float a = xv * zv, b = xv * 3.0f, c = zv * xv, d = c * 0.5f, e = a + b;
+                ref[i] = e - d;
+            }
+            int nn = n;
+            void* args[] = {&dy, &dx, &dz, &nn};
+            uint32_t grid[3] = {(n + 255) / 256, 1, 1}, block[3] = {256, 1, 1};
+            int64_t gpuBefore = eng.backendKernelGpuLaunchesByName("au_exact");
+            bool allSame = true;
+            for (int rep = 0; rep < 4; ++rep) {
+                std::fill((float*)dy, (float*)dy + n, -1.0f);
+                CHECK(vgre_launch_kernel(k1, grid, block, args, 4, 0, 0) == VGRE_SUCCESS, "launch (auto)");
+                vgre_synchronize();
+                allSame &= std::memcmp(dy, ref.data(), (size_t)n * 4) == 0;
+                if (rep == 0) CHECK(eng.backendKernelGpuLaunchesByName("au_exact") == gpuBefore, "auto: launch 1 on the CPU");
+                if (rep == 1) CHECK(eng.backendKernelGpuLaunchesByName("au_exact") == gpuBefore + 1, "auto: launch 2 on the GPU");
+            }
+            std::printf("auto         4 launches (%lld on the GPU), results %s\n",
+                        (long long)(eng.backendKernelGpuLaunchesByName("au_exact") - gpuBefore), allSame ? "bit-identical" : "DIFFERENT");
+            CHECK(allSame, "auto: every launch's result is the IEEE result, bit for bit");
+            vgre_free(dx);
+            vgre_free(dz);
+            vgre_free(dy);
+        }
+        vgre_shutdown();
+        setEnv("VGRE_EXEC_BACKEND", nullptr);
+    }
+
     if (g_fail == 0) std::printf("PASS: Vulkan compute tier matches the CPU tiers\n");
     return g_fail == 0 ? 0 : 1;
 }
