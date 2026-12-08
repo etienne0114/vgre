@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Automatic GPU selection follows drifting timings
+
+- A launch size's tier was chosen once from one CPU and one GPU measurement. Now
+  (`vgre::core::TierChooser`) every launch updates its tier's moving average (weight ¼),
+  so a tier that slows down — a GPU busy with other work, thermal throttling, a loaded
+  host — loses the size as soon as its average passes the other's; the tier not chosen is
+  re-measured at intervals doubling from 16 to 1024 launches (back to 16 when the choice
+  flips), so a tier that has become faster is found; a GPU launch the device declines
+  counts as never faster until the next re-measurement. Test `TierChooser`: steady
+  timings (re-measured after 16 then 32 launches, 6 of 1998 launches spent probing), a
+  GPU that slows 10× (left within 4 launches) and recovers (found at the next probe), a
+  CPU that slows, a declined GPU launch. Mutations caught: no moving average, no probes, no
+  doubling, a probe averaged instead of taken fresh, a decline ignored.
+
 ## 2026-12-08 — Integer literal types as C on every tier; split 64-bit atomics
 
 - Fixed: integer literals beyond `long long` (`0x8000000000000000ull`,

@@ -7,6 +7,7 @@
 // In every build, raw PTX module kernels (cuModuleLoadData / fat binaries) run
 // here on the PTX interpreter.
 
+#include "vgre/core/tier_chooser.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
@@ -45,13 +46,11 @@ struct RuntimeEngine::BackendKernel {
     int numArgs = 0;
     std::unique_ptr<fe::VulkanKernel>     vulkan;     // GPU tier; a CPU tier below is always set too
     // Automatic GPU selection: `vulkan` was compiled in exact-math mode (GPU results
-    // bit-identical to the CPU tiers'), and each launch size picks the tier measured
-    // faster — the first launch of a size runs on the CPU, the second on the GPU, the
-    // rest on the quicker one.
+    // bit-identical to the CPU tiers'), and each launch size runs on the tier measured
+    // faster, re-measured as timings drift (vgre::core::TierChooser).
     bool autoSelect = false;
-    struct AutoStats { double cpuNs = -1.0, gpuNs = -1.0; };
     std::mutex autoMu;
-    std::map<int, AutoStats> autoStats;   // by log2 of the launch's thread count
+    std::map<int, vgre::core::TierChooser> autoStats;   // by log2 of the launch's thread count
     std::atomic<int64_t> gpuLaunches{0};
     std::unique_ptr<fe::SsaProgram>       ssa;        // Tier-2 SSA optimizing backend (opt-in)
     std::unique_ptr<fe::NativeKernel>     native;     // native machine-code JIT (fastest default)
@@ -316,15 +315,13 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     bool ranOnGpu = false;
     // automatic selection: which tier this launch size runs on, and what to measure
     int bucket = 0;
-    bool measureCpu = false, measureGpu = false, tryGpu = bk->vulkan != nullptr;
-    if (bk->vulkan && bk->autoSelect) {
+    const bool chooser = bk->vulkan && bk->autoSelect;
+    bool tryGpu = bk->vulkan != nullptr;
+    if (chooser) {
         const uint64_t threads = (uint64_t)gridDim.x * gridDim.y * gridDim.z * blockDim.x * blockDim.y * blockDim.z;
         while ((1ull << bucket) < threads && bucket < 62) ++bucket;
         std::lock_guard<std::mutex> lock(bk->autoMu);
-        const auto& st = bk->autoStats[bucket];
-        if (st.cpuNs < 0) { tryGpu = false; measureCpu = true; }
-        else if (st.gpuNs < 0) measureGpu = true;
-        else tryGpu = st.gpuNs < st.cpuNs;
+        tryGpu = bk->autoStats[bucket].choose() == vgre::core::TierChooser::Gpu;
     }
     if (tryGpu) {
         const auto g0 = std::chrono::steady_clock::now();
@@ -343,12 +340,11 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
         else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
-        if (measureGpu) {   // a declined launch counts as never faster
-            const double ns = ranOnGpu ? (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                 std::chrono::steady_clock::now() - g0).count()
-                                       : 1e300;
+        if (chooser) {   // a declined launch counts as never faster (until probed again)
+            const double ns = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                  std::chrono::steady_clock::now() - g0).count();
             std::lock_guard<std::mutex> lock(bk->autoMu);
-            bk->autoStats[bucket].gpuNs = ns;
+            bk->autoStats[bucket].record(vgre::core::TierChooser::Gpu, ns, !ranOnGpu);
         }
     }
     const auto c0 = std::chrono::steady_clock::now();
@@ -380,9 +376,10 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         }
     }
     const auto end = std::chrono::steady_clock::now();
-    if (measureCpu && !ranOnGpu && result == VGREResult::SUCCESS) {
+    if (chooser && !tryGpu && result == VGREResult::SUCCESS) {
         std::lock_guard<std::mutex> lock(bk->autoMu);
-        bk->autoStats[bucket].cpuNs = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(end - c0).count();
+        bk->autoStats[bucket].record(vgre::core::TierChooser::Cpu,
+                                     (double)std::chrono::duration_cast<std::chrono::nanoseconds>(end - c0).count());
     }
     auto& profiler = vgre::advanced::RuntimeProfiler::instance();
     if (result == VGREResult::SUCCESS && recordProfile && profiler.isEnabled()) {

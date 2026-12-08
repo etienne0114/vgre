@@ -2917,6 +2917,11 @@ add_test(NAME VulkanBackendInt64Emulated COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackendInt64Emulated PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600
                      ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1")
 
+# Automatic GPU selection's tier choice under drifting timings.
+add_executable(test_tier_chooser unit/test_tier_chooser.cpp)
+target_include_directories(test_tier_chooser PRIVATE ${CMAKE_SOURCE_DIR}/include)
+add_test(NAME TierChooser COMMAND test_tier_chooser)
+
 # Integer literal types (int / unsigned / long long / unsigned long long) as C, every CPU tier.
 add_executable(test_int_literal_types compiler/test_int_literal_types.cpp)
 target_link_libraries(test_int_literal_types PRIVATE vgre Threads::Threads)
