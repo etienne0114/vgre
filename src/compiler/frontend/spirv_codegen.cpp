@@ -500,7 +500,7 @@ public:
                 sp.texBinding = out.numBuffers++;
                 sp.texPcOffset = pcBytes;
                 texPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding, (int)i});
-                for (int w = 0; w < 11; ++w) {
+                for (int w = 0; w < 1; ++w) {   // the descriptor's word index in the texel buffer
                     pcMembers.push_back(tInt_);
                     pcOffsets.push_back(pcBytes);
                     pcBytes += 4;
@@ -2234,13 +2234,7 @@ private:
     // channel ≥ 0: TextureManager::sampleTexelChan — float channel `channel` of a FLOAT32
     // texel (0 past its channels), the value for channel 0 of other types, else 0.
     Val texel(const TexParam& t, Val x, Val y, Val z, int channel = -1, Val layer = Val{}) {
-        auto pw = [&](uint32_t i) {
-            const uint32_t p = newId();
-            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-            const uint32_t id = newId();
-            body(OpLoad, {tInt_, id, p});
-            return Val{id, VK::I32};
-        };
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
         const Val w = pw(0), h = pw(1), d = pw(2), esize = pw(3), type = pw(4), mode = pw(5), border = pw(8);
         auto ieq = [&](Val a, uint32_t c) { return bin(OpIEqual, VK::Bool, a.id, constU(c)); };
         auto addr = [&](Val c, Val size, Val& outside) {
@@ -2305,13 +2299,7 @@ private:
         const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
         for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
         if (channel < 0) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
-            auto pw = [&](uint32_t i) {
-                const uint32_t p = newId();
-                body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-                const uint32_t id = newId();
-                body(OpLoad, {tInt_, id, p});
-                return Val{id, VK::I32};
-            };
+            auto pw = [&](uint32_t i) { return texWord(t, i); };
             const Val srgb = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(2)).id, constU(0));
             auto decode = [&](Val raw, float scale) {
                 const Val x = bin(OpFDiv, VK::F32, raw.id, constF(scale));
@@ -2343,13 +2331,7 @@ private:
         if (e.args.size() != want) reject(n + ": wrong number of arguments");
         const TexParam& t = texParams_.at(e.args[0]->str);
         const uint32_t dims = (uint32_t)want - 1;
-        auto pw = [&](uint32_t i) {
-            const uint32_t p = newId();
-            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-            const uint32_t id = newId();
-            body(OpLoad, {tInt_, id, p});
-            return Val{id, VK::I32};
-        };
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
         Val c[3];
         for (uint32_t i = 0; i < dims; ++i) c[i] = conv(rv(*e.args[1 + i]), VK::F32);
         const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(1)).id, constU(0));
@@ -2438,13 +2420,7 @@ private:
     // TextureManager::sampleLayer2D: (sx, sy) in texel space of layer `layer` (clamped to
     // the texture's layers), nearest or a float bilinear blend.
     Val sampleLayer2D(const TexParam& t, Val sx, Val sy, Val layer) {
-        auto pw = [&](uint32_t i) {
-            const uint32_t p = newId();
-            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-            const uint32_t id = newId();
-            body(OpLoad, {tInt_, id, p});
-            return Val{id, VK::I32};
-        };
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
         const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
         layer = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
         auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
@@ -2466,6 +2442,139 @@ private:
                             lerp(texel(t, x0, y1, zero, -1, layer), texel(t, x1, y1, zero, -1, layer), frX), frY);
         return select(bin(OpIEqual, VK::Bool, pw(6).id, constU(0)), point, bl);
     }
+    // Word `i` of a texture's descriptor, which the launch appends to its texel buffer at
+    // the word index held in its push constant (descriptors in push constants would
+    // overflow the 128 guaranteed bytes with a few textures).
+    Val texWord(const TexParam& t, uint32_t i) {
+        const uint32_t p = newId();
+        body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member)});
+        const uint32_t base = newId();
+        body(OpLoad, {tInt_, base, p});
+        const uint32_t q = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), q, t.var, constU(0), bin(OpIAdd, VK::U32, base, constU(i)).id});
+        const uint32_t id = newId();
+        body(OpLoad, {tInt_, id, q});
+        return Val{id, VK::I32};
+    }
+    // A float texel of a mip chain: TextureManager's level views — the level's
+    // width/height (≥ 1), the texture's address mode, the border colour outside —
+    // at float index `base` (+ level offset from the header) of the uploaded chain.
+    Val mipTexel(const TexParam& t, Val lvl, Val layerFloats, Val x, Val y, Val& lw, Val& lh) {
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
+        auto word = [&](Val idx) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), p, t.var, constU(0), idx.id});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::U32};
+        };
+        lw = ext(G_SMax, VK::I32, {bin(OpShiftRightLogical, VK::U32, pw(0).id, lvl.id).id, constU(1)});
+        lh = ext(G_SMax, VK::I32, {bin(OpShiftRightLogical, VK::U32, pw(1).id, lvl.id).id, constU(1)});
+        const Val mode = pw(5);
+        Val outside{constBool(false), VK::Bool};
+        const Val rx = addrMode(x, lw, mode, outside), ry = addrMode(y, lh, mode, outside);
+        const Val levelOff = word(bin(OpIAdd, VK::U32, pw(11).id, lvl.id));
+        Val idx = bin(OpIAdd, VK::U32, bin(OpIAdd, VK::U32, levelOff.id, layerFloats.id).id,
+                      bin(OpIAdd, VK::U32, bin(OpIMul, VK::U32, ry.id, lw.id).id, rx.id).id);
+        idx = select(outside, Val{constU(0), VK::U32}, idx);
+        const Val v = un(OpBitcast, VK::F32, word(idx).id);
+        return select(outside, un(OpBitcast, VK::F32, pw(8).id), v);
+    }
+    // TextureManager::applyAddressMode (clamp / wrap / mirror / border), noting in
+    // `outside` a coordinate outside a border-mode texture.
+    Val addrMode(Val c, Val size, Val mode, Val& outside) {
+        auto ieq = [&](Val a, uint32_t k) { return bin(OpIEqual, VK::Bool, a.id, constU(k)); };
+        const Val one = {constU(1), VK::I32};
+        const Val last = bin(OpISub, VK::I32, size.id, one.id);
+        const Val clamp = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {c.id, last.id}).id, constU(0)});
+        Val wrap = bin(OpSRem, VK::I32, c.id, size.id);
+        wrap = select(bin(OpSLessThan, VK::Bool, wrap.id, constU(0)), bin(OpIAdd, VK::I32, wrap.id, size.id), wrap);
+        Val m = select(bin(OpSLessThan, VK::Bool, c.id, constU(0)),
+                       bin(OpISub, VK::I32, bin(OpISub, VK::I32, constU(0), c.id).id, one.id), c);
+        const Val period = bin(OpIMul, VK::I32, size.id, constU(2));
+        m = bin(OpSRem, VK::I32, m.id, period.id);
+        m = select(bin(OpSGreaterThanEqual, VK::Bool, m.id, size.id),
+                   bin(OpISub, VK::I32, bin(OpISub, VK::I32, period.id, m.id).id, one.id), m);
+        m = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {m.id, last.id}).id, constU(0)});
+        const Val out = bin(OpLogicalOr, VK::Bool, bin(OpSLessThan, VK::Bool, c.id, constU(0)).id,
+                            bin(OpSGreaterThanEqual, VK::Bool, c.id, size.id).id);
+        outside = bin(OpLogicalOr, VK::Bool, outside.id, bin(OpLogicalAnd, VK::Bool, ieq(mode, 3).id, out.id).id);
+        Val r = select(ieq(mode, 1), wrap, clamp);
+        r = select(ieq(mode, 2), m, r);
+        return select(ieq(mode, 3), c, r);
+    }
+    // tex2DLod / tex2DLayeredLod on a mip chain, as TextureManager: the LOD clamped to
+    // the levels, its two levels sampled bilinearly and blended (tex2DLod in double
+    // where available, with its early-out for a blend under 1e−5; the layered form in
+    // float through its point/bilinear filter).
+    Val mipLod(const TexParam& t, Val x, Val y, Val lod, bool layered, Val layer) {
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
+        auto fsub = [&](Val a, Val b) { const Val r = bin(OpFSub, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto fmul = [&](Val a, Val b) { const Val r = bin(OpFMul, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto fadd = [&](Val a, Val b) { const Val r = bin(OpFAdd, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
+        const Val mips = pw(12);
+        const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(1)).id, constU(0));
+        const Val maxL = un(OpConvertSToF, VK::F32, bin(OpISub, VK::I32, mips.id, constU(1)).id);
+        const Val clod = ext(G_NMax, VK::F32, {constF(0.0f), ext(G_NMin, VK::F32, {lod.id, maxL.id}).id});
+        const Val l0 = ifloor(clod);
+        const Val l1 = ext(G_SMin, VK::I32, {bin(OpIAdd, VK::I32, l0.id, constU(1)).id, bin(OpISub, VK::I32, mips.id, constU(1)).id});
+        const Val blend = fsub(clod, un(OpConvertSToF, VK::F32, l0.id));
+        Val layerFloats{constU(0), VK::U32};
+        if (layered) {
+            const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
+            const Val lay = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
+            // the layer stride (floats) follows the level offsets in the header
+            const uint32_t sp = newId();
+            body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), sp, t.var, constU(0), bin(OpIAdd, VK::U32, pw(11).id, mips.id).id});
+            const uint32_t stride = newId();
+            body(OpLoad, {tInt_, stride, sp});
+            layerFloats = bin(OpIMul, VK::U32, lay.id, stride);
+        }
+        const VK bk = (!layered && target_.float64) ? VK::F64 : VK::F32;
+        auto lerp = [&](Val a, Val b, Val f) {
+            a = conv(a, bk); b = conv(b, bk); f = conv(f, bk);
+            const Val l = bin(OpFMul, bk, a.id, bin(OpFSub, bk, constOf(bk, 1.0).id, f.id).id);
+            const Val r = bin(OpFMul, bk, b.id, f.id);
+            const Val sum = bin(OpFAdd, bk, l.id, r.id);
+            noContract(l); noContract(r); noContract(sum);
+            return sum;
+        };
+        const Val wf = un(OpConvertSToF, VK::F32, pw(0).id), hf = un(OpConvertSToF, VK::F32, pw(1).id);
+        auto sampleLevel = [&](Val lvl) {
+            Val lw, lh;
+            mipTexel(t, lvl, layerFloats, Val{constU(0), VK::I32}, Val{constU(0), VK::I32}, lw, lh);   // the level's size
+            const Val lwf = un(OpConvertSToF, VK::F32, lw.id), lhf = un(OpConvertSToF, VK::F32, lh.id);
+            Val sx, sy;
+            if (layered) {   // nx·lw with nx = x / W (texel coordinates) or x (normalized)
+                const Val nx = select(norm, x, divRN(x, wf)), ny = select(norm, y, divRN(y, hf));
+                sx = fmul(nx, lwf); sy = fmul(ny, lhf);
+            } else {         // normalized: x·lw; texel coordinates: x / 2^lvl (exact)
+                const Val inv = un(OpBitcast, VK::F32, bin(OpShiftLeftLogical, VK::U32,
+                                   bin(OpISub, VK::I32, constU(127), lvl.id).id, constU(23)).id);   // 2^−lvl
+                sx = select(norm, fmul(x, lwf), fmul(x, inv));
+                sy = select(norm, fmul(y, lhf), fmul(y, inv));
+            }
+            const Val fx = fsub(sx, Val{constF(0.5f), VK::F32}), fy = fsub(sy, Val{constF(0.5f), VK::F32});
+            const Val x0 = ifloor(fx), y0 = ifloor(fy);
+            const Val frX = fsub(fx, un(OpConvertSToF, VK::F32, x0.id)), frY = fsub(fy, un(OpConvertSToF, VK::F32, y0.id));
+            auto at = [&](Val px, Val py) { Val a, b; return mipTexel(t, lvl, layerFloats, px, py, a, b); };
+            const Val x1 = bin(OpIAdd, VK::I32, x0.id, constU(1)), y1 = bin(OpIAdd, VK::I32, y0.id, constU(1));
+            const Val bil = lerp(lerp(at(x0, y0), at(x1, y0), frX), lerp(at(x0, y1), at(x1, y1), frX), frY);
+            if (!layered) return bil;
+            // sampleLayer2D: point under POINT filtering
+            const Val point = at(ifloor(sx), ifloor(sy));
+            return select(bin(OpIEqual, VK::Bool, pw(6).id, constU(0)), point, bil);
+        };
+        const Val s0 = sampleLevel(l0), s1 = sampleLevel(l1);
+        if (layered) {   // float: s0·(1 − blend) + s1·blend
+            return fadd(fmul(s0, fsub(Val{constF(1.0f), VK::F32}, blend)), fmul(s1, blend));
+        }
+        const Val mixed = conv(lerp(s0, s1, blend), VK::F32);
+        const Val early = bin(OpLogicalOr, VK::Bool, bin(OpFOrdLessThan, VK::Bool, blend.id, constF(1e-5f)).id,
+                              bin(OpIEqual, VK::Bool, l0.id, l1.id).id);
+        return select(early, conv(s0, VK::F32), mixed);
+    }
     // tex1DLayered / tex2DLayered / texCubemap(Layered) / tex2DLod / tex2DLayeredLod, as
     // TextureManager does them on a texture without mip levels (a mipmapped one is
     // declined at launch, when a LOD fetch samples it).
@@ -2475,13 +2584,7 @@ private:
                           : n == "texCubemapLayered" ? 5 : n == "tex2DLod" ? 4 : 5;
         if (e.args.size() != want) reject(n + ": wrong number of arguments");
         TexParam& t = texParams_.at(e.args[0]->str);
-        auto pw = [&](uint32_t i) {
-            const uint32_t p = newId();
-            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-            const uint32_t id = newId();
-            body(OpLoad, {tInt_, id, p});
-            return Val{id, VK::I32};
-        };
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
         auto f = [&](size_t i) { return conv(rv(*e.args[i]), VK::F32); };
         auto ii = [&](size_t i) { return conv(rv(*e.args[i]), VK::I32); };
         const Val wf = un(OpConvertSToF, VK::F32, pw(0).id), hf = un(OpConvertSToF, VK::F32, pw(1).id);
@@ -2497,11 +2600,14 @@ private:
             return texel(t, x, zero, zero, -1, layer);
         }
         if (n == "tex2DLayered") return sampleLayer2D(t, scaled(f(1), wf), scaled(f(2), hf), ii(3));
+        const Val mipped = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(4)).id, constU(0));
         if (n == "tex2DLayeredLod") {   // base level: x / W · W for texel coordinates (as written)
             const Val nx = select(norm, f(1), divRN(f(1), wf));
             const Val ny = select(norm, f(2), divRN(f(2), hf));
             if (t.param >= 0) out_->params[(size_t)t.param].texLod = true;
-            return sampleLayer2D(t, bin(OpFMul, VK::F32, nx.id, wf.id), bin(OpFMul, VK::F32, ny.id, hf.id), ii(3));
+            const Val base = sampleLayer2D(t, bin(OpFMul, VK::F32, nx.id, wf.id), bin(OpFMul, VK::F32, ny.id, hf.id), ii(3));
+            const Val layeredChain = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(8)).id, constU(0));
+            return select(layeredChain, mipLod(t, f(1), f(2), f(4), true, ii(3)), base);
         }
         if (n == "tex2DLod") {   // base level, always bilinear (blended in double where available)
             if (t.param >= 0) out_->params[(size_t)t.param].texLod = true;
@@ -2527,7 +2633,8 @@ private:
                 return texel(t, dx ? bin(OpIAdd, VK::I32, i0[0].id, constU(1)) : i0[0],
                              dy ? bin(OpIAdd, VK::I32, i0[1].id, constU(1)) : i0[1], zero);
             };
-            return conv(lerp(lerp(at(0, 0), at(1, 0), fr[0]), lerp(at(0, 1), at(1, 1), fr[0]), fr[1]), VK::F32);
+            const Val base = conv(lerp(lerp(at(0, 0), at(1, 0), fr[0]), lerp(at(0, 1), at(1, 1), fr[0]), fr[1]), VK::F32);
+            return select(mipped, mipLod(t, f(1), f(2), f(3), false, Val{}), base);
         }
         // cubemaps: TextureManager's cubeFaceCoords, then the face's layer
         const Val x = f(1), y = f(2), z = f(3);
@@ -2577,13 +2684,7 @@ private:
         const uint32_t dims = (uint32_t)want - 1;
         Val c[3];
         for (uint32_t i = 0; i < dims; ++i) c[i] = conv(rv(*e.args[1 + i]), VK::F32);
-        auto pw = [&](uint32_t i) {
-            const uint32_t p = newId();
-            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
-            const uint32_t id = newId();
-            body(OpLoad, {tInt_, id, p});
-            return Val{id, VK::I32};
-        };
+        auto pw = [&](uint32_t i) { return texWord(t, i); };
         const Val flags = pw(7), filter = pw(6);
         const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, flags.id, constU(1)).id, constU(0));
         for (uint32_t i = 0; i < dims; ++i) {   // normalized coordinates scale by the size

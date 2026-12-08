@@ -466,6 +466,19 @@ bool TextureManager::snapshotTexture(TextureId id, TextureObject &obj, std::vect
   return true;
 }
 
+bool TextureManager::snapshotMipChain(TextureId id, std::vector<uint8_t> &bytes,
+                                      std::vector<size_t> &levelOffsets, size_t &layerStride) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto arr = ownedArrays_.find(id);
+  auto off = mipmapLevelOffsets_.find(id);
+  if (arr == ownedArrays_.end() || off == mipmapLevelOffsets_.end()) return false;
+  bytes = arr->second;
+  levelOffsets = off->second;
+  auto st = mipmapLayerStride_.find(id);
+  layerStride = st == mipmapLayerStride_.end() ? 0 : st->second;
+  return true;
+}
+
 bool TextureManager::surfaceObject(SurfaceId id, SurfaceObject &obj) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = surfaces_.find(id);

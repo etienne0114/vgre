@@ -1699,27 +1699,68 @@ extern "C" __global__ void tl(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                 for (auto id : {t1, t2, tc, tca}) TextureManager::instance().destroyTexture(id);
             }
             std::printf("texture      %zu layered/cubemap/LOD type/mode/filter/coordinate combinations, %zu failing\n", lcombos, lbad);
-            {   // a mipmapped texture sampled at a LOD stays on the CPU (declined, memory untouched)
-                TextureDescriptor md;
-                vgre::core::TextureId tm = 0;
-                CHECK(TextureManager::instance().createMipmappedLayeredArray(tm, 8, 8, 4, 3, 2, md) == vgre::VGREResult::SUCCESS,
-                      "mipmapped layered array");
-                std::string err;
-                auto gk = fe::VulkanKernel::compileSource(lsrc, "tl", err);
-                std::vector<float> out((size_t)6 * n, 5.0f), cxs((size_t)3 * n, 0.5f);
-                Arena arena;
-                arena.add(out.data(), out.size() * 4);
-                arena.add(cxs.data(), cxs.size() * 4);
-                unsigned long long h = tm;
-                float* po = out.data();
-                const float* pc = cxs.data();
-                int nn = n;
-                void* a[] = {&h, &h, &h, &h, &po, &pc, &nn};
-                std::string why;
-                const bool ran = gk && gk->launch({1, 1, 1}, {64, 1, 1}, a, 7, arena.resolver(), &why);
-                CHECK(!ran && why.find("mipmapped") != std::string::npos && out[0] == 5.0f,
-                      "a mipmapped texture at a LOD is declined to the CPU tiers: " + why);
-                TextureManager::instance().destroyTexture(tm);
+            {   // mipmapped textures sampled at a LOD: tex2DLod on a mip chain and
+                // tex2DLayeredLod on a layered mip chain — LODs below, between, at and past the
+                // levels — and tex2D of the same texture (its base level)
+                const char* msrc = R"(
+extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], lod = cx[2 * n + i];
+  out[i] = tex2DLod(t, x, y, lod);
+  out[n + i] = tex2DLayeredLod(tl, x, y, i % 4 - 1, lod);
+  out[2 * n + i] = tex2D(t, x, y);
+})";
+                const int MW = 16, MH = 8, ML = 4, MLAY = 3;
+                size_t mbad = 0, mcombos = 0;
+                for (int combo = 0; combo < 4 * 2 * 2; ++combo) {
+                    TextureDescriptor md;
+                    md.addressMode = modes[combo % 4];
+                    md.filterMode = (combo / 4) % 2 ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+                    md.normalizedCoords = combo / 8;
+                    md.borderColor = 2.25f;
+                    vgre::core::TextureId tm = 0, tml = 0;
+                    CHECK(TextureManager::instance().createMipmappedArray(tm, MW, MH, 4, ML, md) == vgre::VGREResult::SUCCESS &&
+                          TextureManager::instance().createMipmappedLayeredArray(tml, MW, MH, 4, ML, MLAY, md) == vgre::VGREResult::SUCCESS,
+                          "mipmapped arrays");
+                    std::uniform_real_distribution<float> U(-30, 30);
+                    for (unsigned l = 0; l < (unsigned)ML; ++l) {
+                        const size_t cnt = (size_t)std::max(1, MW >> l) * std::max(1, MH >> l);
+                        float* p0 = static_cast<float*>(TextureManager::instance().getMipmapLevelData(tm, l));
+                        for (size_t k = 0; k < cnt; ++k) p0[k] = U(tr);
+                        for (unsigned a = 0; a < (unsigned)MLAY; ++a) {
+                            float* pl = static_cast<float*>(TextureManager::instance().getMipmappedLayeredLevelData(tml, a, l));
+                            for (size_t k = 0; k < cnt; ++k) pl[k] = U(tr);
+                        }
+                    }
+                    const bool mnorm = md.normalizedCoords;
+                    for (int q = 0; q < n; ++q) {
+                        float x = std::uniform_real_distribution<float>(mnorm ? -0.5f : -8.0f, mnorm ? 1.5f : 24.0f)(tr);
+                        float y = std::uniform_real_distribution<float>(mnorm ? -0.5f : -4.0f, mnorm ? 1.5f : 12.0f)(tr);
+                        float lod = std::uniform_real_distribution<float>(-1.0f, (float)ML + 1.0f)(tr);
+                        if (q % 5 == 0) lod = std::floor(lod) + (q % 10 == 0 ? 0.0f : 5e-6f);   // whole and near-whole LODs
+                        std::memcpy(&coords[(size_t)q], &x, 4);
+                        std::memcpy(&coords[(size_t)n + q], &y, 4);
+                        std::memcpy(&coords[(size_t)2 * n + q], &lod, 4);
+                    }
+                    Case c;
+                    c.name = "tm";
+                    c.src = msrc;
+                    c.block = {64, 1, 1};
+                    c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+                    c.bufs = {std::vector<uint32_t>((size_t)3 * n, 0), coords};
+                    c.isFloat = {true, true};
+                    c.scalars = {scalar((unsigned long long)tm), scalar((unsigned long long)tml), scalar(n)};
+                    c.order = {-1, -2, 0, 1, -3};
+                    g_absTol = 8.0f * 6e-8f * 30.0f;   // within float's error of the largest texel
+                    c.cmp = Cmp::Abs;
+                    const int before = g_fail;
+                    runCase(c);
+                    ++mcombos;
+                    mbad += g_fail != before;
+                    TextureManager::instance().destroyTexture(tm);
+                    TextureManager::instance().destroyTexture(tml);
+                }
+                std::printf("texture      %zu mipmapped mode/filter/coordinate combinations, %zu failing\n", mcombos, mbad);
             }
         }
         {   // without shaderFloat64 a double texture is declined, memory untouched (with it, the

@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Mipmapped LOD fetches on the GPU tier
+
+- Vulkan tier: `tex2DLod` on a mipmapped texture and `tex2DLayeredLod` on a mipmapped layered
+  array run on the GPU: the launch uploads the whole mip chain (`TextureManager::
+  snapshotMipChain`, new) followed by the level offsets and the layer stride, and the shader
+  blends the clamped LOD's two levels as `TextureManager` does (per-level size and addressing,
+  texel coordinates scaled by 2^−level, `tex2DLod` blending in double with its early-out below a
+  1e−5 blend, the layered form in float through its filter). Texture descriptors moved from
+  push constants into the uploaded buffer (13 words per texture overflowed the 128 guaranteed
+  push-constant bytes with four textures). Test: 16 mode/filter/coordinate combinations of LODs
+  below, between, at and past the levels agree with the compiled tier on the Intel Iris Xe and
+  lavapipe. Mutations caught: no early-out, the layer stride ignored, texel coordinates not
+  scaled by level, level offsets ignored, the mip path never taken.
+
 ## 2026-12-08 — Cubic, anisotropic, sRGB and double textures on the GPU tier
 
 - Vulkan tier: textures with cubic (Catmull-Rom) or anisotropic filtering, sRGB decoding and

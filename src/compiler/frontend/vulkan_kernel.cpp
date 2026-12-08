@@ -749,13 +749,42 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             float border = tex.desc.borderColor;
             uint32_t bb;
             std::memcpy(&bb, &border, 4);
-            if (sp.texLod && tex.mips > 1) return decline("a mipmapped texture sampled at a LOD runs on the CPU tiers");
-            const uint32_t flags = (tex.desc.normalizedCoords ? 1u : 0u) | (tex.desc.srgbDecode ? 2u : 0u);
-            const uint32_t words[11] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
+            // a mipmapped texture sampled at a LOD: upload its whole mip chain (the base level
+            // first, where the other fetches read) and append the level offsets and the
+            // layer stride, in floats, at word `mipHeader`
+            uint32_t mipHeader = 0;
+            bool layeredChain = false;   // a per-layer stride: tex2DLayeredLod samples the chain
+            if (sp.texLod && tex.mips > 1) {
+                std::vector<uint8_t> chain;
+                std::vector<size_t> offs;
+                size_t stride = 0;
+                if (!core::TextureManager::instance().snapshotMipChain(handle, chain, offs, stride) ||
+                    tex.desc.elementType != TextureElementType::FLOAT32 || tex.elementSize != 4 || offs.empty() ||
+                    offs[0] != 0 || tex.offsetInBytes != 0 || chain.size() % 4)
+                    return decline("this mipmapped texture runs on the CPU tiers");
+                mipHeader = (uint32_t)(chain.size() / 4);
+                layeredChain = stride != 0;
+                std::vector<uint32_t> hdr;
+                for (size_t o : offs) hdr.push_back((uint32_t)(o / 4));
+                hdr.push_back((uint32_t)(stride / 4));
+                chain.resize(chain.size() + hdr.size() * 4);
+                std::memcpy(chain.data() + (size_t)mipHeader * 4, hdr.data(), hdr.size() * 4);
+                texels.back() = std::move(chain);
+            }
+            const uint32_t flags = (tex.desc.normalizedCoords ? 1u : 0u) | (tex.desc.srgbDecode ? 2u : 0u) |
+                                   (mipHeader ? 4u : 0u) | (layeredChain ? 8u : 0u);
+            const uint32_t words[13] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
                                         (uint32_t)tex.elementSize, (uint32_t)tex.desc.elementType,
                                         (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
-                                        flags, bb, std::max(1u, tex.layers), tex.desc.maxAnisotropy};
-            std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
+                                        flags, bb, std::max(1u, tex.layers), tex.desc.maxAnisotropy, mipHeader,
+                                        tex.mips};
+            // the descriptor follows the texels (and the mip header), word-aligned
+            std::vector<uint8_t>& tbytes = texels.back();
+            tbytes.resize((tbytes.size() + 3) / 4 * 4);
+            const uint32_t descIdx = (uint32_t)(tbytes.size() / 4);
+            tbytes.resize(tbytes.size() + sizeof words);
+            std::memcpy(tbytes.data() + (size_t)descIdx * 4, words, sizeof words);
+            std::memcpy(pc.data() + sp.texPcOffset, &descIdx, 4);
             Buf tb;
             tb.host = texels.back().data();
             tb.bytes = texels.back().size();
