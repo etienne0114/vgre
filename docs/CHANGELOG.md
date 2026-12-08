@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Layered, cubemap and LOD texture fetches on the GPU tier
+
+- Vulkan tier: `tex1DLayered`, `tex2DLayered`, `texCubemap`, `texCubemapLayered`, and
+  `tex2DLod` / `tex2DLayeredLod` on textures without mip levels run on the GPU as
+  `TextureManager` samples them (all layers uploaded — `snapshotTexture` now copies every
+  layer —, the layer clamped, the cube face and face coordinates from the direction, the border
+  colour for a zero direction). Their float divisions are rounded to nearest as on the host:
+  Vulkan's `OpFDiv` is only accurate to 2.5 ulp, which moved coordinates across texel
+  boundaries on the Intel GPU; the quotient is now computed in double where the device has it,
+  else corrected by comparing exactly evaluated residuals of neighbouring quotients
+  (Veltkamp/two-product). A mipmapped texture sampled at a LOD is declined to the CPU tiers.
+  Test: 48 combinations of element type, address mode, filter and coordinate kind over all six
+  fetches (layers −1 … L, cube directions including zero) agree with the compiled tier on the
+  Intel Iris Xe and lavapipe; the mipmapped decline leaves memory untouched. Mutations caught:
+  a wrong cube face orientation, no layer clamp, the plain Vulkan division, no border for a zero
+  direction, the 1D layer ignored.
+
 ## 2026-12-08 — Surfaces on the GPU tier
 
 - Vulkan tier: `surf2Dread<float>` and `surf2Dwrite` on a `cudaSurfaceObject_t` kernel

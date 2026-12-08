@@ -499,8 +499,8 @@ public:
                 sp.texture = true;
                 sp.texBinding = out.numBuffers++;
                 sp.texPcOffset = pcBytes;
-                texPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding});
-                for (int w = 0; w < 9; ++w) {
+                texPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding, (int)i});
+                for (int w = 0; w < 10; ++w) {
                     pcMembers.push_back(tInt_);
                     pcOffsets.push_back(pcBytes);
                     pcBytes += 4;
@@ -594,6 +594,7 @@ public:
         for (const auto& tp : texPushes) {
             TexParam t;
             t.member = tp.member;
+            t.param = tp.param;
             t.var = newId();
             emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), t.var, SC_StorageBuffer});
             emit(annots_, OpDecorate, {t.var, Dec_DescriptorSet, 0});
@@ -2229,7 +2230,7 @@ private:
     // readElementValue: integers converted exactly, half decoded).
     // channel ≥ 0: TextureManager::sampleTexelChan — float channel `channel` of a FLOAT32
     // texel (0 past its channels), the value for channel 0 of other types, else 0.
-    Val texel(const TexParam& t, Val x, Val y, Val z, int channel = -1) {
+    Val texel(const TexParam& t, Val x, Val y, Val z, int channel = -1, Val layer = Val{}) {
         auto pw = [&](uint32_t i) {
             const uint32_t p = newId();
             body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
@@ -2261,7 +2262,9 @@ private:
             return select(ieq(mode, 3), c, r);   // BORDER: in range (else `outside`)
         };
         Val outside{constBool(false), VK::Bool};
-        const Val rx = addr(x, w, outside), ry = addr(y, h, outside), rz = addr(z, d, outside);
+        const Val rx = addr(x, w, outside), ry = addr(y, h, outside);
+        // a layered fetch: the layer's w·h block, no addressing in z (sampleLayer2D)
+        const Val rz = layer.id ? layer : addr(z, d, outside);
         const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, bin(OpIAdd, VK::I32,
                                      bin(OpIMul, VK::I32, rz.id, h.id).id, ry.id).id, w.id).id, rx.id);
         Val byte = bin(OpIMul, VK::U32, lin.id, esize.id);
@@ -2353,12 +2356,182 @@ private:
         }
         return vals;
     }
+    // x / y rounded to nearest even, as the host's float division (OpFDiv is only
+    // accurate to 2.5 ulp on Vulkan): in double where the device has it (exact: double
+    // holds more than twice float's bits), else by choosing, among the approximate
+    // quotient and its neighbours, the one whose product with y is closest to x —
+    // products and differences evaluated exactly (Veltkamp split, two-product).
+    Val divRN(Val x, Val y) {
+        if (target_.float64)
+            return conv(bin(OpFDiv, VK::F64, conv(x, VK::F64).id, conv(y, VK::F64).id), VK::F32);
+        auto mul = [&](Val a, Val b) { const Val r = bin(OpFMul, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto add = [&](Val a, Val b) { const Val r = bin(OpFAdd, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto sub = [&](Val a, Val b) { const Val r = bin(OpFSub, VK::F32, a.id, b.id); noContract(r); return r; };
+        auto split = [&](Val a, Val& hi, Val& lo) {   // a = hi + lo, 12 bits each
+            const Val c = mul(Val{constF(4097.0f), VK::F32}, a);
+            hi = sub(c, sub(c, a));
+            lo = sub(a, hi);
+        };
+        Val yh, yl;
+        split(y, yh, yl);
+        // |c·y − x| exactly enough to compare neighbours: c·y = p + e (two-product)
+        auto resid = [&](Val c) {
+            Val ch, cl;
+            split(c, ch, cl);
+            const Val p = mul(c, y);
+            const Val e = add(add(add(sub(mul(ch, yh), p), mul(ch, yl)), mul(cl, yh)), mul(cl, yl));
+            return ext(G_FAbs, VK::F32, {add(sub(p, x), e).id});
+        };
+        const Val q0 = bin(OpFDiv, VK::F32, x.id, y.id);
+        const Val bits = un(OpBitcast, VK::I32, q0.id);
+        Val best = q0, bestR = resid(q0);
+        for (int d : {-2, -1, 1, 2}) {   // neighbouring floats (same sign; q0 not 0/inf in use)
+            const Val c = un(OpBitcast, VK::F32, bin(OpIAdd, VK::I32, bits.id, constU((uint32_t)d)).id);
+            const Val r = resid(c);
+            // closer, or as close with an even mantissa (ties to even)
+            const Val even = bin(OpIEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32,
+                                 bin(OpIAdd, VK::I32, bits.id, constU((uint32_t)d)).id, constU(1)).id, constU(0));
+            const Val better = bin(OpLogicalOr, VK::Bool, bin(OpFOrdLessThan, VK::Bool, r.id, bestR.id).id,
+                                   bin(OpLogicalAnd, VK::Bool, bin(OpFOrdEqual, VK::Bool, r.id, bestR.id).id, even.id).id);
+            best = select(better, c, best);
+            bestR = select(better, r, bestR);
+        }
+        // zero, infinities and NaN keep the plain quotient
+        const Val finiteNZ = bin(OpLogicalAnd, VK::Bool,
+            bin(OpFOrdLessThan, VK::Bool, ext(G_FAbs, VK::F32, {q0.id}).id, constF(3.0e38f)).id,
+            bin(OpFOrdGreaterThan, VK::Bool, ext(G_FAbs, VK::F32, {q0.id}).id, constF(1.0e-30f)).id);
+        return select(finiteNZ, best, q0);
+    }
+    // TextureManager::sampleLayer2D: (sx, sy) in texel space of layer `layer` (clamped to
+    // the texture's layers), nearest or a float bilinear blend.
+    Val sampleLayer2D(const TexParam& t, Val sx, Val sy, Val layer) {
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
+        layer = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
+        auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
+        const Val zero{constU(0), VK::I32};
+        const Val point = texel(t, ifloor(sx), ifloor(sy), zero, -1, layer);
+        const Val fx = bin(OpFSub, VK::F32, sx.id, constF(0.5f)), fy = bin(OpFSub, VK::F32, sy.id, constF(0.5f));
+        const Val x0 = ifloor(fx), y0 = ifloor(fy);
+        const Val frX = bin(OpFSub, VK::F32, fx.id, un(OpConvertSToF, VK::F32, x0.id).id);
+        const Val frY = bin(OpFSub, VK::F32, fy.id, un(OpConvertSToF, VK::F32, y0.id).id);
+        const Val x1 = bin(OpIAdd, VK::I32, x0.id, constU(1)), y1 = bin(OpIAdd, VK::I32, y0.id, constU(1));
+        auto lerp = [&](Val a, Val b, Val f) {
+            const Val l = bin(OpFMul, VK::F32, a.id, bin(OpFSub, VK::F32, constF(1.0f), f.id).id);
+            const Val rr = bin(OpFMul, VK::F32, b.id, f.id);
+            const Val sum = bin(OpFAdd, VK::F32, l.id, rr.id);
+            noContract(l); noContract(rr); noContract(sum);
+            return sum;
+        };
+        const Val bl = lerp(lerp(texel(t, x0, y0, zero, -1, layer), texel(t, x1, y0, zero, -1, layer), frX),
+                            lerp(texel(t, x0, y1, zero, -1, layer), texel(t, x1, y1, zero, -1, layer), frX), frY);
+        return select(bin(OpIEqual, VK::Bool, pw(6).id, constU(0)), point, bl);
+    }
+    // tex1DLayered / tex2DLayered / texCubemap(Layered) / tex2DLod / tex2DLayeredLod, as
+    // TextureManager does them on a texture without mip levels (a mipmapped one is
+    // declined at launch, when a LOD fetch samples it).
+    Val layeredFetch(const Expr& e) {
+        const std::string& n = e.str;
+        const size_t want = n == "tex1DLayered" ? 3 : n == "tex2DLayered" ? 4 : n == "texCubemap" ? 4
+                          : n == "texCubemapLayered" ? 5 : n == "tex2DLod" ? 4 : 5;
+        if (e.args.size() != want) reject(n + ": wrong number of arguments");
+        TexParam& t = texParams_.at(e.args[0]->str);
+        auto pw = [&](uint32_t i) {
+            const uint32_t p = newId();
+            body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(t.member + i)});
+            const uint32_t id = newId();
+            body(OpLoad, {tInt_, id, p});
+            return Val{id, VK::I32};
+        };
+        auto f = [&](size_t i) { return conv(rv(*e.args[i]), VK::F32); };
+        auto ii = [&](size_t i) { return conv(rv(*e.args[i]), VK::I32); };
+        const Val wf = un(OpConvertSToF, VK::F32, pw(0).id), hf = un(OpConvertSToF, VK::F32, pw(1).id);
+        const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(1)).id, constU(0));
+        auto scaled = [&](Val c, Val size) { return select(norm, bin(OpFMul, VK::F32, c.id, size.id), c); };
+        if (n == "tex1DLayered") {   // nearest texel of the clamped layer's row
+            Val layer = ii(2);
+            const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
+            layer = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
+            const Val x = conv(ext(G_Floor, VK::F32, {scaled(f(1), wf).id}), VK::I32);
+            // element layer·w + rx (a 1D layered texture has height 1)
+            const Val zero{constU(0), VK::I32};
+            return texel(t, x, zero, zero, -1, layer);
+        }
+        if (n == "tex2DLayered") return sampleLayer2D(t, scaled(f(1), wf), scaled(f(2), hf), ii(3));
+        if (n == "tex2DLayeredLod") {   // base level: x / W · W for texel coordinates (as written)
+            const Val nx = select(norm, f(1), divRN(f(1), wf));
+            const Val ny = select(norm, f(2), divRN(f(2), hf));
+            if (t.param >= 0) out_->params[(size_t)t.param].texLod = true;
+            return sampleLayer2D(t, bin(OpFMul, VK::F32, nx.id, wf.id), bin(OpFMul, VK::F32, ny.id, hf.id), ii(3));
+        }
+        if (n == "tex2DLod") {   // base level, always bilinear (blended in double where available)
+            if (t.param >= 0) out_->params[(size_t)t.param].texLod = true;
+            const Val sx = scaled(f(1), wf), sy = scaled(f(2), hf);
+            const Val zero{constU(0), VK::I32};
+            Val i0[2], fr[2];
+            const Val c[2] = {sx, sy};
+            for (int i = 0; i < 2; ++i) {
+                const Val fc = bin(OpFSub, VK::F32, c[i].id, constF(0.5f));
+                i0[i] = conv(ext(G_Floor, VK::F32, {fc.id}), VK::I32);
+                fr[i] = bin(OpFSub, VK::F32, fc.id, un(OpConvertSToF, VK::F32, i0[i].id).id);
+            }
+            const VK bk = target_.float64 ? VK::F64 : VK::F32;
+            auto lerp = [&](Val a, Val b, Val fq) {
+                a = conv(a, bk); b = conv(b, bk); fq = conv(fq, bk);
+                const Val l = bin(OpFMul, bk, a.id, bin(OpFSub, bk, constOf(bk, 1.0).id, fq.id).id);
+                const Val rr = bin(OpFMul, bk, b.id, fq.id);
+                const Val sum = bin(OpFAdd, bk, l.id, rr.id);
+                noContract(l); noContract(rr); noContract(sum);
+                return sum;
+            };
+            auto at = [&](uint32_t dx, uint32_t dy) {
+                return texel(t, dx ? bin(OpIAdd, VK::I32, i0[0].id, constU(1)) : i0[0],
+                             dy ? bin(OpIAdd, VK::I32, i0[1].id, constU(1)) : i0[1], zero);
+            };
+            return conv(lerp(lerp(at(0, 0), at(1, 0), fr[0]), lerp(at(0, 1), at(1, 1), fr[0]), fr[1]), VK::F32);
+        }
+        // cubemaps: TextureManager's cubeFaceCoords, then the face's layer
+        const Val x = f(1), y = f(2), z = f(3);
+        const Val ax = ext(G_FAbs, VK::F32, {x.id}), ay = ext(G_FAbs, VK::F32, {y.id}), az = ext(G_FAbs, VK::F32, {z.id});
+        auto ge = [&](Val a, Val b) { return bin(OpFOrdGreaterThanEqual, VK::Bool, a.id, b.id); };
+        auto neg = [&](Val a) { return un(OpFNegate, VK::F32, a.id); };
+        auto C = [&](uint32_t c) { return Val{constU(c), VK::I32}; };
+        const Val zf{constF(0.0f), VK::F32};
+        const Val isX = bin(OpLogicalAnd, VK::Bool, ge(ax, ay).id, ge(ax, az).id), isY = ge(ay, az);
+        const Val xp = ge(x, zf), yp = ge(y, zf), zp = ge(z, zf);
+        // per major axis: face, uc, vc, ma
+        const Val faceX = select(xp, C(0), C(1)), ucX = select(xp, neg(z), z), vcX = neg(y);
+        const Val faceY = select(yp, C(2), C(3)), ucY = x, vcY = select(yp, z, neg(z));
+        const Val faceZ = select(zp, C(4), C(5)), ucZ = select(zp, x, neg(x)), vcZ = neg(y);
+        const Val face = select(isX, faceX, select(isY, faceY, faceZ));
+        const Val uc = select(isX, ucX, select(isY, ucY, ucZ));
+        const Val vc = select(isX, vcX, select(isY, vcY, vcZ));
+        const Val ma = select(isX, ax, select(isY, ay, az));
+        auto st = [&](Val c) {   // 0.5·(c / ma + 1)
+            return bin(OpFMul, VK::F32, constF(0.5f), bin(OpFAdd, VK::F32, divRN(c, ma).id, constF(1.0f)).id);
+        };
+        const Val s = st(uc), tt = st(vc);
+        Val layer = face;
+        if (n == "texCubemapLayered") layer = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, ii(4).id, constU(6)).id, face.id);
+        const Val v = sampleLayer2D(t, bin(OpFMul, VK::F32, s.id, wf.id), bin(OpFMul, VK::F32, tt.id, hf.id), layer);
+        const Val border = un(OpBitcast, VK::F32, pw(8).id);
+        return select(bin(OpFOrdEqual, VK::Bool, ma.id, constF(0.0f)), border, v);
+    }
     Val textureFetch(const Expr& e) {
         const std::string& n = e.str;
         if (e.args.empty() || e.args[0]->kind != Expr::Ident || !texParams_.count(e.args[0]->str))
             reject(n + ": the texture must be a kernel parameter on the GPU tier");
+        if (n == "tex1DLayered" || n == "tex2DLayered" || n == "texCubemap" || n == "texCubemapLayered" ||
+            n == "tex2DLod" || n == "tex2DLayeredLod")
+            return layeredFetch(e);
         const size_t want = n == "tex1Dfetch" || n == "tex1D" ? 2 : n == "tex2D" ? 3 : n == "tex3D" ? 4 : 0;
-        if (!want) reject(n + " is not supported on the GPU tier (tex1Dfetch, tex1D, tex2D, tex3D are)");
+        if (!want) reject(n + " is not supported on the GPU tier");
         if (e.args.size() != want) reject(n + ": wrong number of arguments");
         if (!e.targs.empty()) {   // tex2D<float> only: vector fetches stay on the CPU tiers
             const TemplateArg& ta = e.targs[0];

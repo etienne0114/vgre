@@ -738,10 +738,11 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             float border = tex.desc.borderColor;
             uint32_t bb;
             std::memcpy(&bb, &border, 4);
-            const uint32_t words[9] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
-                                       (uint32_t)tex.elementSize, (uint32_t)tex.desc.elementType,
-                                       (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
-                                       tex.desc.normalizedCoords ? 1u : 0u, bb};
+            if (sp.texLod && tex.mips > 1) return decline("a mipmapped texture sampled at a LOD runs on the CPU tiers");
+            const uint32_t words[10] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth,
+                                        (uint32_t)tex.elementSize, (uint32_t)tex.desc.elementType,
+                                        (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
+                                        tex.desc.normalizedCoords ? 1u : 0u, bb, std::max(1u, tex.layers)};
             std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
             Buf tb;
             tb.host = texels.back().data();
