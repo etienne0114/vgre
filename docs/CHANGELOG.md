@@ -6,6 +6,12 @@ Chronological record of notable changes. The current state of the project is in
 
 ## 2026-12-08 — 64-bit integer loops on Apple GPUs stay on the CPU
 
+- VGRE asks MoltenVK for precise Metal math (`MVK_CONFIG_FAST_MATH_ENABLED=0`, unless the
+  variable is set): MoltenVK compiles with fast math by default, under which Metal fused the
+  surface test's `i * 0.3333f - 50.0f` into a multiply-add, 1 ulp from the CPU tier. (The test
+  now also writes exactly computed values.) The CI's surface failure confirmed the 64-bit loop
+  declines: those four cases are declined on the Apple GPU and every other case passes there.
+
 - On the macOS runner's Apple GPU (MoltenVK → Metal), every kernel with 64-bit integer
   arithmetic inside a loop fails pipeline creation ("Compilation failed", no diagnostic; the
   generated Metal source is valid) — a 64-bit counter, a 64-bit accumulator with a 32-bit

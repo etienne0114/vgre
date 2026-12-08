@@ -157,6 +157,16 @@ struct Device {
     }
 
     bool init() {
+        // MoltenVK compiles Metal shaders with fast math by default, which may fuse a
+        // multiply and an add and drop IEEE NaN/infinity semantics; CUDA's default (and
+        // the CPU tiers) keep them separate. Ask for precise math unless the user chose.
+        if (!std::getenv("MVK_CONFIG_FAST_MATH_ENABLED")) {
+#if defined(_WIN32)
+            _putenv_s("MVK_CONFIG_FAST_MATH_ENABLED", "0");
+#else
+            setenv("MVK_CONFIG_FAST_MATH_ENABLED", "0", 0);
+#endif
+        }
         const char* override = std::getenv("VGRE_VULKAN_LOADER");
         const char* candidates[] = {
             override,

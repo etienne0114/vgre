@@ -22,7 +22,7 @@ backend.
 > **GPU tier (opt-in).** `VGRE_EXEC_BACKEND=vulkan` additionally lowers each kernel to SPIR-V
 > in-tree and runs it on a Vulkan device (any vendor's GPU, Apple GPUs through MoltenVK, or
 > Mesa's lavapipe) — see [GPU execution](#gpu-execution-vulkan) below. Results follow
-> Vulkan's floating-point precision rules rather than being bit-identical; anything outside
+> Vulkan's floating-point precision rules rather than being bit-identical (on Apple GPUs VGRE asks MoltenVK for precise rather than fast Metal math, `MVK_CONFIG_FAST_MATH_ENABLED=0`, unless the variable is set); anything outside
 > the GPU subset, and any launch it cannot run faithfully, runs on the CPU tiers.
 >
 > **Performance.** The native tiers remove interpretation overhead (~18–118× over the
