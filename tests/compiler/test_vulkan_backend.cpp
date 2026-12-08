@@ -1551,7 +1551,9 @@ extern "C" __global__ void sf(cudaSurfaceObject_t src, cudaSurfaceObject_t dst, 
   int x = i % (w + 4) - 2, y = i / (w + 4) - 2;   // a 2-element margin outside the surface
   out[i] = surf2Dread<float>(src, x, y);
   float v = uns ? (float)((i * 37) % 200) + 0.75f : (float)((i * 37) % 200) - 100.25f;
-  if (uns == 2) v = (float)i * 0.3333f - 50.0f;   // float / half surfaces: fractions
+  // float / half surfaces: exact float values (an integer times a power of two — no
+  // multiply-add a fast-math GPU compiler could fuse) that half must round
+  if (uns == 2) v = (float)((i * 1234567) % 9999991 - 5000000) * 0.0009765625f;
   if (uns == 3) v = (float)i * 2.0e7f + 0.5f;      // unsigned 32-bit: up to 3.7e9 (≥ 2^31)
   surf2Dwrite(v, dst, x, y);
 })";
