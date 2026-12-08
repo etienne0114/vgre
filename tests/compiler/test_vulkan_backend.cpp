@@ -159,9 +159,9 @@ static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
 int main() {
     // MoltenVK: report shader-conversion / pipeline errors (they explain a failed launch);
     // set before the first Vulkan call, which reads it
-    if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "3");
-    // … and the generated Metal source with the compiler's message when a pipeline fails
-    if (!std::getenv("MVK_CONFIG_DEBUG")) setEnv("MVK_CONFIG_DEBUG", "1");
+    // (errors and warnings only: info-level logging of every shader conversion overflows
+    // the CI log, which then loses the test's own summary)
+    if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
