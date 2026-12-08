@@ -77,7 +77,7 @@ with the fastest tier that accepts it, falling through on rejection:
 `VGRE_EXEC_BACKEND=ssa` puts the SSA backend first (including its portable evaluator);
 `VGRE_DISABLE_NATIVE=1` skips both native tiers.
 
-**Vulkan GPU tier (opt-in, `VGRE_EXEC_BACKEND=vulkan`).** `spirv_codegen.cpp` lowers the AST to
+**Vulkan GPU tier (automatic on a hardware GPU, forced with `VGRE_EXEC_BACKEND=vulkan`).** `spirv_codegen.cpp` lowers the AST to
 a SPIR-V 1.3 compute shader (structured control flow, storage buffers per pointer argument,
 push constants for scalars and the launch geometry, Workgroup memory and barriers, 64-bit
 integers where the device has `shaderInt64`, 8/16-bit integers and `__half` packed in 32-bit
@@ -95,7 +95,12 @@ any memory having been touched. Each launch copies the argument allocations to h
 GPU memory and back. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
 through two in-tree expert kernels in the active weight format, with routing and the gated
-sum kept on the CPU. All tiers are held bit-exact against each
+sum kept on the CPU. Automatic selection compiles kernels in *exact-math mode*, which accepts
+only code whose GPU results are the CPU tiers' bit for bit: float +, −, × and comparisons marked
+`NoContraction`, subnormals kept (`DenormPreserve`, or a probe kernel shows the device keeps
+them), float division and `sqrtf` lowered to 32-bit integer long division / digit-by-digit
+square root with round-to-nearest-even and gradual underflow; transcendental functions, float
+atomics and filtered textures are declined. All tiers are held bit-exact against each
 other by differential fuzzers (`tests/compiler/test_cuda_fuzz*.cpp`, `test_cuda_native.cpp`,
 `test_ssa_*.cpp`).
 

@@ -1964,10 +1964,11 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         const int n = 1 << 18;
         std::mt19937 er(77);
         std::vector<float> a(n), b(n);
-        auto pick = [&](std::vector<float>& v, int salt) {
+        auto pick = [&](std::vector<float>& v) {
             for (int i = 0; i < n; ++i) {
                 uint32_t bits = er();
-                switch ((i + salt) % 8) {
+                // categories drawn independently for a and b: every pairing occurs
+                switch (er() % 8) {
                     case 0: bits &= 0x807fffffu; break;                                   // subnormal
                     case 1: bits = (bits & 0x80ffffffu) | 0x00800000u; break;              // near the smallest normal
                     case 2: bits = (bits & 0x80ffffffu) | 0x7e800000u; break;              // near overflow
@@ -1978,9 +1979,9 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
                 std::memcpy(&v[i], &bits, 4);
             }
         };
-        pick(a, 0);
-        pick(b, 3);
-        for (int i = 0; i < n; i += 9) { float t = a[i] * 0.5f; b[i] = 2.0f; a[i] = t == 0 ? a[i] : a[i]; }   // halving: ties in the subnormals
+        pick(a);
+        pick(b);
+        for (int i = 0; i < n; i += 9) b[i] = 2.0f;   // halving: ties in the subnormals
         auto runExact = [&](const char* src, const char* name, int outs, std::vector<float>& out, std::string& err) {
             auto gk = fe::VulkanKernel::compileSource(src, name, err, /*exactMath=*/true);
             if (!gk) return false;
@@ -2023,11 +2024,9 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             CHECK(false, "exact-math +, -, * compile: " + err);
         }
         err.clear();
-        // the approximate quotients and roots perturbed by ~2^-30, so the exact correction
-        // is exercised even where the driver's double division is already correctly rounded
-        setEnv("VGRE_VULKAN_TEST_PERTURB_DIV", "1");
+        // correctly rounded in integer arithmetic: needs neither double precision nor kept
+        // subnormals, so every device runs it
         const bool exactDiv = runExact(dsrc, "exd", 2, out, err);
-        setEnv("VGRE_VULKAN_TEST_PERTURB_DIV", nullptr);
         if (exactDiv) {
             bad = 0;
             for (int i = 0; i < n; ++i) {
@@ -2039,17 +2038,16 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             std::printf("exact        /, sqrt: %d operand pairs, %zu mismatches\n", n, bad);
             CHECK(bad == 0, "exact-math / and sqrtf are correctly rounded");
         } else {
-            std::printf("exact        /, sqrt declined: %s\n", err.c_str());
-            CHECK(err.find("shaderFloat64") != std::string::npos || err.find("subnormals") != std::string::npos,
-                  "exact division is declined only without shaderFloat64 or subnormal preservation: " + err);
+            CHECK(false, "exact-math / and sqrtf compile on every device: " + err);
         }
     }
 
     {   // Automatic GPU selection (VGRE_EXEC_BACKEND=auto here; unset, on a hardware GPU): an
         // exact kernel gets an exact-math GPU tier; per launch size the first launch runs on
         // the CPU, the second on the GPU, later ones on the faster — every result bit-identical.
-        // An inexact kernel (a division, sqrtf) or one using an atomic's returned value stays
-        // on the CPU tiers (0), or in an LLVM build on the LLVM JIT (not a backend kernel: -1).
+        // Division and sqrtf are exact (integer arithmetic); an inexact kernel (expf) or one
+        // using an atomic's returned value stays on the CPU tiers (0), or in an LLVM build on
+        // the LLVM JIT (not a backend kernel: -1).
         setEnv("VGRE_EXEC_BACKEND", "auto");
         CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init (auto)");
         auto& eng = vgre::core::RuntimeEngine::instance();
@@ -2064,23 +2062,26 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         const bool floatExact = fe::VulkanKernel::compileSource(fexact, "au_exact", ferr, true) != nullptr;
         const char* exact = floatExact ? fexact : iexact;
         std::printf("auto         exact float arithmetic on this device: %s\n", floatExact ? "yes" : ferr.c_str());
-        const char* inexact = "extern \"C\" __global__ void au_div(float* y, const float* x, const float* z, int n) {"
+        const char* fdiv = "extern \"C\" __global__ void au_div(float* y, const float* x, const float* z, int n) {"
                               " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = x[i] / z[i]; }";
-        const char* inexact2 = "extern \"C\" __global__ void au_sqrt(float* y, const float* x, const float* z, int n) {"
+        const char* fsqrt = "extern \"C\" __global__ void au_sqrt(float* y, const float* x, const float* z, int n) {"
                                " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = sqrtf(x[i]) + z[i]; }";
+        const char* inexact = "extern \"C\" __global__ void au_exp(float* y, const float* x, const float* z, int n) {"
+                              " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = expf(x[i]); }";
         const char* order = "extern \"C\" __global__ void au_slot(int* c, int* y, const float* x, const float* z, int n) {"
                             " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[atomicAdd(c, 1)] = i; }";
         uint64_t k1 = 0, k2 = 0, k3 = 0;
         CHECK(vgre_register_kernel("au_exact", exact, &k1) == VGRE_SUCCESS &&
-              vgre_register_kernel("au_div", inexact, &k2) == VGRE_SUCCESS &&
+              vgre_register_kernel("au_div", fdiv, &k2) == VGRE_SUCCESS &&
               vgre_register_kernel("au_slot", order, &k3) == VGRE_SUCCESS &&
-              vgre_register_kernel("au_sqrt", inexact2, &k3) == VGRE_SUCCESS, "register (auto)");
+              vgre_register_kernel("au_exp", inexact, &k3) == VGRE_SUCCESS &&
+              vgre_register_kernel("au_sqrt", fsqrt, &k3) == VGRE_SUCCESS, "register (auto)");
         CHECK(eng.backendKernelAutoGpuByName("au_exact") == 1, "auto: the exact kernel has a GPU tier");
-        // division and sqrtf qualify exactly where the device has shaderFloat64 and keeps subnormals
-        std::string derr;
-        const bool divExact = fe::VulkanKernel::compileSource(inexact, "au_div", derr, true) != nullptr;
-        CHECK((eng.backendKernelAutoGpuByName("au_div") == 1) == divExact, "auto: a float division has a GPU tier only where exact");
-        CHECK((eng.backendKernelAutoGpuByName("au_sqrt") == 1) == divExact, "auto: sqrtf has a GPU tier only where exact");
+        // a bare division is integer arithmetic on the bits: a GPU tier on every device;
+        // sqrtf(x) + z adds floats, so it qualifies where float arithmetic is exact
+        CHECK(eng.backendKernelAutoGpuByName("au_div") == 1, "auto: a float division has a GPU tier on every device");
+        CHECK((eng.backendKernelAutoGpuByName("au_sqrt") == 1) == floatExact, "auto: sqrtf has a GPU tier where float arithmetic is exact");
+        CHECK(eng.backendKernelAutoGpuByName("au_exp") <= 0, "auto: expf keeps the CPU tiers");
         CHECK(eng.backendKernelAutoGpuByName("au_slot") <= 0, "auto: an atomic's returned value keeps the CPU tiers");
         const int n = 300000;
         void *dx = nullptr, *dz = nullptr, *dy = nullptr;

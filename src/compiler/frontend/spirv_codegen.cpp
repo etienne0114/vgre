@@ -41,7 +41,7 @@ enum Op : uint16_t {
     OpConvertFToU = 109, OpConvertFToS = 110, OpConvertSToF = 111, OpConvertUToF = 112,
     OpUConvert = 113, OpSConvert = 114, OpFConvert = 115, OpBitcast = 124, OpSNegate = 126, OpFNegate = 127, OpIAdd = 128, OpFAdd = 129,
     OpISub = 130, OpFSub = 131, OpIMul = 132, OpFMul = 133, OpUDiv = 134, OpSDiv = 135,
-    OpFDiv = 136, OpUMod = 137, OpSRem = 138, OpFRem = 140, OpLogicalOr = 166,
+    OpFDiv = 136, OpUMod = 137, OpSRem = 138, OpFRem = 140, OpLogicalNotEqual = 165, OpLogicalOr = 166,
     OpLogicalAnd = 167, OpLogicalNot = 168, OpSelect = 169, OpIEqual = 170, OpINotEqual = 171,
     OpUGreaterThan = 172, OpSGreaterThan = 173, OpUGreaterThanEqual = 174,
     OpSGreaterThanEqual = 175, OpULessThan = 176, OpSLessThan = 177, OpULessThanEqual = 178,
@@ -740,7 +740,6 @@ private:
     std::map<std::string, TexParam> texParams_, surfParams_;
     SpirvKernel* out_ = nullptr;
     int inLoop_ = 0;
-    bool rawDiv_ = false;   // emitting the approximate quotient / root inside divExact / sqrtExact
     const Expr* discarded_ = nullptr;   // the expression statement being emitted   // statically inside a loop (header, condition or body)
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
@@ -1059,12 +1058,12 @@ private:
     Val bin(uint16_t op, VK k, uint32_t a, uint32_t b) {
         if (target_.appleMetal && inLoop_ > 0 && isInt(k) && is64(k))
             reject("64-bit integer arithmetic inside a loop fails Apple's Metal compiler (MoltenVK)");
-        if (target_.exactMath && k == VK::F32 && op == OpFDiv && target_.float64 && !rawDiv_)
+        if (target_.exactMath && k == VK::F32 && op == OpFDiv)
             return divExact({a, VK::F32}, {b, VK::F32});
         if (target_.exactMath && isFloat(k) && !target_.subnormalsKept)
             reject("this device flushes float subnormals (not reported kept, and the probe saw them flushed): float arithmetic is not exact (exact-math mode)");
-        if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem) && !rawDiv_)
-            reject("floating-point division is not exact on Vulkan without shaderFloat64 (exact-math mode)");
+        if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem))
+            reject("double/half division and the float remainder are not exact on Vulkan (exact-math mode)");
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a, b});
         // exact math: float arithmetic and comparisons are "exact" (NoContraction → NIR's exact
@@ -1075,9 +1074,9 @@ private:
         return {id, k};
     }
     Val ext(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
-        if (target_.exactMath && inst == G_Sqrt && k == VK::F32 && target_.float64 && !rawDiv_)
+        if (target_.exactMath && inst == G_Sqrt && k == VK::F32)
             return sqrtExact({*args.begin(), VK::F32});
-        if (target_.exactMath && !rawDiv_) {   // GLSL.std.450 functions that are exact
+        if (target_.exactMath) {   // GLSL.std.450 functions that are exact
             static const std::set<uint32_t> kExact = {G_RoundEven, G_Trunc, G_FAbs, G_SAbs, G_Floor, G_Ceil,
                                                       G_UMin, G_SMin, G_UMax, G_SMax, G_FClamp, G_NMin, G_NMax,
                                                       G_Ldexp, G_FindUMsb};
@@ -2899,98 +2898,126 @@ private:
         return {r, VK::F32};
     }
 
-    // Correctly rounded float division and square root (exact-math mode on a device with
-    // shaderFloat64; Vulkan's own are accurate only to 2.5 ulp). An approximate result is
-    // rounded to float, then the float and its two neighbours are judged by residuals
-    // computed exactly in double: c·y and (c ± ½ulp)² need at most 49 / 50 significant bits.
-    Val f64(Val v) { return conv(v, VK::F64); }
-    static bool perturbApprox() {
-        const char* e = std::getenv("VGRE_VULKAN_TEST_PERTURB_DIV");
-        return e && e[0] == '1';
+    // Correctly rounded float division and square root (exact-math mode; Vulkan's own are
+    // accurate only to 2.5 ulp / 3 ulp). Computed in 32-bit integer arithmetic on the bit
+    // patterns — restoring long division and digit-by-digit square root, round to nearest
+    // even with a sticky bit, gradual underflow — so they need neither shaderFloat64 nor a
+    // device that keeps float subnormals, and their results are the same on every device.
+    struct SoftF32 { Val neg, mant, exp, nan, inf, zero; };   // mant in [2^23, 2^24), exp unbiased
+    SoftF32 unpack(Val f) {
+        auto u = [&](uint16_t op, Val a, uint32_t b) { return bin(op, VK::U32, a.id, b); };
+        const Val bits = un(OpBitcast, VK::U32, f.id);
+        const Val mag = u(OpBitwiseAnd, bits, constU(0x7fffffffu));
+        const Val e = u(OpShiftRightLogical, mag, constU(23));
+        const Val frac = u(OpBitwiseAnd, mag, constU(0x7fffffu));
+        // a subnormal is normalised: its leading 1 moved to bit 23
+        const Val msb = ext(G_FindUMsb, VK::U32, {frac.id});
+        const Val lz = bin(OpISub, VK::U32, constU(23), msb.id);
+        const Val sub = bin(OpIEqual, VK::Bool, e.id, constU(0));
+        SoftF32 r;
+        r.neg = bin(OpINotEqual, VK::Bool, u(OpBitwiseAnd, bits, constU(0x80000000u)).id, constU(0));
+        r.mant = select(sub, u(OpShiftLeftLogical, frac, select(sub, lz, Val{constU(0), VK::U32}).id),
+                        u(OpBitwiseOr, frac, constU(0x800000u)));
+        r.exp = select(sub, bin(OpISub, VK::I32, constU((uint32_t)-126), lz.id), bin(OpISub, VK::I32, e.id, constU(127)));
+        r.nan = bin(OpUGreaterThan, VK::Bool, mag.id, constU(0x7f800000u));
+        r.inf = bin(OpIEqual, VK::Bool, mag.id, constU(0x7f800000u));
+        r.zero = bin(OpIEqual, VK::Bool, mag.id, constU(0));
+        return r;
+    }
+    // q: the result's significand with its leading 1 at bit 24 (24 bits, then the rounding
+    // bit), `inexact`: whether anything nonzero lies below; the value is q·2^(E−24). Rounds
+    // to nearest even into float bits (no sign); subnormal / zero below 2^−126, ∞ above.
+    Val roundPack(Val q, Val E, Val inexact) {
+        auto u = [&](uint16_t op, Val a, Val b) { return bin(op, VK::U32, a.id, b.id); };
+        const Val be = bin(OpIAdd, VK::I32, E.id, constU(127));   // biased exponent
+        const Val normal = bin(OpSGreaterThanEqual, VK::Bool, be.id, constU(1));
+        // shift right by 1 (normal) or 2 − be (subnormal), at most 31
+        Val s = select(normal, Val{constU(1), VK::U32}, bin(OpISub, VK::I32, constU(2), be.id));
+        s = select(bin(OpSGreaterThan, VK::Bool, s.id, constU(31)), Val{constU(31), VK::U32}, s);
+        const Val one{constU(1), VK::U32};
+        const Val mant = u(OpShiftRightLogical, q, s);
+        const Val sm1 = bin(OpISub, VK::U32, s.id, constU(1));
+        const Val rbit = u(OpBitwiseAnd, u(OpShiftRightLogical, q, sm1), one);
+        const Val below = u(OpBitwiseAnd, q, bin(OpISub, VK::U32, u(OpShiftLeftLogical, one, sm1).id, constU(1)));
+        const Val sticky = bin(OpLogicalOr, VK::Bool, inexact.id, bin(OpINotEqual, VK::Bool, below.id, constU(0)).id);
+        const Val up = bin(OpLogicalAnd, VK::Bool, bin(OpINotEqual, VK::Bool, rbit.id, constU(0)).id,
+            bin(OpLogicalOr, VK::Bool, sticky.id,
+                bin(OpINotEqual, VK::Bool, u(OpBitwiseAnd, mant, one).id, constU(0)).id).id);
+        const Val rounded = bin(OpIAdd, VK::U32, mant.id, select(up, one, Val{constU(0), VK::U32}).id);
+        // (be − 1) << 23 plus the significand with its leading 1: a rounding carry moves into
+        // the exponent, and past the largest float into the ∞ pattern
+        const Val hi = select(normal, u(OpShiftLeftLogical, bin(OpISub, VK::U32, be.id, constU(1)), Val{constU(23), VK::U32}),
+                              Val{constU(0), VK::U32});
+        // (be ≤ 403 here: no wrap-around; any pattern above ∞'s is an overflow)
+        const Val packed = bin(OpIAdd, VK::U32, hi.id, rounded.id);
+        return select(bin(OpUGreaterThan, VK::Bool, packed.id, constU(0x7f800000u)), Val{constU(0x7f800000u), VK::U32}, packed);
     }
     Val divExact(Val x, Val y) {
-        auto d = [&](uint16_t op, Val a, Val b) { const Val r = bin(op, VK::F64, a.id, b.id); noContract(r); return r; };
-        auto fabsF = [&](Val v) { return un(OpBitcast, VK::F32, bin(OpBitwiseAnd, VK::U32, un(OpBitcast, VK::U32, v.id).id, constU(0x7fffffffu)).id); };
-        auto isnan = [&](Val v) { return bin(OpFUnordNotEqual, VK::Bool, v.id, v.id); };
-        auto ieqF = [&](Val v, float c) { return bin(OpFOrdEqual, VK::Bool, v.id, constF(c)); };
-        const Val ax = fabsF(x), ay = fabsF(y);
-        const Val inf{constF(INFINITY), VK::F32};
-        const Val sign = bin(OpBitwiseAnd, VK::U32, bin(OpBitwiseXor, VK::U32, un(OpBitcast, VK::U32, x.id).id,
-                                                       un(OpBitcast, VK::U32, y.id).id).id, constU(0x80000000u));
-        auto withSign = [&](Val mag) { return un(OpBitcast, VK::F32, bin(OpBitwiseOr, VK::U32, un(OpBitcast, VK::U32, mag.id).id, sign.id).id); };
-        // |x| / |y| for finite nonzero operands
-        rawDiv_ = true;
-        Val q = d(OpFDiv, f64(ax), f64(ay));
-        rawDiv_ = false;
-        // Testing hook: make the approximate quotient off by ~2^−30 (relative), as a GPU
-        // divider may be, so the correction below is exercised on drivers whose double
-        // division happens to be correctly rounded (lavapipe)
-        if (perturbApprox()) q = d(OpFMul, q, Val{constOf(VK::F64, 1.0 + std::ldexp(1.0, -30)).id, VK::F64});
-        const Val c0 = conv(q, VK::F32);   // round to nearest even
-        const Val c0b = un(OpBitcast, VK::I32, c0.id);
-        auto resid = [&](Val c) {   // |ax − c·ay|, exact
-            return ext(G_FAbs, VK::F64, {d(OpFSub, f64(ax), d(OpFMul, f64(c), f64(ay))).id});
-        };
-        Val best = c0, bestR = resid(c0);
-        for (int dlt : {-1, 1}) {
-            const Val cb = bin(OpIAdd, VK::I32, c0b.id, constU((uint32_t)dlt));
-            // stay among finite non-negative floats
-            const Val valid = bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, cb.id, constU(0)).id,
-                                  bin(OpSLessThanEqual, VK::Bool, cb.id, constU(0x7f7fffffu)).id);
-            const Val c = un(OpBitcast, VK::F32, cb.id);
-            const Val r = resid(c);
-            const Val even = bin(OpIEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, cb.id, constU(1)).id, constU(0));
-            const Val better = bin(OpLogicalAnd, VK::Bool, valid.id,
-                bin(OpLogicalOr, VK::Bool, bin(OpFOrdLessThan, VK::Bool, r.id, bestR.id).id,
-                    bin(OpLogicalAnd, VK::Bool, bin(OpFOrdEqual, VK::Bool, r.id, bestR.id).id, even.id).id).id);
-            best = select(better, c, best);
-            bestR = select(better, r, bestR);
+        auto u = [&](uint16_t op, Val a, Val b) { return bin(op, VK::U32, a.id, b.id); };
+        const SoftF32 X = unpack(x), Y = unpack(y);
+        // significands: mx / my in [1, 2) after doubling mx below my
+        const Val lt = bin(OpULessThan, VK::Bool, X.mant.id, Y.mant.id);
+        Val r = select(lt, u(OpShiftLeftLogical, X.mant, Val{constU(1), VK::U32}), X.mant);
+        const Val E = bin(OpISub, VK::I32, bin(OpISub, VK::I32, X.exp.id, Y.exp.id).id,
+                          select(lt, Val{constU(1), VK::U32}, Val{constU(0), VK::U32}).id);
+        // restoring division, 25 quotient bits (r < 2·my < 2^25 throughout)
+        Val q{constU(0), VK::U32};
+        for (int i = 0; i < 25; ++i) {
+            const Val ge = bin(OpUGreaterThanEqual, VK::Bool, r.id, Y.mant.id);
+            q = u(OpBitwiseOr, u(OpShiftLeftLogical, q, Val{constU(1), VK::U32}),
+                  select(ge, Val{constU(1), VK::U32}, Val{constU(0), VK::U32}));
+            r = select(ge, bin(OpISub, VK::U32, r.id, Y.mant.id), r);
+            r = u(OpShiftLeftLogical, r, Val{constU(1), VK::U32});
         }
-        // overflow: the exact quotient reaches FLT_MAX + ½ulp = 2^128 − 2^103 (checked exactly)
-        const Val over = bin(OpFOrdGreaterThanEqual, VK::Bool, f64(ax).id,
-                             d(OpFMul, Val{constOf(VK::F64, 340282356779733661637539395458142568448.0).id, VK::F64}, f64(ay)).id);
-        Val mag = select(over, inf, best);
+        Val mag = roundPack(q, E, bin(OpINotEqual, VK::Bool, r.id, constU(0)));
         // special operands, as IEEE
-        const Val nanV{constF(NAN), VK::F32};
-        const Val xz = ieqF(ax, 0.0f), yz = ieqF(ay, 0.0f), xi = ieqF(ax, INFINITY), yi = ieqF(ay, INFINITY);
-        mag = select(yi, Val{constF(0.0f), VK::F32}, mag);
-        mag = select(xi, inf, mag);
-        mag = select(yz, inf, mag);
-        mag = select(xz, Val{constF(0.0f), VK::F32}, mag);
-        Val r = withSign(mag);
-        const Val isNaN = bin(OpLogicalOr, VK::Bool,
-            bin(OpLogicalOr, VK::Bool, isnan(x).id, isnan(y).id).id,
-            bin(OpLogicalOr, VK::Bool, bin(OpLogicalAnd, VK::Bool, xz.id, yz.id).id,
-                bin(OpLogicalAnd, VK::Bool, xi.id, yi.id).id).id);
-        return select(isNaN, nanV, r);
+        const Val zeroB{constU(0), VK::U32}, infB{constU(0x7f800000u), VK::U32};
+        mag = select(Y.inf, zeroB, mag);
+        mag = select(X.inf, infB, mag);
+        mag = select(Y.zero, infB, mag);
+        mag = select(X.zero, zeroB, mag);
+        const Val sign = select(bin(OpLogicalNotEqual, VK::Bool, X.neg.id, Y.neg.id), Val{constU(0x80000000u), VK::U32}, zeroB);
+        const Val isNaN = bin(OpLogicalOr, VK::Bool, bin(OpLogicalOr, VK::Bool, X.nan.id, Y.nan.id).id,
+            bin(OpLogicalOr, VK::Bool, bin(OpLogicalAnd, VK::Bool, X.zero.id, Y.zero.id).id,
+                bin(OpLogicalAnd, VK::Bool, X.inf.id, Y.inf.id).id).id);
+        const Val bits = select(isNaN, Val{constU(0x7fc00000u), VK::U32}, u(OpBitwiseOr, mag, sign));
+        return un(OpBitcast, VK::F32, bits.id);
     }
     Val sqrtExact(Val x) {
-        auto d = [&](uint16_t op, Val a, Val b) { const Val r = bin(op, VK::F64, a.id, b.id); noContract(r); return r; };
-        rawDiv_ = true;
-        Val s = ext(G_Sqrt, VK::F64, {f64(x).id});
-        rawDiv_ = false;
-        if (perturbApprox()) s = d(OpFMul, s, Val{constOf(VK::F64, 1.0 - std::ldexp(1.0, -30)).id, VK::F64});
-        Val c = conv(s, VK::F32);
-        // nudge to the float whose rounding interval holds √x: compare x with the squares
-        // of the midpoints to the neighbours (exact in double)
-        for (int pass = 0; pass < 2; ++pass) {
-            const Val cb = un(OpBitcast, VK::I32, c.id);
-            const Val lo = un(OpBitcast, VK::F32, bin(OpISub, VK::I32, cb.id, constU(1)).id);
-            const Val hi = un(OpBitcast, VK::F32, bin(OpIAdd, VK::I32, cb.id, constU(1)).id);
-            const Val mLo = d(OpFMul, d(OpFAdd, f64(lo), f64(c)), Val{constOf(VK::F64, 0.5).id, VK::F64});
-            const Val mHi = d(OpFMul, d(OpFAdd, f64(c), f64(hi)), Val{constOf(VK::F64, 0.5).id, VK::F64});
-            const Val down = bin(OpFOrdLessThan, VK::Bool, f64(x).id, d(OpFMul, mLo, mLo).id);
-            const Val up = bin(OpFOrdGreaterThan, VK::Bool, f64(x).id, d(OpFMul, mHi, mHi).id);
-            const Val positive = bin(OpSGreaterThan, VK::Bool, cb.id, constU(0));
-            c = select(bin(OpLogicalAnd, VK::Bool, down.id, positive.id), lo, select(up, hi, c));
+        auto u = [&](uint16_t op, Val a, Val b) { return bin(op, VK::U32, a.id, b.id); };
+        const SoftF32 X = unpack(x);
+        // x = M·2^(2t) with M = mant << (25 or 26) in [2^48, 2^50): √M has 25 bits
+        const Val odd = bin(OpINotEqual, VK::Bool, u(OpBitwiseAnd, X.exp, Val{constU(1), VK::U32}).id, constU(0));
+        const Val sh = select(odd, Val{constU(26), VK::U32}, Val{constU(25), VK::U32});
+        // digit by digit: two bits of M per step (root < 2^25, rem ≤ 2·root < 2^26)
+        Val root{constU(0), VK::U32}, rem{constU(0), VK::U32};
+        for (int j = 0; j < 25; ++j) {
+            // bits 48 − 2j, 49 − 2j of M: the mantissa shifted right by 48 − 2j − sh (or left)
+            const Val k = bin(OpISub, VK::I32, constU((uint32_t)(48 - 2 * j)), sh.id);
+            const Val right = bin(OpSGreaterThanEqual, VK::Bool, k.id, constU(0));
+            const Val two = u(OpBitwiseAnd,
+                select(right, u(OpShiftRightLogical, X.mant, select(right, k, Val{constU(0), VK::U32})),
+                       u(OpShiftLeftLogical, X.mant, select(right, Val{constU(0), VK::U32},
+                                                            bin(OpISub, VK::I32, constU(0), k.id)))),
+                Val{constU(3), VK::U32});
+            rem = u(OpBitwiseOr, u(OpShiftLeftLogical, rem, Val{constU(2), VK::U32}), two);
+            const Val trial = u(OpBitwiseOr, u(OpShiftLeftLogical, root, Val{constU(2), VK::U32}), Val{constU(1), VK::U32});
+            const Val ge = bin(OpUGreaterThanEqual, VK::Bool, rem.id, trial.id);
+            rem = select(ge, bin(OpISub, VK::U32, rem.id, trial.id), rem);
+            root = u(OpBitwiseOr, u(OpShiftLeftLogical, root, Val{constU(1), VK::U32}),
+                     select(ge, Val{constU(1), VK::U32}, Val{constU(0), VK::U32}));
         }
-        // NaN and negatives → NaN, ±0 and +∞ → themselves
-        const Val special = bin(OpLogicalOr, VK::Bool,
-            bin(OpLogicalOr, VK::Bool, bin(OpFOrdEqual, VK::Bool, x.id, constF(0.0f)).id,
-                bin(OpFOrdEqual, VK::Bool, x.id, constF(INFINITY)).id).id,
-            bin(OpFUnordNotEqual, VK::Bool, x.id, x.id).id);
-        c = select(special, x, c);
-        return select(bin(OpFOrdLessThan, VK::Bool, x.id, constF(0.0f)), Val{constF(NAN), VK::F32}, c);
+        // √x = root·2^(t) with t = (exp − 23 − sh) / 2; leading 1 at bit 24: E = t + 24
+        const Val t = bin(OpShiftRightArithmetic, VK::I32, bin(OpISub, VK::I32, X.exp.id,
+                          bin(OpIAdd, VK::I32, sh.id, constU(23)).id).id, constU(1));
+        const Val bits = roundPack(root, bin(OpIAdd, VK::I32, t.id, constU(24)), bin(OpINotEqual, VK::Bool, rem.id, constU(0)));
+        // NaN and negatives → NaN; ±0 and +∞ → themselves
+        const Val xb = un(OpBitcast, VK::U32, x.id);
+        Val res = select(bin(OpLogicalOr, VK::Bool, X.zero.id, X.inf.id), xb, bits);
+        res = select(bin(OpLogicalOr, VK::Bool, X.nan.id, bin(OpLogicalAnd, VK::Bool, X.neg.id,
+                         un(OpLogicalNot, VK::Bool, X.zero.id).id).id),
+                     Val{constU(0x7fc00000u), VK::U32}, res);
+        return un(OpBitcast, VK::F32, res.id);
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────

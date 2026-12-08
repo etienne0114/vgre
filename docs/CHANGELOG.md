@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Exact division and square root on every GPU
+
+- Exact-math float division and `sqrtf` no longer need `shaderFloat64`: they are computed on
+  the bit patterns in 32-bit integer arithmetic — operands unpacked (subnormals normalised),
+  a 25-bit restoring long division / 25-digit square root, round to nearest even with a sticky
+  bit, gradual underflow, overflow to ∞, IEEE special operands. They are the same on every
+  device (Intel Iris Xe and Apple GPUs, which have no fp64, now run them), need no subnormal
+  support from the device, and replace the fp64 residual correction and its
+  `VGRE_VULKAN_TEST_PERTURB_DIV` testing hook. Test: 262 144 operand pairs (categories now
+  drawn independently for both operands, so every special/subnormal/overflow pairing occurs),
+  bit for bit on lavapipe and the Iris Xe. Mutations caught (12): no ties-to-even, no remainder
+  sticky bit, subnormal shift off by one, no overflow to ∞, 24 quotient bits, 24 root digits,
+  exponent parity swapped, x/∞ ≠ 0, x/0 ≠ ∞, 0/0 ≠ NaN, √−x ≠ NaN, subnormal input exponent.
+
 ## 2026-12-08 — Subnormal probe; stale GPU kernels after re-initialisation
 
 - A device that does not report `shaderDenormPreserveFloat32` is now *measured*: once per
