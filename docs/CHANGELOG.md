@@ -4,6 +4,29 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Exact-math mode: kept subnormals, correctly rounded division and sqrt
+
+- Exact-math GPU kernels now ask the device to keep float subnormals and IEEE ±0/Inf/NaN
+  (`VK_KHR_shader_float_controls`: `DenormPreserve` / `SignedZeroInfNanPreserve` execution
+  modes); a device that does not report `shaderDenormPreserveFloat32` runs no exact float
+  arithmetic (integer kernels still qualify). Found by a new bit-for-bit test of +, −, × over
+  262 144 operand pairs (subnormals, the normal/subnormal boundary, overflow, specials): the
+  Intel Iris Xe flushed subnormals in 75 445 of them; with the execution mode, 0.
+- Float division and `sqrtf` are exact in exact-math mode on a device with `shaderFloat64`
+  (and subnormal preservation): an approximate double quotient / root is rounded to float and
+  corrected among its neighbours with residuals computed exactly in double (c·y, (c ± ½ulp)²),
+  ties to even, overflow at exactly 2^128 − 2^103, IEEE special operands. Such kernels now
+  qualify for automatic GPU selection there. In exact mode every float conversion, comparison
+  and arithmetic result is marked `NoContraction` (NIR's "exact"): lavapipe's compiler had
+  folded `f64(f32(q))` back to `q`, which silently skipped the rounding. Test: the same 262 144
+  pairs divided and square-rooted, bit for bit, on lavapipe — with the approximate results
+  deliberately perturbed by 2^−30 (`VGRE_VULKAN_TEST_PERTURB_DIV`, a testing hook) so the
+  correction is exercised although lavapipe's double division is already correctly rounded,
+  and `VGRE_VULKAN_ASSUME_DENORM_PRESERVE` (honoured only on a CPU implementation, which keeps
+  subnormals without advertising it). Mutations caught: no ties-to-even, no overflow rule, no
+  correction, no square-root nudge, unmarked conversions, no `DenormPreserve`. (Division by
+  zero is natively correct on lavapipe, so its special case is not distinguishable there.)
+
 ## 2026-12-08 — Automatic GPU selection (default on a hardware GPU)
 
 - Kernels are now placed on the GPU automatically when that cannot change their results: with

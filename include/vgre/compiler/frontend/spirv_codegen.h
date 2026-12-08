@@ -59,6 +59,10 @@ struct SpirvTarget {
     // value is used (thread order), printf (line order), and non-point texture sampling.
     bool exactMath = false;
     std::string subgroupWhy; // why not, when !subgroups
+    // VK_KHR_shader_float_controls: the device keeps fp32 subnormals / ±0, Inf and NaN
+    // when a shader asks. Exact-math kernels ask; a device that flushes subnormals
+    // cannot run their float arithmetic exactly (they are declined).
+    bool floatControls = false, denormPreserve32 = false, signedZeroInfNan32 = false;
 };
 
 struct SpirvParam {

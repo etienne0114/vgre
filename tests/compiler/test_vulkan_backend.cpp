@@ -182,6 +182,9 @@ int main() {
     // (errors and warnings only: info-level logging of every shader conversion overflows
     // the CI log, which then loses the test's own summary)
     if (!std::getenv("MVK_CONFIG_LOG_LEVEL")) setEnv("MVK_CONFIG_LOG_LEVEL", "2");
+    // lavapipe keeps float subnormals without advertising it: let exact-math division and
+    // sqrt run there (honoured only on a CPU implementation; GPUs report for themselves)
+    if (!std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE")) setEnv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE", "1");
     std::string dev;
     if (!fe::VulkanKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Vulkan device (%s)\n", dev.c_str());
@@ -1950,6 +1953,101 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         vgre_shutdown();
     }
 
+    {   // Exact-math mode, operation by operation, bit for bit against the host's IEEE float:
+        // +, −, × (including subnormal operands and results, overflow, infinities, NaN) on
+        // every device; correctly rounded division and square root where the device has
+        // shaderFloat64 (declined elsewhere) — ties to even, subnormal quotients, overflow
+        // to infinity, zero / infinite / NaN operands
+        const char* esrc = "extern \"C\" __global__ void ex(float* o, const float* a, const float* b, int n) {"
+                           " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;"
+                           " o[i] = a[i] * b[i]; o[n + i] = a[i] + b[i]; o[2 * n + i] = a[i] - b[i] * 0.5f; }";
+        const char* dsrc = "extern \"C\" __global__ void exd(float* o, const float* a, const float* b, int n) {"
+                           " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;"
+                           " o[i] = a[i] / b[i]; o[n + i] = sqrtf(a[i]); }";
+        const int n = 1 << 18;
+        std::mt19937 er(77);
+        std::vector<float> a(n), b(n);
+        auto pick = [&](std::vector<float>& v, int salt) {
+            for (int i = 0; i < n; ++i) {
+                uint32_t bits = er();
+                switch ((i + salt) % 8) {
+                    case 0: bits &= 0x807fffffu; break;                                   // subnormal
+                    case 1: bits = (bits & 0x80ffffffu) | 0x00800000u; break;              // near the smallest normal
+                    case 2: bits = (bits & 0x80ffffffu) | 0x7e800000u; break;              // near overflow
+                    case 3: { const uint32_t sp[] = {0, 0x80000000u, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x3f800000u, 0x40400000u, 0x00000001u};
+                              bits = sp[er() % 8]; break; }
+                    default: break;                                                       // anything
+                }
+                std::memcpy(&v[i], &bits, 4);
+            }
+        };
+        pick(a, 0);
+        pick(b, 3);
+        for (int i = 0; i < n; i += 9) { float t = a[i] * 0.5f; b[i] = 2.0f; a[i] = t == 0 ? a[i] : a[i]; }   // halving: ties in the subnormals
+        auto runExact = [&](const char* src, const char* name, int outs, std::vector<float>& out, std::string& err) {
+            auto gk = fe::VulkanKernel::compileSource(src, name, err, /*exactMath=*/true);
+            if (!gk) return false;
+            out.assign((size_t)outs * n, -7.0f);
+            Arena arena;
+            arena.add(out.data(), out.size() * 4);
+            arena.add(a.data(), a.size() * 4);
+            arena.add(b.data(), b.size() * 4);
+            float* po = out.data();
+            const float* pa = a.data();
+            const float* pb = b.data();
+            int nn = n;
+            void* args[] = {&po, &pa, &pb, &nn};
+            std::string why;
+            const bool ok = gk->launch({(uint32_t)(n / 256), 1, 1}, {256, 1, 1}, args, 4, arena.resolver(), &why);
+            CHECK(ok, std::string(name) + " exact launch: " + why);
+            return ok;
+        };
+        auto same = [](float x, float y) {   // bit-identical, any NaN matching any NaN
+            if (std::isnan(x) || std::isnan(y)) return std::isnan(x) && std::isnan(y);
+            return std::memcmp(&x, &y, 4) == 0;
+        };
+        std::vector<float> out;
+        std::string err;
+        size_t bad = 0;
+        const bool exactFloat = runExact(esrc, "ex", 3, out, err);
+        if (!exactFloat && err.find("subnormals") != std::string::npos) {
+            std::printf("exact        float arithmetic declined on this device: %s\n", err.c_str());
+        } else if (exactFloat) {
+            for (int i = 0; i < n; ++i) {
+                volatile float h = b[i] * 0.5f;
+                const float want[3] = {a[i] * b[i], a[i] + b[i], a[i] - h};
+                for (int k = 0; k < 3; ++k)
+                    if (!same(out[(size_t)k * n + i], want[k]) && bad++ < 3)
+                        std::printf("  ex op %d: %a op %a: gpu %a cpu %a\n", k, a[i], b[i], out[(size_t)k * n + i], want[k]);
+            }
+            std::printf("exact        +, -, *: %d operand pairs, %zu mismatches\n", n, bad);
+            CHECK(bad == 0, "exact-math +, -, * are the host's IEEE results (subnormals included)");
+        } else {
+            CHECK(false, "exact-math +, -, * compile: " + err);
+        }
+        err.clear();
+        // the approximate quotients and roots perturbed by ~2^-30, so the exact correction
+        // is exercised even where the driver's double division is already correctly rounded
+        setEnv("VGRE_VULKAN_TEST_PERTURB_DIV", "1");
+        const bool exactDiv = runExact(dsrc, "exd", 2, out, err);
+        setEnv("VGRE_VULKAN_TEST_PERTURB_DIV", nullptr);
+        if (exactDiv) {
+            bad = 0;
+            for (int i = 0; i < n; ++i) {
+                const float want[2] = {a[i] / b[i], std::sqrt(a[i])};
+                for (int k = 0; k < 2; ++k)
+                    if (!same(out[(size_t)k * n + i], want[k]) && bad++ < 3)
+                        std::printf("  exd op %d: %a, %a: gpu %a cpu %a\n", k, a[i], b[i], out[(size_t)k * n + i], want[k]);
+            }
+            std::printf("exact        /, sqrt: %d operand pairs, %zu mismatches\n", n, bad);
+            CHECK(bad == 0, "exact-math / and sqrtf are correctly rounded");
+        } else {
+            std::printf("exact        /, sqrt declined: %s\n", err.c_str());
+            CHECK(err.find("shaderFloat64") != std::string::npos || err.find("subnormals") != std::string::npos,
+                  "exact division is declined only without shaderFloat64 or subnormal preservation: " + err);
+        }
+    }
+
     {   // Automatic GPU selection (VGRE_EXEC_BACKEND=auto here; unset, on a hardware GPU): an
         // exact kernel gets an exact-math GPU tier; per launch size the first launch runs on
         // the CPU, the second on the GPU, later ones on the faster — every result bit-identical.
@@ -1958,9 +2056,17 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         setEnv("VGRE_EXEC_BACKEND", "auto");
         CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init (auto)");
         auto& eng = vgre::core::RuntimeEngine::instance();
-        const char* exact = "extern \"C\" __global__ void au_exact(float* y, const float* x, const float* z, int n) {"
-                            " int i = blockIdx.x * blockDim.x + threadIdx.x;"
-                            " if (i < n) y[i] = x[i] * z[i] + x[i] * 3.0f - z[i] * x[i] * 0.5f; }";
+        const char* fexact = "extern \"C\" __global__ void au_exact(float* y, const float* x, const float* z, int n) {"
+                             " int i = blockIdx.x * blockDim.x + threadIdx.x;"
+                             " if (i < n) y[i] = x[i] * z[i] + x[i] * 3.0f - z[i] * x[i] * 0.5f; }";
+        // a device that may flush float subnormals runs only exact integer code: use one then
+        const char* iexact = "extern \"C\" __global__ void au_exact(int* y, const int* x, const int* z, int n) {"
+                             " int i = blockIdx.x * blockDim.x + threadIdx.x;"
+                             " if (i < n) y[i] = x[i] * z[i] + (x[i] >> 3) - (z[i] ^ (x[i] * 7)); }";
+        std::string ferr;
+        const bool floatExact = fe::VulkanKernel::compileSource(fexact, "au_exact", ferr, true) != nullptr;
+        const char* exact = floatExact ? fexact : iexact;
+        std::printf("auto         exact float arithmetic on this device: %s\n", floatExact ? "yes" : ferr.c_str());
         const char* inexact = "extern \"C\" __global__ void au_div(float* y, const float* x, const float* z, int n) {"
                               " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) y[i] = x[i] / z[i]; }";
         const char* inexact2 = "extern \"C\" __global__ void au_sqrt(float* y, const float* x, const float* z, int n) {"
@@ -1973,21 +2079,33 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
               vgre_register_kernel("au_slot", order, &k3) == VGRE_SUCCESS &&
               vgre_register_kernel("au_sqrt", inexact2, &k3) == VGRE_SUCCESS, "register (auto)");
         CHECK(eng.backendKernelAutoGpuByName("au_exact") == 1, "auto: the exact kernel has a GPU tier");
-        CHECK(eng.backendKernelAutoGpuByName("au_div") <= 0, "auto: a float division stays on the CPU tiers");
-        CHECK(eng.backendKernelAutoGpuByName("au_sqrt") <= 0, "auto: sqrtf stays on the CPU tiers");
+        // division and sqrtf qualify exactly where the device has shaderFloat64 and keeps subnormals
+        std::string derr;
+        const bool divExact = fe::VulkanKernel::compileSource(inexact, "au_div", derr, true) != nullptr;
+        CHECK((eng.backendKernelAutoGpuByName("au_div") == 1) == divExact, "auto: a float division has a GPU tier only where exact");
+        CHECK((eng.backendKernelAutoGpuByName("au_sqrt") == 1) == divExact, "auto: sqrtf has a GPU tier only where exact");
         CHECK(eng.backendKernelAutoGpuByName("au_slot") <= 0, "auto: an atomic's returned value keeps the CPU tiers");
         const int n = 300000;
         void *dx = nullptr, *dz = nullptr, *dy = nullptr;
         CHECK(vgre_malloc(&dx, n * 4) == VGRE_SUCCESS && vgre_malloc(&dz, n * 4) == VGRE_SUCCESS &&
               vgre_malloc(&dy, n * 4) == VGRE_SUCCESS, "malloc (auto)");
         if (dx && dz && dy) {
-            std::uniform_real_distribution<float> U(-1000, 1000);
-            for (int i = 0; i < n; ++i) { ((float*)dx)[i] = U(rng); ((float*)dz)[i] = U(rng); }
-            std::vector<float> ref(n);
-            for (int i = 0; i < n; ++i) {   // the IEEE float result, each operation rounded
-                const float xv = ((float*)dx)[i], zv = ((float*)dz)[i];
-                volatile float a = xv * zv, b = xv * 3.0f, c = zv * xv, d = c * 0.5f, e = a + b;
-                ref[i] = e - d;
+            std::vector<uint32_t> ref(n);
+            if (floatExact) {
+                std::uniform_real_distribution<float> U(-1000, 1000);
+                for (int i = 0; i < n; ++i) { ((float*)dx)[i] = U(rng); ((float*)dz)[i] = U(rng); }
+                for (int i = 0; i < n; ++i) {   // the IEEE float result, each operation rounded
+                    const float xv = ((float*)dx)[i], zv = ((float*)dz)[i];
+                    volatile float a = xv * zv, b = xv * 3.0f, c = zv * xv, d = c * 0.5f, e = a + b;
+                    const float r = e - d;
+                    std::memcpy(&ref[i], &r, 4);
+                }
+            } else {
+                for (int i = 0; i < n; ++i) { ((int*)dx)[i] = (int)rng(); ((int*)dz)[i] = (int)rng(); }
+                for (int i = 0; i < n; ++i) {
+                    const uint32_t xv = (uint32_t)((int*)dx)[i], zv = (uint32_t)((int*)dz)[i];
+                    ref[i] = xv * zv + (uint32_t)(((int*)dx)[i] >> 3) - (zv ^ (xv * 7u));
+                }
             }
             int nn = n;
             void* args[] = {&dy, &dx, &dz, &nn};
@@ -1995,7 +2113,7 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             int64_t gpuBefore = eng.backendKernelGpuLaunchesByName("au_exact");
             bool allSame = true;
             for (int rep = 0; rep < 4; ++rep) {
-                std::fill((float*)dy, (float*)dy + n, -1.0f);
+                std::fill((uint32_t*)dy, (uint32_t*)dy + n, 0xdeadbeefu);
                 CHECK(vgre_launch_kernel(k1, grid, block, args, 4, 0, 0) == VGRE_SUCCESS, "launch (auto)");
                 vgre_synchronize();
                 allSame &= std::memcmp(dy, ref.data(), (size_t)n * 4) == 0;
@@ -2004,7 +2122,7 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             }
             std::printf("auto         4 launches (%lld on the GPU), results %s\n",
                         (long long)(eng.backendKernelGpuLaunchesByName("au_exact") - gpuBefore), allSame ? "bit-identical" : "DIFFERENT");
-            CHECK(allSame, "auto: every launch's result is the IEEE result, bit for bit");
+            CHECK(allSame, "auto: every launch's result is the exact (IEEE / integer) result, bit for bit");
             vgre_free(dx);
             vgre_free(dz);
             vgre_free(dy);

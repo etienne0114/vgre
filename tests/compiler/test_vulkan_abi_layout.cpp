@@ -425,6 +425,11 @@ static void checks() {
     CHECK_SIZE(VkPhysicalDeviceShaderAtomicInt64Features);
     CHECK_OFF(VkPhysicalDeviceShaderAtomicInt64Features, shaderBufferInt64Atomics);
     CHECK_OFF(VkPhysicalDeviceShaderAtomicInt64Features, shaderSharedInt64Atomics);
+    CHECK_SIZE(VkPhysicalDeviceFloatControlsProperties);
+    CHECK_OFF(VkPhysicalDeviceFloatControlsProperties, denormBehaviorIndependence);
+    CHECK_OFF(VkPhysicalDeviceFloatControlsProperties, shaderSignedZeroInfNanPreserveFloat32);
+    CHECK_OFF(VkPhysicalDeviceFloatControlsProperties, shaderDenormPreserveFloat32);
+    CHECK_OFF(VkPhysicalDeviceFloatControlsProperties, shaderRoundingModeRTZFloat64);
     CHECK_SIZE(VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT);
     CHECK_OFF(VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT, requiredSubgroupSize);
     static_assert((long long)vgre::vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 == (long long)VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, "sType");
@@ -434,6 +439,7 @@ static void checks() {
     static_assert((long long)vgre::vk::VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT == (long long)VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT, "sType");
     static_assert((long long)vgre::vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT == (long long)VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT, "sType");
     static_assert((long long)vgre::vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES == (long long)VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES, "sType");
+    static_assert((long long)vgre::vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES == (long long)VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES, "sType");
     static_assert((long long)vgre::vk::VK_SUBGROUP_FEATURE_SHUFFLE_BIT == (long long)VK_SUBGROUP_FEATURE_SHUFFLE_BIT, "subgroup bit");
     static_assert((long long)vgre::vk::VK_SUBGROUP_FEATURE_ARITHMETIC_BIT == (long long)VK_SUBGROUP_FEATURE_ARITHMETIC_BIT, "subgroup bit");
     static_assert((long long)vgre::vk::VK_SUBGROUP_FEATURE_BALLOT_BIT == (long long)VK_SUBGROUP_FEATURE_BALLOT_BIT, "subgroup bit");

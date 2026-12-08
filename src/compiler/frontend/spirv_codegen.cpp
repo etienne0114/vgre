@@ -13,6 +13,8 @@
 
 #include "vgre/compiler/frontend/spirv_codegen.h"
 
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -663,8 +665,18 @@ public:
         emit(w, OpCapability, {Cap_Shader});
         if (usesF64_) emit(w, OpCapability, {Cap_Float64});
         if (tI64_) emit(w, OpCapability, {Cap_Int64});
+        const bool preserve = target_.exactMath && target_.floatControls && target_.denormPreserve32;
+        if (preserve) {
+            emit(w, OpCapability, {4464 /*DenormPreserve*/});
+            if (target_.signedZeroInfNan32) emit(w, OpCapability, {4466 /*SignedZeroInfNanPreserve*/});
+        }
         if (usesI64Atomics_) emit(w, OpCapability, {Cap_Int64Atomics});
         for (uint32_t cap : subgroupCaps_) emit(w, OpCapability, {cap});
+        if (preserve) {
+            std::vector<uint32_t> ops;
+            appendString(ops, "SPV_KHR_float_controls");
+            emitv(w, 10 /*OpExtension*/, ops);
+        }
         {
             std::vector<uint32_t> ops = {glsl_};
             appendString(ops, "GLSL.std.450");
@@ -680,6 +692,10 @@ public:
             emitv(w, OpEntryPoint, ops);
         }
         emit(w, OpExecutionMode, {mainId, 17 /*LocalSize*/, target_.block.x, target_.block.y, target_.block.z});
+        if (preserve) {   // keep fp32 (and fp64, used for exact division) subnormals; IEEE ±0/Inf/NaN
+            emit(w, OpExecutionMode, {mainId, 4459 /*DenormPreserve*/, 32});
+            if (target_.signedZeroInfNan32) emit(w, OpExecutionMode, {mainId, 4461 /*SignedZeroInfNanPreserve*/, 32});
+        }
         w.insert(w.end(), annots_.begin(), annots_.end());
         w.insert(w.end(), globals_.begin(), globals_.end());
         w.insert(w.end(), functions_.begin(), functions_.end());
@@ -724,6 +740,7 @@ private:
     std::map<std::string, TexParam> texParams_, surfParams_;
     SpirvKernel* out_ = nullptr;
     int inLoop_ = 0;
+    bool rawDiv_ = false;   // emitting the approximate quotient / root inside divExact / sqrtExact
     const Expr* discarded_ = nullptr;   // the expression statement being emitted   // statically inside a loop (header, condition or body)
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
@@ -1033,21 +1050,34 @@ private:
     Val un(uint16_t op, VK k, uint32_t a) {
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a});
+        // exact math: float conversions and negation must not be folded or re-associated
+        if (target_.exactMath && (op == OpConvertFToU || op == OpConvertFToS || op == OpConvertSToF ||
+                                  op == OpConvertUToF || op == OpFConvert || op == OpFNegate))
+            emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }
     Val bin(uint16_t op, VK k, uint32_t a, uint32_t b) {
         if (target_.appleMetal && inLoop_ > 0 && isInt(k) && is64(k))
             reject("64-bit integer arithmetic inside a loop fails Apple's Metal compiler (MoltenVK)");
-        if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem))
-            reject("floating-point division is not exact on Vulkan (exact-math mode)");
+        if (target_.exactMath && k == VK::F32 && op == OpFDiv && target_.float64 && !rawDiv_)
+            return divExact({a, VK::F32}, {b, VK::F32});
+        if (target_.exactMath && isFloat(k) && !(target_.floatControls && target_.denormPreserve32))
+            reject("this device may flush float subnormals (no shaderDenormPreserveFloat32): float arithmetic is not exact (exact-math mode)");
+        if (target_.exactMath && isFloat(k) && (op == OpFDiv || op == OpFRem) && !rawDiv_)
+            reject("floating-point division is not exact on Vulkan without shaderFloat64 (exact-math mode)");
         const uint32_t id = newId();
         body(op, {typeOf(k), id, a, b});
-        if (target_.exactMath && isFloat(k) && (op == OpFAdd || op == OpFSub || op == OpFMul))
+        // exact math: float arithmetic and comparisons are "exact" (NoContraction → NIR's exact
+        // flag): never fused, re-associated, or rewritten in a NaN-unsafe way
+        if (target_.exactMath && ((isFloat(k) && (op == OpFAdd || op == OpFSub || op == OpFMul)) ||
+                                  (op >= OpFOrdEqual && op <= 191 /*OpFUnordGreaterThanEqual*/)))
             emit(annots_, OpDecorate, {id, 42 /*NoContraction*/});
         return {id, k};
     }
     Val ext(uint32_t inst, VK k, std::initializer_list<uint32_t> args) {
-        if (target_.exactMath) {   // GLSL.std.450 functions that are exact
+        if (target_.exactMath && inst == G_Sqrt && k == VK::F32 && target_.float64 && !rawDiv_)
+            return sqrtExact({*args.begin(), VK::F32});
+        if (target_.exactMath && !rawDiv_) {   // GLSL.std.450 functions that are exact
             static const std::set<uint32_t> kExact = {G_RoundEven, G_Trunc, G_FAbs, G_SAbs, G_Floor, G_Ceil,
                                                       G_UMin, G_SMin, G_UMax, G_SMax, G_FClamp, G_NMin, G_NMax,
                                                       G_Ldexp, G_FindUMsb};
@@ -1080,6 +1110,8 @@ private:
         if (isInt(v.k) && is64(v.k)) return int64ToFloat(v, to);
         if (isInt(v.k)) return un(isSigned(v.k) ? OpConvertSToF : OpConvertUToF, to, v.id);
         if (isInt(to)) return un(isSigned(to) ? OpConvertFToS : OpConvertFToU, to, v.id);
+        // (exact math marks it NoContraction in un(): lavapipe's NIR folded an unmarked
+        // f2f64(f2f32(q)) back to q, breaking exact division)
         return un(OpFConvert, to, v.id);                          // F32 <-> F64
     }
     Val truth(Val v) { return conv(v, VK::Bool); }
@@ -2865,6 +2897,100 @@ private:
         const uint32_t r = newId();
         body(OpLoad, {tF32_, r, resVar});
         return {r, VK::F32};
+    }
+
+    // Correctly rounded float division and square root (exact-math mode on a device with
+    // shaderFloat64; Vulkan's own are accurate only to 2.5 ulp). An approximate result is
+    // rounded to float, then the float and its two neighbours are judged by residuals
+    // computed exactly in double: c·y and (c ± ½ulp)² need at most 49 / 50 significant bits.
+    Val f64(Val v) { return conv(v, VK::F64); }
+    static bool perturbApprox() {
+        const char* e = std::getenv("VGRE_VULKAN_TEST_PERTURB_DIV");
+        return e && e[0] == '1';
+    }
+    Val divExact(Val x, Val y) {
+        auto d = [&](uint16_t op, Val a, Val b) { const Val r = bin(op, VK::F64, a.id, b.id); noContract(r); return r; };
+        auto fabsF = [&](Val v) { return un(OpBitcast, VK::F32, bin(OpBitwiseAnd, VK::U32, un(OpBitcast, VK::U32, v.id).id, constU(0x7fffffffu)).id); };
+        auto isnan = [&](Val v) { return bin(OpFUnordNotEqual, VK::Bool, v.id, v.id); };
+        auto ieqF = [&](Val v, float c) { return bin(OpFOrdEqual, VK::Bool, v.id, constF(c)); };
+        const Val ax = fabsF(x), ay = fabsF(y);
+        const Val inf{constF(INFINITY), VK::F32};
+        const Val sign = bin(OpBitwiseAnd, VK::U32, bin(OpBitwiseXor, VK::U32, un(OpBitcast, VK::U32, x.id).id,
+                                                       un(OpBitcast, VK::U32, y.id).id).id, constU(0x80000000u));
+        auto withSign = [&](Val mag) { return un(OpBitcast, VK::F32, bin(OpBitwiseOr, VK::U32, un(OpBitcast, VK::U32, mag.id).id, sign.id).id); };
+        // |x| / |y| for finite nonzero operands
+        rawDiv_ = true;
+        Val q = d(OpFDiv, f64(ax), f64(ay));
+        rawDiv_ = false;
+        // Testing hook: make the approximate quotient off by ~2^−30 (relative), as a GPU
+        // divider may be, so the correction below is exercised on drivers whose double
+        // division happens to be correctly rounded (lavapipe)
+        if (perturbApprox()) q = d(OpFMul, q, Val{constOf(VK::F64, 1.0 + std::ldexp(1.0, -30)).id, VK::F64});
+        const Val c0 = conv(q, VK::F32);   // round to nearest even
+        const Val c0b = un(OpBitcast, VK::I32, c0.id);
+        auto resid = [&](Val c) {   // |ax − c·ay|, exact
+            return ext(G_FAbs, VK::F64, {d(OpFSub, f64(ax), d(OpFMul, f64(c), f64(ay))).id});
+        };
+        Val best = c0, bestR = resid(c0);
+        for (int dlt : {-1, 1}) {
+            const Val cb = bin(OpIAdd, VK::I32, c0b.id, constU((uint32_t)dlt));
+            // stay among finite non-negative floats
+            const Val valid = bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, cb.id, constU(0)).id,
+                                  bin(OpSLessThanEqual, VK::Bool, cb.id, constU(0x7f7fffffu)).id);
+            const Val c = un(OpBitcast, VK::F32, cb.id);
+            const Val r = resid(c);
+            const Val even = bin(OpIEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, cb.id, constU(1)).id, constU(0));
+            const Val better = bin(OpLogicalAnd, VK::Bool, valid.id,
+                bin(OpLogicalOr, VK::Bool, bin(OpFOrdLessThan, VK::Bool, r.id, bestR.id).id,
+                    bin(OpLogicalAnd, VK::Bool, bin(OpFOrdEqual, VK::Bool, r.id, bestR.id).id, even.id).id).id);
+            best = select(better, c, best);
+            bestR = select(better, r, bestR);
+        }
+        // overflow: the exact quotient reaches FLT_MAX + ½ulp = 2^128 − 2^103 (checked exactly)
+        const Val over = bin(OpFOrdGreaterThanEqual, VK::Bool, f64(ax).id,
+                             d(OpFMul, Val{constOf(VK::F64, 340282356779733661637539395458142568448.0).id, VK::F64}, f64(ay)).id);
+        Val mag = select(over, inf, best);
+        // special operands, as IEEE
+        const Val nanV{constF(NAN), VK::F32};
+        const Val xz = ieqF(ax, 0.0f), yz = ieqF(ay, 0.0f), xi = ieqF(ax, INFINITY), yi = ieqF(ay, INFINITY);
+        mag = select(yi, Val{constF(0.0f), VK::F32}, mag);
+        mag = select(xi, inf, mag);
+        mag = select(yz, inf, mag);
+        mag = select(xz, Val{constF(0.0f), VK::F32}, mag);
+        Val r = withSign(mag);
+        const Val isNaN = bin(OpLogicalOr, VK::Bool,
+            bin(OpLogicalOr, VK::Bool, isnan(x).id, isnan(y).id).id,
+            bin(OpLogicalOr, VK::Bool, bin(OpLogicalAnd, VK::Bool, xz.id, yz.id).id,
+                bin(OpLogicalAnd, VK::Bool, xi.id, yi.id).id).id);
+        return select(isNaN, nanV, r);
+    }
+    Val sqrtExact(Val x) {
+        auto d = [&](uint16_t op, Val a, Val b) { const Val r = bin(op, VK::F64, a.id, b.id); noContract(r); return r; };
+        rawDiv_ = true;
+        Val s = ext(G_Sqrt, VK::F64, {f64(x).id});
+        rawDiv_ = false;
+        if (perturbApprox()) s = d(OpFMul, s, Val{constOf(VK::F64, 1.0 - std::ldexp(1.0, -30)).id, VK::F64});
+        Val c = conv(s, VK::F32);
+        // nudge to the float whose rounding interval holds √x: compare x with the squares
+        // of the midpoints to the neighbours (exact in double)
+        for (int pass = 0; pass < 2; ++pass) {
+            const Val cb = un(OpBitcast, VK::I32, c.id);
+            const Val lo = un(OpBitcast, VK::F32, bin(OpISub, VK::I32, cb.id, constU(1)).id);
+            const Val hi = un(OpBitcast, VK::F32, bin(OpIAdd, VK::I32, cb.id, constU(1)).id);
+            const Val mLo = d(OpFMul, d(OpFAdd, f64(lo), f64(c)), Val{constOf(VK::F64, 0.5).id, VK::F64});
+            const Val mHi = d(OpFMul, d(OpFAdd, f64(c), f64(hi)), Val{constOf(VK::F64, 0.5).id, VK::F64});
+            const Val down = bin(OpFOrdLessThan, VK::Bool, f64(x).id, d(OpFMul, mLo, mLo).id);
+            const Val up = bin(OpFOrdGreaterThan, VK::Bool, f64(x).id, d(OpFMul, mHi, mHi).id);
+            const Val positive = bin(OpSGreaterThan, VK::Bool, cb.id, constU(0));
+            c = select(bin(OpLogicalAnd, VK::Bool, down.id, positive.id), lo, select(up, hi, c));
+        }
+        // NaN and negatives → NaN, ±0 and +∞ → themselves
+        const Val special = bin(OpLogicalOr, VK::Bool,
+            bin(OpLogicalOr, VK::Bool, bin(OpFOrdEqual, VK::Bool, x.id, constF(0.0f)).id,
+                bin(OpFOrdEqual, VK::Bool, x.id, constF(INFINITY)).id).id,
+            bin(OpFUnordNotEqual, VK::Bool, x.id, x.id).id);
+        c = select(special, x, c);
+        return select(bin(OpFOrdLessThan, VK::Bool, x.id, constF(0.0f)), Val{constF(NAN), VK::F32}, c);
     }
 
     // ── Warp emulation through workgroup memory ────────────────────────────────

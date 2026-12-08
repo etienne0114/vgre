@@ -41,6 +41,7 @@ struct Device {
     bool float64 = false;
     bool apple = false;        // an Apple GPU (MoltenVK): see SpirvTarget::appleMetal
     bool hardware = false;     // a GPU, not a CPU implementation (lavapipe)
+    bool floatControls = false, denormPreserve32 = false, signedZeroInfNan32 = false;   // VK_KHR_shader_float_controls
     bool int64 = false;
     bool atomic64 = false, atomic64Shared = false;   // VK_KHR_shader_atomic_int64
     // Warp intrinsics run as subgroup operations when the device has 32-wide
@@ -309,7 +310,7 @@ struct Device {
         enabled.shaderInt64 = supported.shaderInt64;
 
         std::vector<const char*> devExts;
-        bool sizeControlExt = false, atomic64Ext = false;
+        bool sizeControlExt = false, atomic64Ext = false, floatControlsExt = false;
         {
             uint32_t n = 0;
             vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, nullptr);
@@ -320,6 +321,7 @@ struct Device {
                     devExts.push_back("VK_KHR_portability_subset");
                 if (!std::strcmp(p.extensionName, "VK_EXT_subgroup_size_control")) sizeControlExt = true;
                 if (!std::strcmp(p.extensionName, "VK_KHR_shader_atomic_int64")) atomic64Ext = true;
+                if (!std::strcmp(p.extensionName, "VK_KHR_shader_float_controls")) floatControlsExt = true;
             }
         }
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sizeFeat{};
@@ -341,6 +343,26 @@ struct Device {
             atomic64 = atomFeat.shaderBufferInt64Atomics != 0;
             atomic64Shared = atomFeat.shaderSharedInt64Atomics != 0;
             if (atomic64 || atomic64Shared) devExts.push_back("VK_KHR_shader_atomic_int64");
+        }
+        // VK_KHR_shader_float_controls: whether shaders may keep fp32/fp64 subnormals
+        // (DenormPreserve) and IEEE ±0 / Inf / NaN (SignedZeroInfNanPreserve) on request
+        if (floatControlsExt && vkGetPhysicalDeviceProperties2) {
+            VkPhysicalDeviceFloatControlsProperties fc{};
+            fc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+            VkPhysicalDeviceProperties2 p2{};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &fc;
+            vkGetPhysicalDeviceProperties2(physical, &p2);
+            denormPreserve32 = fc.shaderDenormPreserveFloat32 != 0;
+            // Testing hook: a CPU implementation (lavapipe) computes with the host's IEEE
+            // floats and keeps subnormals although it does not advertise it; the test sets
+            // VGRE_VULKAN_ASSUME_DENORM_PRESERVE=1 to exercise exact-math division there.
+            // Ignored on GPUs, where only the device's own report counts.
+            if (const char* e = std::getenv("VGRE_VULKAN_ASSUME_DENORM_PRESERVE"); e && e[0] == '1' && p2.properties.deviceType == 4 /*CPU*/)
+                denormPreserve32 = true;
+            signedZeroInfNan32 = fc.shaderSignedZeroInfNanPreserveFloat32 != 0;
+            devExts.push_back("VK_KHR_shader_float_controls");
+            floatControls = true;
         }
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo qci{};
@@ -492,6 +514,9 @@ struct VulkanKernel::Impl {
         t.atomic64Shared = d.atomic64Shared;
         t.appleMetal = d.apple;
         t.exactMath = exactMath;
+        t.floatControls = d.floatControls;
+        t.denormPreserve32 = d.denormPreserve32;
+        t.signedZeroInfNan32 = d.signedZeroInfNan32;
         t.subgroups = d.warp && !forceWarpEmulation();
         t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
         if (!emitSpirv(*module, *kernel, t, p->spirv, why)) return nullptr;
@@ -628,6 +653,9 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.atomic64Shared = d.atomic64Shared;
     t.appleMetal = d.apple;
     t.exactMath = exactMath;
+    t.floatControls = d.floatControls;
+    t.denormPreserve32 = d.denormPreserve32;
+    t.signedZeroInfNan32 = d.signedZeroInfNan32;
     t.subgroups = d.warp && !forceWarpEmulation();
     t.subgroupWhy = d.warp ? std::string("emulation forced by VGRE_VULKAN_WARP_EMULATION") : d.warpWhy;
     SpirvKernel probe;

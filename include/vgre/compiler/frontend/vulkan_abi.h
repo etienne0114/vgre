@@ -84,6 +84,7 @@ enum : int32_t {
     VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO_EXT = 1000225001,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT = 1000225002,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES = 1000180000,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES = 1000197000,
 };
 enum : uint32_t {
     VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
@@ -482,6 +483,28 @@ struct VkPhysicalDeviceSubgroupSizeControlFeaturesEXT {
     void*              pNext;
     VkBool32           subgroupSizeControl;
     VkBool32           computeFullSubgroups;
+};
+// VK_KHR_shader_float_controls (core in Vulkan 1.2).
+struct VkPhysicalDeviceFloatControlsProperties {
+    VkStructureType    sType;
+    void*              pNext;
+    int32_t            denormBehaviorIndependence;   // VkShaderFloatControlsIndependence
+    int32_t            roundingModeIndependence;
+    VkBool32           shaderSignedZeroInfNanPreserveFloat16;
+    VkBool32           shaderSignedZeroInfNanPreserveFloat32;
+    VkBool32           shaderSignedZeroInfNanPreserveFloat64;
+    VkBool32           shaderDenormPreserveFloat16;
+    VkBool32           shaderDenormPreserveFloat32;
+    VkBool32           shaderDenormPreserveFloat64;
+    VkBool32           shaderDenormFlushToZeroFloat16;
+    VkBool32           shaderDenormFlushToZeroFloat32;
+    VkBool32           shaderDenormFlushToZeroFloat64;
+    VkBool32           shaderRoundingModeRTEFloat16;
+    VkBool32           shaderRoundingModeRTEFloat32;
+    VkBool32           shaderRoundingModeRTEFloat64;
+    VkBool32           shaderRoundingModeRTZFloat16;
+    VkBool32           shaderRoundingModeRTZFloat32;
+    VkBool32           shaderRoundingModeRTZFloat64;
 };
 // VK_KHR_shader_atomic_int64 (core in Vulkan 1.2).
 struct VkPhysicalDeviceShaderAtomicInt64Features {
