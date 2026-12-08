@@ -2245,6 +2245,96 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         setEnv("VGRE_EXEC_BACKEND", nullptr);
     }
 
+    {   // Zero copy at awkward host addresses: an allocation 4 bytes past a page start (so
+        // its buffer binds before it and the pointers skip the slack), pointers into its
+        // middle, a 12-byte struct, 64-bit integers whose 8-byte elements a 4-byte slack
+        // does not divide (then copied), and a surface 8 bytes past a page — every result
+        // exact, each buffer used in place or copied, never both, and in place wherever
+        // host import is on and the slack is whole elements.
+        using vgre::core::TextureManager;
+        using vgre::core::TextureElementType;
+        const char* zsrc = R"(
+struct V3 { float a; float b; float c; };
+extern "C" __global__ void zc(const float* x, float* y, V3* v, cudaSurfaceObject_t s, unsigned long long* w, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  y[i] = x[i] * 2.0f + y[i] + (float)i;
+  V3 t = v[i]; t.a += 1.0f; t.b = t.a + t.c; v[i] = t;
+  surf2Dwrite(x[i] + 0.5f, s, i % 16, i / 16);
+  w[i] = w[i] * 3ull + ((unsigned long long)i << 33);
+})";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(zsrc, "zc", err);
+        auto ck = fe::CompiledKernel::compileSource(zsrc, "zc", err);
+        CHECK(gk && ck, "zero-copy kernel compiles: " + err);
+        const int N = 256;
+        for (size_t lead : {(size_t)4, (size_t)8, (size_t)20, (size_t)24, (size_t)68, (size_t)1028, (size_t)4088, (size_t)4092}) {
+            if (!gk || !ck) break;
+            auto pageOf = [](std::vector<uint8_t>& v) {
+                return (uint8_t*)(((uintptr_t)v.data() + 4095) & ~(uintptr_t)4095);
+            };
+            std::vector<uint8_t> fstore(4096 * 4), vstore(4096 * 6), sstore(4096 * 4), wstore(4096 * 4);
+            float* fa = (float*)(pageOf(fstore) + lead);                  // x = fa, y = fa + N
+            uint8_t* va = pageOf(vstore) + lead;                            // N V3s
+            float* sa = (float*)(pageOf(sstore) + 8);                       // a 16 × 16 float surface
+            uint8_t* wa = pageOf(wstore) + lead;                            // N 64-bit integers
+            std::vector<uint64_t> wh(N);
+            for (int i = 0; i < N; ++i) wh[i] = 0x9e3779b97f4a7c15ull * (uint64_t)(i + 1);
+            std::memcpy(wa, wh.data(), wh.size() * 8);
+            std::vector<float> fh(2 * N), vh(3 * N), sh(N, 0.0f);
+            for (int i = 0; i < 2 * N; ++i) fh[i] = (float)((i * 7919) % 1000) * 0.25f - 100.0f;
+            for (int i = 0; i < 3 * N; ++i) vh[i] = (float)((i * 104729) % 777) * 0.5f;
+            std::memcpy(fa, fh.data(), fh.size() * 4);
+            std::memcpy(va, vh.data(), vh.size() * 4);
+            std::memcpy(sa, sh.data(), sh.size() * 4);
+            using vgre::core::SurfaceId;
+            SurfaceId sg = 0, sc = 0;
+            TextureManager::instance().createSurface(sg, sa, 16, 16, 4, TextureElementType::FLOAT32);
+            TextureManager::instance().createSurface(sc, sh.data(), 16, 16, 4, TextureElementType::FLOAT32);
+            Arena arena;
+            arena.add(fa, 2 * N * 4);
+            arena.add(va, 3 * N * 4);
+            arena.add(wa, N * 8);
+            float *gx = fa, *gy = fa + N, *hx = fh.data(), *hy = fh.data() + N;
+            void *gv = va, *hv = vh.data(), *gw = wa, *hw = wh.data();
+            unsigned long long hsg = sg, hsc = sc;
+            int n = N;
+            void* ga[] = {&gx, &gy, &gv, &hsg, &gw, &n};
+            void* ca[] = {&hx, &hy, &hv, &hsc, &hw, &n};
+            uint64_t i0 = 0, c0 = 0, i1 = 0, c1 = 0;
+            fe::VulkanKernel::bufferStats(i0, c0);
+            std::string why;
+            CHECK(gk->launch({N / 64, 1, 1}, {64, 1, 1}, ga, 6, arena.resolver(), &why), "zero-copy GPU launch: " + why);
+            fe::VulkanKernel::bufferStats(i1, c1);
+            CHECK(ck->launch({N / 64, 1, 1}, {64, 1, 1}, ca, 6), "zero-copy CPU launch");
+            const bool same = std::memcmp(fa, fh.data(), fh.size() * 4) == 0 &&
+                              std::memcmp(va, vh.data(), vh.size() * 4) == 0 &&
+                              std::memcmp(sa, sh.data(), sh.size() * 4) == 0 &&
+                              std::memcmp(wa, wh.data(), wh.size() * 8) == 0;
+            CHECK(same, "zero copy at lead " + std::to_string(lead) + ": GPU == CPU in place");
+            CHECK(i1 - i0 + c1 - c0 == 4, "four buffers, each used in place or copied");
+            // the slack is lead mod the buffer alignment (a power of two): whole 8-byte
+            // elements when lead is a multiple of 8
+            if (fe::VulkanKernel::hostImportAvailable())
+                CHECK(i1 - i0 >= (lead % 8 ? 3u : 4u), "buffers used in place (lead " + std::to_string(lead) + ")");
+            std::printf("zero-copy    lead %4zu: %llu in place, %llu copied\n", lead, (unsigned long long)(i1 - i0),
+                        (unsigned long long)(c1 - c0));
+            TextureManager::instance().destroySurface(sg);
+            TextureManager::instance().destroySurface(sc);
+        }
+    }
+
+    {   // Every case above ran with its buffers used in place where the device imports host
+        // memory (VK_EXT_external_memory_host), else copied in and out
+        uint64_t imported = 0, copied = 0;
+        fe::VulkanKernel::bufferStats(imported, copied);
+        const char* env = std::getenv("VGRE_VULKAN_HOST_IMPORT");
+        const bool off = env && !std::strcmp(env, "0");
+        std::printf("buffers      %llu used in place, %llu copied (host import %s)\n", (unsigned long long)imported,
+                    (unsigned long long)copied, fe::VulkanKernel::hostImportAvailable() ? "available" : off ? "off" : "unavailable");
+        if (fe::VulkanKernel::hostImportAvailable()) CHECK(imported > copied, "most buffers are used in place");
+        else CHECK(imported == 0 && copied > 0, "without host import every buffer is copied");
+        if (off) CHECK(!fe::VulkanKernel::hostImportAvailable(), "VGRE_VULKAN_HOST_IMPORT=0 turns the import off");
+    }
     if (g_fail == 0) std::printf("PASS: Vulkan compute tier matches the CPU tiers\n");
     return g_fail == 0 ? 0 : 1;
 }

@@ -2912,10 +2912,11 @@ target_link_libraries(test_vulkan_backend PRIVATE vgre Threads::Threads)
 add_test(NAME VulkanBackend COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackend PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
 # The same tests with 64-bit integers emulated as 32-bit pairs (as on Apple GPUs and
-# devices without shaderInt64), on whatever device the lane has.
+# devices without shaderInt64), on whatever device the lane has, and every buffer copied
+# in and out (host import off) where the first run uses host memory in place.
 add_test(NAME VulkanBackendInt64Emulated COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackendInt64Emulated PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600
-                     ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1")
+                     ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1;VGRE_VULKAN_HOST_IMPORT=0")
 
 # Automatic GPU selection's tier choice under drifting timings.
 add_executable(test_tier_chooser unit/test_tier_chooser.cpp)

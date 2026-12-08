@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-08 — Zero-copy GPU buffers (host memory imported in place)
+
+- Each Vulkan launch copied every argument allocation to host-visible GPU memory and back.
+  Where the device has `VK_EXT_external_memory_host` (Intel and other integrated GPUs,
+  lavapipe; MoltenVK where it offers it), the host pages holding the allocations are now
+  imported as device memory — page ranges of allocations that share a page merged into
+  one import — and each buffer is bound inside its import at the alignment boundary at or
+  below its allocation; the slack bytes are skipped through every pointer's push-constant
+  element offset (and a new first-byte word in a surface's descriptor), so the kernel reads
+  and writes the allocation where it lies and nothing is copied. The `printf` record
+  buffer is page-aligned so it is used in place too. A buffer whose slack is not whole
+  elements of every pointer into it (an 8-byte `long long*` 4 bytes past the boundary)
+  and texture snapshots are copied as before, as is everything on other devices or with
+  `VGRE_VULKAN_HOST_IMPORT=0`. On the Intel Iris Xe GPU and lavapipe every pointer and
+  surface buffer of `VulkanBackend` is now used in place (0 copied but the 5 cases built
+  to need a copy). New `VulkanBackend` case: float, struct, `unsigned long long` and
+  surface buffers at 8 host offsets past a page boundary (4…4092 bytes), with pointers into
+  an allocation's middle — results equal the CPU tier's, each buffer imported or copied
+  (never both), 64-bit data copied exactly when the slack is not whole elements;
+  `VulkanBackendInt64Emulated` now also runs with host import off, so CI covers both
+  paths. `VulkanAbiLayout` checks the four new structures. Mutations caught: element
+  offsets not shifted by the slack, the whole-element check dropped, a surface's first
+  byte ignored in the shader, a surface buffer without its offset reference.
+
 ## 2026-12-08 — Automatic GPU selection follows drifting timings
 
 - A launch size's tier was chosen once from one CPU and one GPU measurement. Now

@@ -50,6 +50,10 @@ struct Device {
     // VK_EXT_subgroup_size_control (requireSize32). `warpWhy` says why not.
     bool warp = false;
     bool requireSize32 = false;
+    // VK_EXT_external_memory_host: kernels use the host allocations in place (imported
+    // as device memory at hostAlign-aligned page ranges) instead of copies in and out.
+    bool hostImport = false;
+    uint64_t hostAlign = 0;
     std::string warpWhy = "the device reports no subgroup properties";
     VkCommandPool pool = 0;
     std::mutex mu;   // queue, command pool and descriptor work are externally synchronised
@@ -106,6 +110,7 @@ struct Device {
     VGRE_VK_FN(vkCreateFence)
     VGRE_VK_FN(vkDestroyFence)
     VGRE_VK_FN(vkWaitForFences)
+    VGRE_VK_FN(vkGetMemoryHostPointerPropertiesEXT)
 #undef VGRE_VK_FN
 
     bool fail(const std::string& why) { description = why; ok = false; return false; }
@@ -311,7 +316,7 @@ struct Device {
         enabled.shaderInt64 = supported.shaderInt64;
 
         std::vector<const char*> devExts;
-        bool sizeControlExt = false, atomic64Ext = false, floatControlsExt = false;
+        bool sizeControlExt = false, atomic64Ext = false, floatControlsExt = false, hostMemExt = false;
         {
             uint32_t n = 0;
             vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, nullptr);
@@ -323,6 +328,7 @@ struct Device {
                 if (!std::strcmp(p.extensionName, "VK_EXT_subgroup_size_control")) sizeControlExt = true;
                 if (!std::strcmp(p.extensionName, "VK_KHR_shader_atomic_int64")) atomic64Ext = true;
                 if (!std::strcmp(p.extensionName, "VK_KHR_shader_float_controls")) floatControlsExt = true;
+                if (!std::strcmp(p.extensionName, "VK_EXT_external_memory_host")) hostMemExt = true;
             }
         }
         VkPhysicalDeviceSubgroupSizeControlFeaturesEXT sizeFeat{};
@@ -358,6 +364,21 @@ struct Device {
             signedZeroInfNan32 = fc.shaderSignedZeroInfNanPreserveFloat32 != 0;
             devExts.push_back("VK_KHR_shader_float_controls");
             floatControls = true;
+        }
+        // VK_EXT_external_memory_host (VGRE_VULKAN_HOST_IMPORT=0 keeps the copies)
+        if (const char* e = std::getenv("VGRE_VULKAN_HOST_IMPORT"); e && !std::strcmp(e, "0")) hostMemExt = false;
+        if (hostMemExt && vkGetPhysicalDeviceProperties2) {
+            VkPhysicalDeviceExternalMemoryHostPropertiesEXT eh{};
+            eh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
+            VkPhysicalDeviceProperties2 p2{};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &eh;
+            vkGetPhysicalDeviceProperties2(physical, &p2);
+            hostAlign = eh.minImportedHostPointerAlignment;
+            if (hostAlign && (hostAlign & (hostAlign - 1)) == 0) {
+                devExts.push_back("VK_EXT_external_memory_host");
+                hostImport = true;
+            }
         }
         const float priority = 1.0f;
         VkDeviceQueueCreateInfo qci{};
@@ -418,6 +439,11 @@ struct Device {
         VGRE_VK_DEV(vkDestroyFence)
         VGRE_VK_DEV(vkWaitForFences)
 #undef VGRE_VK_DEV
+        if (hostImport) {
+            vkGetMemoryHostPointerPropertiesEXT = reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(
+                vkGetDeviceProcAddr(device, "vkGetMemoryHostPointerPropertiesEXT"));
+            if (!vkGetMemoryHostPointerPropertiesEXT) hostImport = false;
+        }
         vkGetDeviceQueue(device, queueFamily, 0, &queue);
 
         VkCommandPoolCreateInfo pci{};
@@ -694,6 +720,16 @@ extern "C" __global__ void vgre_subnormal_probe(float* o, const float* a, const 
     return kept;
 }
 
+static std::atomic<uint64_t> g_hostImported{0}, g_hostCopied{0};
+bool VulkanKernel::hostImportAvailable() {
+    Device& d = device();
+    return d.ok && d.hostImport;
+}
+void VulkanKernel::bufferStats(uint64_t& imported, uint64_t& copied) {
+    imported = g_hostImported.load();
+    copied = g_hostCopied.load();
+}
+
 bool VulkanKernel::deviceIsHardware() {
     Device& d = device();
     return d.ok && d.hardware;
@@ -744,9 +780,9 @@ static size_t printfBufferBytes() {
 }
 
 // Format the printf records a launch left, in the order the device reserved them.
-static void emitPrintfRecords(const SpirvKernel& sk, const std::vector<uint32_t>& w) {
+static void emitPrintfRecords(const SpirvKernel& sk, const uint32_t* w, size_t n) {
     using common::PrintfArg;
-    const size_t used = std::min<size_t>(w[0], w.size() - 1);
+    const size_t used = std::min<size_t>(w[0], n - 1);
     size_t i = 1;
     while (i < used + 1) {
         const uint32_t call = w[i++];
@@ -800,8 +836,11 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     std::vector<uint8_t> pc(sk.pushConstantBytes, 0);
     const uint32_t gridWords[3] = {grid.x, grid.y, grid.z};
     std::memcpy(pc.data() + kSpirvPcGridOffset, gridWords, sizeof gridWords);
-    struct Buf { uint8_t* host = nullptr; size_t bytes = 0; bool written = false;
-                 VkBuffer buffer = 0; VkDeviceMemory mem = 0; void* mapped = nullptr; };
+    struct Buf { uint8_t* host = nullptr; size_t bytes = 0; bool written = false; bool imported = false;
+                 VkBuffer buffer = 0; VkDeviceMemory mem = 0; void* mapped = nullptr;
+                 std::vector<std::pair<uint32_t, uint32_t>> elemRefs;   // (push-constant offset, element bytes)
+                 uint32_t granule = 1;
+                 bool snapshot = false; };   // a texture's texels, copied here from the TextureManager   // the slack must also be a multiple of this
     std::vector<Buf> bufs;                              // one per allocation (+ a dummy)
     std::vector<size_t> bindingBuf(sk.numBuffers, 0);   // binding → bufs index
     int dummy = -1;
@@ -826,13 +865,15 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             if (surf.elementSize != want) return decline("a surface whose element size is not its type's runs on the CPU tiers");
             if (surf.width > 0x7fffffffu / std::max<size_t>(1, surf.height * surf.elementSize))
                 return decline("a surface larger than 2 GiB runs on the CPU tiers");
-            const uint32_t words[4] = {(uint32_t)surf.width, (uint32_t)surf.height, (uint32_t)surf.elementSize,
-                                       (uint32_t)surf.elementType};
+            const uint32_t words[5] = {(uint32_t)surf.width, (uint32_t)surf.height, (uint32_t)surf.elementSize,
+                                       (uint32_t)surf.elementType, 0};   // 0: the first byte
             std::memcpy(pc.data() + sp.texPcOffset, words, sizeof words);
             Buf sb;
             sb.host = static_cast<uint8_t*>(surf.data);
             sb.bytes = surf.width * surf.height * surf.elementSize;
             sb.written = sp.written;
+            sb.elemRefs.push_back({sp.texPcOffset + 16, 1});   // the surface's first byte
+            sb.granule = (uint32_t)surf.elementSize;
             if (sb.bytes > L.maxStorageBufferRange) return decline("a surface exceeds maxStorageBufferRange");
             bindingBuf[sp.texBinding] = bufs.size();
             bufs.push_back(sb);
@@ -898,6 +939,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             Buf tb;
             tb.host = texels.back().data();
             tb.bytes = texels.back().size();
+            tb.snapshot = true;
             if (tb.bytes > L.maxStorageBufferRange) return decline("a texture exceeds maxStorageBufferRange");
             bindingBuf[sp.texBinding] = bufs.size();
             bufs.push_back(tb);
@@ -934,15 +976,22 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             bufs.push_back(nb);
         }
         bufs[slot].written |= sp.written;
+        bufs[slot].elemRefs.push_back({sp.pcOffset, sp.bytes});
         bindingBuf[sp.binding] = slot;
     }
     // Device printf: a zeroed record buffer (word 0 counts the words the calls reserved).
-    std::vector<uint32_t> printfWords;
+    // Its words start on a host-import boundary, so the GPU writes them in place.
+    std::vector<uint32_t> printfStore;
+    uint32_t* printfWords = nullptr;
+    const size_t printfCount = printfBufferBytes() / 4;
     if (sk.printfBinding >= 0) {
-        printfWords.assign(printfBufferBytes() / 4, 0);
+        const size_t pad = d.hostImport ? (size_t)d.hostAlign / 4 : 0;
+        printfStore.assign(printfCount + pad, 0);
+        const uintptr_t a = pad ? (uintptr_t)d.hostAlign : 4;
+        printfWords = reinterpret_cast<uint32_t*>(((uintptr_t)printfStore.data() + a - 1) & ~(a - 1));
         Buf pb;
-        pb.host = reinterpret_cast<uint8_t*>(printfWords.data());
-        pb.bytes = printfWords.size() * 4;
+        pb.host = reinterpret_cast<uint8_t*>(printfWords);
+        pb.bytes = printfCount * 4;
         pb.written = true;
         bindingBuf[(size_t)sk.printfBinding] = bufs.size();
         bufs.push_back(pb);
@@ -953,6 +1002,15 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     VkCommandBuffer cmd = nullptr;
     VkFence fence = 0;
     bool ok = false;
+    // Zero copy (VK_EXT_external_memory_host): the host pages holding the buffers are
+    // imported as device memory — one import per run of overlapping page ranges, so
+    // allocations sharing a page share it — and each buffer is bound inside its import at
+    // its own offset. The kernel then reads and writes the allocations in place: nothing
+    // is copied in or out. A buffer the import cannot hold (offset alignment, size) is
+    // copied as before.
+    struct Import { uintptr_t start = 0, end = 0; VkDeviceMemory mem = 0; uint32_t type = 0; };
+    std::vector<Import> imports;
+    std::vector<int> importOf(bufs.size(), -1);
     auto cleanup = [&] {
         if (fence) d.vkDestroyFence(d.device, fence, nullptr);
         if (cmd) d.vkFreeCommandBuffers(d.device, d.pool, 1, &cmd);
@@ -962,15 +1020,109 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             if (b.buffer) d.vkDestroyBuffer(d.device, b.buffer, nullptr);
             if (b.mem) d.vkFreeMemory(d.device, b.mem, nullptr);
         }
+        for (Import& im : imports)
+            if (im.mem) d.vkFreeMemory(d.device, im.mem, nullptr);
     };
+    if (d.hostImport) {
+        const uintptr_t a = (uintptr_t)d.hostAlign;
+        std::vector<std::pair<uintptr_t, uintptr_t>> ranges;   // page range per buffer
+        std::vector<size_t> order;
+        for (size_t i = 0; i < bufs.size(); ++i) {
+            const uintptr_t h = (uintptr_t)bufs[i].host;
+            ranges.push_back({h & ~(a - 1), (h + bufs[i].bytes + a - 1) & ~(a - 1)});
+            if (bufs[i].host && bufs[i].bytes && !bufs[i].snapshot) order.push_back(i);
+        }
+        std::sort(order.begin(), order.end(), [&](size_t x, size_t y) { return ranges[x].first < ranges[y].first; });
+        for (size_t i : order) {   // merge overlapping page ranges
+            if (imports.empty() || ranges[i].first >= imports.back().end) imports.push_back({ranges[i].first, ranges[i].second});
+            else imports.back().end = std::max(imports.back().end, ranges[i].second);
+            importOf[i] = (int)imports.size() - 1;
+        }
+        for (Import& im : imports) {
+            VkMemoryHostPointerPropertiesEXT hp{};
+            hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+            if (d.vkGetMemoryHostPointerPropertiesEXT(d.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                                                      (const void*)im.start, &hp) != VK_SUCCESS)
+                continue;
+            const int type = d.memoryType(hp.memoryTypeBits);   // host-visible and coherent
+            if (type < 0) continue;
+            VkImportMemoryHostPointerInfoEXT imp{};
+            imp.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+            imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+            imp.pHostPointer = (void*)im.start;
+            VkMemoryAllocateInfo mai{};
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.pNext = &imp;
+            mai.allocationSize = im.end - im.start;
+            mai.memoryTypeIndex = (uint32_t)type;
+            if (d.vkAllocateMemory(d.device, &mai, nullptr, &im.mem) != VK_SUCCESS) im.mem = 0;
+            im.type = (uint32_t)type;
+        }
+    }
     do {
         bool bufOk = true;
-        for (Buf& b : bufs) {
+        for (size_t bi = 0; bi < bufs.size(); ++bi) {
+            Buf& b = bufs[bi];
             VkBufferCreateInfo bci{};
             bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             bci.size = std::max<size_t>((b.bytes + 3) & ~(size_t)3, 16);
             bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
             bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            const Import* im = importOf[bi] >= 0 && imports[(size_t)importOf[bi]].mem ? &imports[(size_t)importOf[bi]] : nullptr;
+            if (im) {
+                VkExternalMemoryBufferCreateInfo ext{};
+                ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+                ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+                bci.pNext = &ext;
+                // A buffer binds at an offset that is a multiple of its alignment, so it starts
+                // `slack` bytes before the allocation; the pointers into it skip those bytes
+                // through their element offsets. That needs the slack to be a whole number of
+                // each pointer's elements (otherwise the buffer is copied).
+                const uint64_t off = (uint64_t)((uintptr_t)b.host - im->start);
+                uint64_t slack = 0;
+                bool fits = true;
+                for (int attempt = 0; attempt < 2 && fits; ++attempt) {
+                    bci.size = std::max<uint64_t>(((uint64_t)b.bytes + slack + 3) & ~(uint64_t)3, 16);
+                    if (bci.size > L.maxStorageBufferRange ||
+                        d.vkCreateBuffer(d.device, &bci, nullptr, &b.buffer) != VK_SUCCESS) { b.buffer = 0; fits = false; break; }
+                    VkMemoryRequirements req{};
+                    d.vkGetBufferMemoryRequirements(d.device, b.buffer, &req);
+                    const uint64_t want = req.alignment ? off % req.alignment : 0;
+                    if (!req.alignment || !(req.memoryTypeBits & (1u << im->type))) fits = false;
+                    else if (want == slack) {
+                        if (off - slack + req.size <= im->end - im->start &&
+                            d.vkBindBufferMemory(d.device, b.buffer, im->mem, off - slack) == VK_SUCCESS) {
+                            b.imported = true;
+                            break;
+                        }
+                        fits = false;
+                    } else {   // learn the slack, then size the buffer for it
+                        slack = want;
+                        if (b.elemRefs.empty()) fits = false;
+                        for (const auto& r : b.elemRefs) {
+                            uint32_t e = 0;
+                            std::memcpy(&e, pc.data() + r.first, 4);
+                            if (slack % r.second || slack % b.granule || (uint64_t)e + slack / r.second > 0xFFFFFFFFull) fits = false;
+                        }
+                    }
+                    d.vkDestroyBuffer(d.device, b.buffer, nullptr);
+                    b.buffer = 0;
+                }
+                if (b.imported) {
+                    for (const auto& r : b.elemRefs) {   // skip the slack in every pointer into it
+                        uint32_t e = 0;
+                        std::memcpy(&e, pc.data() + r.first, 4);
+                        e += (uint32_t)(slack / r.second);
+                        std::memcpy(pc.data() + r.first, &e, 4);
+                    }
+                    ++g_hostImported;
+                    continue;
+                }
+                bci.size = std::max<size_t>((b.bytes + 3) & ~(size_t)3, 16);
+                b.buffer = 0;
+                bci.pNext = nullptr;
+            }
+            if (b.host && b.bytes && !b.snapshot) ++g_hostCopied;
             if (d.vkCreateBuffer(d.device, &bci, nullptr, &b.buffer) != VK_SUCCESS) { bufOk = false; break; }
             VkMemoryRequirements req{};
             d.vkGetBufferMemoryRequirements(d.device, b.buffer, &req);
@@ -1086,12 +1238,12 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             break;
         }
         for (Buf& b : bufs)
-            if (b.written && b.bytes) std::memcpy(b.host, b.mapped, b.bytes);
+            if (b.written && b.bytes && !b.imported) std::memcpy(b.host, b.mapped, b.bytes);
         ok = true;
     } while (false);
     cleanup();
     if (!ok) return decline(reason);
-    if (!printfWords.empty()) emitPrintfRecords(sk, printfWords);
+    if (printfWords) emitPrintfRecords(sk, printfWords, printfCount);
     return true;
 }
 

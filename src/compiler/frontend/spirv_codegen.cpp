@@ -482,7 +482,7 @@ public:
                 sp.texBinding = out.numBuffers++;
                 sp.texPcOffset = pcBytes;
                 surfPushes.push_back({p.name, (uint32_t)pcMembers.size(), sp.texBinding, (int)i});
-                for (int w = 0; w < 4; ++w) {
+                for (int w = 0; w < 5; ++w) {   // width, height, element bytes, element type, first byte
                     pcMembers.push_back(tInt_);
                     pcOffsets.push_back(pcBytes);
                     pcBytes += 4;
@@ -2458,7 +2458,7 @@ private:
         };
         const Val value = write ? conv(rv(*e.args[0]), VK::F32) : Val{};
         const Val x = conv(rv(*e.args[write ? 2 : 1]), VK::I32), y = conv(rv(*e.args[write ? 3 : 2]), VK::I32);
-        const Val w = pw(0), hh = pw(1), esize = pw(2), type = pw(3);
+        const Val w = pw(0), hh = pw(1), esize = pw(2), type = pw(3), base = pw(4);
         auto ieq = [&](Val a, uint32_t c) { return bin(OpIEqual, VK::Bool, a.id, constU(c)); };
         const Val inside = bin(OpLogicalAnd, VK::Bool,
             bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, x.id, constU(0)).id,
@@ -2466,7 +2466,9 @@ private:
             bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, y.id, constU(0)).id,
                 bin(OpSLessThan, VK::Bool, y.id, hh.id).id).id);
         const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, y.id, w.id).id, x.id);
-        const Val byte = select(inside, bin(OpIMul, VK::U32, lin.id, esize.id), Val{constU(0), VK::U32});
+        // the elements start `base` bytes into the buffer (where the host bound it)
+        const Val byte = bin(OpIAdd, VK::U32, base.id,
+                             select(inside, bin(OpIMul, VK::U32, lin.id, esize.id), Val{constU(0), VK::U32}).id);
         const Val word = bin(OpShiftRightLogical, VK::U32, byte.id, constU(2));
         const Val sh = bin(OpIMul, VK::U32, bin(OpBitwiseAnd, VK::U32, byte.id, constU(3)).id, constU(8));
         const uint32_t wp = newId();

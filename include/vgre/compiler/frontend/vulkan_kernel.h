@@ -56,6 +56,14 @@ public:
     // CPU implementation such as lavapipe).
     static bool deviceIsHardware();
 
+    // Kernels use host allocations in place (VK_EXT_external_memory_host; off with
+    // VGRE_VULKAN_HOST_IMPORT=0) instead of copying them in and out at each launch.
+    static bool hostImportAvailable();
+    // Buffers of caller memory (pointer arguments, surfaces) and printf records bound so
+    // far, process-wide: used in place / copied in and out. Texture texels are snapshots
+    // and count as neither.
+    static void bufferStats(uint64_t& imported, uint64_t& copied);
+
     ~VulkanKernel();
 
     // Run on the GPU. Returns true when the kernel ran and host memory holds the

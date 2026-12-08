@@ -85,6 +85,10 @@ enum : int32_t {
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES_EXT = 1000225002,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES = 1000180000,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES = 1000197000,
+    VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO = 1000072000,
+    VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT = 1000178000,
+    VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT = 1000178001,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT = 1000178002,
 };
 enum : uint32_t {
     VK_PHYSICAL_DEVICE_TYPE_OTHER = 0,
@@ -118,6 +122,7 @@ enum : uint32_t {
     VK_SUBGROUP_FEATURE_ARITHMETIC_BIT = 0x4,
     VK_SUBGROUP_FEATURE_BALLOT_BIT = 0x8,
     VK_SUBGROUP_FEATURE_SHUFFLE_BIT = 0x10,
+    VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT = 0x80,
 };
 
 struct VkAllocationCallbacks;           // always passed as nullptr
@@ -513,6 +518,29 @@ struct VkPhysicalDeviceShaderAtomicInt64Features {
     VkBool32           shaderBufferInt64Atomics;
     VkBool32           shaderSharedInt64Atomics;
 };
+// VK_EXT_external_memory_host (+ VK_KHR_external_memory, core in Vulkan 1.1): host
+// allocations imported as device memory, so kernels use them in place.
+struct VkPhysicalDeviceExternalMemoryHostPropertiesEXT {
+    VkStructureType    sType;
+    void*              pNext;
+    VkDeviceSize       minImportedHostPointerAlignment;
+};
+struct VkImportMemoryHostPointerInfoEXT {
+    VkStructureType    sType;
+    const void*        pNext;
+    uint32_t           handleType;   // VkExternalMemoryHandleTypeFlagBits
+    void*              pHostPointer;
+};
+struct VkMemoryHostPointerPropertiesEXT {
+    VkStructureType    sType;
+    void*              pNext;
+    uint32_t           memoryTypeBits;
+};
+struct VkExternalMemoryBufferCreateInfo {
+    VkStructureType    sType;
+    const void*        pNext;
+    uint32_t           handleTypes;   // VkExternalMemoryHandleTypeFlags
+};
 struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfoEXT {
     VkStructureType    sType;
     void*              pNext;
@@ -665,6 +693,7 @@ typedef void (VGRE_VKAPI* PFN_vkDestroyFence)(VkDevice, VkFence, const VkAllocat
 typedef VkResult (VGRE_VKAPI* PFN_vkResetFences)(VkDevice, uint32_t, const VkFence*);
 typedef VkResult (VGRE_VKAPI* PFN_vkWaitForFences)(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t);
 typedef VkResult (VGRE_VKAPI* PFN_vkDeviceWaitIdle)(VkDevice);
+typedef VkResult (VGRE_VKAPI* PFN_vkGetMemoryHostPointerPropertiesEXT)(VkDevice, uint32_t, const void*, VkMemoryHostPointerPropertiesEXT*);
 
 }  // namespace vk
 }  // namespace vgre

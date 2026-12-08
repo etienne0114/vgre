@@ -29,7 +29,7 @@ All six lanes passed in [CI run 47283229849](https://github.com/etienne0114/vgre
 (commit `72abe2af`, 2026-12-04) with **no skipped tests on any lane** — the debugger, Hugging Face
 tokenizer, Vulkan ABI and Vulkan GPU tests run everywhere (Vulkan on lavapipe, MoltenVK on the macOS
 runner's GPU) — and test assertions active in every configuration.
-Later commits are verified by their own CI runs (recurrent depth: run 47514428757; the GPU-tier widening of 2026-12-07/08 — 64-bit and 8/16-bit data, `__half`, mixed and packed structs, `printf`, every texture form, surfaces, automatic GPU selection: run 48022761078 at `17d8ff26`, all six lanes, VulkanBackend on lavapipe and on the macOS runner's Apple GPU).
+Later commits are verified by their own CI runs (recurrent depth: run 47514428757; the GPU-tier widening of 2026-12-07/08 — 64-bit and 8/16-bit data, `__half`, mixed and packed structs, `printf`, every texture form, surfaces, automatic GPU selection: run 48022761078 at `17d8ff26`, all six lanes, VulkanBackend on lavapipe and on the macOS runner's Apple GPU; 64-bit integers emulated as 32-bit pairs on that Apple GPU, integer literal types, split 64-bit atomics: run 48113606321 at `c195bbc7`, all six lanes).
 
 Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
