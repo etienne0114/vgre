@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -482,17 +483,91 @@ extern "C" __global__ void warpemu(int* o, float* f, long long* w, const int* a,
             std::printf("  block %ux%u: ", b.x, b.y);
             runCase(c);
         }
-        // Lane-divergent warp intrinsics cannot be emulated with block barriers: declined, saying why.
-        std::string err;
-        auto gk = fe::VulkanKernel::compileSource(
-            "extern \"C\" __global__ void dv(int* o) { int t = threadIdx.x;"
-            " if (t < 16) o[t] = __shfl_sync(0x0000ffffu, t, 3); }", "dv", err);
-        CHECK(!gk && err.find("block-uniform") != std::string::npos && err.find("line") != std::string::npos,
-              "divergent warp intrinsic declined under emulation: " + err);
-        auto gk2 = fe::VulkanKernel::compileSource(
-            "extern \"C\" __global__ void dv2(int* o, int n) { int t = threadIdx.x; if (t >= n) return;"
-            " o[t] = __shfl_down_sync(0xffffffffu, t, 1); }", "dv2", err);
-        CHECK(!gk2 && err.find("block-uniform") != std::string::npos, "warp intrinsic after a per-thread return declined: " + err);
+        // Lane-divergent warp intrinsics: the kernel is emitted predicated (every call
+        // reached by the whole block, inactive lanes taking no part) — after a per-thread
+        // return, in per-lane branches (nested, with else), in loops whose trip count
+        // differs per lane (with break and continue), in a do-while, as an if condition,
+        // and with __syncthreads between divergent sections.
+        const char* dsrc = R"(
+extern "C" __global__ void warpdiv(int* o, const int* a, int n) {
+  __shared__ int tile[256];
+  int t = threadIdx.x + blockDim.x * threadIdx.y;
+  int nt = blockDim.x * blockDim.y;
+  int i = blockIdx.x * nt + t;
+  int lane = t & 31;
+  int v = i < n ? a[i] : -1;
+  tile[t] = v;
+  __syncthreads();
+  int* r = o + 12 * (blockIdx.x * nt + t);
+  if (lane < 16) r[0] = __shfl_sync(0x0000ffffu, v, (lane * 3) & 15);
+  else r[0] = (int)__match_any_sync(0xffff0000u, v & 3);
+  if (lane % 3 == 0) r[1] = __reduce_add_sync(0x49249249u, v);
+  if (lane < 24) {
+    if (lane & 1) r[2] = (int)__ballot_sync(0x00aaaaaau, v > 400);
+    else r[2] = __shfl_xor_sync(0x00555555u, v, 2);
+  }
+  // every call's mask is exactly the lanes making it (as CUDA requires)
+  int acc = v;
+  unsigned m = 0xffffffffu;
+  for (int k = 0; k < 4; ++k) {
+    m = __ballot_sync(m, k <= (lane & 3));
+    if (k > (lane & 3)) break;
+    unsigned mc = __ballot_sync(m, !((lane & 4) && k == 1));
+    if ((lane & 4) && k == 1) continue;
+    acc += __shfl_xor_sync(mc, acc, 8) * (k + 1);   // lane^8 keeps lane&7: same set
+    if (lane & 16) {
+      acc ^= (int)__ballot_sync(mc & 0xffff0000u, acc & 1);
+      if (k == 2) continue;
+      if (k == 3) break;
+    }
+    acc += 1;
+  }
+  r[3] = acc;
+  int j = 0, w = v;
+  unsigned wm = __ballot_sync(0xffffffffu, w > 100);
+  while (w > 100 && j < 6) {
+    w = __reduce_min_sync(wm, w) + (w >> 1);
+    ++j;
+    wm = __ballot_sync(wm, w > 100 && j < 6);
+  }
+  r[4] = w; r[5] = j;
+  int d = 0;
+  unsigned dm = 0xffffffffu;
+  do {
+    d += __any_sync(dm, (v >> d) & 1) ? 1 : 2;
+    dm = __ballot_sync(dm, d < (lane & 7));
+  } while (d < (lane & 7));
+  r[6] = d;
+  if (__all_sync(0xffffffffu, v >= 0)) r[7] = 1; else r[7] = 2;
+  __syncthreads();
+  r[8] = tile[(t + 5) % nt];
+  if (i >= n) return;
+  // the mask may name exited lanes (only the lanes still running must take part)
+  r[9] = __shfl_sync(0xffffffffu, v, (lane + 1) % 3);
+  r[10] = (int)__ballot_sync(0xffffffffu, v & 1);
+  r[11] = __reduce_max_sync(0xffffffffu, v);
+})";
+        // Twice: with warp emulation forced, then with the device's own subgroups where
+        // they are 32 wide (a different source string, so the kernel cache misses).
+        const std::string dsrcNative = std::string("// device subgroups\n") + dsrc;
+        for (int pass = 0; pass < 2; ++pass)
+        for (const fe::Extent& b : {fe::Extent{128, 1, 1}, fe::Extent{48, 1, 1}, fe::Extent{32, 3, 1}}) {
+            if (pass == 1 && !hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", nullptr);
+            Case c;
+            c.name = "warpdiv";
+            c.src = pass ? dsrcNative : std::string(dsrc);
+            const int nt = (int)(b.x * b.y);
+            const int blocks = 3;
+            const int n = blocks * nt - 13;   // the last warp's lanes past n return early
+            c.block = b;
+            c.grid = {(uint32_t)blocks, 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)12 * blocks * nt, 0), ints((size_t)blocks * nt, rng, 0, 999)};
+            c.isFloat = {false, false};
+            c.scalars = {scalar(n)};
+            c.order = {0, 1, -1};
+            std::printf("  block %ux%u%s: ", b.x, b.y, pass ? " (device subgroups)" : "");
+            runCase(c);
+        }
         if (!hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", nullptr);
     }
     {   // structs and CUDA vector types: float4/int2 buffers, a float* viewed as float4*
@@ -906,7 +981,6 @@ extern "C" __global__ void i64atomic(unsigned long long* cnt, long long* mm, uns
         c.isFloat = {false, false, false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, 2, 3, -1};
-        c.mayDecline = {"shaderBufferInt64Atomics"};
         runCase(c);
     }
     {   // 64-bit add/sub/and/or/xor atomics used as statements: native, or with emulated
@@ -966,7 +1040,6 @@ extern "C" __global__ void si64split(unsigned long long* out, const long long* a
             }
             c.isFloat.assign(c.bufs.size(), false);
             c.scalars = {scalar(n)};
-            c.mayDecline = {part.need};
             runCase(c);
         }
     }
@@ -999,8 +1072,86 @@ extern "C" __global__ void si64atomic(unsigned long long* out, const long long* 
         c.isFloat = {false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, -1};
-        c.mayDecline = {"shaderSharedInt64Atomics"};
         runCase(c);
+    }
+    {   // 64-bit atomics whose old values are used, under contention: tickets from
+        // atomicAdd (both words count arrivals, so each ticket is a distinct slot), a
+        // compare-and-swap loop adding across the word boundary, atomicExch passing each
+        // thread's value to the next, atomicMax/Min returning the previous extreme, and
+        // __shared__ tickets per block — natively, or under spin locks where 64-bit
+        // integers are emulated. Checked by their invariants (the order is the device's).
+        const char* src = R"(
+extern "C" __global__ void i64lock(unsigned long long* c, unsigned* slots, long long* mm, long long* olds,
+                                   const long long* v, int n) {
+  __shared__ unsigned long long sh;
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t == 0) sh = 0x500000005ull;
+  __syncthreads();
+  if (i < n) {
+    unsigned long long k = atomicAdd(&c[0], 0x100000001ull);
+    slots[(unsigned)k] = (unsigned)(k >> 32) == (unsigned)k ? 1u : 2u;
+    unsigned long long old = c[1], seen;
+    while ((seen = atomicCAS(&c[1], old, old + 0xffffffffull)) != old) old = seen;
+    unsigned long long prev = atomicExch(&c[2], ((unsigned long long)(i + 1) << 32) | (unsigned)(i + 1));
+    slots[n + (unsigned)prev] = (unsigned)(prev >> 32) == (unsigned)prev ? 1u : 2u;
+    olds[2 * i] = atomicMax(&mm[0], v[i]);
+    olds[2 * i + 1] = atomicMin(&mm[1], v[i]);
+    unsigned long long r = atomicAdd(&sh, 0x100000001ull) - 0x500000005ull;
+    slots[2 * n + 1 + i] = (unsigned)(r >> 32) == (unsigned)r ? (unsigned)r : 0xffffffffu;
+  }
+})";
+        std::string err;
+        auto gk = fe::VulkanKernel::compileSource(src, "i64lock", err);
+        CHECK(gk != nullptr, "i64lock: GPU tier accepts the kernel (every device): " + err);
+        if (gk) {
+            const int n = 3000, B = 128;
+            std::mt19937_64 r64(31);
+            std::vector<uint64_t> v(n);
+            for (auto& x : v) x = r64();
+            const uint64_t c1 = 0x00000003fffffff0ull;
+            std::vector<uint32_t> c = words64({0, c1, 0}), slots(3 * n + 1, 0),
+                                  mm = words64({0x8000000000000000ull, 0x7fffffffffffffffull}), olds(4 * n, 0), vw = words64(v);
+            Arena arena;
+            for (auto* b : {&c, &slots, &mm, &olds, &vw}) arena.add(b->data(), b->size() * 4);
+            void *pc = c.data(), *ps = slots.data(), *pm = mm.data(), *po = olds.data(), *pv = vw.data();
+            int nn = n;
+            void* args[] = {&pc, &ps, &pm, &po, &pv, &nn};
+            std::string why;
+            CHECK(gk->launch({(uint32_t)((n + B - 1) / B), 1, 1}, {(uint32_t)B, 1, 1}, args, 6, arena.resolver(), &why),
+                  "i64lock: GPU launch: " + why);
+            auto w64 = [](const std::vector<uint32_t>& w, size_t k) { return (uint64_t)w[2 * k] | (uint64_t)w[2 * k + 1] << 32; };
+            bool tickets = w64(c, 0) == (uint64_t)n * 0x100000001ull;
+            for (int k = 0; k < n; ++k) tickets &= slots[k] == 1;
+            const bool cas = w64(c, 1) == c1 + (uint64_t)n * 0xffffffffull;
+            // atomicExch: the old values are 0 and every thread's value but the last one's
+            const uint64_t last = w64(c, 2);
+            bool exch = (last >> 32) == (last & 0xffffffffu) && (last & 0xffffffffu) >= 1 && (last & 0xffffffffu) <= (uint64_t)n;
+            for (int k = 0; k <= n; ++k) exch &= slots[n + k] == ((uint64_t)k == (last & 0xffffffffu) ? 0u : 1u);
+            int64_t mx = INT64_MIN, mn = INT64_MAX;
+            for (uint64_t x : v) { mx = std::max(mx, (int64_t)x); mn = std::min(mn, (int64_t)x); }
+            bool ext = (int64_t)w64(mm, 0) == mx && (int64_t)w64(mm, 1) == mn;
+            // each returned maximum is one of the values (or the initial one), never above the final
+            std::set<int64_t> vals(v.begin(), v.end());
+            vals.insert(INT64_MIN);
+            vals.insert(INT64_MAX);
+            for (int k = 0; k < n; ++k)
+                ext &= vals.count((int64_t)w64(olds, 2 * k)) && vals.count((int64_t)w64(olds, 2 * k + 1));
+            // per block, the __shared__ tickets are 0 … (threads in the block − 1)
+            bool shared = true;
+            for (int b = 0; b * B < n; ++b) {
+                const int cnt = std::min(B, n - b * B);
+                std::vector<int> seen(cnt, 0);
+                for (int k = 0; k < cnt; ++k) {
+                    const uint32_t r = slots[2 * n + 1 + b * B + k];
+                    if (r < (uint32_t)cnt) ++seen[r]; else shared = false;
+                }
+                for (int x : seen) shared &= x == 1;
+            }
+            std::printf("i64lock      tickets %s, CAS loop %s, exchange chain %s, max/min %s, shared tickets %s\n",
+                        tickets ? "ok" : "WRONG", cas ? "ok" : "WRONG", exch ? "ok" : "WRONG", ext ? "ok" : "WRONG",
+                        shared ? "ok" : "WRONG");
+            CHECK(tickets && cas && exch && ext && shared, "i64lock: 64-bit atomics with used old values are atomic");
+        }
     }
     {   // double atomics as 64-bit compare-and-swap on the bits, in global and __shared__
         // memory, and __double_as_longlong/__longlong_as_double
@@ -1309,7 +1460,6 @@ extern "C" __global__ void structatom(Big* bigs, const long long* v, int n) {
         c.isFloat = {false, false};
         c.scalars = {scalar(n)};
         c.order = {0, 1, -1};
-        c.mayDecline = {"shaderBufferInt64Atomics"};
         runCase(c);
     }
     {   // a struct with a double member (shaderFloat64) and a double atomic on it
@@ -1962,7 +2112,9 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
     }
     {   // Emulated 64-bit integers (Apple GPUs, devices without shaderInt64): the SPIR-V
         // declares no 64-bit integer type and no Int64 capability — loops included — and
-        // compiles even for a device without shaderInt64; 64-bit atomics are declined
+        // compiles even for a device without shaderInt64; 64-bit atomic statements that
+        // can split are two 32-bit atomics, the rest run under a spin lock (as every 64-bit
+        // atomic does on a device without 64-bit atomics for that memory)
         auto emitFor = [](const char* src, bool emulate, fe::SpirvKernel& sk, std::string& err) {
             auto pr = fe::parse(src);
             if (!pr.ok) { err = pr.error; return false; }
@@ -1988,15 +2140,59 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         const char* atom = "extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); }";
         const char* atomMax = "extern \"C\" __global__ void k(unsigned long long* o) { atomicMax(o, 1ull); }";
         const char* atomOld = "extern \"C\" __global__ void k(unsigned long long* o) { o[1] = atomicAdd(o, 1ull); }";
-        fe::SpirvKernel native, emulated, at, am, ao;
-        std::string e1, e2, e3, e4, e5;
+        const char* atomMix = "extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); atomicMax(o, 5ull); }";
+        // count of an opcode in the module
+        auto ops = [](const fe::SpirvKernel& sk, uint32_t want) {
+            size_t c = 0;
+            for (size_t i = 5; i < sk.words.size();) {
+                const uint32_t op = sk.words[i] & 0xffff, len = sk.words[i] >> 16;
+                if (len == 0) break;
+                c += op == want;
+                i += len;
+            }
+            return c;
+        };
+        fe::SpirvKernel native, emulated, at, am, ao, ax;
+        std::string e1, e2, e3, e4, e5, e6;
         CHECK(emitFor(loop, false, native, e1) && has64(native), "native: 64-bit integer types: " + e1);
         CHECK(emitFor(loop, true, emulated, e2) && !has64(emulated), "emulated: no 64-bit integer type or capability: " + e2);
-        CHECK(emitFor(atom, true, at, e3) && !has64(at), "emulated: a 64-bit atomicAdd statement is two 32-bit atomics: " + e3);
-        CHECK(!emitFor(atomMax, true, am, e4) && e4.find("shaderBufferInt64Atomics") != std::string::npos,
-              "emulated: a 64-bit atomicMax is declined: " + e4);
-        CHECK(!emitFor(atomOld, true, ao, e5) && e5.find("not one atomic snapshot") != std::string::npos,
-              "emulated: a 64-bit atomic's old value is declined: " + e5);
+        CHECK(emitFor(atom, true, at, e3) && !has64(at) && at.lockBinding < 0 && ops(at, 234) == 2,
+              "emulated: a 64-bit atomicAdd statement is two 32-bit atomics, no lock: " + e3);
+        CHECK(emitFor(atomMax, true, am, e4) && !has64(am) && am.lockBinding >= 0 && ops(am, 230) == 1,
+              "emulated: a 64-bit atomicMax runs under a lock (one compare-and-swap): " + e4);
+        CHECK(emitFor(atomOld, true, ao, e5) && !has64(ao) && ao.lockBinding >= 0 && ops(ao, 234) == 0,
+              "emulated: a 64-bit atomicAdd whose value is used runs under a lock: " + e5);
+        CHECK(emitFor(atomMix, true, ax, e6) && ax.lockBinding >= 0 && ops(ax, 234) == 0 && ops(ax, 230) == 2,
+              "emulated: with a locked atomic in the kernel, the add statement is locked too: " + e6);
+        {   // native 64-bit integers without 64-bit atomics for __shared__ / global memory:
+            // locked, no Int64Atomics capability (17, 12); with them: native atomics
+            const char* sh = "extern \"C\" __global__ void k(unsigned long long* o) {"
+                             " __shared__ unsigned long long s; if (threadIdx.x == 0) s = 0; __syncthreads();"
+                             " atomicMax(&s, (unsigned long long)threadIdx.x); __syncthreads(); if (threadIdx.x == 0) o[0] = s; }";
+            auto cap = [](const fe::SpirvKernel& sk, uint32_t c) {
+                for (size_t i = 5; i < sk.words.size();) {
+                    const uint32_t op = sk.words[i] & 0xffff, len = sk.words[i] >> 16;
+                    if (len == 0) break;
+                    if (op == 17 && sk.words[i + 1] == c) return true;
+                    i += len;
+                }
+                return false;
+            };
+            for (int has = 0; has < 2; ++has)
+                for (const char* src : {sh, atomMax}) {
+                    auto pr = fe::parse(src);
+                    fe::SpirvTarget t;
+                    t.block = {64, 1, 1};
+                    t.int64 = true;
+                    t.atomic64 = t.atomic64Shared = has != 0;
+                    fe::SpirvKernel sk;
+                    std::string er;
+                    const bool ok = pr.ok && fe::emitSpirv(*pr.module, *pr.module->kernels.front(), t, sk, er);
+                    CHECK(ok && (sk.lockBinding >= 0) == !has && cap(sk, 12) == (has != 0),
+                          std::string("native 64-bit integers ") + (has ? "with" : "without") + " 64-bit atomics: " +
+                              (has ? "native atomics" : "locked") + ": " + er);
+                }
+        }
     }
     {   // Kernels outside the GPU subset are rejected with a reason.
         std::string err;

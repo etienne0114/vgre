@@ -171,6 +171,7 @@ private:
         bool atVote = false;       // parked at a warp-vote (ballot/any/all) rendezvous
         bool atWarpSync = false;   // parked at a __syncwarp (bar.warp.sync) rendezvous
         uint64_t shflVal = 0;      // the value this lane offers to the shuffle
+        uint32_t warpMask = 0;     // the member mask of the warp op it is parked at
         std::map<std::string, RegVal> regs;
         std::map<std::string, bool>   preds;
         std::vector<char> local;   // per-thread .local scratch (sized to localBytes)
@@ -203,15 +204,13 @@ private:
     // thread of the block has arrived, reduce over their predicates (popc count /
     // logical AND / logical OR) and write each thread's result, then release all.
     void releaseBarrierRedIfReady();
-    // When every active lane of `anyTid`'s warp has reached the shuffle, perform
-    // the cross-lane exchange and advance them all (a warp-wide rendezvous).
-    void releaseShflIfReady(int anyTid);
-    // Same rendezvous for warp vote (vote.sync.{ballot,any,all}): collect every
-    // active lane's predicate into a ballot mask, then write each lane's result.
-    void releaseVoteIfReady(int anyTid);
-    // Warp barrier (__syncwarp / bar.warp.sync): release all lanes of the warp once
-    // every active lane has arrived (a 32-lane-scoped version of bar.sync).
-    void releaseWarpSyncIfReady(int anyTid);
+    // Warp ops (shfl / vote / redux / match / bar.warp.sync) of `anyTid`'s warp: the
+    // lanes parked with the same member mask complete together once every live lane of
+    // that mask is parked with it — lanes of different branches synchronise separately,
+    // as on a GPU — and each gets its op's result over that group; when every live lane
+    // is parked and no group is complete, they all complete as one group.
+    void releaseWarpIfReady(int anyTid);
+    void releaseWarpGroup(int warpBase, int warpEnd, uint32_t group);
     void startCta(int cta);
     bool ctaFinished() const;
 

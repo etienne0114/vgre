@@ -515,7 +515,7 @@ static bool forceWarpEmulation() {
 // 64-bit integers as 32-bit pairs: on Apple GPUs (Metal's compiler fails 64-bit integer
 // loops), on devices without shaderInt64, or with VGRE_VULKAN_INT64_EMULATION=1 (to test
 // the emulation on any device).
-static bool int64Emulated(bool apple, bool int64) {
+static bool emulate64(bool apple, bool int64) {
     const char* e = std::getenv("VGRE_VULKAN_INT64_EMULATION");
     return apple || !int64 || (e && *e && std::strcmp(e, "0") != 0);
 }
@@ -543,7 +543,7 @@ struct VulkanKernel::Impl {
         t.int64 = d.int64;
         t.atomic64 = d.atomic64;
         t.atomic64Shared = d.atomic64Shared;
-        t.int64Emulated = int64Emulated(d.apple, d.int64);
+        t.int64Emulated = emulate64(d.apple, d.int64);
         t.exactMath = exactMath;
         t.floatControls = d.floatControls;
         t.denormPreserve32 = d.denormPreserve32;
@@ -721,6 +721,10 @@ extern "C" __global__ void vgre_subnormal_probe(float* o, const float* a, const 
 }
 
 static std::atomic<uint64_t> g_hostImported{0}, g_hostCopied{0};
+bool VulkanKernel::int64Emulated() {
+    Device& d = device();
+    return d.ok && emulate64(d.apple, d.int64);
+}
 bool VulkanKernel::hostImportAvailable() {
     Device& d = device();
     return d.ok && d.hostImport;
@@ -755,7 +759,7 @@ std::unique_ptr<VulkanKernel> VulkanKernel::compileSource(const std::string& sou
     t.int64 = d.int64;
     t.atomic64 = d.atomic64;
     t.atomic64Shared = d.atomic64Shared;
-    t.int64Emulated = int64Emulated(d.apple, d.int64);
+    t.int64Emulated = emulate64(d.apple, d.int64);
     t.exactMath = exactMath;
     t.floatControls = d.floatControls;
     t.denormPreserve32 = d.denormPreserve32;
@@ -995,6 +999,19 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         pb.written = true;
         bindingBuf[(size_t)sk.printfBinding] = bufs.size();
         bufs.push_back(pb);
+    }
+    // Spin locks for 64-bit atomics the device has no 64-bit atomic for: all free (zero).
+    std::vector<uint32_t> lockStore;
+    if (sk.lockBinding >= 0) {
+        const size_t pad = d.hostImport ? (size_t)d.hostAlign / 4 : 0;
+        lockStore.assign(kSpirvLockWords + pad, 0);
+        const uintptr_t a = pad ? (uintptr_t)d.hostAlign : 4;
+        Buf lb;
+        lb.host = reinterpret_cast<uint8_t*>(((uintptr_t)lockStore.data() + a - 1) & ~(a - 1));
+        lb.bytes = kSpirvLockWords * 4;
+        lb.written = true;
+        bindingBuf[(size_t)sk.lockBinding] = bufs.size();
+        bufs.push_back(lb);
     }
 
     std::lock_guard<std::mutex> lock(d.mu);

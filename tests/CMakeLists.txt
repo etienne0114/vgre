@@ -1294,6 +1294,11 @@ target_link_libraries(test_cuda_warp_vote PRIVATE vgre Threads::Threads)
 add_test(NAME CudaWarpVote COMMAND test_cuda_warp_vote)
 set_tests_properties(CudaWarpVote PROPERTIES TIMEOUT 30)
 
+add_executable(test_cuda_warp_divergent compiler/test_cuda_warp_divergent.cpp)
+target_link_libraries(test_cuda_warp_divergent PRIVATE vgre Threads::Threads)
+add_test(NAME CudaWarpDivergent COMMAND test_cuda_warp_divergent)
+set_tests_properties(CudaWarpDivergent PROPERTIES TIMEOUT 60)
+
 # Track Z / Stage 3.2: bit-count intrinsics (__popc/__popcll/__clz/__clzll) +
 # the ballot-popc active-lane-count idiom. Frontend + interpreter, LLVM-free too.
 add_executable(test_cuda_bit_intrinsics compiler/test_cuda_bit_intrinsics.cpp)

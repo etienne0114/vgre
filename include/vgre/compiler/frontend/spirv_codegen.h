@@ -115,7 +115,16 @@ struct SpirvKernel {
     std::vector<PrintfCall> printfs;
     bool exactMath = false;           // compiled in exact-math mode (launch declines inexact textures)
     int printfBinding = -1;
+    // 64-bit atomics the device has no 64-bit atomic for (emulated 64-bit integers, or no
+    // shaderBuffer/SharedInt64Atomics) run under spin locks: a zeroed buffer of
+    // kSpirvLockWords words at `lockBinding` (the launch supplies it).
+    int lockBinding = -1;
 };
+
+// Locks for 64-bit atomics without device support: one per 64-bit word of global
+// memory (hashed by its index), then one per workgroup (hashed) for __shared__ memory.
+constexpr uint32_t kSpirvGlobalLocks = 4096, kSpirvGroupLocks = 1024;
+constexpr uint32_t kSpirvLockWords = kSpirvGlobalLocks + kSpirvGroupLocks;
 
 // Lower kernel `k` of module `m`. On failure returns false with `err` naming the
 // construct the GPU tier does not support.

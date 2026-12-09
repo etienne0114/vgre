@@ -555,22 +555,28 @@ struct Lowerer {
                     Inst in; in.op = Op::CallMath; in.s = fnn; in.ty = typeOf(e); in.a = {a, b, c};
                     return emit(std::move(in));
                 }
-                // __syncwarp(): a warp-scoped barrier. A block-wide barrier is a correct
-                // superset (it also synchronizes the warp) and exchanges no data, so the
-                // evaluator/interpreter results are identical — lower it to Barrier.
+                // __syncwarp(mask): a warp-scoped barrier among the lanes in `mask` (which may
+                // be a divergent subset of the warp, so it cannot be a block barrier). Lowered
+                // to a ballot whose result is unused: the same mask-grouped rendezvous.
                 if (fnn == "__syncwarp" && e.args.size() <= 1) {
-                    Inst in; in.op = Op::Barrier; in.ty = scalar(Type::Int); emit(std::move(in));
+                    Type u = scalar(Type::Int); u.isUnsigned = true;
+                    int mask = e.args.empty() ? constI((int64_t)0xffffffffu, u) : lowerExpr(*e.args[0]);
+                    if (!ok) return 0;
+                    Inst in; in.op = Op::WarpVote; in.ty = u; in.dim = 0;
+                    in.a = {mask, constI(1, scalar(Type::Int))};
+                    emit(std::move(in));
                     return constI(0, scalar(Type::Int));
                 }
                 // Warp shuffle: __shfl[_up|_down|_xor]_sync(mask, var, laneArg[, width]).
-                // mode 0=idx 1=up 2=down 3=xor. The `mask` arg (participation) is honored by
-                // the rendezvous of the lanes that actually reach the op, matching the tiers.
+                // mode 0=idx 1=up 2=down 3=xor. Operands {var, laneArg, width, mask}: lanes
+                // rendezvous with the lanes that name the same member mask (divergent code).
                 if ((fnn=="__shfl_sync"||fnn=="__shfl_up_sync"||fnn=="__shfl_down_sync"||fnn=="__shfl_xor_sync") && e.args.size() >= 3) {
-                    int var = lowerExpr(*e.args[1]); int lane = lowerExpr(*e.args[2]); if (!ok) return 0;
+                    int mask = lowerExpr(*e.args[0]); int var = lowerExpr(*e.args[1]); int lane = lowerExpr(*e.args[2]); if (!ok) return 0;
                     Inst in; in.op = Op::WarpShfl; in.ty = typeOf(*e.args[1]);
                     in.dim = fnn=="__shfl_sync"?0 : fnn=="__shfl_up_sync"?1 : fnn=="__shfl_down_sync"?2 : 3;
-                    in.a = {var, lane};
-                    if (e.args.size() >= 4) { int w = lowerExpr(*e.args[3]); if (!ok) return 0; in.a.push_back(w); }
+                    int w = e.args.size() >= 4 ? lowerExpr(*e.args[3]) : constI(32, scalar(Type::Int));
+                    if (!ok) return 0;
+                    in.a = {var, lane, w, mask};
                     return emit(std::move(in));
                 }
                 // Warp vote: __ballot_sync/__any_sync/__all_sync(mask, pred). op 0=ballot 1=any 2=all.
@@ -1551,6 +1557,7 @@ struct NFiber {
     int wait = 0;                  // 0 = running/released, 1 = __syncthreads (block), 2 = warp op
     int wdesc = 0;                 // warp-op descriptor: class(0-3) | sub<<3 | sgn<<7
     uint64_t wa0 = 0, wa1 = 0, wa2 = 0, wres = 0;   // warp-op args in / result out
+    uint32_t wmask = 0;            // the parked op's member mask (lanes rendezvous by it)
 };
 thread_local NFiber* g_nfCur = nullptr;   // fiber currently running (set before each resume)
 #if defined(VGRE_SSA_WIN)
@@ -1605,9 +1612,12 @@ extern "C" VGRE_SSA_ABI void vgre_ssa_barrier() { NFiber* f = g_nfCur; f->wait =
 // op class (0 shfl / 1 vote / 2 reduce / 3 match), the sub-op (mode/op/all) in bits 3-6,
 // and the reduce signedness in bit 7. Args: shfl {var,laneArg,width}; vote/reduce/match
 // {published value, membermask, -}. Result is placed in wres by the scheduler.
-extern "C" VGRE_SSA_ABI uint64_t vgre_ssa_warp(int wdesc, uint64_t a0, uint64_t a1, uint64_t a2) {
+// `mask` is a shuffle's member mask (vote/reduce/match carry theirs in a1); lanes
+// rendezvous with the lanes that park under the same mask.
+extern "C" VGRE_SSA_ABI uint64_t vgre_ssa_warp(int wdesc, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t mask) {
     NFiber* f = g_nfCur;
     f->wdesc = wdesc; f->wa0 = a0; f->wa1 = a1; f->wa2 = a2; f->wait = 2;
+    f->wmask = (uint32_t)((wdesc & 7) == 0 ? mask : a1);
     nfYield(f);
     return f->wres;
 }
@@ -1882,6 +1892,7 @@ struct X64Asm {
             // (Warp* is in emitsCall), so register allocation stays correct.
             case Op::WarpShfl: {
                 int wdesc = 0 | (in.dim << 3);
+                ldG(0, in.a[3]); movReg(8, 0);                              // r8 = member mask
                 if (in.a.size() > 2) ldG(1, in.a[2]); else movImm(1, 32);   // rcx = width
                 ldG(2, in.a[1]);                                            // rdx = laneArg
                 if (in.ty.isFloating()) { ldX(0, in.a[0]); movqRX(0); movReg(6, 0); }   // rsi = var bits
@@ -2305,6 +2316,7 @@ struct Arm64Asm {
             // the call are in slots (Warp* is in emitsCall), so reg-alloc stays correct.
             case Op::WarpShfl: {
                 int wdesc = 0 | (in.dim << 3);
+                ldG(4, in.a[3]);                                            // x4 = member mask
                 if (in.a.size() > 2) ldG(3, in.a[2]); else movImm(3, 32);   // x3 = width
                 ldG(2, in.a[1]);                                            // x2 = laneArg
                 if (in.ty.isFloating()) { ldX(0, in.a[0]); fmovXD(1, 0); }  // x1 = var bits
@@ -2682,6 +2694,26 @@ static void forEachBlock(const Extent& grid, uint32_t threadsPerBlock, const Bod
     });
 }
 
+// Warp rendezvous groups (the interpreter and compiled tiers use the same rule): lanes
+// parked under the same member mask go together once every live lane that mask names
+// is parked under it, so lanes of different branches never mix values. If no group is
+// complete and every live lane is parked, they all go as one group (ill-formed masks).
+static int warpGroups(uint32_t live, uint32_t parked, const uint32_t mask[32], uint32_t out[32]) {
+    int n = 0;
+    for (uint32_t todo = parked; todo;) {
+        int l0 = 0;
+        while (!((todo >> l0) & 1u)) ++l0;
+        const uint32_t m = mask[l0];
+        uint32_t group = 0;
+        for (int l = 0; l < 32; ++l)
+            if (((parked >> l) & 1u) && mask[l] == m) group |= 1u << l;
+        todo &= ~group;
+        if ((m & live & ~group) == 0) out[n++] = group;
+    }
+    if (n == 0 && parked && parked == live) out[n++] = parked;
+    return n;
+}
+
 bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArgs,
                         size_t dynSharedBytes) {
     const Fn& fn = p_->fn;
@@ -2708,13 +2740,13 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
             // Resolve one warp's rendezvous: compute every parked lane's result from the
             // published operands (identical math to the evaluator + compiled tier). `base`
             // is the warp's first lane; only live lanes parked at a warp op participate.
-            auto resolveWarp = [nT](std::vector<NFiber>& fib, uint32_t base) {
-                uint32_t active = 0; uint64_t snap[32] = {0};
+            auto resolveWarp = [nT](std::vector<NFiber>& fib, uint32_t base, uint32_t active) {
+                uint64_t snap[32] = {0};
                 for (uint32_t l = 0; l < 32 && base + l < nT; ++l)
-                    if (!fib[base + l].done && fib[base + l].wait == 2) { active |= (1u << l); snap[l] = fib[base + l].wa0; }
+                    if (active & (1u << l)) snap[l] = fib[base + l].wa0;
                 for (uint32_t l = 0; l < 32 && base + l < nT; ++l) {
                     NFiber& f = fib[base + l];
-                    if (f.done || f.wait != 2) continue;
+                    if (!(active & (1u << l))) continue;
                     const int cls = f.wdesc & 7, sub = (f.wdesc >> 3) & 15;
                     if (cls == 0) {   // shfl: mode 0 idx 1 up 2 down 3 xor (var/result carried as 64-bit bits)
                         int mode = sub, width = (int)(int64_t)f.wa2; if (width <= 0 || width > 32) width = 32;
@@ -2793,20 +2825,22 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     if (allBlock) {                               // __syncthreads: release every live fiber together
                         for (uint32_t t = 0; t < nT; ++t) if (!fib[t].done) fib[t].wait = 0;
                         released = true;
-                    } else {                                      // warp ops: release each warp whose live lanes all arrived
+                    } else {                                      // warp ops: release each complete mask group
                         const uint32_t nwarps = (nT + 31) / 32;
                         for (uint32_t w = 0; w < nwarps; ++w) {
                             const uint32_t base = w * 32;
-                            bool anyLive = false, allWarp = true;
+                            uint32_t live = 0, parked = 0, mask[32] = {0}, groups[32];
                             for (uint32_t l = 0; l < 32 && base + l < nT; ++l) {
                                 if (fib[base + l].done) continue;
-                                anyLive = true;
-                                if (fib[base + l].wait != 2) { allWarp = false; break; }
+                                live |= 1u << l;
+                                if (fib[base + l].wait == 2) { parked |= 1u << l; mask[l] = fib[base + l].wmask; }
                             }
-                            if (!anyLive || !allWarp) continue;
-                            resolveWarp(fib, base);
-                            for (uint32_t l = 0; l < 32 && base + l < nT; ++l) if (!fib[base + l].done) fib[base + l].wait = 0;
-                            released = true;
+                            const int ng = warpGroups(live, parked, mask, groups);
+                            for (int g = 0; g < ng; ++g) {
+                                resolveWarp(fib, base, groups[g]);
+                                for (uint32_t l = 0; l < 32; ++l) if (groups[g] & (1u << l)) fib[base + l].wait = 0;
+                                released = true;
+                            }
                         }
                     }
                     if (!released && !ranAny) break;              // no progress possible (divergent/UB) — avoid a hang
@@ -2848,6 +2882,7 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
         SVal pub{};
         int parkOp = -1;
         bool parkResolved = false;
+        bool atBar = false;   // waiting at __syncthreads for the rest of the block
     };
     // Run one thread from its current PC until it hits a Barrier (suspend, PC past it) or
     // Ret (finish). `shared` is the block's __shared__ storage (written across threads).
@@ -2897,7 +2932,7 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     case Op::StoreL:{ int64_t k = asI(v[in.a[0]]); auto& a = larr[in.arrId]; if (k >= 0 && k < (int64_t)a.size()) a[(size_t)k] = coerce(v[in.a[1]], in.ty); break; }
                     case Op::LoadS: { int64_t k = asI(v[in.a[0]]); auto& a = shared[in.arrId]; v[id] = (k >= 0 && k < (int64_t)a.size()) ? coerce(a[(size_t)k], in.ty) : coerce(SI(0), in.ty); break; }
                     case Op::StoreS:{ int64_t k = asI(v[in.a[0]]); auto& a = shared[in.arrId]; if (k >= 0 && k < (int64_t)a.size()) a[(size_t)k] = coerce(v[in.a[1]], in.ty); break; }
-                    case Op::Barrier: ++t.j; return;   // suspend; resume at the next instruction
+                    case Op::Barrier: ++t.j; t.atBar = true; return;   // suspend; resume past it once the block arrives
                     case Op::WarpShfl:
                     case Op::WarpVote:
                     case Op::WarpReduce:
@@ -2958,36 +2993,57 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
         }
         const uint32_t ctaid[3] = {gx, gy, gz}, nctaid[3] = {grid.x, grid.y, grid.z}, ntid[3] = {bx, by, bz};
         const uint32_t nwarps = (nT + 31) / 32;
-        for (long long round = 0; round < (1LL << 34); ++round) {   // one round advances every thread by one barrier segment
-            bool allDone = true;
+        for (long long round = 0; round < (1LL << 34); ++round) {
+            // Run every thread that is free to go (not at a barrier, not parked at an
+            // unresolved warp op) until it parks or finishes.
+            bool allDone = true, ran = false;
             for (uint32_t lin = 0; lin < nT; ++lin) {
-                if (th[lin].finished) continue;
+                TState& t = th[lin];
+                if (t.finished) continue;
+                allDone = false;
+                if (t.atBar || (t.parkOp >= 0 && !t.parkResolved)) continue;
                 const uint32_t tid[3] = {lin % bx, (lin / bx) % by, lin / (bx * by)};
-                runSegment(th[lin], shared, tid, ctaid, ntid, nctaid);
-                if (!th[lin].finished) allDone = false;   // suspended at a barrier / warp op
+                runSegment(t, shared, tid, ctaid, ntid, nctaid);
+                ran = true;
             }
             if (allDone) break;
+            if (ran) continue;   // settle every runnable thread before releasing anything
 
-            // Warp rendezvous: release each warp whose live lanes are all parked at a
-            // warp op (__shfl_*_sync / __ballot|any|all_sync). Compute the active mask
-            // (parked lanes), snapshot the published operands, then write each lane's
-            // result into v[parkOp]. Mirrors the compiled tier's coopShuffle/coopVote.
+            // __syncthreads: every remaining thread has arrived → release them together.
+            bool allBar = true;
+            for (uint32_t lin = 0; lin < nT && allBar; ++lin)
+                if (!th[lin].finished && !th[lin].atBar) allBar = false;
+            if (allBar) {
+                for (uint32_t lin = 0; lin < nT; ++lin) th[lin].atBar = false;
+                continue;
+            }
+
+            // Warp rendezvous: release each complete member-mask group of parked lanes
+            // (__shfl_*_sync / vote / reduce / match / __syncwarp). Snapshot the group's
+            // published operands, then write each lane's result into v[parkOp].
             bool resolvedAny = false;
             for (uint32_t w = 0; w < nwarps; ++w) {
                 const uint32_t base = w * 32;
-                bool anyLive = false, allParked = true;
+                uint32_t live = 0, parked = 0, mask[32] = {0}, groups[32];
                 for (uint32_t l = 0; l < 32 && base + l < nT; ++l) {
-                    if (th[base + l].finished) continue;
-                    anyLive = true;
-                    if (th[base + l].parkOp < 0) { allParked = false; break; }
+                    const TState& t = th[base + l];
+                    if (t.finished) continue;
+                    live |= 1u << l;
+                    if (t.parkOp >= 0 && !t.parkResolved) {
+                        parked |= 1u << l;
+                        const Inst& pin = fn.vals[t.parkOp];
+                        mask[l] = (uint32_t)asI(t.v[pin.op == Op::WarpShfl ? pin.a[3] : pin.a[0]]);
+                    }
                 }
-                if (!anyLive || !allParked) continue;
-                uint32_t active = 0; SVal snap[32] = {};
-                for (uint32_t l = 0; l < 32 && base + l < nT; ++l)
-                    if (!th[base + l].finished && th[base + l].parkOp >= 0) { active |= (1u << l); snap[l] = th[base + l].pub; }
+                const int ng = warpGroups(live, parked, mask, groups);
+                for (int g = 0; g < ng; ++g) {
+                const uint32_t active = groups[g];
+                SVal snap[32] = {};
+                for (uint32_t l = 0; l < 32; ++l)
+                    if (active & (1u << l)) snap[l] = th[base + l].pub;
                 for (uint32_t l = 0; l < 32 && base + l < nT; ++l) {
                     TState& t = th[base + l];
-                    if (t.finished || t.parkOp < 0) continue;
+                    if (!(active & (1u << l))) continue;
                     const Inst& in = fn.vals[t.parkOp];
                     if (in.op == Op::WarpShfl) {
                         int mode = in.dim;
@@ -3039,19 +3095,9 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                     }
                     t.parkResolved = true; resolvedAny = true;
                 }
-            }
-            // No warp advanced and no thread finished, yet threads remain — if every
-            // remaining thread is stuck at a warp op, the rendezvous can never complete
-            // (divergent/ill-formed). Break instead of spinning to the round cap.
-            if (!resolvedAny) {
-                bool anyNF = false, allParkedGlobal = true;
-                for (uint32_t lin = 0; lin < nT; ++lin) {
-                    if (th[lin].finished) continue;
-                    anyNF = true;
-                    if (th[lin].parkOp < 0) { allParkedGlobal = false; break; }
                 }
-                if (anyNF && allParkedGlobal) break;
             }
+            if (!resolvedAny) break;   // every thread waits on a rendezvous that cannot complete
         }
     }
     return true;

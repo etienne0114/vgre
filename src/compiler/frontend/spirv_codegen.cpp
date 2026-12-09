@@ -50,7 +50,7 @@ enum Op : uint16_t {
     OpFOrdGreaterThan = 186, OpFOrdLessThanEqual = 188, OpFOrdGreaterThanEqual = 190,
     OpShiftRightLogical = 194, OpShiftRightArithmetic = 195, OpShiftLeftLogical = 196,
     OpBitwiseOr = 197, OpBitwiseXor = 198, OpBitwiseAnd = 199, OpNot = 200,
-    OpControlBarrier = 224, OpMemoryBarrier = 225, OpAtomicExchange = 229,
+    OpControlBarrier = 224, OpMemoryBarrier = 225, OpAtomicLoad = 227, OpAtomicStore = 228, OpAtomicExchange = 229,
     OpAtomicCompareExchange = 230, OpAtomicIAdd = 234, OpAtomicISub = 235, OpAtomicSMin = 236,
     OpAtomicUMin = 237, OpAtomicSMax = 238, OpAtomicUMax = 239, OpAtomicAnd = 240,
     OpAtomicOr = 241, OpAtomicXor = 242, OpLoopMerge = 246, OpSelectionMerge = 247,
@@ -163,7 +163,12 @@ struct LRef {
 };
 
 // A breakable construct: a loop, or a switch (cont == 0; `continue` passes through it).
-struct LoopCtx { uint32_t merge = 0, cont = 0; bool breakUsed = false, contUsed = false; };
+struct LoopCtx {
+    uint32_t merge = 0, cont = 0;
+    bool breakUsed = false, contUsed = false;
+    bool wrapper = false;   // predicated emission: the one-pass loop around a guarded statement
+    bool escape = false;    // some lanes left it to leave the enclosing guarded statement
+};
 
 struct FnState {
     std::vector<uint32_t> head;     // OpFunction + OpFunctionParameter
@@ -436,7 +441,11 @@ struct HelperFn { uint32_t id = 0; VK ret = VK::Void; Type retType; std::vector<
 
 class Emitter {
 public:
-    Emitter(const Module& m, const SpirvTarget& t) : mod_(m), target_(t) {}
+    Emitter(const Module& m, const SpirvTarget& t, bool lockAll64 = false) : mod_(m), target_(t), lockAll64_(lockAll64) {}
+    // Emulated 64-bit atomics: split into two 32-bit atomics / run under a lock. A kernel
+    // with both is generated again with every one under the lock (a split update is not
+    // atomic with respect to a locked read-modify-write of the same word).
+    bool usedSplit64_ = false, usedLocked64_ = false;
 
     void run(const Kernel& k, SpirvKernel& out) {
         out_ = &out;
@@ -627,7 +636,9 @@ public:
         // where the kernel's control flow allows it (see Uniformity).
         if (!target_.subgroups) {
             Uniformity u(mod_);
-            if (u.usesWarp(k)) { emuWhy_ = u.check(k); emu_ = emuWhy_.empty(); }
+            // block-uniform: every call exchanges directly; otherwise the kernel is emitted
+            // predicated (see pstmt) so that every call is reached by the whole block
+            if (u.usesWarp(k)) { emuWhy_ = u.check(k); emu_ = true; pred_ = !emuWhy_.empty(); }
         }
 
         // The kernel body → the entry point.
@@ -657,7 +668,15 @@ public:
             }
             fn_.scopes.back()[sp.name] = v;
         }
-        for (const auto& s : k.body) stmt(*s);
+        if (pred_) {
+            activeVar_ = localVar(tBool_);
+            aliveVar_ = localVar(tBool_);
+            body(OpStore, {activeVar_, constBool(true)});
+            body(OpStore, {aliveVar_, constBool(true)});
+            for (const auto& s : k.body) pstmt(*s);
+        } else {
+            for (const auto& s : k.body) stmt(*s);
+        }
         finishFunction();
 
         // Assemble.
@@ -707,6 +726,7 @@ public:
         out.sharedBytes = sharedBytes_;
         out.usesFloat64 = usesF64_;
         out.printfBinding = printfBinding_;
+        out.lockBinding = lockBinding_;
         out.exactMath = target_.exactMath;
         out.usesSubgroups = !subgroupCaps_.empty();
     }
@@ -732,6 +752,12 @@ private:
     std::set<uint32_t> subgroupCaps_;            // GroupNonUniform* capabilities used
     uint32_t laneVar_ = 0, tUvec4_ = 0;          // SubgroupLocalInvocationId; ballot's uvec4
     bool emu_ = false;          // warp intrinsics exchange values through workgroup memory
+    bool pred_ = false;         // … from predicated code: warp code in divergent control flow
+    uint32_t activeVar_ = 0, aliveVar_ = 0, anyVar_ = 0;
+    struct PredLoop { uint32_t brk = 0, cnt = 0; };
+    std::vector<PredLoop> predLoops_;
+    std::map<const Expr*, Val> preVal_;            // warp calls (and their arguments) already evaluated
+    std::map<std::string, int> syncFns_;           // helper → uses warp intrinsics / __syncthreads (2 = visiting)
     std::string emuWhy_;        // why that emulation cannot run this kernel
     uint32_t xch_[2] = {0, 0};  // Workgroup uint[block threads]: one word per thread (two for 64-bit)
     uint32_t tUvec2_ = 0;
@@ -744,6 +770,9 @@ private:
     std::unordered_set<uint32_t> wideIds_;   // values that are emulated 64-bit integers (uvec2)
     int printfBinding_ = -1;
     uint32_t printfVar_ = 0;
+    const bool lockAll64_ = false;
+    int lockBinding_ = -1;
+    uint32_t lockVar_ = 0;
     std::map<uint64_t, uint32_t> uintAlias_;    // (buffer, 64-bit?) → its integer view
     FnState fn_;
 
@@ -1944,6 +1973,10 @@ private:
 
     // ── Expressions ────────────────────────────────────────────────────────────
     Val rv(const Expr& e) {
+        if (!preVal_.empty()) {
+            auto it = preVal_.find(&e);
+            if (it != preVal_.end()) return it->second;
+        }
         switch (e.kind) {
             case Expr::IntLit:
                 if (e.u32) return {constU((uint32_t)e.ival), VK::U32};
@@ -2279,8 +2312,7 @@ private:
         if (!target_.subgroups)
             reject("warp intrinsics need 32-wide subgroups (" +
                    (target_.subgroupWhy.empty() ? std::string("not available on this device") : target_.subgroupWhy) +
-                   ") or, for their emulation through shared memory, block-uniform control flow: " +
-                   (emuWhy_.empty() ? std::string("not used") : emuWhy_));
+                   ") or their emulation through shared memory, which this kernel's use of them does not reach");
         subgroupCaps_.insert(Cap_GroupNonUniform);
         if (cap) subgroupCaps_.insert(cap);
     }
@@ -3399,8 +3431,10 @@ private:
     Val ballot(Val pred) {
         needSubgroups(Cap_GroupNonUniformBallot);
         if (emu_) {
-            if (pred.k == VK::Bool && pred.id == constBool(true)) return emuActive();
-            const Val p = conv(truth(pred), VK::U32);
+            if (pred.k == VK::Bool && pred.id == constBool(true) && !pred_) return emuActive();
+            Val pb = truth(pred);
+            if (pred_) pb = bin(OpLogicalAnd, VK::Bool, pb.id, laneActive().id);   // inactive lanes: 0
+            const Val p = conv(pb, VK::U32);
             publish(p);
             Val acc = {constU(0), VK::U32};
             for (uint32_t l = 0; l < 32; ++l) {
@@ -3535,7 +3569,9 @@ private:
             if (op == 1) ident = sgn ? 0x7fffffffu : 0xffffffffu;
             else if (op == 2) ident = sgn ? 0x80000000u : 0u;
             else if (op == 3) ident = 0xffffffffu;
-            const Val mine = select(bit(m, lane()), v, {constU(ident), v.k});
+            Val in = bit(m, lane());
+            if (pred_) in = bin(OpLogicalAnd, VK::Bool, in.id, laneActive().id);
+            const Val mine = select(in, v, {constU(ident), v.k});
             if (emu_) {   // fold the published values of the warp's existing lanes
                 publish(mine);
                 const Val act = emuActive();
@@ -3595,7 +3631,8 @@ private:
             const Val allSame = bin(OpIEqual, VK::Bool, same, part.id);
             const Expr& pe = *e.args[2];
             if (pe.kind != Expr::Unary || pe.str != "&") reject(n + ": the predicate argument must be &variable");
-            store(lv(*pe.args[0]), conv(allSame, VK::I32));
+            if (pred_) guardIf([&] { store(lv(*pe.args[0]), conv(allSame, VK::I32)); });
+            else store(lv(*pe.args[0]), conv(allSame, VK::I32));
             out = select(allSame, part, {constU(0), VK::U32});
             return true;
         }
@@ -3615,7 +3652,15 @@ private:
         if (e.args.size() != (which == 8 ? 3u : 2u)) reject(n + ": wrong number of arguments");
         LRef r = address(*e.args[0]);
         if (r.narrow || narrowBytes(r.ctype)) reject(n + " on 8/16-bit or __half data is not supported on the GPU tier");
-        if (target_.int64Emulated && isInt(r.k) && is64(r.k)) return splitAtomic64(e, which, r);
+        if (target_.int64Emulated && isInt(r.k) && is64(r.k)) {
+            if (lockAll64_ || which == 2 || which == 3 || which == 7 || which == 8 || discarded_ != &e)
+                return lockedAtomic64(e, which, r);
+            usedSplit64_ = true;
+            return splitAtomic64(e, which, r);
+        }
+        if (is64(r.k) && !target_.int64Emulated && lock64(r))   // no 64-bit atomics here: under a lock
+            return isInt(r.k) ? lockedAtomic64(e, which, r) : floatAtomic(e, which, r);
+        if (r.ptrHi && target_.int64Emulated && !isInt(r.k)) return floatAtomic(e, which, r);   // a double member, locked
         if (r.ptrHi) {   // a 64-bit struct member: through the buffer's 64-bit view
             if (!r.bufVar) reject(n + " on a 64-bit struct member outside global memory is not supported on the GPU tier");
             need64Atomics(n, r);
@@ -3646,22 +3691,187 @@ private:
         return {id, r.k};
     }
 
-    // A 64-bit integer atomic on emulated 64-bit integers, as two 32-bit atomics on its
-    // words: add (sub) carries (borrows) into the high word what its own low-word update
-    // carried, so the words end up holding the exact 64-bit result whatever the order;
-    // and/or/xor act on each word. The old value would not be one atomic snapshot, so the
-    // call must be a statement of its own; min/max/exchange/compare-and-swap need native
-    // 64-bit atomics. (Plain loads of the location while other threads update it may see
-    // one word updated and not the other.)
+    // A 64-bit atomic the device has no 64-bit atomic for — 64-bit integers emulated as
+    // 32-bit pairs (Apple GPUs, no shaderInt64), or native 64-bit integers without
+    // shaderBufferInt64Atomics / shaderSharedInt64Atomics for that memory — runs under a
+    // spin lock: a word of the lock buffer (hashed from the 64-bit word's index in global
+    // memory, from the workgroup for __shared__ memory). A thread takes it with a
+    // compare-and-swap (acquire), reads the value, writes the result and releases it
+    // (release) in the same loop iteration as it won, so threads of one subgroup that lose
+    // simply retry — no thread waits on another that cannot run. The old value is one
+    // snapshot, so every atomic (min, max, exchange, compare-and-swap, add/sub/and/or/xor
+    // whose value is used, double add/exchange) is exact.
+    uint32_t lockBuffer() {
+        if (lockBinding_ < 0) {
+            lockBinding_ = (int)out_->numBuffers++;
+            lockVar_ = newId();
+            emit(globals_, OpVariable, {pointer(SC_StorageBuffer, bufferStruct(VK::U32)), lockVar_, SC_StorageBuffer});
+            emit(annots_, OpDecorate, {lockVar_, Dec_DescriptorSet, 0});
+            emit(annots_, OpDecorate, {lockVar_, Dec_Binding, (uint32_t)lockBinding_});
+        }
+        return lockVar_;
+    }
+    // Where a locked 64-bit value lives: its two 32-bit words (lo, hi) — accessed with
+    // 32-bit atomic loads and stores — or, in native __shared__ memory (no 32-bit view of
+    // it), the whole 64-bit element (`whole`, of kind `wholeK`), accessed plainly under
+    // the lock (workgroup memory, ordered by the lock's acquire and release).
+    struct Loc64 { uint32_t lo = 0, hi = 0, whole = 0; VK wholeK = VK::U64; uint32_t sc = SC_Function; uint32_t bufIdx = 0; };
+    Loc64 loc64(const LRef& r) {
+        Loc64 L;
+        L.sc = r.sc;
+        L.bufIdx = r.bufVar ? r.bufIdx : 0;
+        if (r.ptrHi) { L.lo = r.ptr; L.hi = r.ptrHi; return L; }   // a struct member's words
+        auto chain = [&](uint32_t base, std::vector<uint32_t> idx) {
+            const uint32_t id = newId();
+            std::vector<uint32_t> ops = {pointer(r.sc, tInt_), id, base};
+            ops.insert(ops.end(), idx.begin(), idx.end());
+            bodyv(OpAccessChain, ops);
+            return id;
+        };
+        if (r.bufVar && !r.bits && (!target_.int64Emulated || r.k == VK::F64)) {   // its words in the 32-bit view
+            const uint32_t view = uintView(r.bufVar, VK::F32);
+            const Val w = bin(OpIMul, VK::U32, r.bufIdx, constU(2));
+            L.lo = chain(view, {constU(0), w.id});
+            L.hi = chain(view, {constU(0), bin(OpIAdd, VK::U32, w.id, constU(1)).id});
+        } else if (target_.int64Emulated) {   // a uvec2 element
+            L.lo = chain(r.ptr, {constU(0)});
+            L.hi = chain(r.ptr, {constU(1)});
+        } else {
+            L.whole = r.ptr;
+            L.wholeK = r.bits ? bitsKind(r.k) : r.k;
+        }
+        return L;
+    }
+    // The value of kind k (64-bit) from its words / its words from the value.
+    Val fromWords(Val lo, Val hi, VK k) {
+        const Val uv = pack64(lo, hi, k);
+        if (typeOf(k) == uvec2()) return uv;
+        return un(OpBitcast, k, uv.id);
+    }
+    Val asWords(Val v) {
+        if (typeOf(v.k) == uvec2()) return v;
+        const uint32_t id = newId();
+        body(OpBitcast, {uvec2(), id, v.id});
+        return {id, VK::U64};
+    }
+    Val lockedAtomic64(const Expr& e, int which, LRef& r) {
+        const Val v = conv(rv(*e.args[1]), r.k);
+        const Val nv = which == 8 ? conv(rv(*e.args[2]), r.k) : Val{};
+        const Loc64 L = loc64(r);
+        if (r.bufParam >= 0) written_.insert(r.bufParam);
+        const bool sgn = isSigned(r.k);
+        const bool emu = target_.int64Emulated;
+        return lockedRMW64(L, r.k, [&](Val old) -> Val {
+            switch (which) {
+            case 0: return emu ? add64(old, v, r.k) : bin(OpIAdd, r.k, old.id, v.id);
+            case 1: return emu ? sub64(old, v, r.k) : bin(OpISub, r.k, old.id, v.id);
+            case 2: return select(emu ? lt64(v, old, sgn) : bin(sgn ? OpSLessThan : OpULessThan, VK::Bool, v.id, old.id), v, old);
+            case 3: return select(emu ? lt64(old, v, sgn) : bin(sgn ? OpSLessThan : OpULessThan, VK::Bool, old.id, v.id), v, old);
+            case 4: return bin(OpBitwiseAnd, r.k, old.id, v.id);
+            case 5: return bin(OpBitwiseOr, r.k, old.id, v.id);
+            case 6: return bin(OpBitwiseXor, r.k, old.id, v.id);
+            case 7: return v;
+            default: return select(emu ? eq64(old, v) : bin(OpIEqual, VK::Bool, old.id, v.id), nv, old);
+            }
+        });
+    }
+    // Read-modify-write of the 64-bit value at L (of kind k) under its lock; returns the
+    // old value.
+    Val lockedRMW64(const Loc64& L, VK k, const std::function<Val(Val)>& result) {
+        usedLocked64_ = true;
+        const uint32_t tk = typeOf(k);
+        auto plainLoad = [&]() {
+            if (L.whole) {
+                const uint32_t id = newId();
+                body(OpLoad, {typeOf(L.wholeK), id, L.whole});
+                return L.wholeK == k ? Val{id, k} : un(OpBitcast, k, id);
+            }
+            return fromWords(loadU(L.lo), loadU(L.hi), k);
+        };
+        auto plainStore = [&](Val nw) {
+            if (L.whole) {
+                body(OpStore, {L.whole, L.wholeK == k ? nw.id : un(OpBitcast, L.wholeK, nw.id).id});
+                return;
+            }
+            const Val w = asWords(nw);
+            body(OpStore, {L.lo, word64(w.id, 0).id});
+            body(OpStore, {L.hi, word64(w.id, 1).id});
+        };
+        if (L.sc != SC_StorageBuffer && L.sc != SC_Workgroup) {   // per-thread memory: no other thread sees it
+            const Val old = plainLoad();
+            plainStore(result(old));
+            return old;
+        }
+        const uint32_t locks = lockBuffer();
+        Val idx;
+        if (L.sc == SC_StorageBuffer) {
+            idx = bin(OpBitwiseAnd, VK::U32, L.bufIdx, constU(kSpirvGlobalLocks - 1));
+        } else {   // __shared__: one lock per workgroup (hashed)
+            const uint32_t g = newId();
+            body(OpLoad, {tUvec3_, g, groupId_});
+            auto comp = [&](uint32_t c) { const uint32_t id = newId(); body(OpCompositeExtract, {tInt_, id, g, c}); return Val{id, VK::U32}; };
+            Val hsh = u32op(OpIAdd, comp(0), u32op(OpIMul, comp(1), u32c(0x9E3779B1u)));
+            hsh = u32op(OpIAdd, hsh, u32op(OpIMul, comp(2), u32c(0x85EBCA77u)));
+            hsh = u32op(OpBitwiseXor, hsh, u32op(OpShiftRightLogical, hsh, u32c(15)));
+            idx = u32op(OpIAdd, u32op(OpBitwiseAnd, hsh, u32c(kSpirvGroupLocks - 1)), u32c(kSpirvGlobalLocks));
+        }
+        const uint32_t lp = newId();
+        body(OpAccessChain, {pointer(SC_StorageBuffer, tInt_), lp, locks, constU(0), idx.id});
+        const uint32_t dataScope = constU(L.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device);
+        const uint32_t dev = constU(Scope_Device), relaxed = constU(0);
+        // Acquire / Release | UniformMemory | WorkgroupMemory
+        const uint32_t acq = constU(0x2 | 0x40 | 0x100), rel = constU(0x4 | 0x40 | 0x100);
+        const uint32_t oldVar = localVar(tk), doneVar = localVar(typeOf(VK::Bool));
+        body(OpStore, {doneVar, constBool(false)});
+        body(OpStore, {oldVar, constOf(k, 0).id});
+        const uint32_t header = newId(), bodyL = newId(), crit = newId(), after = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(bodyL);
+        label(bodyL);
+        const uint32_t got = newId();
+        body(OpAtomicCompareExchange, {tInt_, got, lp, dev, acq, relaxed, constU(1), constU(0)});
+        const Val won = bin(OpIEqual, VK::Bool, got, constU(0));
+        body(OpSelectionMerge, {after, 0});
+        body(OpBranchConditional, {won.id, crit, after});
+        fn_.open = false;
+        label(crit);
+        Val old;
+        if (L.whole) {
+            old = plainLoad();
+            plainStore(result(old));
+        } else {
+            auto aload = [&](uint32_t ptr) { const uint32_t id = newId(); body(OpAtomicLoad, {tInt_, id, ptr, dataScope, relaxed}); return Val{id, VK::U32}; };
+            old = fromWords(aload(L.lo), aload(L.hi), k);
+            const Val w = asWords(result(old));
+            body(OpAtomicStore, {L.lo, dataScope, relaxed, word64(w.id, 0).id});
+            body(OpAtomicStore, {L.hi, dataScope, relaxed, word64(w.id, 1).id});
+        }
+        body(OpAtomicStore, {lp, dev, rel, constU(0)});
+        body(OpStore, {oldVar, old.id});
+        body(OpStore, {doneVar, constBool(true)});
+        branch(after);
+        label(after);
+        const uint32_t done = newId();
+        body(OpLoad, {typeOf(VK::Bool), done, doneVar});
+        body(OpBranchConditional, {done, merge, cont});
+        fn_.open = false;
+        label(cont);
+        branch(header);
+        label(merge);
+        const uint32_t res = newId();
+        body(OpLoad, {tk, res, oldVar});
+        return {res, k};
+    }
+    Val loadU(uint32_t ptr) { const uint32_t id = newId(); body(OpLoad, {tInt_, id, ptr}); return {id, VK::U32}; }
+
+    // A 64-bit integer atomic on emulated 64-bit integers used as a statement, as two
+    // 32-bit atomics on its words: add (sub) carries (borrows) into the high word what its
+    // own low-word update carried, so the words end up holding the exact 64-bit result
+    // whatever the order; and/or/xor act on each word. (Plain loads of the location while
+    // other threads update it may see one word updated and not the other.)
     Val splitAtomic64(const Expr& e, int which, LRef& r) {
-        const std::string& n = e.str;
-        const std::string need = r.sc == SC_Workgroup ? "shaderSharedInt64Atomics" : "shaderBufferInt64Atomics";
-        if (which == 2 || which == 3 || which == 7 || which == 8)
-            reject(n + " on 64-bit data needs native 64-bit integers with " + need +
-                   " (64-bit integers are emulated with 32-bit pairs on this device)");
-        if (discarded_ != &e)
-            reject(n + "'s old value on emulated 64-bit integers is not one atomic snapshot: use it as a statement, or a device"
-                   " with native 64-bit integers and " + need);
         uint32_t lo = r.ptr, hi = r.ptrHi;
         if (!hi) {
             lo = newId();
@@ -3720,6 +3930,12 @@ private:
         if (which != 0 && which != 7) reject(n + " is not defined for floating point (CUDA has atomicAdd/atomicExch)");
         if (!r.bufVar && !r.bits) reject(n + " on a float in per-thread memory is not supported on the GPU tier");
         const VK fk = r.k, bk = bitsKind(fk);
+        if (fk == VK::F64 && lock64(r)) {   // under the 64-bit word's lock
+            const Loc64 L = loc64(r);
+            if (r.bufParam >= 0) written_.insert(r.bufParam);
+            const Val v = conv(rv(*e.args[1]), fk);
+            return lockedRMW64(L, fk, [&](Val o) -> Val { return which == 7 ? v : bin(OpFAdd, fk, o.id, v.id); });
+        }
         if (fk == VK::F64) need64Atomics(n, r);
         if (r.bufParam >= 0) written_.insert(r.bufParam);
         const uint32_t scope = constU(r.sc == SC_Workgroup ? Scope_Workgroup : Scope_Device), sem = constU(0);
@@ -3764,6 +3980,14 @@ private:
         return un(OpBitcast, fk, got);
     }
 
+    // Whether a 64-bit atomic on `r`'s memory runs under a lock: always where 64-bit
+    // integers are emulated, else where the device has no 64-bit atomics for that memory.
+    bool lock64(const LRef& r) const {
+        if (target_.int64Emulated) return true;
+        if (r.sc == SC_Workgroup) return !target_.atomic64Shared;
+        if (r.sc == SC_StorageBuffer) return !target_.atomic64 && (r.bufVar || r.ptrHi);
+        return true;   // per-thread memory
+    }
     // A 64-bit atomic on `r`'s memory: the device must support it there.
     void need64Atomics(const std::string& n, const LRef& r) {
         const bool shared = r.sc == SC_Workgroup;
@@ -3871,6 +4095,13 @@ private:
             case Stmt::For: case Stmt::While: forStmt(s); return;
             case Stmt::DoWhile: doWhile(s); return;
             case Stmt::Break: {
+                if (pred_ && fn_.isKernel && !fn_.loops.empty() && fn_.loops.back().wrapper) {   // the predicated loop's
+                    if (predLoops_.empty()) reject("break out of a switch that contains warp intrinsics or __syncthreads");
+                    storeB(predLoops_.back().brk, true);
+                    storeB(activeVar_, false);
+                    escape();
+                    return;
+                }
                 if (fn_.loops.empty()) reject("break outside a loop or switch");
                 fn_.loops.back().breakUsed = true;
                 branch(fn_.loops.back().merge);
@@ -3881,11 +4112,25 @@ private:
                 for (auto it = fn_.loops.rbegin(); it != fn_.loops.rend() && !loop; ++it)
                     if (it->cont) loop = &*it;
                 if (!loop) reject("continue outside a loop");
+                if (pred_ && fn_.isKernel && loop->wrapper) {   // the predicated loop's
+                    if (predLoops_.empty()) reject("continue outside a loop");
+                    storeB(predLoops_.back().cnt, true);
+                    storeB(activeVar_, false);
+                    escape();
+                    return;
+                }
                 loop->contUsed = true;
                 branch(loop->cont);
                 return;
             }
             case Stmt::Return: {
+                if (pred_ && fn_.isKernel) {   // the thread is done: inactive from here on
+                    if (s.expr) rv(*s.expr);
+                    storeB(aliveVar_, false);
+                    storeB(activeVar_, false);
+                    escape();
+                    return;
+                }
                 if (fn_.ret == VK::Void) {
                     if (s.expr) rv(*s.expr);
                     body(OpReturn, {});
@@ -4024,6 +4269,7 @@ private:
         if ((fellThrough || lc.contUsed) && s.kind == Stmt::For && s.forIncr) rv(*s.forIncr);
         branch(header);
         if (cond || lc.breakUsed) label(merge); else deadLabel(merge);
+        if (lc.escape) escapeCheck();
         fn_.scopes.pop_back();
     }
 
@@ -4129,6 +4375,7 @@ private:
         const LoopCtx lc = fn_.loops.back();
         fn_.loops.pop_back();
         if (!dflt || fellOut || lc.breakUsed) label(merge); else deadLabel(merge);
+        if (lc.escape) escapeCheck();
     }
 
     void doWhile(const Stmt& s) {
@@ -4154,6 +4401,352 @@ private:
             branch(header);
         }
         if (contReach || lc.breakUsed) label(merge); else deadLabel(merge);
+        if (lc.escape) escapeCheck();
+    }
+
+    // ── Predicated emission ────────────────────────────────────────────────────
+    // Warp intrinsics (and __syncthreads) in divergent control flow on a device without
+    // 32-wide subgroups: the warp exchange through workgroup memory needs every thread of
+    // the block at each call, so the kernel body is emitted with the control flow around
+    // such calls made block-uniform. Each thread carries `active` (it would be executing
+    // this statement) and `alive` (it has not returned); per predicated loop, `brk` and
+    // `cnt` (it left the loop / this iteration). A statement without such calls runs
+    // inside `if (active)` (a one-pass loop around it lets its break / continue / return
+    // leave it: they set the flags and clear `active`); an if, loop or block that contains
+    // one runs for every thread with `active` narrowed to the threads taking it (a loop
+    // repeats while any thread of the block still runs it); and in a statement with such
+    // a call, the call's arguments are evaluated by the active threads, the call by all
+    // of them (inactive lanes contribute nothing: not in ballots, votes, reductions or
+    // matches, and not a shuffle source) and the rest of the statement by the active
+    // threads again.
+    void storeB(uint32_t var, bool v) { body(OpStore, {var, constBool(v)}); }
+    void storeB(uint32_t var, Val v) { body(OpStore, {var, v.id}); }
+    Val loadB(uint32_t var) {
+        const uint32_t id = newId();
+        body(OpLoad, {tBool_, id, var});
+        return {id, VK::Bool};
+    }
+    Val laneActive() { return pred_ ? loadB(activeVar_) : Val{constBool(true), VK::Bool}; }
+    Val andB(Val a, Val b) { return bin(OpLogicalAnd, VK::Bool, a.id, b.id); }
+    // the thread has neither returned nor left the innermost predicated loop's iteration
+    Val stillIn() {
+        Val r = loadB(aliveVar_);
+        if (!predLoops_.empty()) {
+            const Val out = bin(OpLogicalOr, VK::Bool, loadB(predLoops_.back().brk).id, loadB(predLoops_.back().cnt).id);
+            r = andB(r, not1(out));
+        }
+        return r;
+    }
+    // Leave the enclosing guarded statement (through every construct inside it).
+    void escape() {
+        LoopCtx& l = fn_.loops.back();
+        l.breakUsed = true;
+        if (!l.wrapper) l.escape = true;
+        branch(l.merge);
+    }
+    void escapeCheck() {   // after an inner construct some threads left: leave the next one too
+        const uint32_t out = newId(), m = newId();
+        const Val a = laneActive();
+        body(OpSelectionMerge, {m, 0});
+        body(OpBranchConditional, {a.id, m, out});
+        fn_.open = false;
+        label(out);
+        escape();
+        label(m);
+    }
+    template <typename F> void guardIf(F f) {
+        const Val a = laneActive();
+        const uint32_t t = newId(), m = newId();
+        body(OpSelectionMerge, {m, 0});
+        body(OpBranchConditional, {a.id, t, m});
+        fn_.open = false;
+        label(t);
+        f();
+        if (fn_.open) branch(m);
+        label(m);
+    }
+    // `e` evaluated by the active threads (the others get 0 / false).
+    Val guardedEval(const Expr& e, bool asTruth) {
+        const Val a = laneActive();
+        const uint32_t t = newId(), f = newId(), m = newId();
+        body(OpSelectionMerge, {m, 0});
+        body(OpBranchConditional, {a.id, t, f});
+        fn_.open = false;
+        label(t);
+        Val v = rv(e);
+        if (asTruth) v = truth(v);
+        if (v.k == VK::Void || !v.id) reject("a value is needed here");
+        const uint32_t ty = v.k == VK::Bool ? tBool_ : typeOf(v.k);
+        const uint32_t var = localVar(ty);
+        body(OpStore, {var, v.id});
+        branch(m);
+        label(f);
+        body(OpStore, {var, v.k == VK::Bool ? constBool(false) : constOf(v.k, 0).id});
+        branch(m);
+        label(m);
+        const uint32_t id = newId();
+        body(OpLoad, {ty, id, var});
+        return {id, v.k};
+    }
+    static bool syncName(const std::string& n) { return isWarpIntrinsicName(n) || n.rfind("__syncthreads", 0) == 0; }
+    const Kernel* helperNamed(const std::string& n) const {
+        for (const auto& kp : mod_.kernels)
+            if (kp->name == n && !kp->isGlobal) return kp.get();
+        return nullptr;
+    }
+    bool helperSyncs(const Kernel& h) {
+        auto it = syncFns_.find(h.name);
+        if (it != syncFns_.end()) return it->second == 1;
+        syncFns_[h.name] = 2;   // recursion is rejected elsewhere
+        bool r = false;
+        for (const auto& st : h.body) r = r || usesSync(*st);
+        syncFns_[h.name] = r ? 1 : 0;
+        return r;
+    }
+    bool usesSync(const Expr& e) {
+        if (e.kind == Expr::Call) {
+            if (syncName(e.str)) return true;
+            if (const Kernel* h = helperNamed(e.str); h && helperSyncs(*h)) return true;
+        }
+        for (const auto& a : e.args) if (a && usesSync(*a)) return true;
+        return false;
+    }
+    bool usesSync(const Stmt& s) {
+        if (s.expr && usesSync(*s.expr)) return true;
+        if (s.forCond && usesSync(*s.forCond)) return true;
+        if (s.forIncr && usesSync(*s.forIncr)) return true;
+        if (s.forInit && usesSync(*s.forInit)) return true;
+        for (const auto& c : s.body) if (usesSync(*c)) return true;
+        for (const auto& c : s.elseBody) if (usesSync(*c)) return true;
+        return false;
+    }
+    // Evaluate the warp intrinsics / __syncthreads in `e` with every thread (their
+    // arguments by the active ones), recording their values for the rest of the statement.
+    void hoist(const Expr& e) {
+        if (e.kind == Expr::Binary && (e.str == "&&" || e.str == "||")) {
+            hoist(*e.args[0]);
+            if (usesSync(*e.args[1]))
+                reject("a warp intrinsic or __syncthreads on the right of '" + e.str + "' in divergent code is not supported on the GPU tier");
+            return;
+        }
+        if (e.kind == Expr::Ternary) {
+            hoist(*e.args[0]);
+            if (usesSync(*e.args[1]) || usesSync(*e.args[2]))
+                reject("a warp intrinsic or __syncthreads in a branch of '?:' in divergent code is not supported on the GPU tier");
+            return;
+        }
+        if (e.kind == Expr::Call && !syncName(e.str)) {
+            if (const Kernel* h = helperNamed(e.str); h && helperSyncs(*h))
+                reject("__device__ function '" + e.str + "' (with warp intrinsics or __syncthreads) called where threads of a "
+                       "warp have diverged, on a device without 32-wide subgroups");
+        }
+        for (const auto& a : e.args) if (a) hoist(*a);
+        if (e.kind != Expr::Call || !syncName(e.str)) return;
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const Expr& a = *e.args[i];
+            if (a.kind == Expr::Unary && a.str == "&") continue;   // __match_all_sync's &pred: stored by active lanes
+            if (!preVal_.count(&a)) preVal_[&a] = guardedEval(a, false);
+        }
+        preVal_[&e] = rv(e);   // the call itself, by every thread
+    }
+    void pstmts(const std::vector<StmtPtr>& list) {
+        fn_.scopes.emplace_back();
+        for (const auto& s : list) pstmt(*s);
+        fn_.scopes.pop_back();
+    }
+    // A statement of the predicated kernel body.
+    void pstmt(const Stmt& s) {
+        switch (s.kind) {
+            case Stmt::Empty: return;
+            case Stmt::Return:
+                if (s.expr) guardIf([&] { rv(*s.expr); });
+                storeB(aliveVar_, false);
+                storeB(activeVar_, false);
+                return;
+            case Stmt::Break: case Stmt::Continue:
+                if (predLoops_.empty()) reject("break out of a switch that contains warp intrinsics or __syncthreads");
+                storeB(s.kind == Stmt::Break ? predLoops_.back().brk : predLoops_.back().cnt, true);
+                storeB(activeVar_, false);
+                return;
+            default: break;
+        }
+        if (!usesSync(s)) { guarded(s); return; }
+        switch (s.kind) {
+            case Stmt::Block: {
+                bool declGroup = !s.body.empty();
+                for (const auto& c : s.body) declGroup &= c->kind == Stmt::VarDecl;
+                if (declGroup) { for (const auto& c : s.body) pstmt(*c); }
+                else pstmts(s.body);
+                return;
+            }
+            case Stmt::ExprStmt:
+                hoist(*s.expr);
+                guardIf([&] {
+                    discarded_ = s.expr.get();
+                    rv(*s.expr);
+                    discarded_ = nullptr;
+                });
+                preVal_.clear();
+                return;
+            case Stmt::VarDecl:
+                if (s.expr) hoist(*s.expr);
+                guardIf([&] { declare(s); });
+                preVal_.clear();
+                return;
+            case Stmt::If: {
+                hoist(*s.expr);
+                const Val c = guardedEval(*s.expr, true);
+                preVal_.clear();
+                const Val E = laneActive();
+                storeB(activeVar_, andB(E, c));
+                pstmts(s.body);
+                if (!s.elseBody.empty()) {
+                    storeB(activeVar_, andB(E, not1(c)));
+                    pstmts(s.elseBody);
+                }
+                storeB(activeVar_, andB(E, stillIn()));
+                return;
+            }
+            case Stmt::For: case Stmt::While: case Stmt::DoWhile: predLoop(s); return;
+            case Stmt::Switch:
+                reject("a switch containing warp intrinsics or __syncthreads where threads of a warp have diverged is not "
+                       "supported on a device without 32-wide subgroups");
+            default: reject("unsupported statement");
+        }
+    }
+    // A statement without warp intrinsics or barriers: run by the active threads.
+    void guarded(const Stmt& s) {
+        const uint32_t header = newId(), bodyL = newId(), t = newId(), sm = newId(), cont = newId(), merge = newId();
+        branch(header);
+        label(header);
+        body(OpLoopMerge, {merge, cont, 0});
+        branch(bodyL);
+        label(bodyL);
+        const Val a = laneActive();
+        body(OpSelectionMerge, {sm, 0});
+        body(OpBranchConditional, {a.id, t, sm});
+        fn_.open = false;
+        label(t);
+        LoopCtx w{merge, cont};
+        w.wrapper = true;
+        fn_.loops.push_back(w);
+        stmt(s);
+        if (fn_.open) branch(sm);
+        fn_.loops.pop_back();
+        label(sm);
+        branch(merge);
+        label(cont);
+        branch(header);
+        label(merge);
+    }
+    // 1 in every thread when `p` holds in any thread of the block (a uniform value).
+    Val blockAny(Val p) {
+        if (!anyVar_) {
+            anyVar_ = newId();
+            emit(globals_, OpVariable, {pointer(SC_Workgroup, tInt_), anyVar_, SC_Workgroup});
+            sharedBytes_ += 4;
+        }
+        const uint32_t wg = constU(Scope_Workgroup), relaxed = constU(0);
+        wgBarrier();
+        {
+            const Val first = bin(OpIEqual, VK::Bool, linearId().id, constU(0));
+            const uint32_t t = newId(), m = newId();
+            body(OpSelectionMerge, {m, 0});
+            body(OpBranchConditional, {first.id, t, m});
+            fn_.open = false;
+            label(t);
+            body(OpAtomicStore, {anyVar_, wg, relaxed, constU(0)});
+            branch(m);
+            label(m);
+        }
+        wgBarrier();
+        {
+            const uint32_t t = newId(), m = newId();
+            body(OpSelectionMerge, {m, 0});
+            body(OpBranchConditional, {p.id, t, m});
+            fn_.open = false;
+            label(t);
+            body(OpAtomicOr, {tInt_, newId(), anyVar_, wg, relaxed, constU(1)});
+            branch(m);
+            label(m);
+        }
+        wgBarrier();
+        const uint32_t id = newId();
+        body(OpAtomicLoad, {tInt_, id, anyVar_, wg, relaxed});
+        return bin(OpINotEqual, VK::Bool, id, constU(0));
+    }
+    void predLoop(const Stmt& s) {
+        fn_.scopes.emplace_back();
+        if (s.kind == Stmt::For && s.forInit) pstmt(*s.forInit);
+        const Val E = laneActive();
+        PredLoop pl;
+        pl.brk = localVar(tBool_);
+        pl.cnt = localVar(tBool_);
+        storeB(pl.brk, false);
+        storeB(pl.cnt, false);
+        predLoops_.push_back(pl);
+        const uint32_t header = newId(), condL = newId(), bodyL = newId(), cont = newId(), merge = newId();
+        auto inLoop = [&](Val base) { return andB(andB(base, loadB(aliveVar_)), not1(loadB(pl.brk))); };
+        if (s.kind == Stmt::DoWhile) {
+            const uint32_t go = localVar(tBool_);
+            storeB(go, E);
+            branch(header);
+            label(header);
+            body(OpLoopMerge, {merge, cont, 0});
+            branch(bodyL);
+            label(bodyL);
+            storeB(activeVar_, inLoop(loadB(go)));
+            pstmts(s.body);
+            branch(cont);
+            label(cont);
+            storeB(pl.cnt, false);
+            storeB(activeVar_, inLoop(loadB(go)));
+            hoist(*s.expr);
+            const Val c = guardedEval(*s.expr, true);
+            preVal_.clear();
+            const Val g = andB(laneActive(), c);
+            storeB(go, g);
+            storeB(activeVar_, g);
+            const Val any = blockAny(g);
+            body(OpBranchConditional, {any.id, header, merge});
+            fn_.open = false;
+            label(merge);
+        } else {
+            const Expr* cond = s.kind == Stmt::For ? s.forCond.get() : s.expr.get();
+            branch(header);
+            label(header);
+            body(OpLoopMerge, {merge, cont, 0});
+            branch(condL);
+            label(condL);
+            storeB(activeVar_, inLoop(E));
+            Val go = laneActive();
+            if (cond) {
+                hoist(*cond);
+                const Val c = guardedEval(*cond, true);
+                preVal_.clear();
+                go = andB(go, c);
+            }
+            storeB(activeVar_, go);
+            const Val any = blockAny(go);
+            body(OpBranchConditional, {any.id, bodyL, merge});
+            fn_.open = false;
+            label(bodyL);
+            pstmts(s.body);
+            branch(cont);
+            label(cont);
+            storeB(pl.cnt, false);
+            storeB(activeVar_, inLoop(E));
+            if (s.kind == Stmt::For && s.forIncr) {
+                hoist(*s.forIncr);
+                guardIf([&] { rv(*s.forIncr); });
+                preVal_.clear();
+            }
+            branch(header);
+            label(merge);
+        }
+        predLoops_.pop_back();
+        storeB(activeVar_, andB(E, stillIn()));
+        fn_.scopes.pop_back();
     }
 };
 
@@ -4164,6 +4757,11 @@ bool emitSpirv(const Module& m, const Kernel& k, const SpirvTarget& target, Spir
     try {
         Emitter em(m, target);
         em.run(k, out);
+        if (em.usedSplit64_ && em.usedLocked64_) {   // every emulated 64-bit atomic under the lock
+            out = SpirvKernel{};
+            Emitter all(m, target, /*lockAll64=*/true);
+            all.run(k, out);
+        }
         return true;
     } catch (const Reject& r) {
         err = r.why;

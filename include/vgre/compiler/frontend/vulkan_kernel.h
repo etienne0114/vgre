@@ -59,6 +59,9 @@ public:
     // Kernels use host allocations in place (VK_EXT_external_memory_host; off with
     // VGRE_VULKAN_HOST_IMPORT=0) instead of copying them in and out at each launch.
     static bool hostImportAvailable();
+    // Whether the device's kernels carry 64-bit integers as 32-bit pairs (Apple GPUs,
+    // devices without shaderInt64, VGRE_VULKAN_INT64_EMULATION=1).
+    static bool int64Emulated();
     // Buffers of caller memory (pointer arguments, surfaces) and printf records bound so
     // far, process-wide: used in place / copied in and out. Texture texels are snapshots
     // and count as neither.

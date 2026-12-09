@@ -487,6 +487,7 @@ bool PtxInterpreter::runCtaRange(const Dim3& grid, const Dim3& block, void* cons
             }
             if (ctaFinished()) break;
             if (!progressed) {
+                for (int w = 0; w < (int)threads_.size(); w += 32) releaseWarpIfReady(w);
                 releaseBarrierIfReady();
                 releaseBarrierRedIfReady();
                 bool anyRunnable = false;
@@ -571,209 +572,143 @@ void PtxInterpreter::releaseBarrierRedIfReady() {
     }
 }
 
-void PtxInterpreter::releaseShflIfReady(int anyTid) {
-    // Warps are 32 consecutive threads by flattened thread id.
+void PtxInterpreter::releaseWarpIfReady(int anyTid) {
+    // Warps are 32 consecutive threads by flattened thread id. Lanes are released in
+    // member-mask groups, decided only when no lane of the warp can still run (a lane
+    // not named in a mask may still join the call — the compiled and SSA tiers, which
+    // settle every runnable lane first, agree).
     const int total = (int)threads_.size();
     const int warpBase = anyTid - (anyTid % 32);
     const int warpEnd = std::min(warpBase + 32, total);
-
-    // Ready only when every active (non-exited) lane has reached the shuffle.
-    for (int L = warpBase; L < warpEnd; ++L)
-        if (!threads_[L].done && !threads_[L].atShfl) return;
-
-    // Snapshot the offered values first (writes below must not see updated ones).
-    uint64_t offered[32];
-    for (int L = warpBase; L < warpEnd; ++L) offered[L - warpBase] = threads_[L].shflVal;
-
+    uint32_t live = 0, parked = 0;
     for (int L = warpBase; L < warpEnd; ++L) {
-        Thread& t = threads_[L];
-        if (!t.atShfl) continue;                       // an exited lane
-        const PtxInstr& I = kernel_.code[t.pc];
-        std::vector<std::string> parts = splitDots(I.op);   // shfl.sync.<mode>.b32
-        const std::string mode = parts.size() > 2 ? parts[2] : "idx";
-        int width = (int)evalOperand(t, L, I.args[3], 4);    // c = subwarp width (our encoding)
-        if (width <= 0 || width > 32) width = 32;
-        const int laneArg = (int)evalOperand(t, L, I.args[2], 4);  // b = srcLane/delta/mask
-        const int lane = L - warpBase;
-        const int subBase = warpBase + (lane / width) * width;
-        const int laneInSub = lane % width;
-
-        int srcSub = laneInSub;
-        bool own = false;
-        if (mode == "idx")       srcSub = laneArg % width;
-        else if (mode == "up")   { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
-        else if (mode == "down") { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-        else if (mode == "bfly") { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
-
-        const int src = subBase + srcSub;
-        uint64_t result;
-        if (own || src < warpBase || src >= warpEnd || threads_[src].done)
-            result = t.shflVal;                        // inactive source → keep own value (CUDA)
-        else
-            result = offered[src - warpBase];
-
-        t.regs[I.args[0]].u = zeroExtend(result, 4);   // write d (b32)
-        t.atShfl = false;
-        ++t.pc;
-        if (t.pc >= (int)kernel_.code.size()) t.done = true;
+        const Thread& t = threads_[L];
+        if (t.done) continue;
+        live |= 1u << (L - warpBase);
+        if (t.atShfl || t.atVote || t.atWarpSync) parked |= 1u << (L - warpBase);
+        else if (runnable(t)) return;   // decide once every lane has run until it blocks
     }
+    if (!parked) return;
+    bool any = false;
+    for (uint32_t todo = parked; todo;) {
+        int l0 = 0;
+        while (!((todo >> l0) & 1u)) ++l0;
+        const uint32_t m = threads_[warpBase + l0].warpMask;
+        uint32_t group = 0;
+        for (int l = 0; l < warpEnd - warpBase; ++l)
+            if ((parked & (1u << l)) && threads_[warpBase + l].warpMask == m) group |= 1u << l;
+        todo &= ~group;
+        if ((m & live & ~group) == 0) { releaseWarpGroup(warpBase, warpEnd, group); any = true; }
+    }
+    if (!any && parked == live) releaseWarpGroup(warpBase, warpEnd, parked);
 }
 
-void PtxInterpreter::releaseVoteIfReady(int anyTid) {
-    // Warps are 32 consecutive threads by flattened thread id (as for shuffle).
-    const int total = (int)threads_.size();
-    const int warpBase = anyTid - (anyTid % 32);
-    const int warpEnd = std::min(warpBase + 32, total);
-
-    // Ready only when every active (non-exited) lane has reached the vote.
-    for (int L = warpBase; L < warpEnd; ++L)
-        if (!threads_[L].done && !threads_[L].atVote) return;
-
-    // Warp match (match.{any,all}.sync.{b32,b64} d[|p], a, membermask): warp-synchronous
-    // like redux/vote. Each lane compares its 32- or 64-bit key `a` against every parked
-    // lane in its membermask. `any` → the mask of lanes whose key equals this lane's;
-    // `all` → membermask if every participating lane's key agrees (else 0), and p set.
-    {
-        int firstParked = -1;
-        for (int L = warpBase; L < warpEnd; ++L) if (threads_[L].atVote) { firstParked = L; break; }
-        if (firstParked >= 0 && splitDots(kernel_.code[threads_[firstParked].pc].op)[0] == "match") {
-            uint64_t value[32] = {0}; bool parked[32] = {false};
-            for (int L = warpBase; L < warpEnd; ++L) {
-                Thread& t = threads_[L];
-                if (!t.atVote) continue;
-                parked[L - warpBase] = true;
-                const PtxInstr& I = kernel_.code[t.pc];
-                const int bytes = I.op.size() >= 4 && I.op.compare(I.op.size() - 4, 4, ".b64") == 0 ? 8 : 4;
-                value[L - warpBase] = zeroExtend(evalOperand(t, L, I.args[1], bytes), bytes);
-            }
-            for (int L = warpBase; L < warpEnd; ++L) {
-                Thread& t = threads_[L];
-                if (!t.atVote) continue;
-                const PtxInstr& I = kernel_.code[t.pc];
-                std::vector<std::string> parts = splitDots(I.op);   // match.<any|all>.sync.b32
-                const bool all = parts.size() > 1 && parts[1] == "all";
-                const uint32_t memMask = (uint32_t)evalOperand(t, L, I.args[2], 4);
-                const int lane = L - warpBase;
-                uint32_t part = 0;                                  // parked lanes in membermask
-                for (int M = 0; M < warpEnd - warpBase; ++M)
-                    if (parked[M] && (memMask & (1u << M))) part |= (1u << M);
-                if (all) {
-                    bool allSame = true;
-                    for (int M = 0; M < 32; ++M)
-                        if ((part & (1u << M)) && value[M] != value[lane]) { allSame = false; break; }
-                    const std::string& dp = I.args[0];              // "d|p"
-                    const size_t bar = dp.find('|');
-                    const std::string d = bar == std::string::npos ? dp : dp.substr(0, bar);
-                    t.regs[d].u = zeroExtend(allSame ? part : 0u, 4);
-                    if (bar != std::string::npos) t.preds[dp.substr(bar + 1)] = allSame;
-                } else {
-                    uint32_t same = 0;
-                    for (int M = 0; M < 32; ++M)
-                        if ((part & (1u << M)) && value[M] == value[lane]) same |= (1u << M);
-                    t.regs[I.args[0]].u = zeroExtend(same, 4);
-                }
-                t.atVote = false;
-                ++t.pc;
-                if (t.pc >= (int)kernel_.code.size()) t.done = true;
-            }
-            return;
-        }
-    }
-
-    // Warp reduce (redux.sync.<op>.<type> d, a, membermask): the parked lanes are
-    // warp-synchronous, so if the first one is at a redux they all are — each
-    // participating lane gets the fold of `a` over the lanes its membermask selects.
-    {
-        int firstParked = -1;
-        for (int L = warpBase; L < warpEnd; ++L) if (threads_[L].atVote) { firstParked = L; break; }
-        if (firstParked >= 0 && splitDots(kernel_.code[threads_[firstParked].pc].op)[0] == "redux") {
-            // Pass 1: compute every parked lane's fold while ALL lanes are still
-            // parked (so clearing atVote below can't drop a lane from a later fold).
-            std::vector<uint32_t> result(warpEnd - warpBase, 0);
-            for (int L = warpBase; L < warpEnd; ++L) {
-                Thread& t = threads_[L];
-                if (!t.atVote) continue;
-                const PtxInstr& I = kernel_.code[t.pc];
-                std::vector<std::string> parts = splitDots(I.op);   // redux.sync.<op>.<type>
-                const std::string op = parts.size() > 2 ? parts[2] : "add";
-                const bool sgn = parts.size() > 3 && parts[3] == "s32";
-                const uint32_t memMask = (uint32_t)evalOperand(t, L, I.args[2], 4);
-                bool first = true; int64_t acc = 0;
-                for (int M = warpBase; M < warpEnd; ++M) {
-                    if (!threads_[M].atVote) continue;
-                    if (!(memMask & (1u << (M - warpBase)))) continue;
-                    const uint32_t raw = (uint32_t)evalOperand(threads_[M], M, kernel_.code[threads_[M].pc].args[1], 4);
-                    const int64_t v = sgn ? (int64_t)(int32_t)raw : (int64_t)raw;
-                    if (first) { acc = v; first = false; continue; }
-                    if (op == "add")      acc = v + acc;
-                    else if (op == "min") acc = std::min(acc, v);
-                    else if (op == "max") acc = std::max(acc, v);
-                    else if (op == "and") acc &= v;
-                    else if (op == "or")  acc |= v;
-                    else if (op == "xor") acc ^= v;
-                }
-                result[L - warpBase] = (uint32_t)acc;
-            }
-            // Pass 2: write results, release the lanes, advance.
-            for (int L = warpBase; L < warpEnd; ++L) {
-                Thread& t = threads_[L];
-                if (!t.atVote) continue;
-                t.regs[kernel_.code[t.pc].args[0]].u = zeroExtend(result[L - warpBase], 4);   // 32-bit result
-                t.atVote = false;
-                ++t.pc;
-                if (t.pc >= (int)kernel_.code.size()) t.done = true;
-            }
-            return;
-        }
-    }
-
-    // Build the raw ballot: bit `lane` set iff that lane is voting and its
-    // predicate is true. activeMask tracks which lanes actually voted (for `all`).
-    uint32_t predBallot = 0, activeMask = 0;
-    for (int L = warpBase; L < warpEnd; ++L) {
-        Thread& t = threads_[L];
-        if (!t.atVote) continue;                       // an exited lane
-        const int lane = L - warpBase;
-        activeMask |= (1u << lane);
+void PtxInterpreter::releaseWarpGroup(int warpBase, int warpEnd, uint32_t group) {
+    const int n = warpEnd - warpBase;
+    auto in = [&](int lane) { return lane >= 0 && lane < n && (group & (1u << lane)) != 0; };
+    // Pass 1: every lane's result from the group's offered values (all read before any
+    // lane's destination is written).
+    struct Out { uint64_t d = 0; bool hasP = false, p = false; };
+    Out out[32];
+    for (int lane = 0; lane < n; ++lane) {
+        if (!in(lane)) continue;
+        Thread& t = threads_[warpBase + lane];
+        if (t.atWarpSync) continue;
         const PtxInstr& I = kernel_.code[t.pc];
-        if (evalOperand(t, L, I.args[1], 4) != 0)      // b = predicate
-            predBallot |= (1u << lane);
-    }
-
-    for (int L = warpBase; L < warpEnd; ++L) {
-        Thread& t = threads_[L];
-        if (!t.atVote) continue;
-        const PtxInstr& I = kernel_.code[t.pc];
-        std::vector<std::string> parts = splitDots(I.op);   // vote.sync.<op>.<type>
-        const std::string op = parts.size() > 2 ? parts[2] : "ballot";
-        // c = membership mask (which lanes participate); result counts only those.
+        std::vector<std::string> parts = splitDots(I.op);
+        const std::string& mn = parts[0];
+        const int L = warpBase + lane;
+        if (mn == "shfl") {   // shfl.sync.<mode>.b32 d, a, b, c, membermask
+            const std::string mode = parts.size() > 2 ? parts[2] : "idx";
+            int width = (int)evalOperand(t, L, I.args[3], 4);    // c = subwarp width (our encoding)
+            if (width <= 0 || width > 32) width = 32;
+            const int laneArg = (int)evalOperand(t, L, I.args[2], 4);
+            const int subBase = (lane / width) * width;
+            const int laneInSub = lane % width;
+            int srcSub = laneInSub;
+            bool own = false;
+            if (mode == "idx")       srcSub = laneArg % width;
+            else if (mode == "up")   { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
+            else if (mode == "down") { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
+            else if (mode == "bfly") { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
+            const int src = subBase + srcSub;
+            // a source outside the group (exited, elsewhere) → keep own value (CUDA)
+            out[lane].d = zeroExtend(own || !in(src) ? t.shflVal : threads_[warpBase + src].shflVal, 4);
+            continue;
+        }
         const uint32_t memMask = (uint32_t)evalOperand(t, L, I.args[2], 4);
-        const uint32_t masked  = predBallot & memMask;
-
-        if (op == "ballot") {
-            t.regs[I.args[0]].u = zeroExtend(masked, 4);            // b32 result
-        } else if (op == "all") {
-            // true iff every participating (masked & voting) lane's predicate is set
-            t.preds[I.args[0]] = (masked == (memMask & activeMask));
-        } else {                                                   // "any" (and "uni")
-            t.preds[I.args[0]] = (masked != 0);
+        const uint32_t part = group & memMask;   // participating lanes
+        if (mn == "match") {   // match.<any|all>.sync.b{32,64} d[|p], a, membermask
+            const bool all = parts.size() > 1 && parts[1] == "all";
+            auto key = [&](int M) {
+                Thread& o = threads_[warpBase + M];
+                const PtxInstr& J = kernel_.code[o.pc];
+                const int bytes = J.op.size() >= 4 && J.op.compare(J.op.size() - 4, 4, ".b64") == 0 ? 8 : 4;
+                return zeroExtend(evalOperand(o, warpBase + M, J.args[1], bytes), bytes);
+            };
+            const uint64_t mine = key(lane);
+            uint32_t same = 0;
+            for (int M = 0; M < n; ++M)
+                if ((part & (1u << M)) && key(M) == mine) same |= 1u << M;
+            if (all) {
+                const bool allSame = same == part;
+                out[lane].d = allSame ? part : 0u;
+                out[lane].hasP = true;
+                out[lane].p = allSame;
+            } else {
+                out[lane].d = same;
+            }
+        } else if (mn == "redux") {   // redux.sync.<op>.<type> d, a, membermask
+            const std::string op = parts.size() > 2 ? parts[2] : "add";
+            const bool sgn = parts.size() > 3 && parts[3] == "s32";
+            bool first = true;
+            int64_t acc = 0;
+            for (int M = 0; M < n; ++M) {
+                if (!(part & (1u << M))) continue;
+                Thread& o = threads_[warpBase + M];
+                const uint32_t raw = (uint32_t)evalOperand(o, warpBase + M, kernel_.code[o.pc].args[1], 4);
+                const int64_t v = sgn ? (int64_t)(int32_t)raw : (int64_t)raw;
+                if (first) { acc = v; first = false; continue; }
+                if (op == "add")      acc = v + acc;
+                else if (op == "min") acc = std::min(acc, v);
+                else if (op == "max") acc = std::max(acc, v);
+                else if (op == "and") acc &= v;
+                else if (op == "or")  acc |= v;
+                else if (op == "xor") acc ^= v;
+            }
+            out[lane].d = zeroExtend((uint32_t)acc, 4);
+        } else {   // vote.sync.<ballot|any|all> d, b(pred), c(membermask)
+            uint32_t ballot = 0;
+            for (int M = 0; M < n; ++M) {
+                if (!in(M)) continue;
+                Thread& o = threads_[warpBase + M];
+                if (evalOperand(o, warpBase + M, kernel_.code[o.pc].args[1], 4) != 0) ballot |= 1u << M;
+            }
+            const std::string op = parts.size() > 2 ? parts[2] : "ballot";
+            const uint32_t masked = ballot & memMask;
+            if (op == "ballot") out[lane].d = zeroExtend(masked, 4);
+            else { out[lane].hasP = true; out[lane].p = op == "all" ? masked == part : masked != 0; }
         }
-        t.atVote = false;
+    }
+    // Pass 2: write the results, release the lanes, advance.
+    for (int lane = 0; lane < n; ++lane) {
+        if (!in(lane)) continue;
+        Thread& t = threads_[warpBase + lane];
+        if (t.atWarpSync) { t.atWarpSync = false; continue; }   // its pc already advanced
+        const PtxInstr& I = kernel_.code[t.pc];
+        const std::string mn = splitDots(I.op)[0];
+        const std::string& dp = I.args[0];
+        if (mn == "vote" && out[lane].hasP) {
+            t.preds[dp] = out[lane].p;
+        } else {
+            const size_t bar = dp.find('|');   // match.all's "d|p"
+            t.regs[bar == std::string::npos ? dp : dp.substr(0, bar)].u = out[lane].d;
+            if (bar != std::string::npos) t.preds[dp.substr(bar + 1)] = out[lane].p;
+        }
+        t.atShfl = t.atVote = false;
         ++t.pc;
         if (t.pc >= (int)kernel_.code.size()) t.done = true;
     }
-}
-
-void PtxInterpreter::releaseWarpSyncIfReady(int anyTid) {
-    // 32-lane-scoped barrier: release once every active lane of the warp arrived.
-    // The pc was already advanced by the bar.warp.sync handler (as for bar.sync),
-    // so this only clears the park flag.
-    const int total = (int)threads_.size();
-    const int warpBase = anyTid - (anyTid % 32);
-    const int warpEnd = std::min(warpBase + 32, total);
-    for (int L = warpBase; L < warpEnd; ++L)
-        if (!threads_[L].done && !threads_[L].atWarpSync) return;
-    for (int L = warpBase; L < warpEnd; ++L) threads_[L].atWarpSync = false;
 }
 
 StopReason PtxInterpreter::resume() {
@@ -802,6 +737,7 @@ StopReason PtxInterpreter::resume() {
             return StopReason::Exited;
         }
         if (!progressed) {
+            for (int w = 0; w < (int)threads_.size(); w += 32) releaseWarpIfReady(w);
             releaseBarrierIfReady();
             releaseBarrierRedIfReady();
             for (const auto& t : threads_)
@@ -1107,7 +1043,11 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
         bool p = false;
         auto it = t.preds.find(I.pred);
         if (it != t.preds.end()) p = it->second;
-        if (p == I.predNeg) { ++t.pc; if (t.pc >= (int)kernel_.code.size()) t.done = true; return true; }
+        if (p == I.predNeg) {
+            ++t.pc;
+            if (t.pc >= (int)kernel_.code.size()) { t.done = true; releaseWarpIfReady(tid); }
+            return true;
+        }
     }
 
     auto parts = splitDots(I.op);
@@ -1141,12 +1081,14 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
 
     if (mnem == "ret" || mnem == "exit") {
         t.done = true;
+        releaseWarpIfReady(tid);   // lanes parked on a mask that named this lane may now go
         return true;
     } else if (mnem == "bar" || mnem == "barrier") {
         if (has("warp")) {          // bar.warp.sync — 32-lane barrier (__syncwarp)
+            t.warpMask = I.args.empty() ? 0xffffffffu : (uint32_t)evalOperand(t, tid, I.args[0], 4);
             t.atWarpSync = true;
             ++t.pc;
-            releaseWarpSyncIfReady(tid);
+            releaseWarpIfReady(tid);
         } else if (has("red")) {    // bar.red — CTA-wide barrier + predicate reduction
             // Park WITHOUT advancing pc: the reduction reads this instruction's
             // operands and writes its result when the whole block has arrived.
@@ -1183,29 +1125,33 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
     } else if (mnem == "shfl") {
         // Warp shuffle: park at this instruction offering our value; the last
         // lane of the warp to arrive performs the exchange for everyone. pc is
-        // NOT advanced here — releaseShflIfReady writes the result and advances.
+        // NOT advanced here — releaseWarpIfReady writes the result and advances.
         t.shflVal = evalOperand(t, tid, A(1), 4) & 0xffffffffu;   // 'a' (b32 value)
+        t.warpMask = I.args.size() > 4 ? (uint32_t)evalOperand(t, tid, A(4), 4) : 0xffffffffu;
         t.atShfl = true;
-        releaseShflIfReady(tid);
+        releaseWarpIfReady(tid);
         return true;
     } else if (mnem == "vote") {
         // Warp vote (vote.sync.{ballot,any,all}): park offering our predicate; the
         // last active lane of the warp performs the reduction for everyone. pc is
-        // NOT advanced here — releaseVoteIfReady writes the results and advances.
+        // NOT advanced here — releaseWarpIfReady writes the results and advances.
+        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
         t.atVote = true;
-        releaseVoteIfReady(tid);
+        releaseWarpIfReady(tid);
         return true;
     } else if (mnem == "redux") {
-        // Warp reduce (redux.sync.<op>): park like a vote; releaseVoteIfReady detects
+        // Warp reduce (redux.sync.<op>): park like a vote; releaseWarpIfReady detects
         // the redux and folds `a` across the warp's participating lanes for everyone.
+        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
         t.atVote = true;
-        releaseVoteIfReady(tid);
+        releaseWarpIfReady(tid);
         return true;
     } else if (mnem == "match") {
-        // Warp match (match.{any,all}.sync.b32): park like a vote; releaseVoteIfReady
+        // Warp match (match.{any,all}.sync.b32): park like a vote; releaseWarpIfReady
         // detects the match and gives each lane the mask of same-valued warp lanes.
+        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
         t.atVote = true;
-        releaseVoteIfReady(tid);
+        releaseWarpIfReady(tid);
         return true;
     } else if (mnem == "bra") {
         const std::string& target = I.args.back();
@@ -1620,7 +1566,7 @@ bool PtxInterpreter::execOne(Thread& t, int tid) {
     }
 
     if (!branched) ++t.pc;
-    if (t.pc >= (int)kernel_.code.size()) t.done = true;
+    if (t.pc >= (int)kernel_.code.size()) { t.done = true; releaseWarpIfReady(tid); }
     return true;
 }
 

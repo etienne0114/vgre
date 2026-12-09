@@ -4,6 +4,75 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-09 — Lane-divergent warp intrinsics: on every GPU, and mask-correct on every CPU tier
+
+- **GPU tier, devices without 32-wide subgroups** (lavapipe's are 8 wide): warp intrinsics
+  were emulated through shared memory only when every call was in block-uniform control flow;
+  lane-divergent warp code was declined. Such kernels are now emitted *predicated*: each thread
+  carries `active` and `alive` flags (and every loop holding a warp call or barrier a
+  `break` and a `continue` flag); a warp call is evaluated by the whole block, with its
+  operands (mask included) read as 0 for inactive lanes so they take no part; statements
+  without warp calls run under the active flag; `if`/`else` narrow and restore it; loops run
+  while any thread of the block still iterates (a shared flag between workgroup barriers);
+  `return`/`break`/`continue` clear flags instead of branching. Still declined there, in
+  divergent code: a warp call on the right of `&&`/`||` or in a branch of `?:`, a `switch`
+  containing one, and a `__device__` helper that calls one.
+- **CPU tiers (interpreter, compiled fibers, SSA native and evaluator)**: a warp rendezvous
+  released when *every* live lane of the warp was parked at *any* warp operation, so lanes
+  waiting in different branches (legal CUDA when each call's mask names exactly its lanes)
+  were combined and read each other's values. Each tier now groups parked lanes by member
+  mask: a group goes once every live lane its mask names is parked under that mask; if no
+  group is complete and every live lane is parked, they go together (ill-formed masks).
+  The interpreter also re-checks a warp when a lane exits (lanes waiting on a mask that
+  names an exiting lane were left parked: a deadlock). The SSA tier now carries the shuffle
+  mask (a fifth argument to the native warp helper: `r8` / `x4`), lowers `__syncwarp(mask)`
+  to a masked rendezvous instead of a block barrier (which deadlocks when the warp has
+  diverged), and its evaluator now holds a thread at `__syncthreads` until the whole block
+  arrives (it let a warp that reached the barrier first run past it while another warp was
+  still looping over shuffles).
+- Tests: new `CudaWarpDivergent` runs a divergent kernel on the interpreter, compiled, SSA
+  native and SSA evaluator tiers against an independent lockstep model of CUDA's mask
+  semantics (full, partial and 2-D blocks; per-lane branches, loops with per-lane trip
+  counts, `break`/`continue` inside a branch holding a ballot, do-while, a full mask naming
+  exited lanes), plus a kernel whose warps loop different numbers of times before a block
+  barrier and then split with `__syncwarp(mask)`. `VulkanBackend` runs the divergent kernel
+  with warp emulation forced and on the device's own subgroups (Intel Iris Xe: 32 wide;
+  lavapipe: predicated either way), against the compiled tier. Mutations caught: the old
+  all-lanes release on each CPU tier, the SSA shuffle mask dropped, the evaluator barrier
+  not held, no re-check at lane exit, the predication guard always taken, `blockAny` always
+  false, break/continue ignored after a branch. Not caught, because they are equivalent: the
+  extra `active` AND in ballots and reductions (inactive lanes already pass mask 0).
+
+## 2026-12-09 — Every 64-bit atomic on every GPU (spin locks where the device has none)
+
+- 64-bit `atomicMin`/`Max`/`Exch`/`CAS`, 64-bit atomics whose old value is used, and
+  `double` `atomicAdd`/`atomicExch` were declined where 64-bit integers are emulated
+  (Apple GPUs, devices without `shaderInt64`), and every 64-bit atomic was declined on
+  devices with 64-bit integers but without `shaderBufferInt64Atomics` /
+  `shaderSharedInt64Atomics` for that memory (the Intel Iris Xe GPU has no 64-bit
+  `__shared__` atomics). They now run under spin locks: a lock word in a buffer the launch
+  supplies (4096 for global memory, hashed from the 64-bit word's index — every pointer to
+  a word finds the same lock — and 1024 for `__shared__` memory, hashed from the
+  workgroup), taken by a compare-and-swap with acquire semantics and released with release
+  semantics in the same loop iteration the thread won it, so lanes of a subgroup that lose
+  retry and none waits on a lane that cannot run; inside, the value is read and written as
+  two 32-bit atomic words (natively in `__shared__` memory, as the whole element), so the
+  old value is one snapshot. `atomicAdd`/`Sub`/`And`/`Or`/`Xor` statements on emulated
+  integers stay two 32-bit atomics, unless the kernel also has a locked atomic — then it is
+  generated again with all of them locked (a split update is not atomic against a locked
+  read-modify-write). `VulkanKernel::int64Emulated()` reports the device's mode. Tests:
+  the 64-bit atomic cases (`i64atomic`, `i64split`, `si64split`, `si64atomic`,
+  `structatom`, `datomic`, `dstruct`) may no longer be declined on any device; new
+  `i64lock` under contention with used old values — tickets from `atomicAdd` (both words
+  count arrivals, so every ticket is a distinct slot), a user CAS loop adding across the
+  word boundary, an `atomicExch` chain (every value but the last returned once),
+  `atomicMax`/`atomicMin` old values, and `__shared__` tickets per block; module checks
+  (split statement: no lock; max / used value: locked; mixed: all locked; native without
+  64-bit atomics: locked, no `Int64Atomics` capability). Run on lavapipe and the Intel GPU,
+  native and emulated. Mutations caught: no regeneration for a mixed kernel, CAS writing
+  the wrong operand, max computed as min, the high word not written, a native device's
+  shared atomics not locked, the lock's test inverted, a used old value split.
+
 ## 2026-12-08 — Zero-copy GPU buffers (host memory imported in place)
 
 - Each Vulkan launch copied every argument allocation to host-visible GPU memory and back.

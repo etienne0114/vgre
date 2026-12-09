@@ -94,7 +94,8 @@ struct TS {
     uint32_t lintid = 0;       // linear thread id in the block (for warp = /32, lane = %32)
     Cell* shflPub = nullptr;   // per-CTA warp-shuffle/vote publish buffer (numWarps*32 Cells)
     Cell* shflSnap = nullptr;  // its snapshot, taken at each warp release
-    uint32_t* shflActive = nullptr;  // per-warp mask of lanes that reached this shuffle
+    uint32_t* shflActive = nullptr;  // per lane: the warp lanes released with it (its group)
+    uint32_t* shflMask = nullptr;    // per lane: the member mask of the warp op it is parked at
     uint32_t* blkVote = nullptr;     // block-vote result [count, any, all], filled at __syncthreads_* release
     void* fiberArr = nullptr;        // base of the CTA's Fiber array (for __activemask's live-lane query)
     uint32_t nthreads = 0;           // threads in the block (bt)
@@ -161,15 +162,24 @@ inline void fiberYield(TS& ts, int kind) {
 // __syncthreads(): block-wide barrier.
 inline void coopBarrier(TS& ts) { if (ts.fiber) fiberYield(ts, WAIT_BLOCK); }
 
+// Park at a warp op with member mask `mask`: the scheduler releases together the lanes
+// parked with the same mask once every live lane of that mask is parked (see
+// runCoopCTA), as on a GPU where lanes taking different branches synchronise separately.
+// (A lane outside its own mask joins the lanes parked with that mask.)
+inline void warpPark(TS& ts, uint32_t mask) {
+    ts.shflMask[ts.lintid] = mask;
+    fiberYield(ts, WAIT_WARP);
+}
+
 // Warp shuffle: publish `var`, warp-barrier-yield, then read the source lane's
 // value from the snapshot. mode 0=idx 1=up 2=down 3=xor; matches the interpreter
 // (subgroup `width`, up/down/xor out-of-range → own value, inactive src → own).
-inline Cell coopShuffle(TS& ts, Cell var, int mode, int laneArg, int width) {
+inline Cell coopShuffle(TS& ts, Cell var, int mode, int laneArg, int width, uint32_t mask) {
     if (!ts.fiber) return var;
     if (width <= 0 || width > 32) width = 32;
     const uint32_t warp = ts.lintid >> 5, lane = ts.lintid & 31u;
     ts.shflPub[warp * 32 + lane] = var;
-    fiberYield(ts, WAIT_WARP);                 // released once every warp lane arrives
+    warpPark(ts, mask);                        // released with the mask's lanes
     const int laneInSub = (int)lane % width;
     const int subBase = ((int)lane / width) * width;
     int srcSub = laneInSub; bool own = false;
@@ -178,12 +188,12 @@ inline Cell coopShuffle(TS& ts, Cell var, int mode, int laneArg, int width) {
     else if (mode == 2) { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
     else                { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
     const int src = subBase + srcSub;
-    if (own || src < 0 || src >= 32 || !(ts.shflActive[warp] & (1u << src))) return var;
+    if (own || src < 0 || src >= 32 || !(ts.shflActive[ts.lintid] & (1u << src))) return var;
     return ts.shflSnap[warp * 32 + (uint32_t)src];
 }
 
 // __syncwarp(): a warp-scoped barrier (no data exchanged).
-inline void coopSyncwarp(TS& ts) { if (ts.fiber) fiberYield(ts, WAIT_WARP); }
+inline void coopSyncwarp(TS& ts, uint32_t mask) { if (ts.fiber) warpPark(ts, mask); }
 
 // __activemask(): the warp's mask of non-exited lanes, read at this instant with
 // NO rendezvous — exactly the interpreter's semantics. The scheduler resumes fibers
@@ -219,8 +229,8 @@ inline Cell coopVote(TS& ts, bool pred, uint32_t memMask, int op) {
     if (!ts.fiber) return Cell::I(0);
     const uint32_t warp = ts.lintid >> 5, lane = ts.lintid & 31u;
     ts.shflPub[warp * 32 + lane] = Cell::I(pred ? 1 : 0);
-    fiberYield(ts, WAIT_WARP);
-    const uint32_t active = ts.shflActive[warp];
+    warpPark(ts, memMask);
+    const uint32_t active = ts.shflActive[ts.lintid];
     uint32_t ballot = 0;
     for (uint32_t l = 0; l < 32; ++l)
         if ((active & (1u << l)) && ts.shflSnap[warp * 32 + l].asI() != 0) ballot |= (1u << l);
@@ -236,8 +246,8 @@ inline Cell coopReduce(TS& ts, Cell value, uint32_t memMask, int op, bool sgn) {
     if (!ts.fiber) return value;
     const uint32_t warp = ts.lintid >> 5, lane = ts.lintid & 31u;
     ts.shflPub[warp * 32 + lane] = value;
-    fiberYield(ts, WAIT_WARP);
-    const uint32_t active = ts.shflActive[warp];
+    warpPark(ts, memMask);
+    const uint32_t active = ts.shflActive[ts.lintid];
     bool first = true; int64_t acc = 0;
     for (uint32_t l = 0; l < 32; ++l) {
         if (!(active & (1u << l)) || !(memMask & (1u << l))) continue;
@@ -268,8 +278,8 @@ inline Cell coopMatch(TS& ts, Cell value, uint32_t memMask, bool all, int* outPr
     if (!ts.fiber) { if (outPred) *outPred = 1; return all ? Cell::I((int64_t)memMask) : value; }
     const uint32_t warp = ts.lintid >> 5, lane = ts.lintid & 31u;
     ts.shflPub[warp * 32 + lane] = value;
-    fiberYield(ts, WAIT_WARP);
-    const uint32_t part = ts.shflActive[warp] & memMask;       // participating lanes
+    warpPark(ts, memMask);
+    const uint32_t part = ts.shflActive[ts.lintid] & memMask;  // participating lanes
     const uint64_t mine = matchKey(ts.shflSnap[warp * 32 + lane], kind);
     uint32_t same = 0;
     for (uint32_t l = 0; l < 32; ++l)
@@ -506,7 +516,7 @@ public:
         std::vector<uint64_t> sharedBytes((sharedBytes_ + 7) / 8 + 1, 0);   // 8-byte aligned
         std::vector<Cell> dynShared(dynCount > 0 ? (size_t)dynCount : 1);
         std::vector<Cell> shflPub(nwarps * 32), shflSnap(nwarps * 32);
-        std::vector<uint32_t> shflActive(nwarps, 0);
+        std::vector<uint32_t> shflActive(bt, 0), shflMask(bt, 0xffffffffu);
         uint32_t blkVote[3] = {0, 0, 0};   // [count, any, all] for __syncthreads_{count,or,and}
         std::vector<TS> ts(bt);
         std::vector<Fiber> fibers(bt);
@@ -522,7 +532,7 @@ public:
         for (uint32_t t = 0; t < bt; ++t) {
             initTS(ts[t], t, cx, cy, cz, shared.data(), dynShared.data());
             ts[t].lintid = t; ts[t].shflPub = shflPub.data(); ts[t].shflSnap = shflSnap.data();
-            ts[t].shflActive = shflActive.data(); ts[t].blkVote = blkVote;
+            ts[t].shflActive = shflActive.data(); ts[t].shflMask = shflMask.data(); ts[t].blkVote = blkVote;
             ts[t].fiberArr = fibers.data(); ts[t].nthreads = bt;
             ts[t].sharedBytes = reinterpret_cast<uint8_t*>(sharedBytes.data());
             Fiber& f = fibers[t];
@@ -583,19 +593,39 @@ public:
                 for (uint32_t t = 0; t < bt; ++t) if (!fibers[t].done) fibers[t].wait = WAIT_NONE;
                 released = true;
             } else {
-                // Per-warp shuffle: release each warp whose live lanes are all at a shuffle.
+                // Warp ops: in each warp, the lanes parked with the same member mask are
+                // released together once every live lane of that mask is parked with it
+                // (lanes of other branches synchronise among themselves); when every live
+                // lane is parked and no such group is complete (masks naming lanes that
+                // took another path), all of them are released as one.
                 for (uint32_t w = 0; w < nwarps; ++w) {
-                    bool allWarp = true, anyLive = false;
-                    for (uint32_t l = 0; l < 32; ++l) if (laneLive(w, l)) { anyLive = true; if (fibers[w * 32 + l].wait != WAIT_WARP) { allWarp = false; break; } }
-                    if (!anyLive || !allWarp) continue;
-                    uint32_t mask = 0;
-                    for (uint32_t l = 0; l < 32; ++l) if (laneLive(w, l) && fibers[w * 32 + l].wait == WAIT_WARP) {
-                        mask |= (1u << l);
-                        shflSnap[w * 32 + l] = shflPub[w * 32 + l];   // snapshot before any reads
+                    uint32_t live = 0, parked = 0;
+                    for (uint32_t l = 0; l < 32; ++l) {
+                        if (!laneLive(w, l)) continue;
+                        live |= 1u << l;
+                        if (fibers[w * 32 + l].wait == WAIT_WARP) parked |= 1u << l;
                     }
-                    shflActive[w] = mask;
-                    for (uint32_t l = 0; l < 32; ++l) if (laneLive(w, l)) fibers[w * 32 + l].wait = WAIT_NONE;
-                    released = true;
+                    if (!parked) continue;
+                    auto release = [&](uint32_t group) {
+                        for (uint32_t l = 0; l < 32; ++l) if (group & (1u << l)) {
+                            shflSnap[w * 32 + l] = shflPub[w * 32 + l];   // snapshot before any reads
+                            shflActive[w * 32 + l] = group;
+                            fibers[w * 32 + l].wait = WAIT_NONE;
+                        }
+                        released = true;
+                    };
+                    bool any = false;
+                    for (uint32_t todo = parked; todo;) {
+                        uint32_t l0 = 0;
+                        while (!((todo >> l0) & 1u)) ++l0;
+                        const uint32_t m = shflMask[w * 32 + l0];
+                        uint32_t group = 0;
+                        for (uint32_t l = 0; l < 32; ++l)
+                            if ((parked & (1u << l)) && shflMask[w * 32 + l] == m) group |= 1u << l;
+                        todo &= ~group;
+                        if ((m & live & ~group) == 0) { release(group); any = true; }
+                    }
+                    if (!any && parked == live) release(parked);
                 }
             }
             if (!released && !ranAny) break;   // no progress possible (divergent/UB) — avoid a hang
@@ -2148,18 +2178,24 @@ struct Compiler {
         if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" || fn == "__shfl_xor_sync") &&
             (e.args.size() == 3 || e.args.size() == 4)) {
             int mode = fn == "__shfl_sync" ? 0 : fn == "__shfl_up_sync" ? 1 : fn == "__shfl_down_sync" ? 2 : 3;
+            ExprFn maskE = compileExpr(*e.args[0]);
             ExprFn var = compileExpr(*e.args[1]);
             ExprFn laneArg = compileExpr(*e.args[2]);
             ExprFn widthE = e.args.size() == 4 ? compileExpr(*e.args[3]) : ExprFn{};
             if (failed) return {};
-            return [var, laneArg, widthE, mode](TS& ts) -> Cell {
+            return [maskE, var, laneArg, widthE, mode](TS& ts) -> Cell {
+                const uint32_t m = (uint32_t)maskE(ts).asI();
                 Cell v = var(ts);
                 int la = static_cast<int>(laneArg(ts).asI());
                 int w = widthE ? static_cast<int>(widthE(ts).asI()) : 32;
-                return coopShuffle(ts, v, mode, la, w);
+                return coopShuffle(ts, v, mode, la, w, m);
             };
         }
-        if (fn == "__syncwarp") return [](TS& ts) -> Cell { coopSyncwarp(ts); return Cell::I(0); };
+        if (fn == "__syncwarp") {
+            ExprFn maskE = e.args.empty() ? ExprFn{} : compileExpr(*e.args[0]);
+            if (failed) return {};
+            return [maskE](TS& ts) -> Cell { coopSyncwarp(ts, maskE ? (uint32_t)maskE(ts).asI() : 0xffffffffu); return Cell::I(0); };
+        }
         if (fn == "__activemask" && e.args.empty()) return [](TS& ts) -> Cell { return coopActivemask(ts); };
         // Block vote: __syncthreads_count / __syncthreads_and / __syncthreads_or(pred).
         if ((fn == "__syncthreads_count" || fn == "__syncthreads_and" || fn == "__syncthreads_or") && e.args.size() == 1) {

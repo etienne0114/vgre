@@ -85,9 +85,11 @@ loops, as pairs of 32-bit words with every operation lowered to 32-bit arithmeti
 words (stores as atomic and/or pairs; values wrapped or rounded to half in 32-bit registers, so no
 `Int8`/`Int16`/`Float16` capability is needed), structs as runs of 32-bit words with 64-bit
 members split over two words and narrow members as packed fields, integer atomics (64-bit with
-`VK_KHR_shader_atomic_int64`) and float/double atomics as compare-and-swap on the bits, warp
-intrinsics as 32-wide subgroup operations — or, without them, through shared memory between
-workgroup barriers where every call is in block-uniform control flow — GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
+`VK_KHR_shader_atomic_int64`, otherwise under spin locks in a launch-supplied lock buffer, taken
+and released in one loop iteration) and float/double atomics as compare-and-swap on the bits,
+warp intrinsics as 32-wide subgroup operations — or, without them, through shared memory between
+workgroup barriers, with the kernel emitted predicated (per-thread active/alive and per-loop
+break/continue flags, warp calls reached by the whole block) where lanes diverge — GLSL.std.450 math), and `vulkan_kernel.cpp` runs it through the Vulkan loader opened
 at run time against an in-tree declaration of the Vulkan ABI (`vulkan_abi.h`, checked against
 the Khronos headers by `VulkanAbiLayout`). A kernel keeps its CPU tier as well: launches the
 GPU cannot run faithfully (no device, unknown pointers, over-limit shapes, warp kernels where a
@@ -120,8 +122,10 @@ Win64 shape on every x86-64 lane through `ms_abi` calls.
 **SSA backend.** VGRE-IR in SSA form (Braun et al. phi construction) → constant folding,
 dominator-scoped GVN, LICM, DCE → linear-scan register allocation (GPR + XMM/V registers,
 loop-carried phis) → x86-64 or AArch64 machine code. Shared memory, barriers and warp
-operations run on fibers (ucontext; Win32 fibers on Windows) with a per-block, per-warp
-release scheduler. The x86-64 code uses the System V convention everywhere; on Windows the
+operations run on fibers (ucontext; Win32 fibers on Windows) with a per-block scheduler that
+releases a warp's parked lanes in member-mask groups (as the interpreter and compiled tiers do:
+a group goes once every live lane its mask names has parked under that mask, so divergent
+branches rendezvous separately). The x86-64 code uses the System V convention everywhere; on Windows the
 C++ side and the runtime helpers cross into it through `sysv_abi` declarations, so the
 compiler preserves the Win64 callee-saved state at the boundary. Launches run
 blocks in parallel on the in-tree thread pool.
