@@ -56,7 +56,7 @@ enum Op : uint16_t {
     OpAtomicOr = 241, OpAtomicXor = 242, OpLoopMerge = 246, OpSelectionMerge = 247,
     OpArrayLength = 68, OpLabel = 248, OpBranch = 249, OpBranchConditional = 250, OpReturn = 253,
     OpReturnValue = 254, OpUnreachable = 255, OpSwitch = 251,
-    OpGroupNonUniformBallot = 339, OpGroupNonUniformShuffle = 345, OpGroupNonUniformIAdd = 349,
+    OpGroupNonUniformElect = 333, OpGroupNonUniformBallot = 339, OpGroupNonUniformShuffle = 345, OpGroupNonUniformIAdd = 349,
     OpGroupNonUniformSMin = 353, OpGroupNonUniformUMin = 354, OpGroupNonUniformSMax = 356,
     OpGroupNonUniformUMax = 357, OpGroupNonUniformBitwiseAnd = 359, OpGroupNonUniformBitwiseOr = 360,
     OpGroupNonUniformBitwiseXor = 361,
@@ -692,6 +692,8 @@ public:
         }
         if (usesI64Atomics_) emit(w, OpCapability, {Cap_Int64Atomics});
         for (uint32_t cap : subgroupCaps_) emit(w, OpCapability, {cap});
+        if (usedLocked64_ && !subgroupCaps_.count(Cap_GroupNonUniform))   // OpGroupNonUniformElect (Vulkan 1.1 core)
+            emit(w, OpCapability, {Cap_GroupNonUniform});
         if (preserve) {
             std::vector<uint32_t> ops;
             appendString(ops, "SPV_KHR_float_controls");
@@ -3830,9 +3832,23 @@ private:
         body(OpLoopMerge, {merge, cont, 0});
         branch(bodyL);
         label(bodyL);
+        // One lane of the subgroup tries at a time (the elected lane; the others loop):
+        // a lane never spins against a lane of its own subgroup, which devices that run
+        // a subgroup in lockstep without forward-progress guarantees (Apple GPUs) hang on.
+        const uint32_t gotVar = localVar(tInt_), tryL = newId(), tried = newId();
+        body(OpStore, {gotVar, constU(1)});
+        const uint32_t elected = newId();
+        body(OpGroupNonUniformElect, {typeOf(VK::Bool), elected, constU(Scope_Subgroup)});
+        body(OpSelectionMerge, {tried, 0});
+        body(OpBranchConditional, {elected, tryL, tried});
+        fn_.open = false;
+        label(tryL);
         const uint32_t got = newId();
         body(OpAtomicCompareExchange, {tInt_, got, lp, dev, acq, relaxed, constU(1), constU(0)});
-        const Val won = bin(OpIEqual, VK::Bool, got, constU(0));
+        body(OpStore, {gotVar, got});
+        branch(tried);
+        label(tried);
+        const Val won = bin(OpIEqual, VK::Bool, loadU(gotVar).id, constU(0));
         body(OpSelectionMerge, {after, 0});
         body(OpBranchConditional, {won.id, crit, after});
         fn_.open = false;

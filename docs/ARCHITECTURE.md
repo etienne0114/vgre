@@ -85,7 +85,7 @@ loops, as pairs of 32-bit words with every operation lowered to 32-bit arithmeti
 words (stores as atomic and/or pairs; values wrapped or rounded to half in 32-bit registers, so no
 `Int8`/`Int16`/`Float16` capability is needed), structs as runs of 32-bit words with 64-bit
 members split over two words and narrow members as packed fields, integer atomics (64-bit with
-`VK_KHR_shader_atomic_int64`, otherwise under spin locks in a launch-supplied lock buffer, taken
+`VK_KHR_shader_atomic_int64`, otherwise under spin locks in a launch-supplied lock buffer, tried by one elected lane per subgroup, taken
 and released in one loop iteration) and float/double atomics as compare-and-swap on the bits,
 warp intrinsics as 32-wide subgroup operations — or, without them, through shared memory between
 workgroup barriers, with the kernel emitted predicated (per-thread active/alive and per-loop

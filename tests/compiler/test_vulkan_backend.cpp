@@ -2164,6 +2164,10 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
               "emulated: a 64-bit atomicAdd whose value is used runs under a lock: " + e5);
         CHECK(emitFor(atomMix, true, ax, e6) && ax.lockBinding >= 0 && ops(ax, 234) == 0 && ops(ax, 230) == 2,
               "emulated: with a locked atomic in the kernel, the add statement is locked too: " + e6);
+        // each lock attempt is made by one elected lane of the subgroup (Apple GPUs hang when
+        // lanes of one subgroup spin against each other): one OpGroupNonUniformElect per CAS
+        CHECK(ops(am, 333) == 1 && ops(ax, 333) == 2 && ops(at, 333) == 0,
+              "locked atomics: one elected lane of a subgroup tries the lock at a time");
         {   // native 64-bit integers without 64-bit atomics for __shared__ / global memory:
             // locked, no Int64Atomics capability (17, 12); with them: native atomics
             const char* sh = "extern \"C\" __global__ void k(unsigned long long* o) {"

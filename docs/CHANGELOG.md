@@ -72,6 +72,12 @@ Chronological record of notable changes. The current state of the project is in
   native and emulated. Mutations caught: no regeneration for a mixed kernel, CAS writing
   the wrong operand, max computed as min, the high word not written, a native device's
   shared atomics not locked, the lock's test inverted, a used old value split.
+- Follow-up: on the macOS runner's Apple GPU (MoltenVK) the first locked kernel never
+  finished — lanes of one SIMD group spinning on the same lock hang there, even with the
+  lock taken and released in one loop iteration. Each attempt is now made by one lane of
+  the subgroup at a time (`OpGroupNonUniformElect`, core in Vulkan 1.1; the other lanes
+  loop), so a lane never spins against a lane of its own subgroup. Module check: one elect
+  per lock attempt (mutation without the elect caught).
 
 ## 2026-12-08 — Zero-copy GPU buffers (host memory imported in place)
 
