@@ -28,6 +28,9 @@ Chronological record of notable changes. The current state of the project is in
   loop values used after the loop treated as varying: for a lane that has left, every
   input (phis, per-lane results, loads, loop-invariant uniforms) is frozen, so recomputing
   its values gives what it already had; they only matter under a data race.
+- On the arm64 CI runner (real hardware; the job now prints these): saxpy 272 → 565 M
+  threads/s, the naive matmul at 256³ 0.53 → 0.86 GFLOP/s, one thread per call vs four
+  NEON lanes (under qemu the matmul looked slower — an emulator artefact).
 - Fixed in the test generator: a kernel could read `k` in its own initializer (undefined
   behaviour), which made the compiled tier and the SSA backend legitimately disagree on CI.
 
