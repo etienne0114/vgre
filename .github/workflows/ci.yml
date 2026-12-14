@@ -670,8 +670,35 @@ jobs:
             exit 1
           fi
 
+      # A watchdog around the build: a normal Windows build takes 5-7 minutes. If it
+      # has not finished in 30, print every compiler/linker process still running
+      # (with its command line and CPU time) and the slowest finished steps, then
+      # fail — a cancelled job loses the step's log, a failed one keeps it.
       - name: Build
-        run: cmake --build build --parallel
+        shell: pwsh
+        env:
+          NINJA_STATUS: "[%f/%t, %r running, %es] "
+        run: |
+          $p = Start-Process cmake -ArgumentList '--build','build','--parallel' -NoNewWindow -PassThru
+          $null = $p.Handle   # keeps ExitCode readable after exit
+          if (-not $p.WaitForExit(30 * 60 * 1000)) {
+            Write-Host "::error::build still running after 30 minutes; processes still running:"
+            Get-CimInstance Win32_Process |
+              Where-Object { $_.Name -match '^(clang|clang-cl|lld-link|link|ninja|cmake|go|protoc)' } |
+              ForEach-Object {
+                $cpu = (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).TotalProcessorTime
+                Write-Host ("pid {0} {1} cpu={2}`n  {3}" -f $_.ProcessId, $_.Name, $cpu, $_.CommandLine)
+              }
+            if (Test-Path build/.ninja_log) {
+              Write-Host "slowest finished steps (ms, output):"
+              Get-Content build/.ninja_log | Select-Object -Skip 1 | ForEach-Object {
+                $f = $_ -split "`t"; [pscustomobject]@{ ms = [int]$f[1] - [int]$f[0]; out = $f[3] }
+              } | Sort-Object ms -Descending | Select-Object -First 15 | Format-Table -AutoSize | Out-String | Write-Host
+            }
+            & taskkill /T /F /PID $p.Id | Out-Null
+            exit 1
+          }
+          exit $p.ExitCode
 
       - name: Cache pretrained smoke model
         uses: actions/cache@v5
