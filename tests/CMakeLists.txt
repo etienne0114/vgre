@@ -1269,9 +1269,12 @@ add_test(NAME BenchTernaryGemm COMMAND bench_ternary_gemm 16 256 256 5)
 add_test(NAME BenchRooflineSmoke COMMAND bench_roofline --quick)
 # Quantized GEMM benchmark checks bitwise agreement with the scalar path before timing.
 add_test(NAME BenchQuantGemmSmoke COMMAND bench_quant_gemm --quick --iters 1)
+# HLO fusion benchmark checks bitwise agreement with materialized evaluation before timing.
+add_test(NAME BenchHloFusionSmoke COMMAND bench_hlo_fusion --quick --iters 1)
 set_tests_properties(BenchRooflineSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 set_tests_properties(BenchTernaryGemm PROPERTIES TIMEOUT 30)
 set_tests_properties(BenchQuantGemmSmoke PROPERTIES TIMEOUT 30)
+set_tests_properties(BenchHloFusionSmoke PROPERTIES TIMEOUT 30)
 
 # 2-bit packed ternary weight-only inference wired into the GPT decode path.
 add_executable(test_ternary_inference xla/test_ternary_inference.cpp)

@@ -2,7 +2,7 @@
 // The compile→executable→execute lifecycle over the HLO engine, exposed as a
 // stable C ABI. A PJRT plugin's PJRT_Client_Compile / PJRT_LoadedExecutable_Execute
 // map directly onto these: compile a (serialized) HLO module into an executable
-// handle, then execute it on flat float32 input buffers.
+// handle, then execute it on flat float32 buffers or typed integer-index buffers.
 #ifndef VGRE_XLA_XLA_C_API_H
 #define VGRE_XLA_XLA_C_API_H
 
@@ -12,6 +12,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Runtime parameter storage types accepted by vgre_xla_execute_typed and the
+// matching typed builder calls. The legacy execute API continues to accept F32.
+enum vgre_xla_dtype { VGRE_XLA_F32 = 0, VGRE_XLA_I32 = 1, VGRE_XLA_I64 = 2 };
 
 // Human-readable description of the most recent failure on the calling thread
 // (empty string if none). Valid until the next failing call on this thread.
@@ -34,6 +38,13 @@ uint64_t vgre_xla_compile(const void* blob, size_t len);
 int64_t vgre_xla_execute(uint64_t exe, const float* const* in_data, const int64_t* in_numel,
                          int n_in, float* out_data, int64_t out_capacity);
 
+// Typed variant for exact integer indices and DynamicSlice/
+// DynamicUpdateSlice starts. Each pointer uses its corresponding dtype/count;
+// floating-point compute results remain F32.
+int64_t vgre_xla_execute_typed(uint64_t exe, const void* const* in_data,
+                               const int64_t* in_numel, const int* in_dtype,
+                               int n_in, float* out_data, int64_t out_capacity);
+
 // Number of elements the root result will produce (for sizing out_data), or -1.
 int64_t vgre_xla_output_numel(uint64_t exe);
 
@@ -42,6 +53,9 @@ int64_t vgre_xla_output_numel(uint64_t exe);
 // total element count (-1 on error). The caller splits by known per-output sizes.
 int64_t vgre_xla_execute_multi(uint64_t exe, const float* const* in_data, const int64_t* in_numel,
                                int n_in, float* out_data, int64_t out_capacity);
+int64_t vgre_xla_execute_multi_typed(uint64_t exe, const void* const* in_data,
+                                     const int64_t* in_numel, const int* in_dtype,
+                                     int n_in, float* out_data, int64_t out_capacity);
 
 void vgre_xla_free(uint64_t exe);
 
@@ -54,7 +68,10 @@ void vgre_xla_free(uint64_t exe);
 uint64_t vgre_xla_builder_new(void);
 
 int vgre_xla_b_parameter(uint64_t b, int index, const int64_t* dims, int ndim);
+int vgre_xla_b_parameter_typed(uint64_t b, int index, const int64_t* dims, int ndim, int dtype);
 int vgre_xla_b_constant(uint64_t b, const int64_t* dims, int ndim, const float* data, int n);
+int vgre_xla_b_constant_i32(uint64_t b, const int64_t* dims, int ndim, const int32_t* data, int n);
+int vgre_xla_b_constant_i64(uint64_t b, const int64_t* dims, int ndim, const int64_t* data, int n);
 int vgre_xla_b_binary(uint64_t b, int op, int lhs, int rhs);
 int vgre_xla_b_unary(uint64_t b, int op, int x);
 int vgre_xla_b_broadcast(uint64_t b, int x, const int64_t* out_dims, int n_out,
@@ -88,6 +105,13 @@ int vgre_xla_b_gather(uint64_t b, int operand, int indices, const int64_t* out_d
                       const int64_t* offset_dims, int n_off, const int64_t* collapsed, int n_col,
                       const int64_t* start_map, int n_sm, const int64_t* slice_sizes, int n_ss,
                       int index_vector_dim);
+// Gather with explicit StableHLO operand/start-indices batching dimension pairs.
+int vgre_xla_b_gather_with_batching(
+    uint64_t b, int operand, int indices, const int64_t* out_dims, int n_out,
+    const int64_t* offset_dims, int n_off, const int64_t* collapsed, int n_col,
+    const int64_t* start_map, int n_sm, const int64_t* slice_sizes, int n_ss,
+    int index_vector_dim, const int64_t* operand_batching_dims, int n_operand_batching,
+    const int64_t* start_indices_batching_dims, int n_start_indices_batching);
 int vgre_xla_b_reduce_window(uint64_t b, int x, int init, const char* kind,
                              const int64_t* out_dims, int n_out,
                              const int64_t* win_dims, const int64_t* win_strides,

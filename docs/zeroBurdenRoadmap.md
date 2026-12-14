@@ -351,9 +351,18 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
       through the fp32 core).
 - [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
+      XLA dispatches full-tile untransposed bf16 row slices to runtime-gated AMX when
+      available; AMX edge tiles, AVX-VNNI model GEMM and ARM dot-product dispatch remain.
 - [x] **Quantized-weight GEMVs vectorized and multi-threaded** — ternary (AVX2/NEON), MXFP4
       (table decode), int8 (AVX2/NEON), fp32 decode streaming path (2026-12).
-- [ ] **Fusion by default** for elementwise→GEMM→activation→norm chains (cut DRAM passes).
+- [ ] **Complete fusion by default** for elementwise→GEMM→activation→norm chains (cut DRAM
+      passes). The HLO evaluator fuses single-use elementwise regions plus valid broadcast,
+      linear-reshape, transpose, slice, reverse, runtime-start dynamic-slice, pad, concatenate
+      and Gather index-vector/offset maps with paired operand/index batch dimensions. HLO index
+      values are still represented as f32; preserving index widths, other layout maps, GEMM
+      epilogues, compiled closures and Vulkan remain.
+      `bench_hlo_fusion` measured 1.69× vs materialized execution at 1,048,576 elements on
+      one local Alder Lake Release run; other CPUs and graph shapes remain to measure.
 - [ ] **NUMA affinity for the in-tree thread pool** (the memory manager already binds
       allocations with `mbind`), so bandwidth scales across sockets.
 - [ ] **Autotuned tile sizes** per CPU (cache-size-driven) for the in-tree GEMM.

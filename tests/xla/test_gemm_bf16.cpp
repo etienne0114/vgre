@@ -100,9 +100,43 @@ static void testExactWidening() {
               "transposed bf16 A widening preserves exact f32 bits");
 }
 
+static void testAlignedRowSlice() {
+    constexpr int M = 64, N = 48, K = 80;
+    constexpr int m0 = 16, m1 = 48;
+    std::vector<uint16_t> A((size_t)M * K), B((size_t)K * N);
+    for (size_t i = 0; i < A.size(); ++i)
+        A[i] = f32_to_bf16((static_cast<int>(i % 37) - 18) * 0.03125f);
+    for (size_t i = 0; i < B.size(); ++i)
+        B[i] = f32_to_bf16((static_cast<int>(i % 29) - 14) * 0.0625f);
+
+    constexpr float untouched = -42.0f;
+    std::vector<float> C((size_t)M * N, untouched);
+    gemm_bf16_rows(false, false, M, N, K, A.data(), B.data(), C.data(), m0, m1);
+    double squaredError = 0.0, squaredReference = 0.0;
+    for (int m = 0; m < M; ++m) {
+        for (int n = 0; n < N; ++n) {
+            const size_t index = (size_t)m * N + n;
+            if (m < m0 || m >= m1) {
+                CHECK(C[index] == untouched, "bf16 row-slice leaves non-target rows untouched");
+                continue;
+            }
+            double reference = 0.0;
+            for (int k = 0; k < K; ++k)
+                reference += (double)bf16_to_f32(A[(size_t)m * K + k]) *
+                             bf16_to_f32(B[(size_t)k * N + n]);
+            const double error = (double)C[index] - reference;
+            squaredError += error * error;
+            squaredReference += reference * reference;
+        }
+    }
+    CHECK(std::sqrt(squaredError) / (std::sqrt(squaredReference) + 1e-12) < 1e-4,
+          "aligned bf16 row-slice matches double-precision reference");
+}
+
 int main() {
     std::printf("bf16 GEMM ISA = %s\n", vgre::xla::intree::gemm_f32_isa());
     testExactWidening();
+    testAlignedRowSlice();
 
     for (bool tA : {false, true})
         for (bool tB : {false, true}) {

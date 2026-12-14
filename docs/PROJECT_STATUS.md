@@ -1,6 +1,6 @@
 # VGRE Project Status
 
-**Last updated:** 2026-12-09
+**Last updated:** 2026-12-14
 
 This page is the single source of truth for what VGRE does today and how it is verified.
 How it works is in [`ARCHITECTURE.md`](ARCHITECTURE.md); what is still open is in
@@ -29,7 +29,7 @@ All six lanes passed in [CI run 47283229849](https://github.com/etienne0114/vgre
 (commit `72abe2af`, 2026-12-04) with **no skipped tests on any lane** — the debugger, Hugging Face
 tokenizer, Vulkan ABI and Vulkan GPU tests run everywhere (Vulkan on lavapipe, MoltenVK on the macOS
 runner's GPU) — and test assertions active in every configuration.
-Later commits are verified by their own CI runs (recurrent depth: run 47514428757; the GPU-tier widening of 2026-12-07/08 — 64-bit and 8/16-bit data, `__half`, mixed and packed structs, `printf`, every texture form, surfaces, automatic GPU selection: run 48022761078 at `17d8ff26`, all six lanes, VulkanBackend on lavapipe and on the macOS runner's Apple GPU; 64-bit integers emulated as 32-bit pairs on that Apple GPU, integer literal types, split 64-bit atomics: run 48113606321 at `c195bbc7`, all six lanes).
+Later commits are verified by their own CI runs (recurrent depth: run 47514428757; the GPU-tier widening of 2026-12-07/08 — 64-bit and 8/16-bit data, `__half`, mixed and packed structs, `printf`, every texture form, surfaces, automatic GPU selection: run 48022761078 at `17d8ff26`, all six lanes, VulkanBackend on lavapipe and on the macOS runner's Apple GPU; 64-bit integers emulated as 32-bit pairs on that Apple GPU, integer literal types, split 64-bit atomics: run 48113606321 at `c195bbc7`, all six lanes; every 64-bit atomic under spin locks, lane-divergent warp code on every tier: run 48260159074 at `7685b7f9`, all six lanes, VulkanBackend and VulkanBackendInt64Emulated on the Apple GPU).
 
 Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
@@ -45,6 +45,27 @@ input gate, wrong ternary unpacking, dropped int8 scale, broken CPU fallback) ea
 `XlaMoeVulkan` fail. `bench_quant_gemm --iters 10` reported bitwise equality with its scalar
 reference and 1.07–1.62× speedups at 12 threads (32×2048×512), 1.28–1.80× single-threaded —
 one Alder Lake host, not a cross-platform performance claim.
+The current HLO fusion change passes its local interpreter checks, including exact fused vs
+materialized comparisons for shared intermediates, broadcast bias epilogues, reshapes,
+rectangular and shape-preserving transpose/broadcast maps, positive- and negative-stride
+slices, reversed axes, runtime-start dynamic slices, edge and interior padding, interior-axis
+concatenation, clamped explicit-vector Gather and paired operand/index batch maps, exact I32/I64
+payload preservation through layout transforms and exact Gather, Scatter, DynamicSlice, and
+DynamicUpdateSlice indices in fused/materialized/serialized paths, and a parallel 32,768-element
+region. Nine related XLA and fusion-smoke CTests pass in the full Debug build;
+the interpreter and benchmark smoke pass in the LLVM-free Release build. This worktree has not yet been
+verified by cross-platform CI. `bench_hlo_fusion --iters 10` measured bitwise-equal outputs
+and a 1.69× speedup at 1,048,576 elements on one local Alder Lake host run; this is not a
+cross-platform performance result.
+The latest LLVM-free Release build passed all 48 XLA CTests. The full 437-test local Release
+suite also passed after rerunning the tests whose first attempts were blocked by sandbox socket,
+service-startup, or external-cache permissions; the PyTorch extension cache was redirected to
+`/tmp`. This is local Linux verification; Windows/macOS CI has not verified the current worktree.
+
+XLA BF16 GEMM now dispatches complete untransposed AMX tile row slices to the runtime AMX
+kernel when the host reports OS-enabled AMX. The aligned row-slice test and existing BF16
+matrix tests pass locally through the portable path; this Alder Lake host lacks AMX, so the
+AMX instruction path still needs validation on capable hardware.
 
 Test binaries are now always compiled with assertions enabled, including in Release
 configurations (previously 72 test files had their checks compiled out under `-DNDEBUG`).

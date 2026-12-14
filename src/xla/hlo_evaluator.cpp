@@ -6,10 +6,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace vgre {
 namespace xla {
@@ -29,6 +32,36 @@ int64_t encode(const std::vector<int64_t>& coords, const std::vector<int64_t>& s
     int64_t lin = 0;
     for (size_t i = 0; i < strides.size(); ++i) lin += coords[i] * strides[i];
     return lin;
+}
+
+int64_t requestedIndexValue(const Literal& indices, size_t linearIndex) {
+    if (linearIndex >= (size_t)indices.shape.numel())
+        throw std::out_of_range("HLO index tensor offset out of range");
+    if (indices.hasExactIntegerPayload()) return indices.exactIntegerAt(linearIndex);
+    if (linearIndex >= indices.data.size())
+        throw std::runtime_error("HLO index tensor has no value at requested offset");
+    const float requested = indices.data[linearIndex];
+    if (!std::isfinite(requested))
+        throw std::runtime_error("HLO floating-point index values must be finite");
+    const long double wide = static_cast<long double>(requested);
+    if (wide >= static_cast<long double>(std::numeric_limits<int64_t>::max()))
+        return std::numeric_limits<int64_t>::max();
+    if (wide <= static_cast<long double>(std::numeric_limits<int64_t>::min()))
+        return std::numeric_limits<int64_t>::min();
+    return static_cast<int64_t>(std::llround(requested));
+}
+
+int64_t clampIndexStart(const Literal& indices, size_t linearIndex, int64_t maxStart) {
+    if (maxStart < 0) throw std::runtime_error("index start range is negative");
+    return std::max<int64_t>(0, std::min(requestedIndexValue(indices, linearIndex), maxStart));
+}
+
+int64_t saturatingAdd(int64_t value, int64_t nonnegativeOffset) {
+    if (nonnegativeOffset < 0)
+        throw std::invalid_argument("tensor coordinate offset cannot be negative");
+    if (value > std::numeric_limits<int64_t>::max() - nonnegativeOffset)
+        return std::numeric_limits<int64_t>::max();
+    return value + nonnegativeOffset;
 }
 
 float applyBinary(HloOp op, float a, float b) {
@@ -102,11 +135,883 @@ bool cmp(const std::string& dir, float a, float b) {
     throw std::runtime_error("bad compare dir: " + dir);
 }
 
+bool isElementwiseFusionOp(const HloInstruction& I) {
+    switch (I.op) {
+        case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
+        case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
+        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+            return I.operands.size() == 2;
+        case HloOp::Negate: case HloOp::Exp: case HloOp::Log: case HloOp::Tanh:
+        case HloOp::Abs: case HloOp::Rsqrt: case HloOp::Sqrt: case HloOp::Sign:
+        case HloOp::Floor: case HloOp::Ceil: case HloOp::Logistic: case HloOp::Not:
+        case HloOp::IsFinite: case HloOp::RoundNearestEven:
+        case HloOp::RoundNearestAfz: case HloOp::Erf: case HloOp::Erfc:
+        case HloOp::Cos: case HloOp::Sin:
+            return I.operands.size() == 1;
+        case HloOp::Compare:
+            return I.operands.size() == 2;
+        case HloOp::Select:
+            return I.operands.size() == 3;
+        case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
+        case HloOp::Slice: case HloOp::Reverse:
+            return I.operands.size() == 1;
+        case HloOp::DynamicSlice:
+            return !I.operands.empty();
+        case HloOp::Pad:
+            return I.operands.size() == 1 || I.operands.size() == 2;
+        case HloOp::Concatenate:
+            return !I.operands.empty();
+        case HloOp::Gather:
+            return I.operands.size() == 2;
+        default:
+            return false;
+    }
+}
+
+bool fusionOperandAcceptsShape(const HloInstruction& consumer,
+                               const Shape& producerShape, size_t operandIndex) {
+    if (consumer.op == HloOp::DynamicSlice) return operandIndex == 0;
+    // Pad chooses between its input and fill value per output coordinate.
+    // Keep those producers materialized so an out-of-input coordinate never
+    // asks a fused producer to evaluate a nonexistent input element.
+    if (consumer.op == HloOp::Pad) return false;
+    if (consumer.op == HloOp::Concatenate) return false;
+    // Gather's table and index vector use different runtime coordinate maps;
+    // leave both values materialized and fuse the gather result downstream.
+    if (consumer.op == HloOp::Gather) return false;
+    if (producerShape == consumer.shape) return true;
+    // The evaluator's Select supports scalar predicate/branches. Other HLO
+    // elementwise operations use explicit Broadcast instructions.
+    if (consumer.op == HloOp::Select && producerShape.numel() == 1) return true;
+    if (consumer.op == HloOp::Reshape &&
+        producerShape.numel() == consumer.shape.numel()) return true;
+    return consumer.op == HloOp::Broadcast || consumer.op == HloOp::Transpose ||
+           consumer.op == HloOp::Slice;
+}
+
+bool hasValidSliceIndexMap(const HloInstruction& I, const Shape& input) {
+    const size_t rank = input.dims.size();
+    if (I.shape.rank() != (int64_t)rank || I.slice_starts.size() != rank ||
+        I.slice_limits.size() != rank || I.slice_strides.size() != rank)
+        return false;
+
+    for (size_t d = 0; d < rank; ++d) {
+        const int64_t inExtent = input.dims[d];
+        const int64_t outExtent = I.shape.dims[d];
+        const int64_t start = I.slice_starts[d];
+        const int64_t stride = I.slice_strides[d];
+        if (inExtent < 0 || outExtent < 0 || stride == 0) return false;
+        if (outExtent == 0) {
+            if (start < 0 || start > inExtent) return false;
+            continue;
+        }
+        if (start < 0 || start >= inExtent) return false;
+
+        const uint64_t steps = static_cast<uint64_t>(outExtent - 1);
+        if (stride > 0) {
+            const uint64_t available = static_cast<uint64_t>(inExtent - 1 - start);
+            if (steps > available / static_cast<uint64_t>(stride)) return false;
+        } else {
+            const uint64_t magnitude = static_cast<uint64_t>(-(stride + 1)) + 1;
+            if (steps > static_cast<uint64_t>(start) / magnitude) return false;
+        }
+    }
+    return true;
+}
+
+bool hasValidDynamicSliceMap(const HloInstruction& I,
+                             const std::vector<HloInstruction>& instructions) {
+    const Shape& input = instructions[(size_t)I.operands[0]].shape;
+    const size_t rank = input.dims.size();
+    if (I.shape.rank() != (int64_t)rank || I.dyn_slice_sizes.size() != rank ||
+        I.operands.size() != rank + 1) return false;
+    for (size_t d = 0; d < rank; ++d) {
+        const int64_t size = I.dyn_slice_sizes[d];
+        if (input.dims[d] < 0 || size < 0 || size > input.dims[d] ||
+            I.shape.dims[d] != size ||
+            instructions[(size_t)I.operands[d + 1]].shape.numel() != 1)
+            return false;
+    }
+    return true;
+}
+
+bool hasValidPadMap(const HloInstruction& I, const Shape& input,
+                    const Shape* fillShape) {
+    const size_t rank = input.dims.size();
+    if (I.shape.rank() != (int64_t)rank || I.pad_low.size() != rank ||
+        I.pad_high.size() != rank || I.pad_interior.size() != rank ||
+        (fillShape && fillShape->numel() != 1))
+        return false;
+    for (size_t d = 0; d < rank; ++d) {
+        const int64_t extent = input.dims[d];
+        const int64_t low = I.pad_low[d];
+        const int64_t high = I.pad_high[d];
+        const int64_t interior = I.pad_interior[d];
+        if (extent < 0 || low < 0 || high < 0 || interior < 0 ||
+            low > std::numeric_limits<int64_t>::max() - high)
+            return false;
+        int64_t expected = low + high;
+        if (extent > 0) {
+            const int64_t gaps = extent - 1;
+            if (expected > std::numeric_limits<int64_t>::max() - extent) return false;
+            expected += extent;
+            if (interior != 0 && gaps >
+                (std::numeric_limits<int64_t>::max() - expected) / interior)
+                return false;
+            expected += gaps * interior;
+        }
+        if (I.shape.dims[d] != expected) return false;
+    }
+    return true;
+}
+
+bool hasValidConcatenateMap(const HloInstruction& I,
+                            const std::vector<HloInstruction>& instructions) {
+    if (I.operands.empty() || I.shape.rank() == 0 || I.concat_dim < 0 ||
+        I.concat_dim >= I.shape.rank()) return false;
+    int64_t total = 0;
+    for (int operand : I.operands) {
+        const Shape& input = instructions[(size_t)operand].shape;
+        if (input.rank() != I.shape.rank()) return false;
+        for (int64_t d = 0; d < I.shape.rank(); ++d) {
+            const int64_t extent = input.dims[(size_t)d];
+            if (extent < 0) return false;
+            if (d != I.concat_dim && extent != I.shape.dims[(size_t)d]) return false;
+        }
+        const int64_t extent = input.dims[(size_t)I.concat_dim];
+        if (extent > std::numeric_limits<int64_t>::max() - total) return false;
+        total += extent;
+    }
+    return I.shape.dims[(size_t)I.concat_dim] == total;
+}
+
+bool hasValidGatherMap(const HloInstruction& I,
+                       const std::vector<HloInstruction>& instructions) {
+    if (I.operands.size() != 2) return false;
+    const Shape& operand = instructions[(size_t)I.operands[0]].shape;
+    const Shape& indices = instructions[(size_t)I.operands[1]].shape;
+    const int64_t operandRank = operand.rank();
+    const int64_t outputRank = I.shape.rank();
+    const int64_t indexRank = indices.rank();
+    if (I.gather_index_vector_dim < 0 || I.gather_index_vector_dim > indexRank ||
+        I.gather_slice_sizes.size() != (size_t)operandRank ||
+        I.gather_operand_batching_dims.size() !=
+            I.gather_start_indices_batching_dims.size())
+        return false;
+    for (int64_t extent : operand.dims) if (extent < 0) return false;
+    for (int64_t extent : indices.dims) if (extent < 0) return false;
+    for (int64_t extent : I.shape.dims) if (extent < 0) return false;
+
+    const bool hasIndexVectorDim = I.gather_index_vector_dim < indexRank;
+    const int64_t indexVectorLength = hasIndexVectorDim
+        ? indices.dims[(size_t)I.gather_index_vector_dim] : 1;
+    if (indexVectorLength < 0 ||
+        I.gather_start_map.size() != (size_t)indexVectorLength)
+        return false;
+
+    std::vector<uint8_t> mappedOperandDims((size_t)operandRank, 0);
+    for (size_t k = 0; k < I.gather_start_map.size(); ++k) {
+        const int64_t dim = I.gather_start_map[k];
+        if (dim < 0 || dim >= operandRank || mappedOperandDims[(size_t)dim])
+            return false;
+        mappedOperandDims[(size_t)dim] = 1;
+    }
+
+    std::vector<uint8_t> operandBatchDims((size_t)operandRank, 0);
+    std::vector<uint8_t> indicesBatchDims((size_t)indexRank, 0);
+    int64_t previousOperandBatchDim = -1;
+    for (size_t k = 0; k < I.gather_operand_batching_dims.size(); ++k) {
+        const int64_t operandDim = I.gather_operand_batching_dims[k];
+        const int64_t indicesDim = I.gather_start_indices_batching_dims[k];
+        if (operandDim < 0 || operandDim >= operandRank ||
+            operandDim <= previousOperandBatchDim ||
+            indicesDim < 0 || indicesDim >= indexRank ||
+            (hasIndexVectorDim && indicesDim == I.gather_index_vector_dim) ||
+            operandBatchDims[(size_t)operandDim] || indicesBatchDims[(size_t)indicesDim] ||
+            mappedOperandDims[(size_t)operandDim] ||
+            operand.dims[(size_t)operandDim] != indices.dims[(size_t)indicesDim] ||
+            I.gather_slice_sizes[(size_t)operandDim] > 1)
+            return false;
+        previousOperandBatchDim = operandDim;
+        operandBatchDims[(size_t)operandDim] = 1;
+        indicesBatchDims[(size_t)indicesDim] = 1;
+    }
+
+    std::vector<uint8_t> collapsedOperandDims((size_t)operandRank, 0);
+    int64_t previousCollapsedDim = -1;
+    for (int64_t dim : I.gather_collapsed) {
+        if (dim < 0 || dim >= operandRank || dim <= previousCollapsedDim ||
+            collapsedOperandDims[(size_t)dim] || operandBatchDims[(size_t)dim])
+            return false;
+        previousCollapsedDim = dim;
+        collapsedOperandDims[(size_t)dim] = 1;
+        if (I.gather_slice_sizes[(size_t)dim] != 1) return false;
+    }
+
+    for (int64_t dim = 0; dim < operandRank; ++dim) {
+        const int64_t sliceSize = I.gather_slice_sizes[(size_t)dim];
+        if (sliceSize < 0 || sliceSize > operand.dims[(size_t)dim]) return false;
+        if (collapsedOperandDims[(size_t)dim] && !mappedOperandDims[(size_t)dim])
+            return false;
+    }
+
+    if (I.gather_offset_dims.size() != (size_t)(operandRank -
+        (int64_t)I.gather_collapsed.size() -
+        (int64_t)I.gather_operand_batching_dims.size()))
+        return false;
+    std::vector<uint8_t> offsetOutputDims((size_t)outputRank, 0);
+    size_t offsetIndex = 0;
+    int64_t previousOffsetDim = -1;
+    for (int64_t dim = 0; dim < operandRank; ++dim) {
+        if (collapsedOperandDims[(size_t)dim] || operandBatchDims[(size_t)dim]) continue;
+        const int64_t outputDim = I.gather_offset_dims[offsetIndex++];
+        if (outputDim < 0 || outputDim >= outputRank || outputDim <= previousOffsetDim ||
+            offsetOutputDims[(size_t)outputDim] ||
+            I.shape.dims[(size_t)outputDim] != I.gather_slice_sizes[(size_t)dim])
+            return false;
+        previousOffsetDim = outputDim;
+        offsetOutputDims[(size_t)outputDim] = 1;
+    }
+
+    size_t batchIndex = 0;
+    for (int64_t dim = 0; dim < indexRank; ++dim) {
+        if (hasIndexVectorDim && dim == I.gather_index_vector_dim) continue;
+        while (batchIndex < offsetOutputDims.size() && offsetOutputDims[batchIndex])
+            ++batchIndex;
+        if (batchIndex >= offsetOutputDims.size() ||
+            indices.dims[(size_t)dim] != I.shape.dims[batchIndex])
+            return false;
+        ++batchIndex;
+    }
+    while (batchIndex < offsetOutputDims.size() && offsetOutputDims[batchIndex])
+        ++batchIndex;
+    return batchIndex == offsetOutputDims.size();
+}
+
+int64_t gatherOperandIndex(const HloInstruction& I,
+                           const std::vector<Literal>& values,
+                           int64_t outputIndex) {
+    struct Scratch {
+        std::vector<int64_t> operandStrides, outputStrides, indexStrides;
+        std::vector<int64_t> outputCoordinates, operandCoordinates, indexCoordinates;
+        std::vector<int64_t> batchOutputDims;
+        std::vector<uint8_t> offsetOutputDims, collapsedOperandDims;
+    };
+    // The fused loop invokes this once per output element. Reuse per-thread
+    // coordinate buffers so gather fusion does not allocate vectors per item.
+    thread_local Scratch scratch;
+    const Literal& operand = values[(size_t)I.operands[0]];
+    const Literal& indices = values[(size_t)I.operands[1]];
+    auto fillStrides = [](const Shape& shape, std::vector<int64_t>& strides) {
+        strides.resize(shape.dims.size());
+        int64_t stride = 1;
+        for (size_t d = shape.dims.size(); d-- > 0;) {
+            strides[d] = stride;
+            stride *= shape.dims[d];
+        }
+    };
+    fillStrides(operand.shape, scratch.operandStrides);
+    fillStrides(I.shape, scratch.outputStrides);
+    fillStrides(indices.shape, scratch.indexStrides);
+    scratch.outputCoordinates.resize(I.shape.dims.size());
+    scratch.operandCoordinates.assign(operand.shape.dims.size(), 0);
+    scratch.indexCoordinates.assign(indices.shape.dims.size(), 0);
+    decode(outputIndex, scratch.outputStrides, scratch.outputCoordinates);
+
+    scratch.offsetOutputDims.assign(I.shape.dims.size(), 0);
+    for (int64_t dim : I.gather_offset_dims)
+        scratch.offsetOutputDims[(size_t)dim] = 1;
+    scratch.batchOutputDims.clear();
+    for (int64_t dim = 0; dim < I.shape.rank(); ++dim)
+        if (!scratch.offsetOutputDims[(size_t)dim]) scratch.batchOutputDims.push_back(dim);
+
+    size_t batchIndex = 0;
+    const bool hasIndexVectorDim = I.gather_index_vector_dim < indices.shape.rank();
+    for (int64_t dim = 0; dim < indices.shape.rank(); ++dim) {
+        if (hasIndexVectorDim && dim == I.gather_index_vector_dim) continue;
+        scratch.indexCoordinates[(size_t)dim] = scratch.outputCoordinates[
+            (size_t)scratch.batchOutputDims[batchIndex++]];
+    }
+
+    for (size_t k = 0; k < I.gather_operand_batching_dims.size(); ++k) {
+        scratch.operandCoordinates[(size_t)I.gather_operand_batching_dims[k]] =
+            scratch.indexCoordinates[(size_t)I.gather_start_indices_batching_dims[k]];
+    }
+
+    const int64_t indexVectorLength = hasIndexVectorDim
+        ? indices.shape.dims[(size_t)I.gather_index_vector_dim] : 1;
+    for (int64_t k = 0; k < indexVectorLength; ++k) {
+        if (hasIndexVectorDim)
+            scratch.indexCoordinates[(size_t)I.gather_index_vector_dim] = k;
+        const int64_t dim = I.gather_start_map[(size_t)k];
+        const int64_t maxStart = operand.shape.dims[(size_t)dim] -
+                                 I.gather_slice_sizes[(size_t)dim];
+        const size_t linearIndex = (size_t)encode(scratch.indexCoordinates, scratch.indexStrides);
+        scratch.operandCoordinates[(size_t)dim] =
+            clampIndexStart(indices, linearIndex, maxStart);
+    }
+
+    scratch.collapsedOperandDims.assign(operand.shape.dims.size(), 0);
+    for (int64_t dim : I.gather_collapsed)
+        scratch.collapsedOperandDims[(size_t)dim] = 1;
+    for (int64_t dim : I.gather_operand_batching_dims)
+        scratch.collapsedOperandDims[(size_t)dim] = 1;
+    size_t offsetIndex = 0;
+    for (int64_t dim = 0; dim < operand.shape.rank(); ++dim) {
+        if (scratch.collapsedOperandDims[(size_t)dim]) continue;
+        const int64_t outputDim = I.gather_offset_dims[offsetIndex++];
+        scratch.operandCoordinates[(size_t)dim] +=
+            scratch.outputCoordinates[(size_t)outputDim];
+    }
+    return encode(scratch.operandCoordinates, scratch.operandStrides);
+}
+
+bool padInputIndex(const HloInstruction& I, const Shape& inputShape,
+                   int64_t outputIndex, int64_t& inputIndex) {
+    const auto inputStrides = rowMajorStrides(inputShape);
+    const auto outputStrides = rowMajorStrides(I.shape);
+    std::vector<int64_t> coordinates(I.shape.rank());
+    decode(outputIndex, outputStrides, coordinates);
+    inputIndex = 0;
+    for (int64_t d = 0; d < I.shape.rank(); ++d) {
+        const int64_t position = coordinates[(size_t)d] - I.pad_low[(size_t)d];
+        if (position < 0 || inputShape.dims[(size_t)d] == 0) return false;
+        int64_t inputCoordinate = 0;
+        if (inputShape.dims[(size_t)d] == 1) {
+            if (position != 0) return false;
+        } else {
+            const int64_t step = I.pad_interior[(size_t)d] + 1;
+            if (position % step != 0) return false;
+            inputCoordinate = position / step;
+            if (inputCoordinate >= inputShape.dims[(size_t)d]) return false;
+        }
+        inputIndex += inputCoordinate * inputStrides[(size_t)d];
+    }
+    return true;
+}
+
+bool hasFusionCompatibleOperands(const HloInstruction& I,
+                                 const std::vector<HloInstruction>& instructions) {
+    if (!isElementwiseFusionOp(I)) return false;
+    auto shapeOf = [&](size_t operand) -> const Shape& {
+        const int id = I.operands[operand];
+        return instructions[(size_t)id].shape;
+    };
+    for (int operand : I.operands)
+        if (operand < 0 || operand >= (int)instructions.size()) return false;
+
+    switch (I.op) {
+        case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
+        case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
+        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+        case HloOp::Compare:
+            return shapeOf(0) == I.shape && shapeOf(1) == I.shape;
+        case HloOp::Select:
+            return (shapeOf(0) == I.shape || shapeOf(0).numel() == 1) &&
+                   (shapeOf(1) == I.shape || shapeOf(1).numel() == 1) &&
+                   (shapeOf(2) == I.shape || shapeOf(2).numel() == 1);
+        case HloOp::Reshape:
+            return shapeOf(0).numel() == I.shape.numel();
+        case HloOp::Slice:
+            return hasValidSliceIndexMap(I, shapeOf(0));
+        case HloOp::DynamicSlice:
+            return hasValidDynamicSliceMap(I, instructions);
+        case HloOp::Pad:
+            return hasValidPadMap(I, shapeOf(0),
+                I.operands.size() == 2 ? &shapeOf(1) : nullptr);
+        case HloOp::Concatenate:
+            return hasValidConcatenateMap(I, instructions);
+        case HloOp::Gather:
+            return hasValidGatherMap(I, instructions);
+        case HloOp::Reverse: {
+            if (!(shapeOf(0) == I.shape)) return false;
+            std::vector<uint8_t> reversed(shapeOf(0).dims.size(), 0);
+            for (int64_t dim : I.dimensions) {
+                if (dim < 0 || dim >= shapeOf(0).rank() || reversed[(size_t)dim])
+                    return false;
+                reversed[(size_t)dim] = 1;
+            }
+            return true;
+        }
+        case HloOp::Transpose: {
+            const Shape& input = shapeOf(0);
+            if (input.rank() != I.shape.rank() ||
+                I.dimensions.size() != (size_t)I.shape.rank()) return false;
+            std::vector<uint8_t> mapped(input.dims.size(), 0);
+            for (int64_t outputDim = 0; outputDim < I.shape.rank(); ++outputDim) {
+                const int64_t inputDim = I.dimensions[(size_t)outputDim];
+                if (inputDim < 0 || inputDim >= input.rank() || mapped[(size_t)inputDim] ||
+                    input.dims[(size_t)inputDim] != I.shape.dims[(size_t)outputDim])
+                    return false;
+                mapped[(size_t)inputDim] = 1;
+            }
+            return true;
+        }
+        case HloOp::Broadcast: {
+            const Shape& input = shapeOf(0);
+            if (I.dimensions.size() != input.dims.size()) return false;
+            std::vector<uint8_t> mapped(I.shape.dims.size(), 0);
+            for (size_t k = 0; k < input.dims.size(); ++k) {
+                const int64_t outDim = I.dimensions[k];
+                if (outDim < 0 || outDim >= I.shape.rank() || mapped[(size_t)outDim])
+                    return false;
+                mapped[(size_t)outDim] = 1;
+                if (input.dims[k] != 1 && input.dims[k] != I.shape.dims[(size_t)outDim])
+                    return false;
+            }
+            return true;
+        }
+        default:
+            return shapeOf(0) == I.shape;
+    }
+}
+
+bool hasValidDynamicUpdateSliceMap(const HloInstruction& I,
+                                   const std::vector<HloInstruction>& instructions) {
+    if (I.operands.size() < 2) return false;
+    const Shape& input = instructions[(size_t)I.operands[0]].shape;
+    const Shape& update = instructions[(size_t)I.operands[1]].shape;
+    const size_t rank = input.dims.size();
+    if (!(I.shape == input) || update.dims.size() != rank || I.operands.size() != rank + 2)
+        return false;
+    for (size_t dim = 0; dim < rank; ++dim) {
+        if (input.dims[dim] < 0 || update.dims[dim] < 0 ||
+            update.dims[dim] > input.dims[dim] ||
+            instructions[(size_t)I.operands[dim + 2]].shape.numel() != 1)
+            return false;
+    }
+    return true;
+}
+
+bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
+                            std::vector<DType>& exactTypes, std::string& error) {
+    exactTypes.assign(instructions.size(), DType::F32);
+    auto sameExactType = [&](const HloInstruction& I,
+                             const std::vector<size_t>& operands,
+                             DType& result) {
+        bool found = false;
+        result = DType::F32;
+        for (size_t operand : operands) {
+            if (operand >= I.operands.size()) return false;
+            const int value = I.operands[operand];
+            const DType type = exactTypes[(size_t)value];
+            if (!isIntegerIndexType(type)) return false;
+            if (found && result != type) return false;
+            found = true;
+            result = type;
+        }
+        return found;
+    };
+    auto rejectExactInput = [&](size_t instruction, size_t operand) {
+        error = "integer index at instruction " + std::to_string(instructions[instruction].operands[operand]) +
+                " reaches unsupported HLO operand " + std::to_string(operand) +
+                " of instruction " + std::to_string(instruction);
+        return false;
+    };
+
+    for (size_t index = 0; index < instructions.size(); ++index) {
+        const HloInstruction& I = instructions[index];
+        for (int operand : I.operands) {
+            if (operand < 0 || static_cast<size_t>(operand) >= index) {
+                error = "instruction " + std::to_string(index) +
+                        " has an invalid operand while checking exact integer values";
+                return false;
+            }
+        }
+        if (I.op == HloOp::Parameter && isIntegerIndexType(I.param_dtype)) {
+            exactTypes[index] = I.param_dtype;
+            continue;
+        }
+        if (I.op == HloOp::Constant && isIntegerIndexType(I.literal.dtype)) {
+            if (!(I.literal.shape == I.shape) ||
+                I.literal.numel() != I.shape.numel()) {
+                error = "integer constant at instruction " + std::to_string(index) +
+                        " has a payload size that does not match its shape";
+                return false;
+            }
+            exactTypes[index] = I.literal.dtype;
+            continue;
+        }
+
+        auto inputType = [&](size_t operand) {
+            return exactTypes[(size_t)I.operands[operand]];
+        };
+        auto anyExactOperand = [&]() {
+            for (size_t operand = 0; operand < I.operands.size(); ++operand)
+                if (isIntegerIndexType(inputType(operand))) return true;
+            return false;
+        };
+        DType outputType = DType::F32;
+        switch (I.op) {
+            case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
+            case HloOp::Slice: case HloOp::Reverse:
+                if (I.operands.size() == 1 && isIntegerIndexType(inputType(0))) {
+                    if (!hasFusionCompatibleOperands(I, instructions)) {
+                        error = "invalid integer index layout map at instruction " +
+                                std::to_string(index);
+                        return false;
+                    }
+                    outputType = inputType(0);
+                }
+                break;
+            case HloOp::DynamicSlice:
+                if (anyExactOperand()) {
+                    if (!hasValidDynamicSliceMap(I, instructions)) {
+                        error = "invalid integer DynamicSlice map at instruction " +
+                                std::to_string(index);
+                        return false;
+                    }
+                    if (isIntegerIndexType(inputType(0))) outputType = inputType(0);
+                }
+                break;
+            case HloOp::DynamicUpdateSlice: {
+                const bool inputExact = I.operands.size() > 0 &&
+                    isIntegerIndexType(inputType(0));
+                const bool updateExact = I.operands.size() > 1 &&
+                    isIntegerIndexType(inputType(1));
+                bool startsExact = false;
+                for (size_t operand = 2; operand < I.operands.size(); ++operand)
+                    startsExact |= isIntegerIndexType(inputType(operand));
+                if (inputExact || updateExact) {
+                    if (!inputExact || !updateExact || inputType(0) != inputType(1) ||
+                        !hasValidDynamicUpdateSliceMap(I, instructions)) {
+                        error = "integer DynamicUpdateSlice requires matching data types and valid maps";
+                        return false;
+                    }
+                    outputType = inputType(0);
+                } else if (startsExact && !hasValidDynamicUpdateSliceMap(I, instructions)) {
+                    error = "invalid integer DynamicUpdateSlice start map";
+                    return false;
+                }
+                break;
+            }
+            case HloOp::Concatenate:
+                if (anyExactOperand()) {
+                    std::vector<size_t> operands(I.operands.size());
+                    for (size_t operand = 0; operand < operands.size(); ++operand)
+                        operands[operand] = operand;
+                    if (!sameExactType(I, operands, outputType) ||
+                        !hasValidConcatenateMap(I, instructions)) {
+                        error = "integer Concatenate inputs must share one type and a valid map";
+                        return false;
+                    }
+                }
+                break;
+            case HloOp::Pad:
+                if (anyExactOperand()) {
+                    if (I.operands.size() != 2 ||
+                        !sameExactType(I, {0, 1}, outputType) ||
+                        !hasValidPadMap(I, instructions[(size_t)I.operands[0]].shape,
+                                        &instructions[(size_t)I.operands[1]].shape)) {
+                        error = "integer Pad input and fill value must share one type and a valid map";
+                        return false;
+                    }
+                }
+                break;
+            case HloOp::Select:
+                if (anyExactOperand()) {
+                    if (isIntegerIndexType(inputType(0)) ||
+                        !sameExactType(I, {1, 2}, outputType) ||
+                        !hasFusionCompatibleOperands(I, instructions)) {
+                        error = "integer Select branches must share one type and a valid map";
+                        return false;
+                    }
+                }
+                break;
+            case HloOp::Gather:
+                if (I.operands.size() == 2 && isIntegerIndexType(inputType(0)))
+                    outputType = inputType(0);
+                break;
+            case HloOp::Scatter:
+                for (size_t operand = 0; operand < I.operands.size(); ++operand)
+                    if (isIntegerIndexType(inputType(operand)) && operand != 1)
+                        return rejectExactInput(index, operand);
+                break;
+            default:
+                for (size_t operand = 0; operand < I.operands.size(); ++operand)
+                    if (isIntegerIndexType(inputType(operand)))
+                        return rejectExactInput(index, operand);
+                break;
+        }
+        exactTypes[index] = outputType;
+    }
+    return true;
+}
+
+int64_t fusedOperandIndex(const HloInstruction& consumer,
+                          const Shape& inputShape, int64_t outputIndex,
+                          const std::vector<Literal>& values, size_t operandIndex) {
+    if (consumer.op == HloOp::Transpose) {
+        int64_t inputIndex = 0;
+        for (int64_t outputDim = 0; outputDim < consumer.shape.rank(); ++outputDim) {
+            int64_t outputStride = 1;
+            for (int64_t d = outputDim + 1; d < consumer.shape.rank(); ++d)
+                outputStride *= consumer.shape.dims[(size_t)d];
+            const int64_t coordinate =
+                (outputIndex / outputStride) % consumer.shape.dims[(size_t)outputDim];
+            const int64_t inputDim = consumer.dimensions[(size_t)outputDim];
+            int64_t inputStride = 1;
+            for (int64_t d = inputDim + 1; d < inputShape.rank(); ++d)
+                inputStride *= inputShape.dims[(size_t)d];
+            inputIndex += coordinate * inputStride;
+        }
+        return inputIndex;
+    }
+    if (consumer.op == HloOp::Broadcast) {
+        int64_t inputIndex = 0;
+        for (size_t inputDim = 0; inputDim < inputShape.dims.size(); ++inputDim) {
+            if (inputShape.dims[inputDim] == 1) continue;
+            const int64_t outputDim = consumer.dimensions[inputDim];
+            int64_t outputStride = 1;
+            for (int64_t d = outputDim + 1; d < consumer.shape.rank(); ++d)
+                outputStride *= consumer.shape.dims[(size_t)d];
+            const int64_t coordinate =
+                (outputIndex / outputStride) % consumer.shape.dims[(size_t)outputDim];
+            int64_t inputStride = 1;
+            for (int64_t d = (int64_t)inputDim + 1; d < inputShape.rank(); ++d)
+                inputStride *= inputShape.dims[(size_t)d];
+            inputIndex += coordinate * inputStride;
+        }
+        return inputIndex;
+    }
+    if (consumer.op == HloOp::Slice) {
+        const auto inputStrides = rowMajorStrides(inputShape);
+        const auto outputStrides = rowMajorStrides(consumer.shape);
+        int64_t inputIndex = 0;
+        for (int64_t d = 0; d < consumer.shape.rank(); ++d) {
+            const int64_t coordinate =
+                (outputIndex / outputStrides[(size_t)d]) % consumer.shape.dims[(size_t)d];
+            const int64_t inputCoordinate = consumer.slice_starts[(size_t)d] +
+                coordinate * consumer.slice_strides[(size_t)d];
+            inputIndex += inputCoordinate * inputStrides[(size_t)d];
+        }
+        return inputIndex;
+    }
+    if (consumer.op == HloOp::Reverse) {
+        const auto strides = rowMajorStrides(inputShape);
+        std::vector<int64_t> coordinates(inputShape.rank());
+        decode(outputIndex, strides, coordinates);
+        for (int64_t dim : consumer.dimensions)
+            coordinates[(size_t)dim] = inputShape.dims[(size_t)dim] - 1 -
+                                        coordinates[(size_t)dim];
+        return encode(coordinates, strides);
+    }
+    if (consumer.op == HloOp::DynamicSlice && operandIndex == 0) {
+        const auto inputStrides = rowMajorStrides(inputShape);
+        const auto outputStrides = rowMajorStrides(consumer.shape);
+        int64_t inputIndex = 0;
+        for (int64_t d = 0; d < consumer.shape.rank(); ++d) {
+            const int64_t coordinate =
+                (outputIndex / outputStrides[(size_t)d]) % consumer.shape.dims[(size_t)d];
+            const int64_t maxStart = inputShape.dims[(size_t)d] - consumer.dyn_slice_sizes[(size_t)d];
+            const Literal& startValue = values[(size_t)consumer.operands[(size_t)d + 1]];
+            const int64_t start = std::max<int64_t>(0, std::min(
+                requestedIndexValue(startValue, 0), maxStart));
+            inputIndex += (start + coordinate) * inputStrides[(size_t)d];
+        }
+        return inputIndex;
+    }
+    if (consumer.op == HloOp::Pad && operandIndex == 0) {
+        int64_t inputIndex = 0;
+        return padInputIndex(consumer, inputShape, outputIndex, inputIndex)
+            ? inputIndex : 0;
+    }
+    if (inputShape == consumer.shape || consumer.op == HloOp::Reshape)
+        return outputIndex;
+    // Select's scalar predicate/branch semantics are also used by the ordinary
+    // evaluator for one-element operands of any rank.
+    return inputShape.numel() == 1 ? 0 : outputIndex;
+}
+
+std::pair<int, int64_t> concatenateSourceIndex(const HloInstruction& I,
+                                               const std::vector<Literal>& values,
+                                               int64_t outputIndex) {
+    if (I.shape.rank() == 0 || I.concat_dim < 0 || I.concat_dim >= I.shape.rank())
+        throw std::runtime_error("invalid concatenate mapping");
+    int64_t inner = 1;
+    for (int64_t dim = I.concat_dim + 1; dim < I.shape.rank(); ++dim)
+        inner *= I.shape.dims[(size_t)dim];
+    const int64_t outputExtent = I.shape.dims[(size_t)I.concat_dim];
+    if (inner <= 0 || outputExtent <= 0)
+        throw std::runtime_error("concatenate mapping has an empty output axis");
+    const int64_t axisCoordinate = (outputIndex / inner) % outputExtent;
+    const int64_t outerIndex = outputIndex / (outputExtent * inner);
+    const int64_t innerIndex = outputIndex % inner;
+    int64_t axisOffset = 0;
+    for (int input : I.operands) {
+        const int64_t inputExtent = values[(size_t)input].shape.dims[(size_t)I.concat_dim];
+        if (axisCoordinate < axisOffset + inputExtent) {
+            const int64_t inputIndex =
+                (outerIndex * inputExtent + axisCoordinate - axisOffset) * inner + innerIndex;
+            return {input, inputIndex};
+        }
+        axisOffset += inputExtent;
+    }
+    throw std::runtime_error("concatenate index is outside its operands");
+}
+
+float evalFusedElement(const HloInstruction& I,
+                       const std::vector<float>& local,
+                       const std::vector<int>& localSlot,
+                       const std::vector<int>& localOwner, int root,
+                       const std::vector<Literal>& vals,
+                       int64_t element) {
+    auto operand = [&](size_t index) {
+        const int id = I.operands[index];
+        const int slot = localOwner[(size_t)id] == root
+            ? localSlot[(size_t)id] : -1;
+        if (slot >= 0) return local[(size_t)slot];
+        const std::vector<float>& data = vals[(size_t)id].data;
+        const int64_t inputIndex = fusedOperandIndex(I, vals[(size_t)id].shape, element,
+                                                     vals, index);
+        return data[data.size() == 1 ? 0 : (size_t)inputIndex];
+    };
+
+    switch (I.op) {
+        case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
+        case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
+        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+            return applyBinary(I.op, operand(0), operand(1));
+        case HloOp::Compare:
+            return cmp(I.compare_dir, operand(0), operand(1)) ? 1.0f : 0.0f;
+        case HloOp::Select:
+            return operand(0) != 0.0f ? operand(1) : operand(2);
+        case HloOp::Pad: {
+            int64_t inputIndex = 0;
+            if (padInputIndex(I, vals[(size_t)I.operands[0]].shape, element, inputIndex)) {
+                const int input = I.operands[0];
+                if (localOwner[(size_t)input] == root)
+                    return local[(size_t)localSlot[(size_t)input]];
+                return vals[(size_t)input].data[(size_t)inputIndex];
+            }
+            return I.operands.size() > 1 ? operand(1) : I.pad_value;
+        }
+        case HloOp::Concatenate: {
+            const auto source = concatenateSourceIndex(I, vals, element);
+            return vals[(size_t)source.first].data[(size_t)source.second];
+        }
+        case HloOp::Gather: {
+            const int64_t inputIndex = gatherOperandIndex(I, vals, element);
+            return vals[(size_t)I.operands[0]].data[(size_t)inputIndex];
+        }
+        case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
+        case HloOp::Slice: case HloOp::Reverse: case HloOp::DynamicSlice:
+            return operand(0);
+        default:
+            return applyUnary(I.op, operand(0));
+    }
+}
+
+void attachExactIntegerPayload(const HloInstruction& I,
+                               const std::vector<Literal>& values,
+                               Literal& output, DType sourceType) {
+    if (!isIntegerIndexType(sourceType) ||
+        (output.hasExactIntegerPayload() && I.op != HloOp::DynamicUpdateSlice))
+        return;
+    std::vector<int64_t> exact((size_t)output.shape.numel());
+    switch (I.op) {
+        case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
+        case HloOp::Slice: case HloOp::Reverse: case HloOp::DynamicSlice: {
+            const Literal& input = values[(size_t)I.operands[0]];
+            for (int64_t element = 0; element < output.shape.numel(); ++element) {
+                const int64_t inputIndex = fusedOperandIndex(
+                    I, input.shape, element, values, 0);
+                exact[(size_t)element] = input.exactIntegerAt((size_t)inputIndex);
+            }
+            break;
+        }
+        case HloOp::DynamicUpdateSlice: {
+            const Literal& input = values[(size_t)I.operands[0]];
+            const Literal& update = values[(size_t)I.operands[1]];
+            for (int64_t element = 0; element < output.shape.numel(); ++element)
+                exact[(size_t)element] = input.exactIntegerAt((size_t)element);
+            const auto inputStrides = rowMajorStrides(input.shape);
+            const auto updateStrides = rowMajorStrides(update.shape);
+            const int rank = (int)input.shape.rank();
+            std::vector<int64_t> start((size_t)rank), updateCoordinates((size_t)rank);
+            for (int dim = 0; dim < rank; ++dim) {
+                const int64_t maxStart = input.shape.dims[(size_t)dim] -
+                                         update.shape.dims[(size_t)dim];
+                start[(size_t)dim] = clampIndexStart(
+                    values[(size_t)I.operands[(size_t)dim + 2]], 0, maxStart);
+            }
+            for (int64_t element = 0; element < update.shape.numel(); ++element) {
+                decode(element, updateStrides, updateCoordinates);
+                int64_t target = 0;
+                for (int dim = 0; dim < rank; ++dim)
+                    target += (start[(size_t)dim] + updateCoordinates[(size_t)dim]) *
+                              inputStrides[(size_t)dim];
+                exact[(size_t)target] = update.exactIntegerAt((size_t)element);
+            }
+            break;
+        }
+        case HloOp::Concatenate:
+            for (int64_t element = 0; element < output.shape.numel(); ++element) {
+                const auto source = concatenateSourceIndex(I, values, element);
+                exact[(size_t)element] =
+                    values[(size_t)source.first].exactIntegerAt((size_t)source.second);
+            }
+            break;
+        case HloOp::Pad: {
+            const Literal& input = values[(size_t)I.operands[0]];
+            const Literal& fill = values[(size_t)I.operands[1]];
+            for (int64_t element = 0; element < output.shape.numel(); ++element) {
+                int64_t inputIndex = 0;
+                exact[(size_t)element] = padInputIndex(I, input.shape, element, inputIndex)
+                    ? input.exactIntegerAt((size_t)inputIndex)
+                    : fill.exactIntegerAt(0);
+            }
+            break;
+        }
+        case HloOp::Select: {
+            const Literal& predicate = values[(size_t)I.operands[0]];
+            const Literal& onTrue = values[(size_t)I.operands[1]];
+            const Literal& onFalse = values[(size_t)I.operands[2]];
+            const bool scalarPredicate = predicate.data.size() == 1;
+            for (int64_t element = 0; element < output.shape.numel(); ++element) {
+                const bool chooseTrue = (scalarPredicate ? predicate.data[0]
+                                                         : predicate.data[(size_t)element]) != 0.0f;
+                const Literal& selected = chooseTrue ? onTrue : onFalse;
+                const size_t selectedIndex = selected.shape.numel() == 1
+                    ? 0 : (size_t)element;
+                exact[(size_t)element] = selected.exactIntegerAt(selectedIndex);
+            }
+            break;
+        }
+        case HloOp::Gather: {
+            const Literal& table = values[(size_t)I.operands[0]];
+            for (int64_t element = 0; element < output.shape.numel(); ++element) {
+                const int64_t tableIndex = gatherOperandIndex(I, values, element);
+                exact[(size_t)element] = table.exactIntegerAt((size_t)tableIndex);
+            }
+            break;
+        }
+        default:
+            throw std::runtime_error("exact integer payload propagation is unavailable for this HLO op");
+    }
+    output.setExactIntegerValues(sourceType, std::move(exact));
+}
+
 } // namespace
 
 std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params) const {
+    return evaluateMultiImpl(params, /*enableElementwiseFusion=*/true);
+}
+
+Literal HloModule::evaluateUnfused(const std::vector<Literal>& params) const {
+    auto results = evaluateMultiImpl(params, /*enableElementwiseFusion=*/false);
+    if (results.empty()) throw std::runtime_error("HloModule produced no result");
+    return std::move(results[0]);
+}
+
+std::vector<Literal> HloModule::evaluateMultiImpl(
+    const std::vector<Literal>& params, bool enableElementwiseFusion) const {
     std::vector<Literal> vals(instrs_.size());              // primary (element-0) value
     std::vector<std::vector<Literal>> multi(instrs_.size()); // full tuple for Tuple/While
+    std::vector<DType> exactIndexTypes;
+    std::string exactIndexError;
+    if (!inferExactIntegerTypes(instrs_, exactIndexTypes, exactIndexError))
+        throw std::runtime_error(exactIndexError);
 
     // Liveness for buffer reuse: every op produces a *fresh* output from reads of
     // its operands (no aliasing), so an operand's buffer is dead — and can be
@@ -120,8 +1025,179 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
             if (op >= 0 && op < (int)instrs_.size()) last_use[op] = (int64_t)j;
     if (root_ >= 0 && root_ < (int)instrs_.size()) last_use[root_] = (int64_t)instrs_.size();
 
+    // Form single-use elementwise regions. A value with multiple consumers
+    // remains materialized, while its producer may still fuse its own
+    // single-use inputs. Layout changes are admitted only for explicit
+    // Broadcast, Reshape, Transpose, Slice, Reverse, Pad, and Concatenate instructions
+    // with valid maps.
+    std::vector<std::vector<int>> consumers(instrs_.size());
+    std::vector<int64_t> use_count(instrs_.size(), 0);
+    for (size_t consumer = 0; consumer < instrs_.size(); ++consumer) {
+        for (int operand : instrs_[consumer].operands) {
+            if (operand >= 0 && operand < (int)instrs_.size()) {
+                consumers[(size_t)operand].push_back((int)consumer);
+                ++use_count[(size_t)operand];
+            }
+        }
+    }
+    std::vector<std::vector<int>> fusion_programs(instrs_.size());
+    std::vector<int> fusion_owner(instrs_.size(), -1);
+    std::vector<int> fusion_slot(instrs_.size(), -1);
+    std::vector<uint8_t> fusion_identity(instrs_.size(), 1);
+    std::vector<int> visit_stamp(instrs_.size(), -1);
+    int next_stamp = 0;
+    if (enableElementwiseFusion) {
+        for (size_t candidate = 0; candidate < instrs_.size(); ++candidate) {
+            const HloInstruction& root = instrs_[candidate];
+            if (isIntegerIndexType(exactIndexTypes[candidate])) continue;
+            if (!hasFusionCompatibleOperands(root, instrs_)) continue;
+            bool hasUniqueConsumer = false;
+            if (consumers[candidate].size() == 1) {
+                const HloInstruction& consumer = instrs_[(size_t)consumers[candidate][0]];
+                const auto operand = std::find(consumer.operands.begin(), consumer.operands.end(),
+                                               (int)candidate);
+                const size_t operandIndex = (size_t)(operand - consumer.operands.begin());
+                hasUniqueConsumer = hasFusionCompatibleOperands(consumer, instrs_) &&
+                    operand != consumer.operands.end() &&
+                    fusionOperandAcceptsShape(consumer, root.shape, operandIndex);
+            }
+            if (hasUniqueConsumer) continue;
+
+            std::vector<int> program;
+            const int stamp = next_stamp++;
+            std::vector<int> pending{(int)candidate};
+            while (!pending.empty()) {
+                const int id = pending.back();
+                pending.pop_back();
+                if (visit_stamp[(size_t)id] == stamp) continue;
+                visit_stamp[(size_t)id] = stamp;
+                program.push_back(id);
+                const HloInstruction& node = instrs_[(size_t)id];
+                for (size_t operandIndex = 0; operandIndex < node.operands.size(); ++operandIndex) {
+                    const int operand = node.operands[operandIndex];
+                    const HloInstruction& child = instrs_[(size_t)operand];
+                    if (use_count[(size_t)operand] == 1 &&
+                        !isIntegerIndexType(exactIndexTypes[(size_t)operand]) &&
+                        hasFusionCompatibleOperands(child, instrs_) &&
+                        fusionOperandAcceptsShape(node, child.shape, operandIndex) &&
+                        !(child.shape.numel() == 1 && root.shape.numel() != 1 &&
+                          node.op == HloOp::Select))
+                        pending.push_back(operand);
+                }
+            }
+            if (program.size() < 2) continue;
+            std::sort(program.begin(), program.end());
+            fusion_programs[candidate] = std::move(program);
+            for (size_t slot = 0; slot < fusion_programs[candidate].size(); ++slot) {
+                const int id = fusion_programs[candidate][slot];
+                fusion_owner[(size_t)id] = (int)candidate;
+                fusion_slot[(size_t)id] = (int)slot;
+                const HloOp op = instrs_[(size_t)id].op;
+                if (!(instrs_[(size_t)id].shape == root.shape) ||
+                    op == HloOp::Broadcast || op == HloOp::Transpose ||
+                    op == HloOp::Slice || op == HloOp::Reverse)
+                    fusion_identity[candidate] = 0;
+            }
+        }
+
+        // A skipped intermediate no longer performs the read that used to be
+        // its input's final use. Keep those external inputs alive through the
+        // fused root, then use one release schedule for both fused and regular
+        // instructions.
+        for (size_t root = 0; root < fusion_programs.size(); ++root) {
+            if (fusion_programs[root].empty()) continue;
+            for (int id : fusion_programs[root]) {
+                for (int operand : instrs_[(size_t)id].operands) {
+                    if (fusion_owner[(size_t)operand] != (int)root)
+                        last_use[(size_t)operand] =
+                            std::max(last_use[(size_t)operand], (int64_t)root);
+                }
+            }
+        }
+    }
+
+    std::vector<std::vector<int>> release_at(instrs_.size());
+    for (size_t value = 0; value < last_use.size(); ++value) {
+        if (last_use[value] >= 0 && last_use[value] < (int64_t)instrs_.size())
+            release_at[(size_t)last_use[value]].push_back((int)value);
+    }
+    auto releaseValues = [&](size_t instruction) {
+        for (int value : release_at[instruction]) {
+            std::vector<float>().swap(vals[(size_t)value].data);
+            std::vector<uint16_t>().swap(vals[(size_t)value].half);
+            std::vector<uint8_t>().swap(vals[(size_t)value].quant);
+            if (!multi[(size_t)value].empty()) std::vector<Literal>().swap(multi[(size_t)value]);
+        }
+    };
+
     for (size_t idx = 0; idx < instrs_.size(); ++idx) {
         const HloInstruction& I = instrs_[idx];
+
+        if (enableElementwiseFusion && fusion_owner[idx] >= 0 &&
+            fusion_owner[idx] != (int)idx) {
+            // The fused root computes this value directly; its former input
+            // reads are reflected in the adjusted release schedule above.
+            releaseValues(idx);
+            continue;
+        }
+
+        if (enableElementwiseFusion && !fusion_programs[idx].empty()) {
+            Literal out;
+            out.shape = I.shape;
+            out.data.resize((size_t)I.shape.numel());
+            const std::vector<int>& program = fusion_programs[idx];
+
+            const int64_t elements = I.shape.numel();
+            const bool largeEnough = elements > 0 &&
+                elements >= (8192 + (int64_t)program.size() - 1) /
+                            (int64_t)program.size();
+            ThreadPool* pool = largeEnough ? &ThreadPool::global() : nullptr;
+            const bool parallel = pool && pool->concurrency() > 1;
+            const int64_t chunks = parallel
+                ? std::min<int64_t>(elements, (int64_t)pool->concurrency() * 4) : 1;
+            const int64_t grain = (elements + chunks - 1) / chunks;
+            auto processChunk = [&](int64_t chunk) {
+                const int64_t begin = chunk * grain;
+                const int64_t end = std::min(elements, begin + grain);
+                std::vector<float> scratch(program.size());
+                std::vector<int64_t> nodeIndices;
+                if (!fusion_identity[idx]) nodeIndices.resize(program.size());
+                for (int64_t element = begin; element < end; ++element) {
+                    if (!fusion_identity[idx]) {
+                        nodeIndices.back() = element;
+                        for (size_t reverse = program.size(); reverse-- > 0;) {
+                            const int id = program[reverse];
+                            const HloInstruction& node = instrs_[(size_t)id];
+                            for (size_t operandIndex = 0; operandIndex < node.operands.size();
+                                 ++operandIndex) {
+                                const int operand = node.operands[operandIndex];
+                                if (fusion_owner[(size_t)operand] == (int)idx) {
+                                    const int childSlot = fusion_slot[(size_t)operand];
+                                    nodeIndices[(size_t)childSlot] = fusedOperandIndex(
+                                        node, instrs_[(size_t)operand].shape,
+                                        nodeIndices[reverse], vals, operandIndex);
+                                }
+                            }
+                        }
+                    }
+                    for (size_t slot = 0; slot < program.size(); ++slot) {
+                        const int id = program[slot];
+                        scratch[slot] = evalFusedElement(instrs_[(size_t)id], scratch,
+                            fusion_slot, fusion_owner, (int)idx, vals,
+                            fusion_identity[idx] ? element : nodeIndices[slot]);
+                    }
+                    out.data[(size_t)element] = scratch.back();
+                }
+            };
+            if (parallel) pool->parallelFor(chunks, 1, processChunk);
+            else processChunk(0);
+            if (isIntegerIndexType(exactIndexTypes[idx]))
+                attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
+            vals[idx] = std::move(out);
+            releaseValues(idx);
+            continue;
+        }
+
         Literal out;
         out.shape = I.shape;
         out.data.assign(I.shape.numel(), 0.0f);
@@ -130,6 +1206,14 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
             case HloOp::Parameter: {
                 if (I.param_index < 0 || I.param_index >= (int)params.size())
                     throw std::runtime_error("missing parameter");
+                if (!(params[I.param_index].shape == I.shape))
+                    throw std::runtime_error("parameter shape mismatch");
+                if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
+                    params[I.param_index].dtype != I.param_dtype)
+                    throw std::runtime_error("integer parameter dtype mismatch");
+                if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
+                    params[I.param_index].numel() != I.shape.numel())
+                    throw std::runtime_error("integer parameter element count mismatch");
                 // Weights may be supplied bf16/f16 (native checkpoint width);
                 // decompress to f32 here. The bf16 source stays resident in
                 // `params`, and this f32 copy is freed after the value's last
@@ -429,7 +1513,11 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                 break;
             }
             case HloOp::Gather: {
-                // Embedding-style gather: operand[..], indices select along start_map dims.
+                if (I.operands.size() != 2 || I.operands[0] < 0 || I.operands[1] < 0 ||
+                    I.operands[0] >= (int)instrs_.size() ||
+                    I.operands[1] >= (int)instrs_.size() ||
+                    !hasValidGatherMap(I, instrs_))
+                    throw std::runtime_error("invalid gather dimension metadata");
                 const Literal& op0 = vals[I.operands[0]];
                 const Literal& idx = vals[I.operands[1]];
                 auto opSt = rowMajorStrides(op0.shape);
@@ -457,19 +1545,23 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                     for (int64_t d = 0; d < op0.shape.rank(); ++d) opc[d] = 0;
                     for (int64_t k = 0; k < idxVecLen; ++k) {
                         if (ivd < idx.shape.rank()) idc[ivd] = k;
-                        int64_t start = (int64_t)std::llround(idx.data[encode(idc, idxSt)]);
                         int64_t dim = I.gather_start_map[k];
                         int64_t maxStart = op0.shape.dims[dim] - I.gather_slice_sizes[dim];
-                        if (start < 0) start = 0;
-                        if (start > maxStart) start = maxStart;
+                        int64_t start = clampIndexStart(
+                            idx, (size_t)encode(idc, idxSt), maxStart);
                         opc[dim] += start;
                     }
-                    // offset part: gather_offset_dims map to operand dims not collapsed
-                    std::vector<bool> isColl(op0.shape.rank(), false);
-                    for (int64_t d : I.gather_collapsed) isColl[d] = true;
+                    for (size_t k = 0; k < I.gather_operand_batching_dims.size(); ++k) {
+                        opc[I.gather_operand_batching_dims[k]] +=
+                            idc[I.gather_start_indices_batching_dims[k]];
+                    }
+                    // Offset dimensions skip collapsed slice and operand batch axes.
+                    std::vector<uint8_t> isFixed(op0.shape.rank(), 0);
+                    for (int64_t d : I.gather_collapsed) isFixed[d] = 1;
+                    for (int64_t d : I.gather_operand_batching_dims) isFixed[d] = 1;
                     int64_t offi = 0;
                     for (int64_t d = 0; d < op0.shape.rank(); ++d) {
-                        if (isColl[d]) continue;
+                        if (isFixed[d]) continue;
                         opc[d] += oc[I.gather_offset_dims[offi++]];
                     }
                     out.data[o] = op0.data[encode(opc, opSt)];
@@ -546,9 +1638,9 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                 int rank = (int)a.shape.rank();
                 std::vector<int64_t> start(rank);
                 for (int d = 0; d < rank; ++d) {
-                    int64_t s = (int64_t)std::llround(vals[I.operands[1 + d]].data[0]);
                     int64_t maxS = a.shape.dims[d] - I.dyn_slice_sizes[d];
-                    start[d] = s < 0 ? 0 : (s > maxS ? maxS : s);  // XLA clamps start
+                    start[d] = std::max<int64_t>(0, std::min(
+                        requestedIndexValue(vals[I.operands[1 + d]], 0), maxS));
                 }
                 std::vector<int64_t> oc(rank), ac(rank);
                 for (int64_t o = 0; o < I.shape.numel(); ++o) {
@@ -677,11 +1769,14 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                     std::vector<int64_t> start(ro, 0);
                     for (int k = 0; k < ncomp; ++k) {
                         if (I.scatter_index_vector_dim < ri) ic[I.scatter_index_vector_dim] = k;
-                        start[I.scatter_dims_to_operand[k]] = (int64_t)std::llround(sidx.data[encode(ic, iSt)]);
+                        start[I.scatter_dims_to_operand[k]] = requestedIndexValue(
+                            sidx, (size_t)encode(ic, iSt));
                     }
                     int j = 0;
                     for (int d = 0; d < ro; ++d) {
-                        oc[d] = start[d] + (isIns[d] ? 0 : uc[I.scatter_update_window_dims[j++]]);
+                        const int64_t windowOffset = isIns[d]
+                            ? 0 : uc[I.scatter_update_window_dims[j++]];
+                        oc[d] = saturatingAdd(start[d], windowOffset);
                         if (oc[d] < 0) oc[d] = 0;
                         if (oc[d] >= operand.shape.dims[d]) oc[d] = operand.shape.dims[d] - 1;
                     }
@@ -700,9 +1795,9 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                 int rank = (int)a.shape.rank();
                 std::vector<int64_t> start(rank);
                 for (int d = 0; d < rank; ++d) {
-                    int64_t s = (int64_t)std::llround(vals[I.operands[2 + d]].data[0]);
                     int64_t maxS = a.shape.dims[d] - u.shape.dims[d];
-                    start[d] = s < 0 ? 0 : (s > maxS ? maxS : s);
+                    start[d] = std::max<int64_t>(0, std::min(
+                        requestedIndexValue(vals[I.operands[2 + d]], 0), maxS));
                 }
                 std::vector<int64_t> uc(rank), ac(rank);
                 for (int64_t i = 0; i < u.shape.numel(); ++i) {
@@ -713,18 +1808,13 @@ std::vector<Literal> HloModule::evaluateMulti(const std::vector<Literal>& params
                 break;
             }
         }
+        if (isIntegerIndexType(exactIndexTypes[idx]))
+            attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
         vals[idx] = std::move(out);
-
-        // Release operands whose last use was this instruction (frees the buffer
-        // and its tuple slot). Safe because all ops copy their inputs.
-        for (int op : I.operands) {
-            if (op >= 0 && op < (int)instrs_.size() && last_use[op] == (int64_t)idx) {
-                std::vector<float>().swap(vals[op].data);
-                std::vector<uint16_t>().swap(vals[op].half);
-                std::vector<uint8_t>().swap(vals[op].quant);
-                if (!multi[op].empty()) std::vector<Literal>().swap(multi[op]);
-            }
-        }
+        // Release values whose last actual read occurs here. This includes
+        // original inputs to a fused region, whose lifetimes were extended to
+        // its root above.
+        releaseValues(idx);
     }
 
     if (root_ < 0 || root_ >= (int)vals.size()) throw std::runtime_error("HloModule has no root");
@@ -753,12 +1843,25 @@ bool HloModule::validate(std::string& err) const {
             err = "instruction " + std::to_string(i) + " has negative parameter index";
             return false;
         }
+        if (I.op == HloOp::Parameter && I.param_dtype != DType::F32 &&
+            I.param_dtype != DType::I32 && I.param_dtype != DType::I64) {
+            err = "instruction " + std::to_string(i) +
+                  " has an unsupported declared parameter dtype";
+            return false;
+        }
+        if (I.op == HloOp::Gather && !hasValidGatherMap(I, instrs_)) {
+            err = "instruction " + std::to_string(i) +
+                  " has invalid gather dimension metadata";
+            return false;
+        }
         for (const auto& s : I.subs) {
             std::string se;
             if (s && !s->validate(se)) { err = "sub-computation: " + se; return false; }
         }
     }
     if (root_ < 0 || root_ >= (int)instrs_.size()) { err = "root index out of range"; return false; }
+    std::vector<DType> exactTypes;
+    if (!inferExactIntegerTypes(instrs_, exactTypes, err)) return false;
     return true;
 }
 
@@ -769,8 +1872,9 @@ int HloModule::add(HloInstruction inst) {
     root_ = idx; // last added is the default root
     return idx;
 }
-int HloModule::parameter(int index, Shape shape) {
-    HloInstruction i; i.op = HloOp::Parameter; i.shape = std::move(shape); i.param_index = index;
+int HloModule::parameter(int index, Shape shape, DType dtype) {
+    HloInstruction i; i.op = HloOp::Parameter; i.shape = std::move(shape);
+    i.param_index = index; i.param_dtype = dtype;
     return add(std::move(i));
 }
 int HloModule::constant(Literal lit) {

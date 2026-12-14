@@ -18,6 +18,9 @@
 #include "vgre/xla/thread_pool.h"
 #include "vgre/common/cpu_features.h"
 #include "vgre/common/os_backend.h"
+#if defined(VGRE_XLA_RUNTIME_AMX)
+#include "vgre/runtime/vector_engine.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -25,6 +28,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -654,6 +658,24 @@ void gemm_bf16_rows(bool transA, bool transB,
                     int64_t M, int64_t N, int64_t K,
                     const uint16_t* A, const uint16_t* B, float* C,
                     int64_t m0, int64_t m1) {
+#if defined(VGRE_XLA_RUNTIME_AMX)
+    if (!transA && !transB && m0 >= 0 && m1 > m0 && m1 <= M) {
+        const int64_t rowCount = m1 - m0;
+        if (rowCount >= 16 && rowCount % 16 == 0 &&
+            N >= 16 && N % 16 == 0 && K >= 32 && K % 32 == 0 &&
+            rowCount <= std::numeric_limits<int>::max() &&
+            N <= std::numeric_limits<int>::max() &&
+            K <= std::numeric_limits<int>::max()) {
+            auto& engine = vgre::runtime::VectorEngine::instance();
+            if (engine.getCapabilities().amxEnabled) {
+                engine.matMulBF16(A + m0 * K, B, C + m0 * N,
+                                  static_cast<int>(rowCount), static_cast<int>(N),
+                                  static_cast<int>(K));
+                return;
+            }
+        }
+    }
+#endif
     gemm_rows_impl<uint16_t, uint16_t>(transA, transB, M, N, K, A, B, C, m0, m1);
 }
 

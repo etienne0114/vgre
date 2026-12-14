@@ -36,6 +36,13 @@ target_include_directories(vgre_xla PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
 )
 
+# The full libvgre links the runtime ISA dispatch object alongside XLA. Keep
+# this bridge out of the standalone vgre_nn target below, which intentionally
+# ships without the runtime subsystem.
+if(ENABLE_VGRE_AMX)
+    target_compile_definitions(vgre_xla PRIVATE VGRE_XLA_RUNTIME_AMX)
+endif()
+
 # Real BLAS GEMM for Dot/DotGeneral. The def + cblas include go on this OBJECT
 # lib (where blas_gemm.cpp compiles); the library itself is linked on the final
 # shared targets by _vgre_configure_library(). Without cblas, blas_gemm.cpp

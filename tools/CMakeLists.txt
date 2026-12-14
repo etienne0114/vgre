@@ -89,3 +89,8 @@ elseif(MSVC)
 else()
     target_compile_options(bench_quant_gemm PRIVATE -ffp-contract=off)
 endif()
+
+# bench_hlo_fusion: exact-output timing comparison for the HLO evaluator's
+# fused elementwise regions versus its materialized reference path.
+add_executable(bench_hlo_fusion bench_hlo_fusion.cpp)
+target_link_libraries(bench_hlo_fusion PRIVATE vgre Threads::Threads)

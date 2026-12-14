@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -66,6 +67,159 @@ int main() {
     // row0 [1,2,3]·W=[4,5]; +b=[-6,5]; relu=[0,5]; row1 [-1,-1,-1]·W=[-2,-2];+b=[-12,-2];relu=[0,0]
     check("C-ABI result matches reference", approx(out, {0, 5, 0, 0}));
 
+    // Batched Gather through the public builder C ABI. The explicit batching
+    // pair is retained through builder compilation and execution.
+    {
+        const int64_t operandDims[] = {2, 3, 2};
+        const int64_t indexDims[] = {2, 2, 1};
+        const int64_t resultDims[] = {2, 2, 2};
+        const int64_t offsetDims[] = {2};
+        const int64_t collapsedDims[] = {1};
+        const int64_t startMap[] = {1};
+        const int64_t sliceSizes[] = {1, 1, 2};
+        const int64_t operandBatchDims[] = {0};
+        const int64_t indicesBatchDims[] = {0};
+        const float tableData[] = {1, 2, 3, 4, 5, 6, 10, 20, 30, 40, 50, 60};
+        const float indexData[] = {2, 0, 1, 2};
+        uint64_t builder = vgre_xla_builder_new();
+        const int table = vgre_xla_b_parameter(builder, 0, operandDims, 3);
+        const int indices = vgre_xla_b_parameter(builder, 1, indexDims, 3);
+        const int gathered = vgre_xla_b_gather_with_batching(
+            builder, table, indices, resultDims, 3, offsetDims, 1,
+            collapsedDims, 1, startMap, 1, sliceSizes, 3, 2,
+            operandBatchDims, 1, indicesBatchDims, 1);
+        const int negated = vgre_xla_b_unary(builder, (int)HloOp::Negate, gathered);
+        vgre_xla_b_set_root(builder, negated);
+        const uint64_t batchedExe = vgre_xla_b_compile(builder);
+        const float* batchedInputs[] = {tableData, indexData};
+        const int64_t batchedNumels[] = {12, 4};
+        float batchedOutput[8] = {};
+        const int64_t written = vgre_xla_execute(
+            batchedExe, batchedInputs, batchedNumels, 2, batchedOutput, 8);
+        check("C-ABI batched Gather dimension pairs execute correctly",
+              written == 8 && approx(std::vector<float>(batchedOutput, batchedOutput + 8),
+                                     {-5, -6, -1, -2, -30, -40, -50, -60}));
+        vgre_xla_free(batchedExe);
+    }
+
+    // Typed execution keeps i64 Gather coordinates exact all the way from the
+    // caller's buffer through the C builder and evaluator.
+    {
+        const int64_t operandDims[] = {4, 2};
+        const int64_t indexDims[] = {4, 1};
+        const int64_t resultDims[] = {4, 2};
+        const int64_t offsetDims[] = {1};
+        const int64_t collapsedDims[] = {0};
+        const int64_t startMap[] = {0};
+        const int64_t sliceSizes[] = {1, 2};
+        const float tableData[] = {1, 2, 3, 4, 5, 6, 7, 8};
+        const int64_t indexData[] = {
+            2, 0, std::numeric_limits<int64_t>::max(),
+            std::numeric_limits<int64_t>::min()};
+        uint64_t builder = vgre_xla_builder_new();
+        const int table = vgre_xla_b_parameter_typed(
+            builder, 0, operandDims, 2, VGRE_XLA_F32);
+        const int indices = vgre_xla_b_parameter_typed(
+            builder, 1, indexDims, 2, VGRE_XLA_I64);
+        const int gathered = vgre_xla_b_gather(
+            builder, table, indices, resultDims, 2, offsetDims, 1,
+            collapsedDims, 1, startMap, 1, sliceSizes, 2, 1);
+        vgre_xla_b_set_root(builder, gathered);
+        const uint64_t typedExe = vgre_xla_b_compile(builder);
+        const void* typedInputs[] = {tableData, indexData};
+        const int64_t typedNumels[] = {8, 4};
+        const int typedDtypes[] = {VGRE_XLA_F32, VGRE_XLA_I64};
+        float typedOutput[8] = {};
+        const int64_t typedWritten = vgre_xla_execute_typed(
+            typedExe, typedInputs, typedNumels, typedDtypes, 2, typedOutput, 8);
+        check("typed C ABI preserves i64 Gather indices and clamps integer extremes",
+              typedWritten == 8 &&
+              approx(std::vector<float>(typedOutput, typedOutput + 8),
+                     {5, 6, 1, 2, 7, 8, 1, 2}));
+        const int wrongDtypes[] = {VGRE_XLA_F32, VGRE_XLA_F32};
+        check("typed C ABI rejects an index dtype mismatch",
+              vgre_xla_execute_typed(typedExe, typedInputs, typedNumels,
+                                     wrongDtypes, 2, typedOutput, 8) == -1);
+        const float* legacyInputs[] = {tableData, tableData};
+        check("legacy float C ABI reports typed-index inputs explicitly",
+              vgre_xla_execute(typedExe, legacyInputs, typedNumels, 2, typedOutput, 8) == -1 &&
+              std::strstr(vgre_xla_last_error(), "typed") != nullptr);
+        vgre_xla_free(typedExe);
+
+        HloModule serializedModule;
+        const int serializedTable = serializedModule.parameter(0, Shape{{4, 2}});
+        const int serializedIndices = serializedModule.parameter(
+            1, Shape{{4, 1}}, DType::I64);
+        const int serializedGather = serializedModule.gather(
+            serializedTable, serializedIndices, Shape{{4, 2}});
+        HloInstruction& serializedGatherInst = serializedModule.last();
+        serializedGatherInst.gather_offset_dims = {1};
+        serializedGatherInst.gather_collapsed = {0};
+        serializedGatherInst.gather_start_map = {0};
+        serializedGatherInst.gather_slice_sizes = {1, 2};
+        serializedGatherInst.gather_index_vector_dim = 1;
+        serializedModule.setRoot(serializedGather);
+        const std::string typedBlob = serialize(serializedModule);
+        const uint64_t serializedExe = vgre_xla_compile(typedBlob.data(), typedBlob.size());
+        float serializedOutput[8] = {};
+        const int64_t serializedWritten = vgre_xla_execute_typed(
+            serializedExe, typedInputs, typedNumels, typedDtypes, 2,
+            serializedOutput, 8);
+        check("serialized typed module compiles and executes through the public C ABI",
+              serializedWritten == 8 &&
+              approx(std::vector<float>(serializedOutput, serializedOutput + 8),
+                     {5, 6, 1, 2, 7, 8, 1, 2}));
+        vgre_xla_free(serializedExe);
+    }
+
+    // I32 constant indices have a real builder path while table parameters
+    // continue to use the original float32 execution ABI.
+    {
+        const int64_t tableDims[] = {3, 1};
+        const int64_t indexDims[] = {2, 1};
+        const int64_t resultDims[] = {2, 1};
+        const int64_t offsetDims[] = {1};
+        const int64_t collapsedDims[] = {0};
+        const int64_t startMap[] = {0};
+        const int64_t sliceSizes[] = {1, 1};
+        const int32_t indexData[] = {2, 0};
+        uint64_t builder = vgre_xla_builder_new();
+        const int table = vgre_xla_b_parameter(builder, 0, tableDims, 2);
+        const int indices = vgre_xla_b_constant_i32(
+            builder, indexDims, 2, indexData, 2);
+        const int gathered = vgre_xla_b_gather(
+            builder, table, indices, resultDims, 2, offsetDims, 1,
+            collapsedDims, 1, startMap, 1, sliceSizes, 2, 1);
+        vgre_xla_b_set_root(builder, gathered);
+        const uint64_t constantExe = vgre_xla_b_compile(builder);
+        const float tableData[] = {4, 5, 6};
+        const float* inputs[] = {tableData};
+        const int64_t numels[] = {3};
+        float output[2] = {};
+        const int64_t written = vgre_xla_execute(
+            constantExe, inputs, numels, 1, output, 2);
+        check("I32 constant Gather indices execute through the C builder",
+              written == 2 && approx(std::vector<float>(output, output + 2), {6, 4}));
+        vgre_xla_free(constantExe);
+
+        const int64_t index64Data[] = {2, 0};
+        uint64_t i64Builder = vgre_xla_builder_new();
+        const int table64 = vgre_xla_b_parameter(i64Builder, 0, tableDims, 2);
+        const int indices64 = vgre_xla_b_constant_i64(
+            i64Builder, indexDims, 2, index64Data, 2);
+        const int gathered64 = vgre_xla_b_gather(
+            i64Builder, table64, indices64, resultDims, 2, offsetDims, 1,
+            collapsedDims, 1, startMap, 1, sliceSizes, 2, 1);
+        vgre_xla_b_set_root(i64Builder, gathered64);
+        const uint64_t i64ConstantExe = vgre_xla_b_compile(i64Builder);
+        float output64[2] = {};
+        const int64_t written64 = vgre_xla_execute(
+            i64ConstantExe, inputs, numels, 1, output64, 2);
+        check("I64 constant Gather indices execute through the C builder",
+              written64 == 2 && approx(std::vector<float>(output64, output64 + 2), {6, 4}));
+        vgre_xla_free(i64ConstantExe);
+    }
+
     // ── error handling ───────────────────────────────────────────────────
     check("bad handle → -1", vgre_xla_execute(999999, ins, numels, 3, out.data(), 4) == -1);
     check("too-small capacity → -1", vgre_xla_execute(exe, ins, numels, 3, out.data(), 2) == -1);
@@ -93,6 +247,36 @@ int main() {
         // [sum(5+1,7+2)=6,9][diff(5-1,7-2)=4,5]
         check("execute_multi concatenates both outputs", approx(out2, {6, 9, 4, 5}));
         vgre_xla_free(e2);
+    }
+
+    {
+        HloModule typedMulti;
+        const int table = typedMulti.parameter(0, Shape{{3, 1}});
+        const int indices = typedMulti.parameter(1, Shape{{2, 1}}, DType::I32);
+        const int gathered = typedMulti.gather(table, indices, Shape{{2, 1}});
+        HloInstruction& gather = typedMulti.last();
+        gather.gather_offset_dims = {1};
+        gather.gather_collapsed = {0};
+        gather.gather_start_map = {0};
+        gather.gather_slice_sizes = {1, 1};
+        gather.gather_index_vector_dim = 1;
+        const int negated = typedMulti.unary(HloOp::Negate, gathered);
+        typedMulti.setRoot(typedMulti.tuple({gathered, negated}));
+        const std::string typedMultiBlob = serialize(typedMulti);
+        const uint64_t typedMultiExe = vgre_xla_compile(
+            typedMultiBlob.data(), typedMultiBlob.size());
+        const float tableData[] = {4, 5, 6};
+        const int32_t indexData[] = {2, 0};
+        const void* inputs[] = {tableData, indexData};
+        const int64_t numels[] = {3, 2};
+        const int dtypes[] = {VGRE_XLA_F32, VGRE_XLA_I32};
+        float output[4] = {};
+        const int64_t written = vgre_xla_execute_multi_typed(
+            typedMultiExe, inputs, numels, dtypes, 2, output, 4);
+        check("typed multi-output execution binds exact integer Gather inputs",
+              written == 4 && approx(std::vector<float>(output, output + 4),
+                                     {6, 4, -6, -4}));
+        vgre_xla_free(typedMultiExe);
     }
 
     // ── production: structured error reporting via vgre_xla_last_error ───────

@@ -4,6 +4,72 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — XLA BF16 GEMM dispatches to AMX
+
+- `gemm_bf16_rows` now dispatches eligible untransposed row slices to the existing
+  `VectorEngine::matMulBF16` AMX kernel when runtime capability detection confirms OS-enabled
+  AMX and the row count, output width, and contraction dimension fit complete AMX tiles.
+  Transposed shapes, tails, and hosts without AMX retain the existing in-tree fallback.
+- `XlaGemmBf16` now checks an aligned interior row slice, including that rows outside the
+  requested output range remain untouched. Its aligned full-matrix cases exercise the AMX
+  route on capable hardware. The local Alder Lake host has no AMX, so local tests verify the
+  portable path; the instruction path still needs an AMX hardware run.
+
+## 2026-12-14 — Exact integer index values through HLO and the C ABI
+
+- HLO literals now carry I32 and I64 payloads without converting index values
+  through float32. Exact values survive Broadcast, Reshape, Transpose, Slice,
+  Reverse, DynamicSlice, DynamicUpdateSlice, Concatenate, Pad, Select, and
+  Gather from an integer table. Gather and Scatter indices plus DynamicSlice
+  and DynamicUpdateSlice starts consume exact values; range clamping is applied
+  at the operation boundary. Non-finite legacy float32 indices fail explicitly.
+- Integer payloads remain materialized across fusion boundaries, and
+  DynamicUpdateSlice refreshes its exact sidecar after applying updates.
+  Validation rejects unsupported integer arithmetic/control-flow uses rather
+  than rounding them through the evaluator's float32 compute view.
+- Added typed C builder parameters/constants and typed single/multi-output
+  execution for F32, I32, and I64 buffers. Existing float32 entry points remain
+  available and reject modules that require integer parameter buffers.
+- The optional VXLA1 `ITP1` trailer records integer parameter types and integer
+  constants while leaving existing VXLA1 base records readable. Exact integer
+  arithmetic, tuple/loop-carried integer values, and StableHLO source-type
+  translation remain open.
+- `XlaHloInterpreter` and `XlaExecutableCApi` pass in the LLVM-free Release
+  build, including transformed I64 Gather inputs, exact I64 payload preservation,
+  typed Scatter and slice starts, I32 constant round-trip, extreme-value
+  clamping, and fused/materialized/serialized agreement. All 48 local XLA tests
+  passed after rerunning the two local TCP tests with socket access. The full
+  437-test local Release suite also passed after rerunning its 23 sandbox-blocked
+  socket/service/cache tests with required local access and a `/tmp` PyTorch
+  extension cache. Windows and macOS CI have not verified this worktree.
+
+## 2026-12-14 — HLO elementwise region fusion
+
+- `HloModule::evaluateMulti` now fuses single-use unary, binary, compare, select, explicit
+  broadcast, linear reshape, transpose, validated slice/reverse, runtime-start dynamic-slice,
+  edge/interior pad, concatenate, and the evaluator's current Gather index-vector/offset maps
+  with paired operand/index batch dimensions into one output pass when their element maps are
+  valid, including shape-preserving axis
+  permutations, axis reversals, strided slices, negative-stride slices, and clamped
+  DynamicSlice/Gather starts. Dynamic starts, Pad fill values, and Gather table/index inputs remain materialized;
+  concatenate inputs also remain materialized. Shared array intermediates remain materialized.
+  Other non-elementwise operators remain explicit boundaries.
+- Large fused outputs run as disjoint thread-pool chunks with per-chunk scratch. Small
+  outputs stay serial without starting the pool. `evaluateUnfused` provides a materialized
+  reference path for debugging and exact differential checks.
+- `XlaHloInterpreter` verifies bit-for-bit equality for arithmetic chains, shared values,
+  compare/select branches, broadcast bias epilogues, reshape paths, rectangular and
+  shape-preserving transpose/broadcast maps, positive- and negative-stride slices, selected
+  reverse axes, clamped DynamicSlice and Gather starts, edge and interior padding,
+  interior-axis concatenation, paired operand/index batch Gather maps, rejected mismatched
+  batch extents, C-ABI builder execution, and a parallel
+  32,768-element fused region.
+- `bench_hlo_fusion` compares the same six-op graph and verifies bitwise output equality. A
+  Release LLVM-free run on the local Alder Lake host measured 1.69× at 1,048,576 elements
+  (10.145 ms fused vs 17.135 ms materialized, best of ten). This is a single-host result,
+  not a cross-platform performance claim. `BenchHloFusionSmoke` checks correctness in CTest
+  without timing thresholds.
+
 ## 2026-12-09 — Lane-divergent warp intrinsics: on every GPU, and mask-correct on every CPU tier
 
 - **GPU tier, devices without 32-wide subgroups** (lavapipe's are 8 wide): warp intrinsics

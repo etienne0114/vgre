@@ -6,14 +6,17 @@
 // header defines the IR + evaluator; the PJRT C ABI shim and StableHLO→HLO
 // translation are layered on top (subsequent steps).
 //
-// Tensors are row-major dense float32. Semantics follow XLA HLO exactly: ops are
-// explicit (no implicit broadcasting — use the Broadcast op), matching what the
-// frameworks emit.
+// Compute tensors are row-major dense float32. I32/I64 payloads are retained
+// exactly through value-preserving HLO transforms and index operands. Semantics
+// follow XLA HLO: ops are
+// explicit (no implicit broadcasting — use the Broadcast op).
 #ifndef VGRE_XLA_HLO_H
 #define VGRE_XLA_HLO_H
 
 #include <cstdint>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,7 +45,10 @@ struct Shape {
 // int4 (Q4_0/Q4_1) → ~4.5 GB, vs 32 GB fp32. A narrow parameter is decompressed
 // to f32 only transiently, when the op consuming it runs, then freed by the
 // engine's liveness-based buffer reuse. Q*_* are ggml/GGUF block formats.
-enum class DType { F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q6_K };
+enum class DType { F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q6_K, I32, I64 };
+inline bool isIntegerIndexType(DType dtype) {
+    return dtype == DType::I32 || dtype == DType::I64;
+}
 
 inline int ggmlTypeOf(DType d) {
     switch (d) { case DType::Q8_0: return 8; case DType::Q4_0: return 2;
@@ -51,24 +57,78 @@ inline int ggmlTypeOf(DType d) {
 }
 inline bool isQuant(DType d) { return ggmlTypeOf(d) >= 0; }
 
-// Dense row-major tensor. Exactly one payload is populated per `dtype`: `data`
-// (F32), `half` (F16/BF16 codes), or `quant` (ggml block bytes).
+// Dense row-major tensor. The primary payload is `data` (F32), `half`
+// (F16/BF16 codes), `quant` (ggml blocks), or an exact I32/I64 vector. When
+// exact integers are materialized as F32, their original-width payload remains
+// as a sidecar for index-consuming operations.
 struct Literal {
     Shape shape;
     std::vector<float> data;          // valid iff dtype == F32
     DType dtype = DType::F32;
     std::vector<uint16_t> half;       // valid iff dtype == F16 or BF16
     std::vector<uint8_t> quant;       // valid iff dtype is a Q*_* block format
+    std::vector<int32_t> integer32Data; // exact I32 payload; retained as F32 sidecar when needed
+    std::vector<int64_t> integerData;   // exact I64 payload or F32 sidecar when needed
+    DType exactIntegerDtype = DType::F32; // source type of exact integer sidecar; F32 means absent
 
     static Literal scalar(float v) { return Literal{Shape{{}}, {v}}; }
     static Literal r1(std::vector<float> v) { Shape s{{(int64_t)v.size()}}; return Literal{s, std::move(v)}; }
     static Literal make(Shape s, std::vector<float> d) { return Literal{std::move(s), std::move(d)}; }
+    static Literal makeI32(Shape s, std::vector<int32_t> d) {
+        Literal out; out.shape = std::move(s); out.dtype = DType::I32;
+        out.integer32Data = std::move(d);
+        out.exactIntegerDtype = DType::I32;
+        return out;
+    }
+    static Literal makeI64(Shape s, std::vector<int64_t> d) {
+        Literal out; out.shape = std::move(s); out.dtype = DType::I64;
+        out.integerData = std::move(d);
+        out.exactIntegerDtype = DType::I64;
+        return out;
+    }
+
+    DType exactIntegerType() const {
+        return isIntegerIndexType(dtype) ? dtype : exactIntegerDtype;
+    }
+    bool hasExactIntegerPayload() const {
+        const DType exactType = exactIntegerType();
+        return exactType == DType::I32
+            ? integer32Data.size() == (size_t)shape.numel()
+            : exactType == DType::I64 &&
+                  integerData.size() == (size_t)shape.numel();
+    }
+    int64_t exactIntegerAt(size_t index) const {
+        if (index >= (size_t)shape.numel() || !hasExactIntegerPayload())
+            throw std::out_of_range("exact integer tensor index out of range");
+        return exactIntegerType() == DType::I32
+            ? static_cast<int64_t>(integer32Data[index]) : integerData[index];
+    }
+    void setExactIntegerValues(DType sourceType, std::vector<int64_t> values) {
+        if (!isIntegerIndexType(sourceType) || values.size() != (size_t)shape.numel())
+            throw std::invalid_argument("exact integer payload does not match tensor shape/type");
+        exactIntegerDtype = sourceType;
+        integer32Data.clear();
+        integerData.clear();
+        if (sourceType == DType::I32) {
+            integer32Data.reserve(values.size());
+            for (int64_t value : values) {
+                if (value < std::numeric_limits<int32_t>::min() ||
+                    value > std::numeric_limits<int32_t>::max())
+                    throw std::overflow_error("exact I32 payload value is out of range");
+                integer32Data.push_back(static_cast<int32_t>(value));
+            }
+        } else {
+            integerData = std::move(values);
+        }
+    }
 
     int64_t numel() const {
         switch (dtype) {
             case DType::F32:  return (int64_t)data.size();
             case DType::F16:
             case DType::BF16: return (int64_t)half.size();
+            case DType::I32:  return (int64_t)integer32Data.size();
+            case DType::I64:  return (int64_t)integerData.size();
             default:          return shape.numel();  // quantized: count from shape
         }
     }
@@ -80,6 +140,8 @@ struct Literal {
             case DType::F32:  return data[(size_t)i];
             case DType::BF16: return bf16_to_f32(half[(size_t)i]);
             case DType::F16:  return f16_to_f32(half[(size_t)i]);
+            case DType::I32:  return static_cast<float>(integer32Data[(size_t)i]);
+            case DType::I64:  return static_cast<float>(integerData[(size_t)i]);
             default: {  // quantized: dequant the containing block, return element
                 const int gt = ggmlTypeOf(dtype);
                 const int be = quantBlockElems(gt);
@@ -94,9 +156,13 @@ struct Literal {
     // Bytes of tensor payload actually held (the memory-footprint metric).
     size_t storageBytes() const {
         switch (dtype) {
-            case DType::F32:  return data.size() * sizeof(float);
+            case DType::F32:  return data.size() * sizeof(float) +
+                                     integer32Data.size() * sizeof(int32_t) +
+                                     integerData.size() * sizeof(int64_t);
             case DType::F16:
             case DType::BF16: return half.size() * sizeof(uint16_t);
+            case DType::I32:  return integer32Data.size() * sizeof(int32_t);
+            case DType::I64:  return integerData.size() * sizeof(int64_t);
             default:          return quant.size();
         }
     }
@@ -108,7 +174,19 @@ struct Literal {
         Literal o; o.shape = shape; o.dtype = DType::F32;
         const int64_t n = numel();
         o.data.resize((size_t)n);
-        if (dtype == DType::BF16 || dtype == DType::F16) {
+        if (dtype == DType::I32 || dtype == DType::I64) {
+            o.exactIntegerDtype = dtype;
+            if (dtype == DType::I32) o.integer32Data = integer32Data;
+            else o.integerData = integerData;
+            for (int64_t i = 0; i < n; ++i) {
+                const int64_t exact = dtype == DType::I32
+                    ? static_cast<int64_t>(integer32Data[(size_t)i])
+                    : integerData[(size_t)i];
+                o.data[(size_t)i] = static_cast<float>(exact);
+            }
+            // Keep the exact source alongside the compute view so Gather can
+            // consume integer indices without a lossy float round-trip.
+        } else if (dtype == DType::BF16 || dtype == DType::F16) {
             for (int64_t i = 0; i < n; ++i) o.data[(size_t)i] = at(i);
         } else {  // quantized — bulk dequant
             dequantBlock(ggmlTypeOf(dtype), quant.data(), n, o.data.data());
@@ -155,6 +233,7 @@ struct HloInstruction {
 
     // op-specific attributes
     int         param_index = 0;       // Parameter
+    DType       param_dtype = DType::F32; // Runtime input storage type
     Literal     literal;               // Constant
     int64_t     iota_dim = 0;          // Iota
     std::vector<int64_t> dimensions;   // Broadcast(broadcast_dims) / Reduce(dims) / Transpose(perm)
@@ -176,8 +255,10 @@ struct HloInstruction {
     std::vector<int64_t> conv_in_spatial, conv_k_spatial, conv_out_spatial;
     std::vector<int64_t> conv_strides, conv_pad_low, conv_pad_high, conv_lhs_dil, conv_rhs_dil;
     int64_t     conv_groups = 1;
-    // Gather (embedding-style): operands = {operand, indices}.
+    // Gather: operands = {operand, start_indices}; dimension numbers follow XLA.
     std::vector<int64_t> gather_offset_dims, gather_collapsed, gather_start_map, gather_slice_sizes;
+    // StableHLO Gather batching pairs dimensions in the operand and indices.
+    std::vector<int64_t> gather_operand_batching_dims, gather_start_indices_batching_dims;
     int64_t     gather_index_vector_dim = 0;
     // ReduceWindow: operands = {input, init}; reduce_kind is the combiner.
     std::vector<int64_t> rw_window_dims, rw_window_strides, rw_pad_low, rw_pad_high,
@@ -202,6 +283,7 @@ public:
     int root() const { return root_; }
     size_t size() const { return instrs_.size(); }
     const HloInstruction& instr(int i) const { return instrs_[i]; }
+    HloInstruction& instr(int i) { return instrs_[i]; }
 
     // Evaluate the module given parameter literals (indexed by Parameter.param_index).
     // Returns the root instruction's literal.
@@ -209,6 +291,9 @@ public:
     // Like evaluate() but returns all root values (the root may be a Tuple, e.g. a
     // while-body that yields several loop-carried tensors).
     std::vector<Literal> evaluateMulti(const std::vector<Literal>& params) const;
+    // Scalar materializing evaluator used for differential checks and debugging.
+    // Production evaluation fuses safe single-use elementwise regions by default.
+    Literal evaluateUnfused(const std::vector<Literal>& params) const;
 
     // Structural validation: operands reference earlier instructions (the graph is
     // a topologically-ordered DAG), parameter/root indices are in range, and all
@@ -216,7 +301,7 @@ public:
     bool validate(std::string& err) const;
 
     // ── builder conveniences (return the new instruction index) ──
-    int parameter(int index, Shape shape);
+    int parameter(int index, Shape shape, DType dtype = DType::F32);
     int constant(Literal lit);
     int binary(HloOp op, int lhs, int rhs);                 // shape from lhs
     int unary(HloOp op, int x);
@@ -259,6 +344,8 @@ public:
     int scatter(int operand, int indices, int updates, std::shared_ptr<HloModule> combiner);
 
 private:
+    std::vector<Literal> evaluateMultiImpl(const std::vector<Literal>& params,
+                                          bool enableElementwiseFusion) const;
     std::vector<HloInstruction> instrs_;
     int root_ = -1;
 };

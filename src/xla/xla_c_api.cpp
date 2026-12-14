@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -52,6 +53,17 @@ std::vector<int64_t> getVec(Reader& r) {
 }
 
 constexpr char kMagic[6] = {'V','X','L','A','1','\0'};
+// Optional trailing extension: old VXLA1 readers stop after the root index,
+// while updated readers restore the batched Gather dimension pairs.
+constexpr uint32_t kGatherBatchExtensionMagic = 0x31414247; // bytes "GBA1"
+constexpr uint32_t kIntegerTypeExtensionMagic = 0x31505449; // bytes "ITP1"
+
+bool decodeIndexIntegerType(uint8_t encoded, DType& dtype) {
+    if (encoded == (uint8_t)DType::I32) dtype = DType::I32;
+    else if (encoded == (uint8_t)DType::I64) dtype = DType::I64;
+    else return false;
+    return true;
+}
 } // namespace
 
 std::string serialize(const HloModule& m) {
@@ -103,6 +115,58 @@ std::string serialize(const HloModule& m) {
         for (const auto& s : I.subs) putStr(b, s ? serialize(*s) : std::string());
     }
     putU32(b, (uint32_t)m.root());
+    uint32_t batchedGatherCount = 0;
+    for (size_t i = 0; i < m.size(); ++i) {
+        const HloInstruction& I = m.instr((int)i);
+        if (!I.gather_operand_batching_dims.empty() ||
+            !I.gather_start_indices_batching_dims.empty())
+            ++batchedGatherCount;
+    }
+    if (batchedGatherCount) {
+        putU32(b, kGatherBatchExtensionMagic);
+        putU32(b, batchedGatherCount);
+        for (size_t i = 0; i < m.size(); ++i) {
+            const HloInstruction& I = m.instr((int)i);
+            if (I.gather_operand_batching_dims.empty() &&
+                I.gather_start_indices_batching_dims.empty())
+                continue;
+            putU32(b, (uint32_t)i);
+            putVec(b, I.gather_operand_batching_dims);
+            putVec(b, I.gather_start_indices_batching_dims);
+        }
+    }
+    uint32_t typedParameterCount = 0;
+    uint32_t integerConstantCount = 0;
+    for (size_t i = 0; i < m.size(); ++i) {
+        const HloInstruction& I = m.instr((int)i);
+        if (I.op == HloOp::Parameter && isIntegerIndexType(I.param_dtype))
+            ++typedParameterCount;
+        if (I.op == HloOp::Constant && isIntegerIndexType(I.literal.dtype))
+            ++integerConstantCount;
+    }
+    if (typedParameterCount || integerConstantCount) {
+        putU32(b, kIntegerTypeExtensionMagic);
+        putU32(b, typedParameterCount);
+        for (size_t i = 0; i < m.size(); ++i) {
+            const HloInstruction& I = m.instr((int)i);
+            if (I.op != HloOp::Parameter || !isIntegerIndexType(I.param_dtype)) continue;
+            putU32(b, (uint32_t)i);
+            putU8(b, (uint8_t)I.param_dtype);
+        }
+        putU32(b, integerConstantCount);
+        for (size_t i = 0; i < m.size(); ++i) {
+            const HloInstruction& I = m.instr((int)i);
+            if (I.op != HloOp::Constant || !isIntegerIndexType(I.literal.dtype)) continue;
+            putU32(b, (uint32_t)i);
+            putU8(b, (uint8_t)I.literal.dtype);
+            putU32(b, (uint32_t)I.literal.numel());
+            if (I.literal.dtype == DType::I32) {
+                for (int32_t value : I.literal.integer32Data) putI64(b, value);
+            } else {
+                for (int64_t value : I.literal.integerData) putI64(b, value);
+            }
+        }
+    }
     return b;
 }
 
@@ -162,6 +226,78 @@ bool deserialize(const std::string& blob, HloModule& out) {
     }
     int root = (int)r.u32();
     if (!r.ok) return false;
+    bool sawGatherBatchExtension = false;
+    bool sawIntegerTypeExtension = false;
+    while (r.p != r.e && r.ok) {
+        const uint32_t extension = r.u32();
+        if (extension == kGatherBatchExtensionMagic) {
+            if (sawGatherBatchExtension) return false;
+            sawGatherBatchExtension = true;
+            const uint32_t count = r.u32();
+            if (!r.ok || count > n) return false;
+            std::vector<uint8_t> seen(n, 0);
+            for (uint32_t entry = 0; entry < count && r.ok; ++entry) {
+                const uint32_t index = r.u32();
+                if (!r.ok || index >= n || seen[index] ||
+                    out.instr((int)index).op != HloOp::Gather) return false;
+                seen[index] = 1;
+                out.instr((int)index).gather_operand_batching_dims = getVec(r);
+                out.instr((int)index).gather_start_indices_batching_dims = getVec(r);
+            }
+        } else if (extension == kIntegerTypeExtensionMagic) {
+            if (sawIntegerTypeExtension) return false;
+            sawIntegerTypeExtension = true;
+            const uint32_t parameterCount = r.u32();
+            if (!r.ok || parameterCount > n) return false;
+            std::vector<uint8_t> seenParameters(n, 0);
+            for (uint32_t entry = 0; entry < parameterCount && r.ok; ++entry) {
+                const uint32_t index = r.u32();
+                const uint8_t encoded = r.u8();
+                DType dtype;
+                if (!r.ok || index >= n || seenParameters[index] ||
+                    out.instr((int)index).op != HloOp::Parameter ||
+                    !decodeIndexIntegerType(encoded, dtype)) return false;
+                seenParameters[index] = 1;
+                out.instr((int)index).param_dtype = dtype;
+            }
+            const uint32_t constantCount = r.u32();
+            if (!r.ok || constantCount > n) return false;
+            std::vector<uint8_t> seenConstants(n, 0);
+            for (uint32_t entry = 0; entry < constantCount && r.ok; ++entry) {
+                const uint32_t index = r.u32();
+                const uint8_t encoded = r.u8();
+                DType dtype;
+                if (!r.ok || index >= n || seenConstants[index] ||
+                    out.instr((int)index).op != HloOp::Constant ||
+                    !decodeIndexIntegerType(encoded, dtype)) return false;
+                seenConstants[index] = 1;
+                HloInstruction& instruction = out.instr((int)index);
+                instruction.literal.dtype = dtype;
+                instruction.literal.exactIntegerDtype = dtype;
+                const uint32_t valueCount = r.u32();
+                const int64_t expectedValues = instruction.literal.shape.numel();
+                if (!r.ok || expectedValues < 0 ||
+                    (uint64_t)valueCount != (uint64_t)expectedValues) return false;
+                if (dtype == DType::I32) instruction.literal.integer32Data.reserve(valueCount);
+                else instruction.literal.integerData.reserve(valueCount);
+                for (uint32_t value = 0; value < valueCount && r.ok; ++value) {
+                    const int64_t decoded = r.i64();
+                    if (dtype == DType::I32) {
+                        if (decoded < std::numeric_limits<int32_t>::min() ||
+                            decoded > std::numeric_limits<int32_t>::max()) return false;
+                        instruction.literal.integer32Data.push_back((int32_t)decoded);
+                    } else {
+                        instruction.literal.integerData.push_back(decoded);
+                    }
+                }
+                if (!r.ok || instruction.literal.numel() != instruction.literal.shape.numel())
+                    return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    if (!r.ok || r.p != r.e) return false;
     out.setRoot(root);
     return true;
 }
@@ -198,20 +334,79 @@ std::shared_ptr<const HloModule> lookup(uint64_t exe) {
 // Bind C input buffers to the module's Parameter literals (by param_index).
 bool bindParams(const HloModule& mod, const float* const* in_data, const int64_t* in_numel,
                 int n_in, std::vector<Literal>& params) {
+    if (n_in < 0 || (n_in && (!in_data || !in_numel))) {
+        setError("invalid parameter arrays"); return false;
+    }
     params.assign(n_in, Literal{});
     for (size_t i = 0; i < mod.size(); ++i) {
         const HloInstruction& I = mod.instr((int)i);
         if (I.op != HloOp::Parameter) continue;
         int pi = I.param_index;
         if (pi < 0 || pi >= n_in) { setError("parameter index out of range"); return false; }
+        if (I.param_dtype != DType::F32) {
+            setError("non-F32 parameters require the typed execute API"); return false;
+        }
         if (in_numel[pi] != I.shape.numel()) {
             setError("input " + std::to_string(pi) + " size mismatch (got " +
                      std::to_string(in_numel[pi]) + ", expected " + std::to_string(I.shape.numel()) + ")");
             return false;
         }
+        if (in_numel[pi] && !in_data[pi]) {
+            setError("null input buffer for parameter " + std::to_string(pi)); return false;
+        }
         Literal lit; lit.shape = I.shape;
-        lit.data.assign(in_data[pi], in_data[pi] + in_numel[pi]);
+        if (in_numel[pi]) lit.data.assign(in_data[pi], in_data[pi] + in_numel[pi]);
         params[pi] = std::move(lit);
+    }
+    return true;
+}
+
+bool bindTypedParams(const HloModule& mod, const void* const* in_data,
+                     const int64_t* in_numel, const int* in_dtype, int n_in,
+                     std::vector<Literal>& params) {
+    if (n_in < 0 || (n_in && (!in_data || !in_numel || !in_dtype))) {
+        setError("invalid typed parameter arrays"); return false;
+    }
+    params.assign((size_t)n_in, Literal{});
+    for (size_t i = 0; i < mod.size(); ++i) {
+        const HloInstruction& I = mod.instr((int)i);
+        if (I.op != HloOp::Parameter) continue;
+        const int pi = I.param_index;
+        if (pi < 0 || pi >= n_in) { setError("parameter index out of range"); return false; }
+        if (in_numel[pi] != I.shape.numel()) {
+            setError("input " + std::to_string(pi) + " size mismatch (got " +
+                     std::to_string(in_numel[pi]) + ", expected " +
+                     std::to_string(I.shape.numel()) + ")");
+            return false;
+        }
+        DType supplied;
+        if (in_dtype[pi] == VGRE_XLA_F32) supplied = DType::F32;
+        else if (in_dtype[pi] == VGRE_XLA_I32) supplied = DType::I32;
+        else if (in_dtype[pi] == VGRE_XLA_I64) supplied = DType::I64;
+        else { setError("unsupported runtime parameter dtype"); return false; }
+        if (supplied != I.param_dtype) {
+            setError("input " + std::to_string(pi) + " dtype mismatch"); return false;
+        }
+        if (in_numel[pi] && !in_data[pi]) {
+            setError("null input buffer for parameter " + std::to_string(pi)); return false;
+        }
+        Literal lit;
+        lit.shape = I.shape;
+        if (supplied == DType::F32) {
+            const float* values = static_cast<const float*>(in_data[pi]);
+            if (in_numel[pi]) lit.data.assign(values, values + in_numel[pi]);
+        } else if (supplied == DType::I32) {
+            const int32_t* values = static_cast<const int32_t*>(in_data[pi]);
+            std::vector<int32_t> copy;
+            if (in_numel[pi]) copy.assign(values, values + in_numel[pi]);
+            lit = Literal::makeI32(I.shape, std::move(copy));
+        } else {
+            const int64_t* values = static_cast<const int64_t*>(in_data[pi]);
+            std::vector<int64_t> copy;
+            if (in_numel[pi]) copy.assign(values, values + in_numel[pi]);
+            lit = Literal::makeI64(I.shape, std::move(copy));
+        }
+        params[(size_t)pi] = std::move(lit);
     }
     return true;
 }
@@ -276,6 +471,30 @@ extern "C" int64_t vgre_xla_execute(uint64_t exe, const float* const* in_data,
     return (int64_t)res.data.size();
 }
 
+extern "C" int64_t vgre_xla_execute_typed(uint64_t exe, const void* const* in_data,
+                                           const int64_t* in_numel, const int* in_dtype,
+                                           int n_in, float* out_data,
+                                           int64_t out_capacity) {
+    auto mod = lookup(exe);
+    if (!mod) { setError("invalid executable handle"); return -1; }
+    std::vector<Literal> params;
+    if (!bindTypedParams(*mod, in_data, in_numel, in_dtype, n_in, params)) return -1;
+    Literal res;
+    try {
+        res = mod->evaluate(params);
+    } catch (const std::exception& e) {
+        setError(std::string("evaluation failed: ") + e.what()); return -1;
+    } catch (...) {
+        setError("evaluation failed: unknown error"); return -1;
+    }
+    if ((int64_t)res.data.size() > out_capacity || (!out_data && !res.data.empty())) {
+        setError("output capacity too small or null"); return -1;
+    }
+    if (!res.data.empty()) std::memcpy(out_data, res.data.data(), res.data.size() * sizeof(float));
+    executeCount().fetch_add(1, std::memory_order_relaxed);
+    return (int64_t)res.data.size();
+}
+
 // Multi-output execute: when the root is a Tuple (a function returning several
 // arrays / a pytree), write every output flattened+concatenated into out_data
 // and return the total element count. The caller splits by known per-output sizes.
@@ -303,6 +522,39 @@ extern "C" int64_t vgre_xla_execute_multi(uint64_t exe, const float* const* in_d
     for (const auto& r : res) {
         std::memcpy(out_data + off, r.data.data(), r.data.size() * sizeof(float));
         off += (int64_t)r.data.size();
+    }
+    executeCount().fetch_add(1, std::memory_order_relaxed);
+    return total;
+}
+
+extern "C" int64_t vgre_xla_execute_multi_typed(uint64_t exe,
+                                                 const void* const* in_data,
+                                                 const int64_t* in_numel,
+                                                 const int* in_dtype, int n_in,
+                                                 float* out_data,
+                                                 int64_t out_capacity) {
+    auto mod = lookup(exe);
+    if (!mod) { setError("invalid executable handle"); return -1; }
+    std::vector<Literal> params;
+    if (!bindTypedParams(*mod, in_data, in_numel, in_dtype, n_in, params)) return -1;
+    std::vector<Literal> results;
+    try {
+        results = mod->evaluateMulti(params);
+    } catch (const std::exception& e) {
+        setError(std::string("evaluation failed: ") + e.what()); return -1;
+    } catch (...) {
+        setError("evaluation failed: unknown error"); return -1;
+    }
+    int64_t total = 0;
+    for (const Literal& result : results) total += (int64_t)result.data.size();
+    if (total > out_capacity || (total && !out_data)) {
+        setError("output capacity too small or null"); return -1;
+    }
+    int64_t offset = 0;
+    for (const Literal& result : results) {
+        if (!result.data.empty())
+            std::memcpy(out_data + offset, result.data.data(), result.data.size() * sizeof(float));
+        offset += (int64_t)result.data.size();
     }
     executeCount().fetch_add(1, std::memory_order_relaxed);
     return total;
@@ -341,11 +593,50 @@ extern "C" int vgre_xla_b_parameter(uint64_t b, int index, const int64_t* dims, 
     });
 }
 
+extern "C" int vgre_xla_b_parameter_typed(uint64_t b, int index,
+                                            const int64_t* dims, int ndim, int dtype) {
+    DType internalType;
+    if (dtype == VGRE_XLA_F32) internalType = DType::F32;
+    else if (dtype == VGRE_XLA_I32) internalType = DType::I32;
+    else if (dtype == VGRE_XLA_I64) internalType = DType::I64;
+    else return -1;
+    if (ndim < 0 || (ndim && !dims)) return -1;
+    return withBuilder(b, [&](HloModule& m) {
+        std::vector<int64_t> shapeDims;
+        if (ndim) shapeDims.assign(dims, dims + ndim);
+        return m.parameter(index, Shape{std::move(shapeDims)}, internalType);
+    });
+}
+
 extern "C" int vgre_xla_b_constant(uint64_t b, const int64_t* dims, int ndim,
                                    const float* data, int n) {
     return withBuilder(b, [&](HloModule& m) {
         Shape s{std::vector<int64_t>(dims, dims + ndim)};
         return m.constant(Literal::make(s, std::vector<float>(data, data + n)));
+    });
+}
+
+extern "C" int vgre_xla_b_constant_i32(uint64_t b, const int64_t* dims, int ndim,
+                                        const int32_t* data, int n) {
+    if (ndim < 0 || n < 0 || (ndim && !dims) || (n && !data)) return -1;
+    return withBuilder(b, [&](HloModule& m) {
+        std::vector<int64_t> shapeDims;
+        if (ndim) shapeDims.assign(dims, dims + ndim);
+        std::vector<int32_t> values;
+        if (n) values.assign(data, data + n);
+        return m.constant(Literal::makeI32(Shape{std::move(shapeDims)}, std::move(values)));
+    });
+}
+
+extern "C" int vgre_xla_b_constant_i64(uint64_t b, const int64_t* dims, int ndim,
+                                        const int64_t* data, int n) {
+    if (ndim < 0 || n < 0 || (ndim && !dims) || (n && !data)) return -1;
+    return withBuilder(b, [&](HloModule& m) {
+        std::vector<int64_t> shapeDims;
+        if (ndim) shapeDims.assign(dims, dims + ndim);
+        std::vector<int64_t> values;
+        if (n) values.assign(data, data + n);
+        return m.constant(Literal::makeI64(Shape{std::move(shapeDims)}, std::move(values)));
     });
 }
 
@@ -400,7 +691,12 @@ extern "C" void vgre_xla_b_set_root(uint64_t b, int id) {
     withBuilder(b, [&](HloModule& m) { m.setRoot(id); return 0; });
 }
 
-namespace { std::vector<int64_t> vec(const int64_t* p, int n) { return std::vector<int64_t>(p, p + n); } }
+namespace {
+std::vector<int64_t> vec(const int64_t* p, int n) {
+    if (n <= 0 || p == nullptr) return {};
+    return std::vector<int64_t>(p, p + n);
+}
+}
 
 extern "C" int vgre_xla_b_dot_general(uint64_t b, int lhs, int rhs,
                                       const int64_t* lb, int nlb, const int64_t* rb, int nrb,
@@ -468,6 +764,27 @@ extern "C" int vgre_xla_b_gather(uint64_t b, int operand, int indices, const int
         I.gather_start_map = vec(start_map, n_sm);
         I.gather_slice_sizes = vec(slice_sizes, n_ss);
         I.gather_index_vector_dim = index_vector_dim;
+        return id;
+    });
+}
+
+extern "C" int vgre_xla_b_gather_with_batching(
+    uint64_t b, int operand, int indices, const int64_t* out_dims, int n_out,
+    const int64_t* offset_dims, int n_off, const int64_t* collapsed, int n_col,
+    const int64_t* start_map, int n_sm, const int64_t* slice_sizes, int n_ss,
+    int index_vector_dim, const int64_t* operand_batching_dims, int n_operand_batching,
+    const int64_t* start_indices_batching_dims, int n_start_indices_batching) {
+    return withBuilder(b, [&](HloModule& m) {
+        int id = m.gather(operand, indices, Shape{vec(out_dims, n_out)});
+        HloInstruction& I = m.last();
+        I.gather_offset_dims = vec(offset_dims, n_off);
+        I.gather_collapsed = vec(collapsed, n_col);
+        I.gather_start_map = vec(start_map, n_sm);
+        I.gather_slice_sizes = vec(slice_sizes, n_ss);
+        I.gather_index_vector_dim = index_vector_dim;
+        I.gather_operand_batching_dims = vec(operand_batching_dims, n_operand_batching);
+        I.gather_start_indices_batching_dims =
+            vec(start_indices_batching_dims, n_start_indices_batching);
         return id;
     });
 }
