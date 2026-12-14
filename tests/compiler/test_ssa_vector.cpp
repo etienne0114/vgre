@@ -135,7 +135,9 @@ static float* guardedFloats(int n) {   // n floats, followed by an inaccessible 
 
 static bool sameF(float p, float q, bool exact) {
     if (exact) return std::memcmp(&p, &q, 4) == 0;
-    return std::memcmp(&p, &q, 4) == 0 || (std::isnan(p) && std::isnan(q));
+    // vs the compiled tier: NaN payloads, and the sign of a zero from fminf/fmaxf of
+    // ±0 (unspecified in C), may differ between libms
+    return p == q || (std::isnan(p) && std::isnan(q));
 }
 
 int main() {
