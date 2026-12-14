@@ -1076,6 +1076,10 @@ struct Lowerer {
     // Inside an `if` (8 lanes only): the slot holding the active-lane mask (0: all
     // lanes active). Loads and stores are masked by it, local updates blended.
     int vmaskSlot = 0;
+    // The active mask is known to have a lane set (an `if` body that was not skipped, a
+    // loop iteration): a uniform load there is one that thread performs, so it is safe.
+    // Not so for the right side of && / ||, evaluated for lanes that may all be off.
+    bool vmaskNonEmpty = true;
     int vnext = 0;   // next free vector slot
     int vallocSlot() {
         const int at = vnext; vnext += 4 * asm_.pw;
@@ -1175,7 +1179,7 @@ struct Lowerer {
             vload(r, off != nullptr);
             return;
         }
-        if (!uniformInt(*e.args[1]) || vmaskSlot) { vfail(); return; }   // (inside a branch it could read past the data)
+        if (!uniformInt(*e.args[1]) || (vmaskSlot && !vmaskNonEmpty)) { vfail(); return; }   // (it could read past the data)
         emitInt(*e.args[1], 0); asm_.movsxdRaxEax();
         asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
         asm_.broadcastLoadIdxRax(r, 1);
@@ -1385,9 +1389,10 @@ struct Lowerer {
             if (!isAnd) vnot(r);                                    // lanes still open: L (&&) / !L (||)
             if (vmaskSlot) { asm_.movupsLoadSlot(r + 1, vmaskSlot); asm_.arithPs(0x54, r, r + 1); }
             asm_.movupsStoreSlot(r, rest);
-            const int saved = vmaskSlot; vmaskSlot = rest;
+            const int saved = vmaskSlot; const bool savedNE = vmaskNonEmpty;
+            vmaskSlot = rest; vmaskNonEmpty = false;
             vcond(*c.args[1], r);                                   // R, its loads masked
-            vmaskSlot = saved;
+            vmaskSlot = saved; vmaskNonEmpty = savedNE;
             asm_.movupsLoadSlot(r + 1, lslot);
             asm_.arithPs(isAnd ? 0x54 : 0x56, r, r + 1);            // L && R / L || R
             vnext = vmark;
@@ -1429,7 +1434,7 @@ struct Lowerer {
     }
     bool vstmt(const Stmt& s) {
         if (s.kind == Stmt::Block) return vstmts(s.body);
-        if (s.kind == Stmt::For) {   // a loop whose trip count is the same for every lane
+        if (s.kind == Stmt::For) {   // a loop with a scalar loop variable (uniform or masked trip count)
             if (!s.forInit || s.forInit->kind != Stmt::VarDecl || !s.forInit->expr || !s.forCond || !s.forIncr) return false;
             const std::string& j = s.forInit->name;
             auto lj = locals.find(j);
@@ -1437,8 +1442,8 @@ struct Lowerer {
             vuniform.push_back(j);
             struct Pop { std::vector<std::string>& v; ~Pop() { v.pop_back(); } } pop{vuniform};
             const Expr& c = *s.forCond;
-            if (c.kind != Expr::Binary || c.args.size() != 2 || (c.str != "<" && c.str != "<=") ||
-                !uniformInt(*c.args[0]) || !uniformInt(*c.args[1])) return false;
+            if (c.kind != Expr::Binary || c.args.size() != 2 || (c.str != "<" && c.str != "<=")) return false;
+            const bool uniformTrip = uniformInt(*c.args[0]) && uniformInt(*c.args[1]);
             const Expr& inc = *s.forIncr;   // j++ / ++j / j-- / --j / j += u / j -= u
             const bool incOk =
                 (inc.kind == Expr::Unary && inc.args.size() == 1 && inc.args[0]->kind == Expr::Ident && inc.args[0]->str == j &&
@@ -1447,6 +1452,32 @@ struct Lowerer {
                  (inc.str == "+=" || inc.str == "-=") && uniformInt(*inc.args[1]));
             if (!incOk) return false;
             for (const StmtPtr& b : s.body) if (b->kind == Stmt::VarDecl) return false;   // (the scalar code has no slot for them)
+            if (!uniformTrip) {
+                // A trip count that differs between lanes (`j < i`, `j < m[i]`): j stays one
+                // scalar; the loop runs while any lane is still in it. A lane's mask bit is
+                // cleared the first time its condition fails and never set again (the
+                // scalar loop exits there), and the body runs under that mask.
+                if (asm_.pw < 8) return false;   // masked loads/stores
+                const int vmark = vnext;
+                struct Restore { int& v; int m; ~Restore() { v = m; } } restore{vnext, vmark};
+                const int lm = vallocSlot(); if (!vok) return false;
+                emitInt(*s.forInit->expr, 0); if (!ok) return false; asm_.spillEax(lj->second.off);
+                if (vmaskSlot) asm_.movupsLoadSlot(0, vmaskSlot); else asm_.intOp(0x76, 0, 0);   // enclosing mask / all lanes
+                asm_.movupsStoreSlot(0, lm);
+                const int saved = vmaskSlot; const bool savedNE = vmaskNonEmpty;
+                vmaskSlot = lm; vmaskNonEmpty = true;   // every iteration that runs has a lane in it
+                const size_t top = asm_.code.size();
+                vcond(c, 0);
+                asm_.movupsLoadSlot(1, lm); asm_.arithPs(0x54, 0, 1);
+                asm_.movupsStoreSlot(0, lm);
+                asm_.vtestps(0, 0); const size_t exitJmp = asm_.jePlaceholder();   // no lane left
+                const bool okBody = vok && vstmts(s.body);
+                vmaskSlot = saved; vmaskNonEmpty = savedNE;
+                if (!okBody || !emitAssignExpr(inc) || !ok) return false;
+                asm_.jmpBackTo(top);
+                asm_.patchHere(exitJmp);
+                return true;
+            }
             // The scalar loop's code, on j's scalar slot: init, test, body, step.
             emitInt(*s.forInit->expr, 0); if (!ok) return false; asm_.spillEax(lj->second.off);
             const size_t top = asm_.code.size();
@@ -1473,9 +1504,10 @@ struct Lowerer {
             asm_.movupsStoreSlot(0, tslot);                    // then: active & cond
             const int saved = vmaskSlot;
             asm_.vtestps(0, 0); size_t skipThen = asm_.jePlaceholder();   // no lane takes it
-            vmaskSlot = tslot;
+            const bool savedNE = vmaskNonEmpty;
+            vmaskSlot = tslot; vmaskNonEmpty = true;
             const bool okThen = vstmts(s.body);
-            vmaskSlot = saved;
+            vmaskSlot = saved; vmaskNonEmpty = savedNE;
             if (!okThen) return false;
             asm_.patchHere(skipThen);
             if (s.elseBody.empty()) return true;
@@ -1483,9 +1515,9 @@ struct Lowerer {
             if (vmaskSlot) { asm_.movupsLoadSlot(1, vmaskSlot); asm_.arithPs(0x54, 0, 1); }
             asm_.movupsStoreSlot(0, eslot);                    // else: active & !cond
             asm_.vtestps(0, 0); size_t skipElse = asm_.jePlaceholder();
-            vmaskSlot = eslot;
+            vmaskSlot = eslot; vmaskNonEmpty = true;
             const bool okElse = vstmts(s.elseBody);
-            vmaskSlot = saved;
+            vmaskSlot = saved; vmaskNonEmpty = savedNE;
             if (!okElse) return false;
             asm_.patchHere(skipElse);
             return true;

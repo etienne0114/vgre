@@ -1173,7 +1173,8 @@ int main() {
             if (i % 3 == 0) { float f; std::memcpy(&f, &bits[(i / 3) % 10], 4); return f; }
             return randFloat();
         };
-        // Lane counts reported for hand-picked kernels.
+        // Lane counts reported for hand-picked kernels: 4 = vectorized at every width,
+        // 8 = only with masked loads/stores (AVX and up), 1 = scalar.
         struct Want { const char* body; int lanes; };
         const Want wants[] = {
             {"out[i] = a * x[i] + y[i];", 4},
@@ -1187,7 +1188,7 @@ int main() {
             {"int t = (i << 3) ^ n; t += min(i, n); out[i] = (float)t * a;", 4},   // int lanes
             {"out[i] = x[(i + 1) % n];", 1},          // gather: scalar
             {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 4},   // a loop with the same trip count in every lane
-            {"float s = 0.0f; for (int j = 0; j < i; ++j) s += x[j]; out[i] = s;", 1},   // trip count varies by lane: scalar
+            {"float s = 0.0f; for (int j = 0; j < i; ++j) s += x[j]; out[i] = s;", 8},   // trip count varies by lane: masked loop
             {"float s = 0.0f; for (int j = 0; j < n; ++j) s += x[j] * y[i + j]; out[i] = s;", 4},   // x[j] broadcast, y[i + j] contiguous
             {"out[i] = rsqrtf(x[i]);", 1},            // computed in double: scalar
             {"out[i + 2] = x[1 + i] - y[i + n];", 4}, // invariant offsets: contiguous lanes
@@ -1198,13 +1199,14 @@ int main() {
                                               " int i = blockIdx.x*blockDim.x+threadIdx.x; if (i < n) { ") + w.body + " } }";
             auto nk = NativeKernel::compileSource(k, "fz", err);
             if (!nk) { std::printf("FAIL: vector lanes kernel did not compile: %s\n  %s\n", err.c_str(), w.body); return 1; }
-            if (nk->lanes() != (w.lanes == 4 ? VW : 1)) {
-                std::printf("FAIL: '%s' runs %d lanes, expected %d\n", w.body, nk->lanes(), w.lanes == 4 ? VW : 1); return 1;
+            const int expect = w.lanes == 4 || (w.lanes == 8 && VW >= 8) ? VW : 1;
+            if (nk->lanes() != expect) {
+                std::printf("FAIL: '%s' runs %d lanes, expected %d\n", w.body, nk->lanes(), expect); return 1;
             }
             setVec(4);
             auto qk = NativeKernel::compileSource(k, "fz", err);
             setVec(1);
-            if (!qk || qk->lanes() != w.lanes) { std::printf("FAIL: '%s' with VGRE_NATIVE_VECTOR=4 must run %d lanes\n", w.body, w.lanes); return 1; }
+            if (!qk || qk->lanes() != (w.lanes == 4 ? 4 : 1)) { std::printf("FAIL: '%s' with VGRE_NATIVE_VECTOR=4 must run %d lanes\n", w.body, w.lanes == 4 ? 4 : 1); return 1; }
             setVec(0);
             auto sk = NativeKernel::compileSource(k, "fz", err);
             setVec(1);
@@ -1392,6 +1394,9 @@ int main() {
                 " if (i < n) { if (i + 3 < n) { out[i] = x[i + 3] - x[i]; } else { out[i] = -x[i]; } } }",
                 "extern \"C\" __global__ void fz(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
                 " if (i < n) { out[i] = 0.0f; if (!(i + 2 >= n || x[i + 2] <= 0.0f)) out[i] = x[i + 2]; } }",
+                // A trip count per lane: lane i reads x[i .. n-1] and no further.
+                "extern \"C\" __global__ void fz(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+                " if (i < n) { float s = 0.0f; for (int j = 0; j < min(n - i, 9); ++j) { s += x[i + j] * x[n - 1 - j]; } out[i] = s; } }",
             };
             for (const char* kk : ks) {
                 auto vk = NativeKernel::compileSource(kk, "fz", err);
@@ -1418,12 +1423,22 @@ int main() {
             std::string k = "extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n, const float* w, int K) {\n"
                             "  int i = blockIdx.x*blockDim.x+threadIdx.x;\n  if (i < n) {\n"
                             "    float t0 = " + genLocExpr(rint(0, 2), 0) + ";\n";
-            const bool useK = rnd() % 3 == 0;
-            k += "    for (int j = " + std::to_string(j0) + "; j " + ((rnd() & 1) ? "<" : "<=") + " " + (useK ? std::string("K") : std::to_string(j1)) +
+            // The bound: a constant, a parameter, or one that differs between lanes
+            // (masked iterations at 8+ lanes) -- among them `j - (j & 4) * (i & 1) < ...`,
+            // whose test fails for a lane at j = 3 and holds again at j = 4: that lane must
+            // stay out, as its scalar loop has exited. Sometimes inside an `if`, whose mask
+            // the loop's lanes start from.
+            const int bk = rnd() % 5;
+            const std::string bound = bk == 0 ? std::string("K") : bk == 1 ? std::string("(i & 7) - 2")
+                                    : bk == 2 ? std::string("((i ^ K) & 3) + 1") : std::to_string(j1);
+            const bool inIf = rnd() % 3 == 0;
+            if (inIf) k += "    if (x[i] > a) {\n";
+            k += "    for (int j = " + std::to_string(j0) + "; " + (bk == 4 ? "j - (j & 4) * (i & 1)" : "j") + " " +
+                 ((rnd() & 1) ? "<" : "<=") + " " + (bk == 4 ? std::string("(i & 2) + 3") : bound) +
                  "; " + ((rnd() % 4) ? "++j" : "j += 2") + ") {\n";
             k += "      t0 " + std::string((rnd() & 1) ? "+=" : "-=") + " x[i + j] * w[j + 3]" + ((rnd() & 1) ? " - y[j + 3 + i]" : "") + ";\n";
             if (rnd() % 2) k += "      if (x[i + j] > t0 || (j & 1) == 1) { t0 = t0 * " + genLocExpr(0, 1) + "; }\n";
-            k += "    }\n    out[i] = t0" + std::string((rnd() & 1) ? " + (float)K" : "") + ";\n  }\n}";
+            k += std::string("    }\n") + (inIf ? "    }\n" : "") + "    out[i] = t0" + std::string((rnd() & 1) ? " + (float)K" : "") + ";\n  }\n}";
             auto vk = NativeKernel::compileSource(k, "fz", err);
             setVec(4);
             auto qk = NativeKernel::compileSource(k, "fz", err);

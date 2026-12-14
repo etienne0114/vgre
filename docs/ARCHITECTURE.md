@@ -123,8 +123,10 @@ or int locals, float/int loads and stores at `col` or `col + <offset fixed for t
 `fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
 shifts, comparisons and `min`/`max`, int→float casts, and `if`/`else` (lane masks, with
 masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
-threads would), and `for` loops whose trip count is the same in every lane (the loop
-variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous), the thread loop runs sixteen threads per pass in EVEX-encoded
+threads would), and `for` loops (the loop
+variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous; a
+trip count that differs between lanes runs under a loop mask that a lane leaves for good when its
+test first fails), the thread loop runs sixteen threads per pass in EVEX-encoded
 AVX-512 zmm lanes when the CPU and OS support AVX-512F+DQ, eight in VEX-encoded AVX ymm lanes
 when they support AVX2 (checked at JIT time with CPUID/XGETBV), and four per pass in SSE xmm
 lanes otherwise (SSE2 is part of every x86-64 CPU); each packed

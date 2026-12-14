@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: loops whose trip count differs between lanes
+
+- `for` loops whose bound differs between lanes (`for (int j = 0; j < i; ++j)`,
+  `j < min(n - i, 9)`, `j - (j & 4) * (i & 1) < (i & 2) + 3`) now run in the AVX and
+  AVX-512 vector thread loops. The loop variable stays one scalar; the loop keeps a lane
+  mask that starts as the enclosing branch's mask, is ANDed with the condition every
+  iteration (a lane whose test failed once stays out, as its scalar loop has exited even if
+  the test would hold again) and ends the loop when no lane is left (`vtestps`/`kortestw`).
+  The body runs under that mask: masked loads and stores, blended locals. Loads at a
+  lane-uniform index (`x[j]`) are allowed under a mask known to have a lane set (a taken
+  `if`, a loop iteration), since some thread performs them; on the right of `&&`/`||` they
+  still fall back. On SSE (no masked store) such loops stay scalar.
+- `CudaNative`: the loop differential's bound is now also lane-varying (including the
+  non-monotone one above) and the loop sometimes sits inside an `if`; a loop reading
+  `x[i + j]` for `j < min(n - i, 9)` with `x` ending at an inaccessible page. Mutations
+  (dropping the sticky AND, ignoring the enclosing mask, running the body unmasked,
+  rejecting the uniform load) are all caught.
+
 ## 2026-12-14 — Native JIT: sixteen lanes on AVX-512
 
 - On CPUs with AVX-512F and AVX-512DQ (and the OS saving zmm/opmask state) the vector thread
