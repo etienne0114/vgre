@@ -146,12 +146,24 @@ int main() {
     int fails = 0, kernels = 0, vec = 0;
     const char* sig = "extern \"C\" __global__ void k(float a, float b, const float* x, const float* y, float* out, int* io, int n) {\n";
     for (int it = 0; it < 400 && fails == 0; ++it) {
-        std::string body = "  int k = " + genI(2, false) + ";\n  float t = " + genF(3) + ";\n";
+        std::string body = "  int k = 0;\n  k = " + genI(2, false) + ";\n  float t = " + genF(3) + ";\n";
         if (rnd() % 3) {
             body += "  if " + genC(2) + " { t = " + genF(2) + "; k = " + genI(2, true) + "; }";
             if (rnd() & 1) body += " else { t = t * " + genF(1) + "; if " + genC(1) + " { k = k + 1; } }";
             body += "\n";
         }
+        // Loops: a bound the same for every lane or not, a break, a nested loop, a while.
+        const int lk = rnd() % 6;
+        if (lk >= 2) {
+            static const char* bounds[] = {"3", "(n & 3) + 1", "(i & 7)", "((i ^ k) & 3) + 1"};
+            body += "  for (int j = " + std::to_string(rint(-1, 1)) + "; j < " + bounds[rnd() % 4] + "; ++j) {\n"
+                    "    t = t + x[i + j + 1] * y[j + 1];\n";
+            if (rnd() & 1) body += "    if " + genC(1) + " { k = k + j; }\n";
+            if (rnd() % 3 == 0) body += "    if (x[i + j + 1] > b) break;\n";
+            if (rnd() % 3 == 0) body += "    for (int q = 0; q < j; ++q) { k = k ^ (q + i); }\n";
+            body += "  }\n";
+        }
+        if (lk == 1) body += "  int m = i & 3;\n  while (m > 0) { t = t * 0.5f + x[m]; m = m - 1; }\n";
         body += "  unsigned u = (unsigned)k * 3u + (unsigned)i;\n  out[i] = t;\n  io[i] = k ^ (int)(u >> 2);\n";
         const bool early = rnd() & 1;
         const std::string src = std::string(sig) + "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n" +
@@ -210,6 +222,10 @@ int main() {
             " if (i >= n) return; float t = x[i]; if (i + 1 < n && x[i + 1] > t) t = x[i + 1]; out[i] = t; }",
             "extern \"C\" __global__ void k(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
             " if (i < n) { if (i + 3 < n) { out[i] = x[i + 3] - x[i]; } else { out[i] = -x[n - 1 - i]; } } }",
+            "extern \"C\" __global__ void k(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+            " if (i < n) { float s = 0.0f; for (int j = 0; j < 9 && i + j < n; ++j) { s = s + x[i + j]; } out[i] = s; } }",
+            "extern \"C\" __global__ void k(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+            " if (i < n) { float s = 0.0f; for (int j = 0; j < 9; ++j) { if (i + j >= n) break; s = s * 0.5f + x[i + j]; } out[i] = s; } }",
         };
         for (const char* src : ks) {
             setVector(true);
@@ -258,6 +274,41 @@ int main() {
         std::printf("signaling NaNs quieted; a branch no lane takes does nothing\n");
     }
 
+    // Lanes leave a loop at different iterations and keep what they had. Each lane's own
+    // stores feed its next iteration, so a lane that went round again after leaving (or
+    // whose values were recomputed) would come out different.
+    {
+        const char* srcs[] = {
+            "extern \"C\" __global__ void k(const float* x, float* out, int* io, int n, float a) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+            " if (i < n) { float v = 0.0f; for (int j = 0; j < 6; ++j) { v = out[i] * 0.5f + x[i + j]; out[i] = v; if (v > a) break; }"
+            " io[i] = (int)(v * 4.0f); } }",
+            "extern \"C\" __global__ void k(const float* x, float* out, int* io, int n, float a) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+            " if (i < n) { int v = 0; for (int j = 0; j < 6; ++j) { v = io[i] / 3 + j; io[i] = v; if (v > 5) break; } out[i] = (float)v + x[i]; } }",
+            "extern \"C\" __global__ void k(const float* x, float* out, int* io, int n, float a) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+            " if (i < n) { for (int j = 0; j < (i & 3) + 1; ++j) { out[i] = out[i] + x[j]; io[i] = io[i] * 3 + j; } } }",
+        };
+        for (const char* src : srcs) {
+            setVector(true);
+            auto vk = SsaProgram::compile(src, "k", err);
+            setVector(false);
+            auto sk = SsaProgram::compile(src, "k", err);
+            setVector(true);
+            if (!vk || !sk) { std::printf("FAIL: loop-exit kernel (%s)\n", err.c_str()); return 1; }
+            if (kNeon && vk->usedNative() && vk->lanes() != 4) { std::printf("FAIL: loop-exit kernel not on NEON lanes\n%s\n", src); return 1; }
+            const int n = 64;
+            std::vector<float> x((size_t)n + 8), ov((size_t)n), os((size_t)n);
+            std::vector<int> iv((size_t)n), is((size_t)n);
+            for (int j = 0; j < n + 8; ++j) x[(size_t)j] = (float)((j * 37) % 23) * 0.25f - 1.0f;
+            for (int j = 0; j < n; ++j) { ov[(size_t)j] = os[(size_t)j] = (float)((j * 11) % 9) - 2.0f; iv[(size_t)j] = is[(size_t)j] = (j * 7) % 13; }
+            const float* xp = x.data(); float* ovp = ov.data(); float* osp = os.data(); int* ivp = iv.data(); int* isp = is.data();
+            int nn = n; float a = 1.25f;
+            void* av[] = {&xp, &ovp, &ivp, &nn, &a}; void* as[] = {&xp, &osp, &isp, &nn, &a};
+            if (!vk->launch(Extent{1, 1, 1}, Extent{64, 1, 1}, av, 5) || !sk->launch(Extent{1, 1, 1}, Extent{64, 1, 1}, as, 5)) { std::printf("FAIL: loop-exit launch\n"); return 1; }
+            if (std::memcmp(ov.data(), os.data(), 4 * (size_t)n) || iv != is) { std::printf("FAIL: loop-exit vector != scalar\n%s\n", src); return 1; }
+        }
+        std::printf("loop exits: lanes that left keep their values\n");
+    }
+
     // 2-D blocks: threadIdx.y is the same within a call, threadIdx.x varies.
     {
         const char* src = "extern \"C\" __global__ void k(const float* A, float* C, int W, int H) {"
@@ -282,13 +333,33 @@ int main() {
         std::printf("2-D blocks: vector == scalar\n");
     }
 
-    // A loop keeps the kernel on one thread per call (documented limit).
-    {
-        const char* src = "extern \"C\" __global__ void k(const float* x, float* y, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
-                          " if (i < n) { float s = 0.0f; for (int j = 0; j < 4; ++j) s += x[i] * (float)j; y[i] = s; } }";
-        auto vk = SsaProgram::compile(src, "k", err);
-        if (!vk || vk->lanes() != 1) { std::printf("FAIL: loop kernel must stay one thread per call\n"); return 1; }
+    // Matrix multiply: A[row * K + k] the same in every lane (one load, broadcast),
+    // B[k * N + col] consecutive.
+    for (int N : {1, 7, 8, 13, 64}) for (int K : {1, 5, 32}) {
+        const char* src = "extern \"C\" __global__ void mm(const float* A, const float* B, float* C, int M, int N, int K) {"
+                          " int col = blockIdx.x*blockDim.x+threadIdx.x; int row = blockIdx.y*blockDim.y+threadIdx.y;"
+                          " if (col < N && row < M) { float acc = 0.0f;"
+                          " for (int k = 0; k < K; ++k) acc += A[row * K + k] * B[k * N + col];"
+                          " C[row * N + col] = acc; } }";
+        setVector(true);
+        auto vk = SsaProgram::compile(src, "mm", err);
+        setVector(false);
+        auto sk = SsaProgram::compile(src, "mm", err);
+        setVector(true);
+        if (!vk || !sk) { std::printf("FAIL: matmul kernel (%s)\n", err.c_str()); return 1; }
+        if (kNeon && vk->usedNative() && vk->lanes() != 4) { std::printf("FAIL: matmul not on NEON lanes\n"); return 1; }
+        const int M = 5;
+        std::vector<float> A((size_t)(M * K)), B((size_t)(K * N)), Cv((size_t)(M * N), 1.f), Cs((size_t)(M * N), 1.f);
+        for (int j = 0; j < M * K; ++j) A[(size_t)j] = special(j + 3);
+        for (int j = 0; j < K * N; ++j) B[(size_t)j] = special(2 * j + 1);
+        const float* Ap = A.data(); const float* Bp = B.data(); float* Cvp = Cv.data(); float* Csp = Cs.data();
+        int Mv = M, Nv = N, Kv = K;
+        void* av[] = {&Ap, &Bp, &Cvp, &Mv, &Nv, &Kv}; void* as[] = {&Ap, &Bp, &Csp, &Mv, &Nv, &Kv};
+        Extent g{(uint32_t)((N + 15) / 16), (uint32_t)((M + 3) / 4), 1}, bl{16, 4, 1};
+        if (!vk->launch(g, bl, av, 6) || !sk->launch(g, bl, as, 6)) { std::printf("FAIL: matmul launch\n"); return 1; }
+        if (std::memcmp(Cv.data(), Cs.data(), 4 * Cv.size())) { std::printf("FAIL: matmul vector != scalar N=%d K=%d\n", N, K); return 1; }
     }
+    std::printf("matmul: vector == scalar (15 shapes)\n");
 
     // Throughput (printed, not asserted): saxpy over 4M elements.
     {
@@ -306,6 +377,25 @@ int main() {
             pk->launch(Extent{(uint32_t)(n / 256), 1, 1}, Extent{256, 1, 1}, av, 4);
             const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             std::printf("saxpy %d lane(s) per call: %.1f M threads/s\n", pk->lanes(), n / s / 1e6);
+        }
+    }
+    {   // and the naive matmul at 256^3
+        const char* src = "extern \"C\" __global__ void mm(const float* A, const float* B, float* C, int M, int N, int K) {"
+                          " int col = blockIdx.x*blockDim.x+threadIdx.x; int row = blockIdx.y*blockDim.y+threadIdx.y;"
+                          " if (col < N && row < M) { float acc = 0.0f; for (int k = 0; k < K; ++k) acc += A[row * K + k] * B[k * N + col];"
+                          " C[row * N + col] = acc; } }";
+        const int D = 256;
+        std::vector<float> A((size_t)D * D, 0.5f), B((size_t)D * D, 0.25f), C((size_t)D * D);
+        for (bool on : {false, true}) {
+            setVector(on);
+            auto pk = SsaProgram::compile(src, "mm", err);
+            setVector(true);
+            const float* Ap = A.data(); const float* Bp = B.data(); float* Cp = C.data(); int d = D;
+            void* av[] = {&Ap, &Bp, &Cp, &d, &d, &d};
+            const auto t0 = std::chrono::steady_clock::now();
+            pk->launch(Extent{(uint32_t)(D / 16), (uint32_t)(D / 4), 1}, Extent{16, 4, 1}, av, 6);
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::printf("matmul 256^3, %d lane(s) per call: %.2f GFLOP/s\n", pk->lanes(), 2.0 * D * D * D / s / 1e9);
         }
     }
     std::printf("PASS: SSA NEON lanes == one thread per call (%s)\n", kNeon ? "executed on AArch64" : "not AArch64: scalar only");

@@ -355,7 +355,7 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
       roofline; `if`/`else` bodies under lane masks on AVX; `for` loops, lane-varying trip counts masked — the naive
       matmul kernel 7× faster; 16 lanes on AVX-512, encodings checked against llvm-mc); executing the
       16-lane code on AVX-512 hardware remains; the SSA backend runs four NEON lanes per call
-      on AArch64 for loop-free kernels (2026-12-14) — loops there remain.
+      on AArch64, loops included (2026-12-14).
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
       XLA dispatches full-tile untransposed bf16 row slices to runtime-gated AMX when
       available; AMX edge tiles, AVX-VNNI model GEMM and ARM dot-product dispatch remain.

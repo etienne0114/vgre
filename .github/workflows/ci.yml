@@ -359,6 +359,11 @@ jobs:
         run: >
           ctest --output-on-failure -j 2 --test-load 4 --timeout 300
 
+      - name: SSA lane timing (printed, not asserted)
+        # One thread per call vs the four NEON lanes (arm64) on saxpy and a naive matmul.
+        working-directory: build_min
+        run: ./tests/test_ssa_vector | grep -E "lane\(s\) per call"
+
       - name: Upload test logs on failure
         if: failure()
         uses: actions/upload-artifact@v6

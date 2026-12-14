@@ -2551,7 +2551,12 @@ struct Arm64Asm {
         if (isF32(tyOf(id))) { ldrDslot(q, slot(id)); fcvtSD(q, q); vq2(V_DUP0, q, q); }
         else { ldrXslot(0, slot(id)); vq2(V_DUPW, q, 0); }
     }
-    void vput(int q, int id) { stQ(q, vslotOf[id]); }
+    // Store lanes of `id`; in a loop only the active lanes (a lane that has left the loop
+    // keeps the value of its last iteration).
+    void vput(int q, int id) {
+        if (vecMode && inLoop(curBlk)) { ldQ(4, vslotOf[id]); ldQ(5, bmask[curBlk]); vq3(V_BIT, 4, q, 5); stQ(4, vslotOf[id]); return; }
+        stQ(q, vslotOf[id]);
+    }
     void laneToScalar(int id, int k) {
         const Type& t = tyOf(id); spAddr(9, vslotOf[id]);
         if (!k32(t)) { ldrXofs(0, 9, 8 * k); strXslot(0, slot(id)); return; }
@@ -2568,7 +2573,7 @@ struct Arm64Asm {
     // The scalar code of `id` once per lane (memory operations only for active lanes).
     void perLane(int id, int blk) {
         const Inst& in = fn.vals[id];
-        const bool mem = in.op == Op::Load || in.op == Op::Store;
+        const bool mem = (in.op == Op::Load || in.op == Op::Store || inLoop(blk));   // (in a loop: active lanes only, for every op)
         for (int k = 0; k < 4; ++k) {
             size_t skip = 0;
             if (mem && !bfull[blk]) { spAddr(9, bmask[blk]); ldrWofs(0, 9, 4 * k); skip = cbzW(0); }
@@ -2606,6 +2611,21 @@ struct Arm64Asm {
         }
         const size_t done = bFwd();
         for (size_t at : toSlow) patchCbz(at, c.size());
+        perLane(id, blk);
+        patchB(done, c.size());
+    }
+    // base[idx] with idx the same in every active lane: one load, broadcast (when every
+    // lane is active; else perLane).
+    void broadcastLoad(int id, int blk, int base, int idx) {
+        size_t toSlow = 0; const bool chk = !bfull[blk];
+        if (chk) { ldQ(1, bmask[blk]); vq2(V_UMINV, 1, 1); fmovWS(0, 1); toSlow = cbzW(0); }
+        spAddr(9, vslotOf[idx]); ldrWofs(0, 9, 0);
+        ldrXslot(1, slot(base)); addExtW(0, 1, 0, tyOf(idx).isUnsigned);
+        ldrSreg(0, 0); vq2(V_DUP0, 0, 0);
+        if (isF32(tyOf(id))) { ldQ(1, oneOff); vq3(V_FMUL, 0, 0, 1); }
+        vput(0, id);
+        const size_t done = bFwd();
+        if (chk) patchCbz(toSlow, c.size());
         perLane(id, blk);
         patchB(done, c.size());
     }
@@ -2697,7 +2717,9 @@ struct Arm64Asm {
             }
             case Op::Load: {
                 const int base = A(0), idx = A(1);
-                if (in.elemBytes != 4 || !k32(t) || t.elemBytes() != 4 || varying[base] || !varying[idx] || !i32(tyOf(idx)) || strideOf[idx] != 1) return false;
+                if (in.elemBytes != 4 || !k32(t) || t.elemBytes() != 4 || varying[base] || !varying[idx] || !i32(tyOf(idx))) return false;
+                if (strideOf[idx] == 0) { broadcastLoad(id, blk, base, idx); return true; }
+                if (strideOf[idx] != 1) return false;
                 contiguous(id, blk, base, idx, false, -1); return true;
             }
             case Op::Store: {
@@ -2714,9 +2736,13 @@ struct Arm64Asm {
         int s = kUnknownStride;
         if (!varying[id]) s = 0;
         else if (in.op == Op::Tid) s = 1;
+        else if (in.op == Op::Phi) s = !trivialOf.empty() && trivialOf[id] >= 0 ? strideOf[trivialOf[id]] : phiGuess.empty() ? kUnknownStride : phiGuess[id];
         else if (i32(in.ty)) {
             auto sa = [&](int j) { return strideOf[in.a[(size_t)j]]; };
-            if (in.op == Op::Bin && (in.s == "+" || in.s == "-") && sa(0) != kUnknownStride && sa(1) != kUnknownStride) {
+            bool allZero = (in.op == Op::Bin || in.op == Op::Un || in.op == Op::Cast || in.op == Op::Sel || in.op == Op::CallMath || in.op == Op::Cmp) && !in.a.empty();
+            for (int a : in.a) allZero &= strideOf[a] == 0;
+            if (allZero) s = 0;   // equal in every active lane → equal result
+            else if (in.op == Op::Bin && (in.s == "+" || in.s == "-") && sa(0) != kUnknownStride && sa(1) != kUnknownStride) {
                 const int64_t v = in.s == "+" ? (int64_t)sa(0) + sa(1) : (int64_t)sa(0) - sa(1);
                 if (v > -65536 && v < 65536) s = (int)v;
             } else if (in.op == Op::Bin && in.s == "*") {
@@ -2732,38 +2758,179 @@ struct Arm64Asm {
         strideOf[id] = s;
     }
 
+    // Successors of block b.
+    std::vector<int> succs(int b) const {
+        const Inst& t = fn.vals[fn.bbs[b].insts.back()];
+        if (t.op == Op::Br) return {t.bbT};
+        if (t.op == Op::CondBr) return t.bbT == t.bbF ? std::vector<int>{t.bbT} : std::vector<int>{t.bbT, t.bbF};
+        return {};
+    }
+    struct Loop { int header = -1, parent = -1; std::vector<char> in; std::vector<int> latches; };
+    std::vector<Loop> loops;
+    std::vector<int> loopOf;          // innermost loop of each block, or -1
+    int curBlk = -1;
+    bool inLoop(int b) const { return b >= 0 && loopOf[b] >= 0; }
+
+    // Lay out the blocks of `region` (a loop, or -1 for the function) in a topological
+    // order of its forward edges with each inner loop contiguous and its header first.
+    bool layout(int region, std::vector<int>& out) {
+        const int n = (int)fn.bbs.size();
+        auto inR = [&](int b) { return region < 0 ? reach[b] != 0 : loops[region].in[b] != 0; };
+        // rep(b): b itself, or the header of the child loop of `region` that contains b
+        auto rep = [&](int b) {
+            int l = loopOf[b];
+            if (l < 0 || l == region) return b;
+            while (loops[l].parent != region) { l = loops[l].parent; if (l < 0) return b; }
+            return loops[l].header;
+        };
+        std::vector<int> indeg(n, 0);
+        std::vector<std::vector<int>> adj(n);
+        const int head = region < 0 ? fn.entry : loops[region].header;
+        for (int b = 0; b < n; ++b) {
+            if (!inR(b)) continue;
+            for (int sc : succs(b)) {
+                if (!inR(sc) || sc == head) continue;   // leaves the region / back edge of the region
+                const int u = rep(b), v = rep(sc);
+                if (u == v) continue;
+                adj[u].push_back(v); ++indeg[v];
+            }
+        }
+        std::vector<int> work{head}, ord;
+        while (!work.empty()) {
+            const int u = work.back(); work.pop_back(); ord.push_back(u);
+            for (int v : adj[u]) if (--indeg[v] == 0) work.push_back(v);
+        }
+        for (int u : ord) {
+            if (u != head && loopOf[u] >= 0 && loops[loopOf[u]].header == u && rep(u) == u && loopOf[u] != region) {
+                // u heads a child loop (possibly with an outer header equal to u — not here)
+                int l = loopOf[u];
+                while (loops[l].parent != region) l = loops[l].parent;
+                if (!layout(l, out)) return false;
+            } else out.push_back(u);
+        }
+        int cnt = 0;
+        for (int b = 0; b < n; ++b) if (inR(b) && rep(b) == b) ++cnt;
+        return (int)ord.size() == cnt;   // every node placed: the forward graph is acyclic
+    }
+    std::vector<char> reach;
+
     bool buildVec() {
         vecMode = true;
         if (!fn.localArrays.empty() || !fn.sharedArrays.empty()) return false;
         const int n = (int)fn.bbs.size();
-        // Topological order (reverse postorder); a back edge (a loop) → no vector variant.
+        // DFS: reachability and back edges (u → h with h on the DFS stack).
         std::vector<int> state(n, 0), post;
-        bool cyclic = false;
+        std::vector<std::pair<int, int>> back;
         std::function<void(int)> dfs = [&](int b) {
             state[b] = 1;
-            const Inst& t = fn.vals[fn.bbs[b].insts.back()];
-            std::vector<int> succ;
-            if (t.op == Op::Br) succ = {t.bbT}; else if (t.op == Op::CondBr) succ = {t.bbT, t.bbF};
-            for (int s : succ) { if (state[s] == 1) cyclic = true; else if (!state[s]) dfs(s); }
+            for (int sc : succs(b)) { if (state[sc] == 1) back.push_back({b, sc}); else if (!state[sc]) dfs(sc); }
             state[b] = 2; post.push_back(b);
         };
         dfs(fn.entry);
-        if (cyclic) return false;
-        std::vector<int> order(post.rbegin(), post.rend());
+        reach.assign(n, 0);
+        for (int b : post) reach[b] = 1;
+        // Natural loops; reducible only (the header dominates the latch: every path from
+        // the entry to the latch passes the header).
+        loopOf.assign(n, -1);
+        std::vector<std::vector<int>> preds(n);
+        for (int b = 0; b < n; ++b) if (reach[b]) for (int sc : succs(b)) preds[sc].push_back(b);
+        for (auto& e : back) {
+            const int h = e.second;
+            std::vector<char> seen(n, 0); std::vector<int> st{fn.entry}; seen[fn.entry] = 1;
+            if (fn.entry != h) {
+                while (!st.empty()) { int u = st.back(); st.pop_back(); for (int sc : succs(u)) if (sc != h && !seen[sc]) { seen[sc] = 1; st.push_back(sc); } }
+                if (seen[e.first]) return false;   // the latch is reachable around the header: irreducible
+            }
+            int li = -1;
+            for (size_t k = 0; k < loops.size(); ++k) if (loops[k].header == h) li = (int)k;
+            if (li < 0) { loops.push_back(Loop{}); li = (int)loops.size() - 1; loops[li].header = h; loops[li].in.assign(n, 0); loops[li].in[h] = 1; }
+            loops[li].latches.push_back(e.first);
+            std::vector<int> w{e.first};
+            while (!w.empty()) {
+                const int u = w.back(); w.pop_back();
+                if (loops[li].in[u]) continue;
+                loops[li].in[u] = 1;
+                for (int p : preds[u]) w.push_back(p);
+            }
+        }
+        // Nesting: the parent is the smallest other loop containing the header.
+        auto size = [&](int l) { int c = 0; for (char x : loops[l].in) c += x; return c; };
+        for (size_t l = 0; l < loops.size(); ++l) {
+            int best = -1;
+            for (size_t m = 0; m < loops.size(); ++m)
+                if (m != l && loops[m].in[loops[l].header] && size((int)m) > size((int)l) && (best < 0 || size((int)m) < size(best))) best = (int)m;
+            loops[l].parent = best;
+        }
+        for (int b = 0; b < n; ++b) {
+            int best = -1;
+            for (size_t l = 0; l < loops.size(); ++l) if (loops[l].in[b] && (best < 0 || size((int)l) < size(best))) best = (int)l;
+            loopOf[b] = best;
+        }
+        std::vector<int> order;
+        if (!layout(-1, order)) return false;
+        for (int b : order) for (int id : fn.bbs[b].insts) {
+            switch (fn.vals[id].op) {
+                case Op::LoadL: case Op::StoreL: case Op::LoadS: case Op::StoreS: case Op::Barrier: case Op::WarpShfl:
+                case Op::WarpVote: case Op::WarpReduce: case Op::WarpMatch: case Op::WarpActive: case Op::ParamMember: return false;
+                default: break;
+            }
+        }
+        // Which values differ between lanes. A value defined in a loop and used outside
+        // it is varying too: a lane that left the loop keeps the value of its last
+        // iteration, while the loop goes on for the others.
+        std::vector<int> defBlk(nvals, -1);
+        for (int b : order) for (int id : fn.bbs[b].insts) defBlk[id] = b;
+        std::vector<char> escapes(nvals, 0);
+        for (int b : order) for (int id : fn.bbs[b].insts) {
+            const Inst& in = fn.vals[id];
+            for (size_t k = 0; k < in.a.size(); ++k) {
+                const int a = in.a[k], db = a >= 0 && a < nvals ? defBlk[a] : -1;
+                if (db < 0 || loopOf[db] < 0) continue;
+                const int useBlk = in.op == Op::Phi ? in.phiPred[k] : b;
+                if (!loops[loopOf[db]].in[useBlk] || (in.op == Op::Phi && !loops[loopOf[db]].in[b])) escapes[a] = 1;
+            }
+        }
+        // A phi whose operands are itself and one other value v (a variable the loop does
+        // not change) is v: when v is the same for every lane, so is the phi.
+        trivialOf.assign(nvals, -1);
+        for (int b : order) for (int id : fn.bbs[b].insts) {
+            const Inst& in = fn.vals[id];
+            if (in.op != Op::Phi) continue;
+            int v = -1; bool triv = true;
+            for (int a : in.a) { if (a == id) continue; if (v < 0) v = a; else if (a != v) triv = false; }
+            if (triv && v >= 0) trivialOf[id] = v;
+        }
         varying.assign(nvals, 0); vslotOf.assign(nvals, -1); strideOf.assign(nvals, kUnknownStride);
-        for (int b : order)
-            for (int id : fn.bbs[b].insts) {
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (int b : order) for (int id : fn.bbs[b].insts) {
                 const Inst& in = fn.vals[id];
-                switch (in.op) {
-                    case Op::LoadL: case Op::StoreL: case Op::LoadS: case Op::StoreS: case Op::Barrier: case Op::WarpShfl:
-                    case Op::WarpVote: case Op::WarpReduce: case Op::WarpMatch: case Op::WarpActive: case Op::ParamMember: return false;
-                    default: break;
-                }
-                bool v = (in.op == Op::Tid && in.dim == 0) || in.op == Op::Phi;
+                bool v = (in.op == Op::Tid && in.dim == 0) || (in.op == Op::Phi && trivialOf[id] < 0) || escapes[id];
                 for (int a : in.a) v |= varying[a] != 0;
-                varying[id] = v;
+                if (v && !varying[id]) { varying[id] = 1; changed = true; }
+            }
+        }
+        // Lane strides: a loop header phi with one entry and one back edge has the stride
+        // of its operands when they agree (all active lanes are in the same iteration).
+        phiGuess.assign(nvals, kUnknownStride);
+        for (int round = 0; round < 8; ++round) {
+            for (int b : order) for (int id : fn.bbs[b].insts) {
+                const Inst& in = fn.vals[id];
+                if (in.op == Op::Phi && loopOf[b] >= 0 && loops[loopOf[b]].header == b && in.a.size() == 2 && round == 0) {
+                    for (size_t k = 0; k < 2; ++k) if (!loops[loopOf[b]].in[in.phiPred[k]]) phiGuess[id] = strideOf[in.a[k]];
+                }
                 stride(id);
             }
+            bool stable = true;
+            for (int b : order) for (int id : fn.bbs[b].insts) {
+                const Inst& in = fn.vals[id];
+                if (in.op != Op::Phi || phiGuess[id] == kUnknownStride) continue;
+                for (size_t k = 0; k < in.a.size(); ++k)
+                    if (strideOf[in.a[k]] != phiGuess[id]) { phiGuess[id] = kUnknownStride; stable = false; }
+            }
+            if (stable) break;
+            if (round == 7) return false;
+        }
         // Frame: the scalar slots (as build()), then the vector area.
         int maxTemps = 0;
         for (auto& bb : fn.bbs) { int p = 0; for (int id : bb.insts) { if (fn.vals[id].op == Op::Phi) ++p; else break; } maxTemps = std::max(maxTemps, p); }
@@ -2772,11 +2939,9 @@ struct Arm64Asm {
         iotaOff = off; off += 16; oneOff = off; off += 16;
         bmask.assign(n, -1); bfull.assign(n, 0);
         for (int b : order) { bmask[b] = off; off += 16; }
-        for (int b : order) {
-            const Inst& t = fn.vals[fn.bbs[b].insts.back()];
-            for (int s : {t.op == Op::Br || t.op == Op::CondBr ? t.bbT : -1, t.op == Op::CondBr ? t.bbF : -1})
-                if (s >= 0 && emask(b, s) < 0) { emaskList.push_back({{b, s}, off}); off += 16; }
-        }
+        for (int b : order)
+            for (int sc : succs(b))
+                if (emask(b, sc) < 0) { emaskList.push_back({{b, sc}, off}); off += 16; }
         for (int id = 0; id < nvals; ++id) if (varying[id]) { vslotOf[id] = off; off += 32; }
         frame = (off + 15) / 16 * 16;
         if (frame > 65520) return false;
@@ -2786,12 +2951,16 @@ struct Arm64Asm {
         movImm(0, 0x0000000100000000ull); spAddr(9, iotaOff); strXofs(0, 9, 0);
         movImm(0, 0x0000000300000002ull); strXofs(0, 9, 8);
         fmovS1(0); vq2(V_DUP0, 0, 0); stQ(0, oneOff);
-        for (int b : order) {
+        std::vector<size_t> headerTop(n, 0);
+        for (size_t oi = 0; oi < order.size(); ++oi) {
+            const int b = order[oi];
+            curBlk = b;
             cX0 = cD0 = -1;
-            size_t skip = 0; bool canSkip = false;
-            if (b == fn.entry) { vones(0); stQ(0, bmask[b]); bfull[b] = 1; }
+            size_t skip = 0; bool canSkip = false; bool headerCleared = false;
+            headerTop[b] = c.size();
+            if (b == fn.entry && !inLoop(b)) { vones(0); stQ(0, bmask[b]); bfull[b] = 1; }
             else {
-                vzero(0);
+                if (b == fn.entry) vones(0); else vzero(0);   // (an entry that heads a loop: all lanes the first time)
                 for (size_t i = 0; i < fn.preds[b].size(); ++i) {
                     const int p = fn.preds[b][i];
                     bool dup = false;
@@ -2805,15 +2974,21 @@ struct Arm64Asm {
             }
             for (int id : fn.bbs[b].insts) {
                 const Inst& in = fn.vals[id];
+                if (in.op == Op::Phi && !varying[id]) {   // a trivial phi of a lane-uniform value: copy it
+                    const int v = trivialOf[id];
+                    if (in.ty.isFloating()) { ldX(0, v); stX(0, id); } else { ldG(0, v); stG(0, id); }
+                    cX0 = cD0 = -1;
+                    continue;
+                }
                 if (in.op == Op::Phi) {
                     if (k32(in.ty)) {
-                        vzero(0);
+                        ldQ(0, vslotOf[id]);   // lanes on no incoming edge keep their value
                         for (size_t k = 0; k < in.a.size(); ++k) {
                             const int e = emask(in.phiPred[k], b);
                             if (e < 0) continue;
                             vget(1, in.a[k]); ldQ(2, e); vq3(V_BIT, 0, 1, 2);
                         }
-                        vput(0, id);
+                        stQ(0, vslotOf[id]);
                     } else {
                         for (int l = 0; l < 4; ++l)
                             for (size_t k = 0; k < in.a.size(); ++k) {
@@ -2828,6 +3003,12 @@ struct Arm64Asm {
                     }
                     cX0 = cD0 = -1;
                     continue;
+                }
+                if (loopOf[b] >= 0 && loops[loopOf[b]].header == b && !headerCleared) {
+                    // the phis have read the back edges: they start empty for this iteration
+                    headerCleared = true;
+                    vzero(0);
+                    for (int lt : loops[loopOf[b]].latches) stQ(0, emask(lt, b));
                 }
                 if (in.op == Op::Ret) break;
                 if (in.op == Op::Br || in.op == Op::CondBr) {
@@ -2849,10 +3030,30 @@ struct Arm64Asm {
                 if (!ok) return false;
             }
             if (canSkip) patchCbz(skip, c.size());
+            // A loop whose last block this is: go round again while a lane took a back edge.
+            for (int l = loopOf[b]; l >= 0; l = loops[l].parent) {
+                const bool last = oi + 1 == order.size() || !loops[l].in[order[oi + 1]];
+                if (!last) break;
+                const int h = loops[l].header;
+                vzero(0);
+                for (int lt : loops[l].latches) { ldQ(1, emask(lt, h)); vq3(V_ORR, 0, 0, 1); }
+                vq2(V_UMAXV, 1, 0); fmovWS(0, 1);
+                const size_t out = cbzW(0);
+                // the next iteration: edges inside the loop and into its header start empty
+                vzero(0);
+                for (auto& e : emaskList) {
+                    const int u = e.first.first, v = e.first.second;
+                    if (loops[l].in[u] && loops[l].in[v] && v != h) stQ(0, e.second);
+                    if (v == h && !loops[l].in[u]) stQ(0, e.second);
+                }
+                const size_t bj = c.size(); w(0x14000000u); patchB(bj, headerTop[h]);
+                patchCbz(out, c.size());
+            }
         }
         epilogue();
         return ok && fastOps > 0;
     }
+    std::vector<int> phiGuess, trivialOf;
 };
 #endif  // VGRE_SSA_X64 || VGRE_SSA_ARM64
 

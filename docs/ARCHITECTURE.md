@@ -143,10 +143,11 @@ a group goes once every live lane its mask names has parked under that mask, so 
 branches rendezvous separately). The x86-64 code uses the System V convention everywhere; on Windows the
 C++ side and the runtime helpers cross into it through `sysv_abi` declarations, so the
 compiler preserves the Win64 callee-saved state at the boundary. Launches run
-blocks in parallel on the in-tree thread pool. On AArch64 a loop-free kernel without shared
-memory, barriers or warp operations also gets a four-lane NEON variant that runs consecutive
+blocks in parallel on the in-tree thread pool. On AArch64 a kernel without shared memory,
+barriers, warp operations or per-thread arrays also gets a four-lane NEON variant that runs consecutive
 x-threads together: lane-uniform values stay scalar, branches are if-converted under lane
-masks (blocks no lane reaches are skipped; loads and stores touch only active lanes), and
+masks (blocks no lane reaches are skipped; loads and stores touch only active lanes), loops
+run while any lane takes the back edge, and
 operations NEON computes exactly as the scalar code does run four lanes per instruction while
 the rest run the scalar code per lane.
 

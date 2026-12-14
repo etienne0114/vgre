@@ -4,6 +4,33 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — SSA backend: NEON lanes for kernels with loops
+
+- The AArch64 four-lane variant now covers loops (`for`, `while`, `break`, nested loops,
+  trip counts that differ between lanes). Each loop runs while any lane takes its back edge;
+  the masks of edges inside the loop start empty every iteration, the masks of edges leaving
+  it accumulate, and values written in a loop keep, for a lane that has left, the value of
+  its last iteration (masked lane stores; per-lane operations skip inactive lanes).
+  Irreducible control flow still runs one thread per call.
+- Lane-uniform values through loops: a phi whose operands are itself and one other value
+  (a variable the loop does not change — the SSA lowering gives every variable in scope a
+  header phi) is that value, and stays scalar when the value is the same for every lane; a
+  loop counter whose start and step are lane-uniform is equal in every active lane, so
+  `x[i + j]` loads four consecutive elements and `A[row * K + k]` is loaded once and
+  broadcast.
+- `SsaVector`: the random kernels now include loops (lane-varying bounds, `break`, nested
+  loops, `while`); loops reading next to an inaccessible page; kernels whose lanes leave a
+  loop at different iterations while their own stores feed the next iteration; matmul
+  shapes. Mutations of the back-edge reset, the per-iteration edge reset, the loop-entry
+  reset, the phi keep-value, the full-mask check of broadcast loads and the broadcast
+  itself are caught. Three safeguards are kept although no race-free program can observe
+  them — masked stores of loop values, per-lane operations skipping lanes that left, and
+  loop values used after the loop treated as varying: for a lane that has left, every
+  input (phis, per-lane results, loads, loop-invariant uniforms) is frozen, so recomputing
+  its values gives what it already had; they only matter under a data race.
+- Fixed in the test generator: a kernel could read `k` in its own initializer (undefined
+  behaviour), which made the compiled tier and the SSA backend legitimately disagree on CI.
+
 ## 2026-12-14 — SSA backend: four NEON lanes per call on AArch64; two SSA fixes
 
 - On AArch64 the SSA backend also builds, for kernels without `__shared__`, barriers, warp
