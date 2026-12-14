@@ -252,6 +252,26 @@ struct X64 {
         else { movssLoad(r, base); broadcastLane0(r); }
     }
     void vzeroupper() { u8(0xC5); u8(0xF8); u8(0x77); }
+    // Packed 32-bit integer forms (66-prefixed; the 0F38 ones are SSE4.1 at 4 lanes,
+    // AVX2 at 8). Two's-complement wrap, like the scalar add/sub/imul on r32.
+    void pfx66(int vvvv) { if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4 | 1)); } else { u8(0x66); u8(0x0F); } }
+    void pfx66_38(int vvvv) {
+        if (pw == 8) { u8(0xC4); u8(0xE2); u8((uint8_t)(((~vvvv & 15) << 3) | 4 | 1)); }
+        else { u8(0x66); u8(0x0F); u8(0x38); }
+    }
+    // dst op= src: paddd FE / psubd FA / pand DB / por EB / pxor EF / pcmpgtd 66 (dst > src,
+    // signed) / pcmpeqd 76
+    void intOp(uint8_t opc, int dst, int src) { pfx66(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // dst op= src: pmulld 40 (low 32 bits) / pminsd 39 / pmaxsd 3D (signed)
+    void intOp38(uint8_t opc, int dst, int src) { pfx66_38(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // r = r shifted by imm: ext 6 = pslld, 4 = psrad (arithmetic), 2 = psrld (logical)
+    void shiftImm(int ext, int r, uint8_t imm) { pfx66(r); u8(0x72); u8((uint8_t)(0xC0 | (ext << 3) | r)); u8(imm); }
+    void cvtdq2ps(int r) { pfx(0); u8(0x5B); u8((uint8_t)(0xC0 | (r << 3) | r)); }   // int lanes → float, MXCSR rounding (= cvtsi2ss)
+    void movdEsiP(int r) {   // xmm r = esi
+        if (pw == 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
+        u8(0x6E); u8((uint8_t)(0xC0 | (r << 3) | 6));
+    }
+    void movupsLoadRax(int r) { pfx(0); u8(0x10); u8((uint8_t)(r << 3)); }   // = [rax]
     void addEsiImm8(int8_t v) { u8(0x83); u8(0xC6); u8((uint8_t)v); }   // add esi, imm8
     void cmpEaxSlot(int off) { u8(0x3B); slot(0, off); }                 // cmp eax, [slot]
     void addEaxEsi() { u8(0x01); u8(0xF0); }                             // add eax, esi (zero-extends into rax)
@@ -908,7 +928,11 @@ struct Lowerer {
     // local — all inside the 128-byte spill area.
     std::vector<std::pair<const Expr*, int>> voffs;   // offset expression → its slot
     static constexpr int kVecRegs = 6;
-    std::unordered_map<std::string, int> vlocals;   // float local → slot offset
+    std::unordered_map<std::string, int> vlocals;   // float or int local → slot offset
+    std::unordered_map<std::string, bool> vlocalInt; // local → is int
+    bool vIntLocal(const std::string& n) const { auto it = vlocalInt.find(n); return it != vlocalInt.end() && it->second; }
+    // pmulld / pminsd / pmaxsd: SSE4.1 at four lanes (AVX2 at eight is checked already).
+    bool vHasSse41() const { static const bool v = vgre::cpu::supports("sse4.1"); return asm_.pw == 8 || v; }
     bool vok = true;
     void vfail() { vok = false; }
 
@@ -969,7 +993,10 @@ struct Lowerer {
             }
             case Expr::Ident: {
                 auto it = vlocals.find(e.str);
-                if (it != vlocals.end()) { asm_.movupsLoadSlot(r, it->second); return; }
+                if (it != vlocals.end()) {
+                    if (vIntLocal(e.str)) { vfail(); return; }   // the scalar code needs a cast too
+                    asm_.movupsLoadSlot(r, it->second); return;
+                }
                 const Param* p = param(e.str);
                 if (!p || p->type.isPointer() || p->type.base != Type::Float) { vfail(); return; }
                 asm_.movArg(1, paramIndex(e.str)); asm_.broadcastLoad(r, 1);
@@ -991,8 +1018,9 @@ struct Lowerer {
                 vconst(0x80000000u, r + 1); asm_.arithPs(0x57, r, r + 1);   // flip the sign bit (xorps)
                 return;
             }
-            case Expr::Cast:   // (float) of a float expression is a no-op; int→float stays scalar
-                if (e.castType.base != Type::Float || e.castType.ptr != 0 || isIntExpr(*e.args[0])) { vfail(); return; }
+            case Expr::Cast:   // (float) of a float expression is a no-op; of an int one, cvtdq2ps (= cvtsi2ss per lane)
+                if (e.castType.base != Type::Float || e.castType.ptr != 0) { vfail(); return; }
+                if (isIntExpr(*e.args[0])) { ivexpr(*e.args[0], r); if (vok) asm_.cvtdq2ps(r); return; }
                 vexpr(*e.args[0], r); return;
             case Expr::Call: {
                 if (e.args.size() == 1 && e.str == "sqrtf") { vexpr(*e.args[0], r); asm_.arithPs(0x51, r, r); return; }
@@ -1045,6 +1073,98 @@ struct Lowerer {
             default: vfail(); return;
         }
     }
+    // Every lane of a 32-bit int expression into vector register r — the per-lane twin
+    // of emitInt for: literals, the thread index (col + lane), int locals and params,
+    // int* loads at col (+ off), unary + - ~, + - * & | ^ (wrapping), shifts by a
+    // literal count (masked to 5 bits, as the CPU masks cl), signed comparisons → 0/1,
+    // int min/max. Division, modulo and float→int casts stay scalar.
+    void ivexpr(const Expr& e, int r) {
+        if (!vok) return;
+        if (r >= kVecRegs) { vfail(); return; }
+        switch (e.kind) {
+            case Expr::IntLit:
+                if (e.wide || e.u32) { vfail(); return; }
+                vconst((uint32_t)(int32_t)e.ival, r); return;
+            case Expr::Ident: {
+                if (e.str == idxVar) {   // col + {0, 1, 2, ...}
+                    if (r + 1 >= kVecRegs) { vfail(); return; }
+                    static const int32_t iota[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+                    asm_.movdEsiP(r); asm_.broadcastLane0(r);
+                    asm_.movabsRax((uint64_t)(uintptr_t)iota); asm_.movupsLoadRax(r + 1);
+                    asm_.intOp(0xFE, r, r + 1);
+                    return;
+                }
+                auto it = vlocals.find(e.str);
+                if (it != vlocals.end()) {
+                    if (!vIntLocal(e.str)) { vfail(); return; }
+                    asm_.movupsLoadSlot(r, it->second); return;
+                }
+                const Param* p = param(e.str);
+                if (!p || p->type.isPointer() || p->type.base != Type::Int) { vfail(); return; }
+                asm_.movArg(1, paramIndex(e.str)); asm_.broadcastLoad(r, 1);
+                return;
+            }
+            case Expr::Index: {
+                const Param* p = (e.args.size() == 2 && e.args[0]->kind == Expr::Ident) ? param(e.args[0]->str) : nullptr;
+                const Expr* off = nullptr;
+                if (!p || p->type.base != Type::Int || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
+                if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
+                asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+                if (off) asm_.movupsLoadIdxRax(r, 1); else asm_.movupsLoadIdx(r, 1);
+                return;
+            }
+            case Expr::Unary: {
+                if (e.args.size() != 1) { vfail(); return; }
+                if (e.str == "+") { ivexpr(*e.args[0], r); return; }
+                if ((e.str != "-" && e.str != "~") || r + 1 >= kVecRegs) { vfail(); return; }
+                ivexpr(*e.args[0], r);
+                if (e.str == "-") { asm_.intOp(0xEF, r + 1, r + 1); asm_.intOp(0xFA, r + 1, r); asm_.movapsP(r, r + 1); }   // 0 - x
+                else { asm_.intOp(0x76, r + 1, r + 1); asm_.intOp(0xEF, r, r + 1); }                                     // x ^ ~0
+                return;
+            }
+            case Expr::Cast:
+                if (e.castType.base != Type::Int || e.castType.ptr != 0 || !isIntExpr(*e.args[0])) { vfail(); return; }
+                ivexpr(*e.args[0], r); return;
+            case Expr::Binary: {
+                if (e.args.size() != 2) { vfail(); return; }
+                const std::string& o = e.str;
+                if (o == "<<" || o == ">>") {
+                    const Expr& c = *e.args[1];
+                    if (c.kind != Expr::IntLit || c.wide || c.u32) { vfail(); return; }
+                    ivexpr(*e.args[0], r);
+                    asm_.shiftImm(o == "<<" ? 6 : 4, r, (uint8_t)(c.ival & 31));
+                    return;
+                }
+                const bool cmp = o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=";
+                if (cmp) {
+                    if (!isIntExpr(*e.args[0]) || !isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
+                    ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+                    // mask: L > R (pcmpgtd r, r+1), R > L, or L == R; <=, >=, != negate one of them
+                    if (o == ">" || o == "<=") asm_.intOp(0x66, r, r + 1);
+                    else if (o == "<" || o == ">=") { asm_.intOp(0x66, r + 1, r); asm_.movapsP(r, r + 1); }
+                    else asm_.intOp(0x76, r, r + 1);
+                    asm_.shiftImm(2, r, 31);   // all-ones → 1
+                    if (o == "<=" || o == ">=" || o == "!=") { vconst(1u, r + 1); asm_.intOp(0xEF, r, r + 1); }
+                    return;
+                }
+                const uint8_t opc = o == "+" ? 0xFE : o == "-" ? 0xFA : o == "&" ? 0xDB : o == "|" ? 0xEB : o == "^" ? 0xEF : 0;
+                const bool mul = o == "*";
+                if ((!opc && !mul) || (mul && !vHasSse41()) || r + 1 >= kVecRegs) { vfail(); return; }
+                ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+                if (mul) asm_.intOp38(0x40, r, r + 1); else asm_.intOp(opc, r, r + 1);
+                return;
+            }
+            case Expr::Call:
+                if ((e.str == "min" || e.str == "max") && e.args.size() == 2 && isIntExpr(e) && vHasSse41() && r + 1 < kVecRegs) {
+                    ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+                    asm_.intOp38(e.str == "min" ? 0x39 : 0x3D, r, r + 1);
+                    return;
+                }
+                vfail(); return;
+            default: vfail(); return;
+        }
+    }
+
     // The compare mask of `L pred R` (operands as floats) into register r; clobbers r+1.
     void vmask(const Expr& c, uint8_t pred, bool swap, int r) {
         vexpr(*c.args[0], r); vexpr(*c.args[1], r + 1);
@@ -1056,19 +1176,33 @@ struct Lowerer {
         if (s.kind == Stmt::VarDecl) {
             auto it = vlocals.find(s.name);
             if (it == vlocals.end() || !s.expr) return false;
-            vexpr(*s.expr, 0); if (!vok) return false;
+            if (vIntLocal(s.name)) ivexpr(*s.expr, 0); else vexpr(*s.expr, 0);
+            if (!vok) return false;
             asm_.movupsStoreSlot(0, it->second);
             return true;
         }
-        if (s.kind != Stmt::ExprStmt || !s.expr || s.expr->kind != Expr::Assign || s.expr->args.size() != 2) return false;
-        const Expr& lhs = *s.expr->args[0];
-        const Expr& rhs = *s.expr->args[1];
-        const std::string& op = s.expr->str;
-        if (lhs.kind == Expr::Index) {   // p[col (+ off)] = <float expr>
+        if (s.kind != Stmt::ExprStmt || !s.expr) return false;
+        const Expr& x = *s.expr;
+        if (x.kind == Expr::Unary && x.args.size() == 1 &&
+            (x.str == "pre++" || x.str == "post++" || x.str == "pre--" || x.str == "post--")) {   // int local ± 1
+            if (x.args[0]->kind != Expr::Ident || !vIntLocal(x.args[0]->str)) return false;
+            const int slot = vlocals[x.args[0]->str];
+            vconst(1u, 1); asm_.movupsLoadSlot(0, slot);
+            asm_.intOp(x.str[x.str.size() - 1] == '+' ? 0xFE : 0xFA, 0, 1);
+            asm_.movupsStoreSlot(0, slot);
+            return true;
+        }
+        if (x.kind != Expr::Assign || x.args.size() != 2) return false;
+        const Expr& lhs = *x.args[0];
+        const Expr& rhs = *x.args[1];
+        const std::string& op = x.str;
+        if (lhs.kind == Expr::Index) {   // p[col (+ off)] = <float / int expr>
             const Param* p = (lhs.args.size() == 2 && lhs.args[0]->kind == Expr::Ident) ? param(lhs.args[0]->str) : nullptr;
             const Expr* off = nullptr;
-            if (op != "=" || !p || p->type.base != Type::Float || p->type.ptr != 1 || !colIndex(*lhs.args[1], off)) return false;
-            vexpr(rhs, 0); if (!vok) return false;
+            if (op != "=" || !p || (p->type.base != Type::Float && p->type.base != Type::Int) || p->type.ptr != 1 ||
+                !colIndex(*lhs.args[1], off)) return false;
+            if (p->type.base == Type::Int) ivexpr(rhs, 0); else vexpr(rhs, 0);
+            if (!vok) return false;
             if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
             asm_.movArg(2, paramIndex(lhs.args[0]->str)); asm_.deref(2);
             if (off) asm_.movupsStoreIdxRax(2, 0); else asm_.movupsStoreIdx(2, 0);
@@ -1077,7 +1211,22 @@ struct Lowerer {
         if (lhs.kind != Expr::Ident) return false;
         auto it = vlocals.find(lhs.str);
         if (it == vlocals.end()) return false;
-        if (op == "=") { vexpr(rhs, 0); if (!vok) return false; asm_.movupsStoreSlot(0, it->second); return true; }
+        const bool isInt = vIntLocal(lhs.str);
+        if (op == "=") {
+            if (isInt) ivexpr(rhs, 0); else vexpr(rhs, 0);
+            if (!vok) return false;
+            asm_.movupsStoreSlot(0, it->second); return true;
+        }
+        if (isInt) {   // the scalar code's int compounds: += -= *=
+            const uint8_t opc = op == "+=" ? 0xFE : op == "-=" ? 0xFA : 0;
+            const bool mul = op == "*=";
+            if ((!opc && !mul) || (mul && !vHasSse41())) return false;
+            ivexpr(rhs, 1); if (!vok) return false;
+            asm_.movupsLoadSlot(0, it->second);
+            if (mul) asm_.intOp38(0x40, 0, 1); else asm_.intOp(opc, 0, 1);   // local op rhs
+            asm_.movupsStoreSlot(0, it->second);
+            return true;
+        }
         const uint8_t opc = op == "+=" ? 0x58 : op == "-=" ? 0x5C : op == "*=" ? 0x59 : op == "/=" ? 0x5E : 0;
         if (!opc) return false;
         vexpr(rhs, 1); if (!vok) return false;     // xmm1 = rhs
@@ -1109,11 +1258,11 @@ struct Lowerer {
         const bool okBefore = ok;
         auto rollback = [&] {
             asm_.code.resize(mark); asm_.pw = 4;
-            ok = okBefore; err.clear(); vlocals.clear(); voffs.clear();
+            ok = okBefore; err.clear(); vlocals.clear(); vlocalInt.clear(); voffs.clear();
             return false;
         };
         vok = true;
-        vlocals.clear(); voffs.clear();
+        vlocals.clear(); vlocalInt.clear(); voffs.clear();
         const int limSlot = endSlot + 8;   // the slot above the hidden x-end slot
         vslot0 = limSlot;
         for (const StmtPtr& s : body)
@@ -1124,9 +1273,10 @@ struct Lowerer {
         int nextLocal = vslot0 + 8 * (int)voffs.size() + vbytes;
         for (const StmtPtr& s : body) {
             if (s->kind != Stmt::VarDecl) continue;
-            if (s->type.base != Type::Float || s->type.ptr != 0 || s->arraySize != 0) return rollback();
+            if ((s->type.base != Type::Float && s->type.base != Type::Int) || s->type.ptr != 0 || s->arraySize != 0) return rollback();
             if (nextLocal > 128) return rollback();
             vlocals[s->name] = nextLocal;
+            vlocalInt[s->name] = s->type.base == Type::Int;
             nextLocal += vbytes;
         }
         // Set-up code runs before any vector local is live: its expression scratch

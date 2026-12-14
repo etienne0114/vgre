@@ -351,8 +351,8 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
       through the fp32 core).
 - [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
       The native x86-64 JIT runs eight threads per AVX pass (AVX2 hosts) or four per SSE
-      pass for float elementwise bodies (2026-12-14, bit-identical; saxpy at the memory
-      roofline); the AVX-512 width, integer lanes, masked conditional bodies and the
+      pass for float and int elementwise bodies (2026-12-14, bit-identical; saxpy at the memory
+      roofline); the AVX-512 width, masked conditional bodies and the
       SSA/AArch64 backends remain.
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
       XLA dispatches full-tile untransposed bf16 row slices to runtime-gated AMX when

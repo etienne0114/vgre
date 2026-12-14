@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: integer lanes
+
+- The native JIT's vector thread loop now takes int data as well as float: `int*` loads and
+  stores at `col` (+ an offset fixed for the call), int params, int locals with `+= -= *=`
+  and `++`/`--`, the thread index as a value (`col` + the lane number), literals, wrapping
+  `+ - *` (`paddd`/`psubd`/`pmulld`), `& | ^ ~`, unary `-`, shifts by a literal (count
+  masked to 5 bits as the scalar `shl`/`sar` masks `cl`), signed comparisons giving 0/1
+  (`pcmpgtd`/`pcmpeqd`), int `min`/`max` (`pminsd`/`pmaxsd`), and `(float)` of an int
+  expression (`cvtdq2ps`, the same rounding as `cvtsi2ss`). Eight lanes with AVX2; four
+  with SSE (`pmulld`, `pminsd`, `pmaxsd` need SSE4.1 there, checked at compile time).
+  Integer `/` and `%` (the scalar code's divide-by-zero and `INT_MIN / -1` guards),
+  float→int casts (saturating) and shifts by a variable count keep the kernel on the
+  scalar loop.
+- `CudaNative`: 500 random int kernels (locals, compound updates, `++`/`--`, offsets, the
+  thread index, `INT_MIN`/`INT_MAX` inputs, an int→float store) run at default width, forced
+  SSE and scalar, compared bit for bit — 466 vectorized, 0 mismatches, in the System V and
+  Win64 shapes. Ten mutations caught (wrong lane numbers, logical instead of arithmetic
+  right shift, `<` and `<=` swapped, `!=` not negated, `min`/`max` swapped, the int→float
+  conversion dropped, reversed compound operands, `--` as `++`, negation reversed, a VEX
+  length bit cleared).
+
 ## 2026-12-14 — Native JIT: eight CUDA threads per AVX instruction
 
 - On CPUs with AVX2 (checked when the kernel is compiled: CPUID plus the OS's saved ymm

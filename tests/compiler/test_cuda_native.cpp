@@ -221,6 +221,33 @@ static std::string srcI(const Node* n) {
     return "0";
 }
 
+// A random int expression for the vector-vs-scalar sweep: loads at i or at an
+// invariant offset, scalars, the thread index, literals, int locals t0..t{nloc-1},
+// and every int operation the vector loop handles (plus rare `/` and `%`, which
+// keep the kernel on the scalar loop).
+static std::string genIV(int d, int nloc) {
+    static const char* ix[] = {"i", "i", "i + 1", "3 + i", "n + i"};
+    if (d <= 0 || rnd() % 3 == 0) {
+        const int w = rnd() % (6 + nloc);
+        if (w == 0) return std::string("x[") + ix[rnd() % 5] + "]";
+        if (w == 1) return std::string("y[") + ix[rnd() % 5] + "]";
+        if (w == 2) return (rnd() & 1) ? "a" : "b";
+        if (w == 3) return "i";
+        if (w == 4) { char b[24]; std::snprintf(b, sizeof b, "%d", (int)(rnd() % 2001) - 1000); return b[0] == '-' ? std::string("(") + b + ")" : b; }
+        if (w == 5) { char b[24]; std::snprintf(b, sizeof b, "%d", (int)(rnd() & 0x7fffffff)); return b; }
+        return "t" + std::to_string(w - 6);
+    }
+    const int k = rnd() % 16;
+    if (k == 0) return "(-" + genIV(d - 1, nloc) + ")";
+    if (k == 1) return "(~" + genIV(d - 1, nloc) + ")";
+    if (k == 2) return std::string((rnd() & 1) ? "min(" : "max(") + genIV(d - 1, nloc) + ", " + genIV(d - 1, nloc) + ")";
+    if (k == 3) { static const char* c[] = {"<", "<=", ">", ">=", "==", "!="}; return "(" + genIV(d - 1, nloc) + " " + c[rnd() % 6] + " " + genIV(d - 1, nloc) + ")"; }
+    if (k == 4) return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " << " : " >> ") + std::to_string(rnd() % 32) + ")";
+    if (k == 5 && rnd() % 4 == 0) return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " / " : " % ") + genIV(d - 1, nloc) + ")";
+    static const char* ops[] = {"+", "-", "*", "&", "|", "^"};
+    return "(" + genIV(d - 1, nloc) + " " + ops[rnd() % 6] + " " + genIV(d - 1, nloc) + ")";
+}
+
 int main() {
     // First: is the native tier even available here? (x86-64 hosts.)
     std::printf("native ABI: %s\n", NativeKernel::abi());
@@ -1086,7 +1113,10 @@ int main() {
             {"out[i] = (x[i] > y[i]) ? fmaxf(x[i], a) : fminf(y[i], -b);", 4},
             {"out[i] = (x[i] <= 0.5f) + max(x[i], y[i]) - min(a, y[i]);", 4},
             {"out[i] = expf(x[i]);", 1},              // libm call: scalar
-            {"out[i] = x[i] + (float)i;", 1},          // the thread index as a value: scalar
+            {"out[i] = x[i] + (float)i;", 4},          // the thread index as a value: col + lane
+            {"out[i] = (float)((int)x[i]);", 1},       // float→int (saturating): scalar
+            {"out[i] = (float)(n / (i + 1));", 1},     // int division: scalar
+            {"int t = (i << 3) ^ n; t += min(i, n); out[i] = (float)t * a;", 4},   // int lanes
             {"out[i] = x[(i + 1) % n];", 1},          // gather: scalar
             {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 1},   // loop: scalar
             {"out[i] = rsqrtf(x[i]);", 1},            // computed in double: scalar
@@ -1170,6 +1200,60 @@ int main() {
                     ++vmis;
                 }
         }
+        // Int lanes: random int kernels (int locals, compound updates, ++, offsets, the
+        // thread index, an int→float store), vector vs forced SSE vs scalar, bitwise.
+        int iv = 0, ivv = 0, ivq = 0;
+        for (int it = 0; it < 500 && vmis == 0; ++it) {
+            const int nloc = rint(0, 2);
+            std::string k = "extern \"C\" __global__ void fz(int a, int b, const int* x, const int* y, int* out, float* fo, int n) {\n"
+                            "  int i = blockIdx.x*blockDim.x+threadIdx.x;\n  if (i < n) {\n";
+            for (int j = 0; j < nloc; ++j) k += "    int t" + std::to_string(j) + " = " + genIV(rint(1, 3), j) + ";\n";
+            if (nloc && rnd() % 2) { static const char* c[] = {"+=", "-=", "*="}; k += "    t0 " + std::string(c[rnd() % 3]) + " " + genIV(rint(1, 2), nloc) + ";\n"; }
+            if (nloc && rnd() % 3 == 0) k += (rnd() & 1) ? "    t0++;\n" : "    --t0;\n";
+            k += std::string("    out[") + ((rnd() % 3) ? "i" : "i + 2") + "] = " + genIV(rint(1, 4), nloc) + ";\n";
+            if (rnd() % 2) k += "    fo[i] = (float)(" + genIV(rint(1, 3), nloc) + ") * 0.5f;\n";
+            k += "  }\n}";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            setVec(4);
+            auto qk = NativeKernel::compileSource(k, "fz", err);
+            setVec(0);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(1);
+            if (!vk || !qk || !sk) continue;
+            ++iv;
+            if (vk->lanes() > 1) ++ivv;
+            if (qk->lanes() == 4) ++ivq;
+            const int n = lens[it % 10];
+            const int blk = 32, grd = (n + 8 + blk - 1) / blk, total = grd * blk, alloc = total + n + 4;
+            int a = (int)rnd(), b = (int)(rnd() % 64) - 32;
+            std::vector<int> x(alloc), y(alloc), ov(alloc, 5), oq(alloc, 5), os(alloc, 5);
+            std::vector<float> fv(alloc, 7.f), fq(alloc, 7.f), fs(alloc, 7.f);
+            for (int i = 0; i < alloc; ++i) {
+                x[i] = (i % 7 == 0) ? INT_MIN + i : (i % 5 == 0) ? INT_MAX - i : (int)rnd();
+                y[i] = (int)rnd() >> (rnd() % 31);
+            }
+            const int* xp = x.data(); const int* yp = y.data();
+            int* ovp = ov.data(); int* oqp = oq.data(); int* osp = os.data();
+            float* fvp = fv.data(); float* fqp = fq.data(); float* fsp = fs.data();
+            int nn = n;
+            void* av[] = {&a, &b, &xp, &yp, &ovp, &fvp, &nn};
+            void* aq[] = {&a, &b, &xp, &yp, &oqp, &fqp, &nn};
+            void* as[] = {&a, &b, &xp, &yp, &osp, &fsp, &nn};
+            Extent g{(uint32_t)grd, 1, 1}, bl{(uint32_t)blk, 1, 1};
+            if (!vk->launch(g, bl, av, 7) || !qk->launch(g, bl, aq, 7) || !sk->launch(g, bl, as, 7)) { std::printf("FAIL: int vector launch\n"); return 1; }
+            if (ov != os || oq != os || std::memcmp(fv.data(), fs.data(), 4 * alloc) || std::memcmp(fq.data(), fs.data(), 4 * alloc)) {
+                for (int i = 0; i < alloc; ++i)
+                    if (ov[i] != os[i] || oq[i] != os[i] || std::memcmp(&fv[i], &fs[i], 4) || std::memcmp(&fq[i], &fs[i], 4)) {
+                        std::printf("INT VECTOR/SCALAR MISMATCH it=%d n=%d i=%d (%d lanes): out %d/%d/%d fo %.9g/%.9g/%.9g\n%s\n",
+                                    it, n, i, vk->lanes(), ov[i], oq[i], os[i], (double)fv[i], (double)fq[i], (double)fs[i], k.c_str());
+                        break;
+                    }
+                ++vmis;
+            }
+        }
+        std::printf("native int vector differential: %d kernels (%d vectorized, %d on forced SSE), %d mismatches\n", iv, ivv, ivq, vmis);
+        if (vmis) { std::printf("FAIL: int vector/scalar mismatches\n"); return 1; }
+        if (ivv < 150 || ivq < 150) { std::printf("FAIL: too few int kernels vectorized (%d of %d)\n", ivv, iv); return 1; }
         // 2-D, indexed row*W + col: rows that fail `row < H` skip the vector loop (and
         // must not write their row); columns leave tails.
         int v2 = 0;

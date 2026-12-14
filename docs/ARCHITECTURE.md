@@ -118,9 +118,10 @@ Win64 argument registers and reserves a fixed 168-byte frame (shadow space plus 
 no memory below `rsp` is used and libm calls are ABI-correct. Its unwind data is registered with
 `RtlAddFunctionTable`. The `CudaNativeWin64Abi` test runs the whole differential suite in the
 Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is only float
-locals, float loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
-`row * W + col`), literals, `+ - * /`, unary `-`, `sqrtf`, `fabsf`, `fminf`/`fmaxf`, float
-comparisons and `?:` on them, the thread loop runs eight threads per pass in VEX-encoded
+or int locals, float/int loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
+`row * W + col`), literals, the thread index, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
+`fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
+shifts, comparisons and `min`/`max`, and int→float casts, the thread loop runs eight threads per pass in VEX-encoded
 AVX ymm lanes when the CPU and OS support AVX2 (checked at JIT time with CPUID/XGETBV), and
 four per pass in SSE xmm lanes otherwise (SSE2 is part of every x86-64 CPU); each packed
 instruction is the per-lane twin of the scalar code, so results are bit-identical, and the
