@@ -595,7 +595,7 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
             if (operand >= I.operands.size()) return false;
             const int value = I.operands[operand];
             const DType type = exactTypes[(size_t)value];
-            if (!isIntegerIndexType(type)) return false;
+            if (!isIndexIntegerType(type)) return false;
             if (found && result != type) return false;
             found = true;
             result = type;
@@ -618,11 +618,11 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 return false;
             }
         }
-        if (I.op == HloOp::Parameter && isIntegerIndexType(I.param_dtype)) {
+        if (I.op == HloOp::Parameter && isIndexIntegerType(I.param_dtype)) {
             exactTypes[index] = I.param_dtype;
             continue;
         }
-        if (I.op == HloOp::Constant && isIntegerIndexType(I.literal.dtype)) {
+        if (I.op == HloOp::Constant && isIndexIntegerType(I.literal.dtype)) {
             if (!(I.literal.shape == I.shape) ||
                 I.literal.numel() != I.shape.numel()) {
                 error = "integer constant at instruction " + std::to_string(index) +
@@ -638,14 +638,14 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
         };
         auto anyExactOperand = [&]() {
             for (size_t operand = 0; operand < I.operands.size(); ++operand)
-                if (isIntegerIndexType(inputType(operand))) return true;
+                if (isIndexIntegerType(inputType(operand))) return true;
             return false;
         };
         DType outputType = DType::F32;
         switch (I.op) {
             case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
             case HloOp::Slice: case HloOp::Reverse:
-                if (I.operands.size() == 1 && isIntegerIndexType(inputType(0))) {
+                if (I.operands.size() == 1 && isIndexIntegerType(inputType(0))) {
                     if (!hasFusionCompatibleOperands(I, instructions)) {
                         error = "invalid integer index layout map at instruction " +
                                 std::to_string(index);
@@ -661,17 +661,17 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                                 std::to_string(index);
                         return false;
                     }
-                    if (isIntegerIndexType(inputType(0))) outputType = inputType(0);
+                    if (isIndexIntegerType(inputType(0))) outputType = inputType(0);
                 }
                 break;
             case HloOp::DynamicUpdateSlice: {
                 const bool inputExact = I.operands.size() > 0 &&
-                    isIntegerIndexType(inputType(0));
+                    isIndexIntegerType(inputType(0));
                 const bool updateExact = I.operands.size() > 1 &&
-                    isIntegerIndexType(inputType(1));
+                    isIndexIntegerType(inputType(1));
                 bool startsExact = false;
                 for (size_t operand = 2; operand < I.operands.size(); ++operand)
-                    startsExact |= isIntegerIndexType(inputType(operand));
+                    startsExact |= isIndexIntegerType(inputType(operand));
                 if (inputExact || updateExact) {
                     if (!inputExact || !updateExact || inputType(0) != inputType(1) ||
                         !hasValidDynamicUpdateSliceMap(I, instructions)) {
@@ -710,7 +710,7 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 break;
             case HloOp::Select:
                 if (anyExactOperand()) {
-                    if (isIntegerIndexType(inputType(0)) ||
+                    if (isIndexIntegerType(inputType(0)) ||
                         !sameExactType(I, {1, 2}, outputType) ||
                         !hasFusionCompatibleOperands(I, instructions)) {
                         error = "integer Select branches must share one type and a valid map";
@@ -719,17 +719,17 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 }
                 break;
             case HloOp::Gather:
-                if (I.operands.size() == 2 && isIntegerIndexType(inputType(0)))
+                if (I.operands.size() == 2 && isIndexIntegerType(inputType(0)))
                     outputType = inputType(0);
                 break;
             case HloOp::Scatter:
                 for (size_t operand = 0; operand < I.operands.size(); ++operand)
-                    if (isIntegerIndexType(inputType(operand)) && operand != 1)
+                    if (isIndexIntegerType(inputType(operand)) && operand != 1)
                         return rejectExactInput(index, operand);
                 break;
             default:
                 for (size_t operand = 0; operand < I.operands.size(); ++operand)
-                    if (isIntegerIndexType(inputType(operand)))
+                    if (isIndexIntegerType(inputType(operand)))
                         return rejectExactInput(index, operand);
                 break;
         }
@@ -905,7 +905,7 @@ float evalFusedElement(const HloInstruction& I,
 void attachExactIntegerPayload(const HloInstruction& I,
                                const std::vector<Literal>& values,
                                Literal& output, DType sourceType) {
-    if (!isIntegerIndexType(sourceType) ||
+    if (!isIndexIntegerType(sourceType) ||
         (output.hasExactIntegerPayload() && I.op != HloOp::DynamicUpdateSlice))
         return;
     std::vector<int64_t> exact((size_t)output.shape.numel());
@@ -1049,7 +1049,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
     if (enableElementwiseFusion) {
         for (size_t candidate = 0; candidate < instrs_.size(); ++candidate) {
             const HloInstruction& root = instrs_[candidate];
-            if (isIntegerIndexType(exactIndexTypes[candidate])) continue;
+            if (isIndexIntegerType(exactIndexTypes[candidate])) continue;
             if (!hasFusionCompatibleOperands(root, instrs_)) continue;
             bool hasUniqueConsumer = false;
             if (consumers[candidate].size() == 1) {
@@ -1077,7 +1077,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     const int operand = node.operands[operandIndex];
                     const HloInstruction& child = instrs_[(size_t)operand];
                     if (use_count[(size_t)operand] == 1 &&
-                        !isIntegerIndexType(exactIndexTypes[(size_t)operand]) &&
+                        !isIndexIntegerType(exactIndexTypes[(size_t)operand]) &&
                         hasFusionCompatibleOperands(child, instrs_) &&
                         fusionOperandAcceptsShape(node, child.shape, operandIndex) &&
                         !(child.shape.numel() == 1 && root.shape.numel() != 1 &&
@@ -1191,7 +1191,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             };
             if (parallel) pool->parallelFor(chunks, 1, processChunk);
             else processChunk(0);
-            if (isIntegerIndexType(exactIndexTypes[idx]))
+            if (isIndexIntegerType(exactIndexTypes[idx]))
                 attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
             vals[idx] = std::move(out);
             releaseValues(idx);
@@ -1808,7 +1808,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 break;
             }
         }
-        if (isIntegerIndexType(exactIndexTypes[idx]))
+        if (isIndexIntegerType(exactIndexTypes[idx]))
             attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
         vals[idx] = std::move(out);
         // Release values whose last actual read occurs here. This includes

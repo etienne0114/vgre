@@ -4141,7 +4141,8 @@ private:
             }
             case Stmt::Return: {
                 if (pred_ && fn_.isKernel) {   // the thread is done: inactive from here on
-                    if (s.expr) rv(*s.expr);
+                    // (in an inlined helper: done with the helper, its result stored)
+                    if (s.expr) { if (helperCtx_.empty()) rv(*s.expr); else storeReturn(*s.expr); }
                     storeB(aliveVar_, false);
                     storeB(activeVar_, false);
                     escape();
@@ -4541,20 +4542,33 @@ private:
     void hoist(const Expr& e) {
         if (e.kind == Expr::Binary && (e.str == "&&" || e.str == "||")) {
             hoist(*e.args[0]);
-            if (usesSync(*e.args[1]))
-                reject("a warp intrinsic or __syncthreads on the right of '" + e.str + "' in divergent code is not supported on the GPU tier");
+            if (!usesSync(*e.args[1])) return;
+            // The right side runs on the lanes the left side does not decide: its warp
+            // calls are made by every thread with only those lanes taking part. The left
+            // side's value is recorded so the statement does not evaluate it again.
+            const Val L = guardedEval(*e.args[0], false);
+            preVal_[e.args[0].get()] = L;
+            const Val lt = truth(L);
+            narrowed(e.str == "&&" ? lt : not1(lt), [&] { hoist(*e.args[1]); });
             return;
         }
         if (e.kind == Expr::Ternary) {
             hoist(*e.args[0]);
-            if (usesSync(*e.args[1]) || usesSync(*e.args[2]))
-                reject("a warp intrinsic or __syncthreads in a branch of '?:' in divergent code is not supported on the GPU tier");
+            if (!usesSync(*e.args[1]) && !usesSync(*e.args[2])) return;
+            // Each branch's warp calls with the lanes that take that branch.
+            const Val C = guardedEval(*e.args[0], false);
+            preVal_[e.args[0].get()] = C;
+            const Val ct = truth(C);
+            narrowed(ct, [&] { hoist(*e.args[1]); });
+            narrowed(not1(ct), [&] { hoist(*e.args[2]); });
             return;
         }
         if (e.kind == Expr::Call && !syncName(e.str)) {
-            if (const Kernel* h = helperNamed(e.str); h && helperSyncs(*h))
-                reject("__device__ function '" + e.str + "' (with warp intrinsics or __syncthreads) called where threads of a "
-                       "warp have diverged, on a device without 32-wide subgroups");
+            if (const Kernel* h = helperNamed(e.str); h && helperSyncs(*h)) {
+                for (const auto& a : e.args) if (a) hoist(*a);
+                preVal_[&e] = inlineHelper(*h, e);
+                return;
+            }
         }
         for (const auto& a : e.args) if (a) hoist(*a);
         if (e.kind != Expr::Call || !syncName(e.str)) return;
@@ -4565,6 +4579,118 @@ private:
         }
         preVal_[&e] = rv(e);   // the call itself, by every thread
     }
+    // Run `f` with the active lanes narrowed to those where `c` holds, then restore them.
+    template <typename F> void narrowed(Val c, F f) {
+        const Val E = laneActive();
+        storeB(activeVar_, andB(E, c));
+        f();
+        storeB(activeVar_, E);
+    }
+    // A switch containing warp intrinsics or barriers, predicated: each lane runs the
+    // statements from the case label its selector matches (or `default`) on, until a
+    // break; `break` leaves the switch, `continue` the enclosing loop.
+    void predSwitch(const Stmt& s) {
+        hoist(*s.expr);
+        Val sel = guardedEval(*s.expr, false);
+        preVal_.clear();
+        sel = conv(sel, promote(sel.k));
+        if (!isInt(sel.k)) reject("switch on a non-integer");
+        const bool wide = is64(sel.k);
+        auto hits = [&](const Stmt& st) {
+            int64_t v = 0;
+            if (!constInt(*st.expr, v)) reject("case label must be a constant integer");
+            const uint32_t lit = wide ? constBits(i64Type(), (uint64_t)v, true) : constU((uint32_t)v);
+            return bin(OpIEqual, VK::Bool, sel.id, lit);
+        };
+        Val any{constBool(false), VK::Bool};
+        int defaults = 0;
+        for (const auto& st : s.body) {
+            if (st->kind == Stmt::Case) any = bin(OpLogicalOr, VK::Bool, any.id, hits(*st).id);
+            if (st->kind == Stmt::Default && ++defaults > 1) reject("multiple default labels");
+        }
+        const Val E = laneActive();
+        const uint32_t run = localVar(tBool_);
+        storeB(run, false);
+        PredLoop pl;
+        pl.brk = localVar(tBool_);
+        storeB(pl.brk, false);
+        if (!predLoops_.empty()) pl.cnt = predLoops_.back().cnt;   // continue: the enclosing loop's
+        else { pl.cnt = localVar(tBool_); storeB(pl.cnt, false); }
+        predLoops_.push_back(pl);
+        fn_.scopes.emplace_back();
+        for (const auto& st : s.body) {
+            if (st->kind == Stmt::Case) { storeB(run, bin(OpLogicalOr, VK::Bool, loadB(run).id, hits(*st).id)); continue; }
+            if (st->kind == Stmt::Default) { storeB(run, bin(OpLogicalOr, VK::Bool, loadB(run).id, not1(any).id)); continue; }
+            storeB(activeVar_, andB(andB(E, loadB(run)), stillIn()));
+            pstmt(*st);
+        }
+        fn_.scopes.pop_back();
+        predLoops_.pop_back();
+        storeB(activeVar_, andB(E, stillIn()));
+    }
+    // A __device__ helper with warp intrinsics or barriers, called from predicated code:
+    // its body is emitted inline as predicated statements, run by the calling lanes. Its
+    // parameters are locals holding the arguments (evaluated by those lanes), a `return`
+    // stores the lane's result and ends the helper for that lane only (the helper has its
+    // own `alive` flag and loop stack), and the result is the call's value.
+    struct HelperCtx { uint32_t retVar = 0; VK k = VK::Void; Type type; };
+    std::vector<HelperCtx> helperCtx_;
+    std::set<std::string> inlining_;
+    void storeReturn(const Expr& x) {
+        const Val v = rv(x);
+        const HelperCtx& hc = helperCtx_.back();
+        if (hc.retVar) body(OpStore, {hc.retVar, toCType(v, hc.type, hc.k).id});
+    }
+    Val inlineHelper(const Kernel& h, const Expr& e) {
+        if (!h.tparams.empty()) reject("template helper '" + h.name + "' was not instantiated");
+        if (h.params.size() != e.args.size()) reject("'" + h.name + "': wrong number of arguments");
+        if (h.returnType.ptr != 0) reject("helpers returning pointers are not supported on the GPU tier");
+        if (inlining_.count(h.name)) reject("recursive __device__ functions are not supported on the GPU tier");
+        std::vector<Val> args;
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const Type& pt = h.params[i].type;
+            if (pt.ptr != 0) reject("helper '" + h.name + "' takes a pointer (not supported on the GPU tier)");
+            args.push_back(toCType(guardedEval(*e.args[i], false), pt, storageKind(pt)));
+        }
+        HelperCtx hc;
+        hc.k = h.returnType.base == Type::Void ? VK::Void : storageKind(h.returnType);
+        hc.type = h.returnType;
+        if (hc.k != VK::Void) { hc.retVar = localVar(typeOf(hc.k)); body(OpStore, {hc.retVar, constOf(hc.k, 0).id}); }
+        const Val E = laneActive();
+        auto savedPre = std::move(preVal_);
+        preVal_.clear();
+        auto savedScopes = std::move(fn_.scopes);
+        fn_.scopes.clear();
+        fn_.scopes.emplace_back();
+        auto savedLoops = std::move(predLoops_);
+        predLoops_.clear();
+        const uint32_t savedAlive = aliveVar_;
+        aliveVar_ = localVar(tBool_);
+        storeB(aliveVar_, E);
+        helperCtx_.push_back(hc);
+        inlining_.insert(h.name);
+        for (size_t i = 0; i < h.params.size(); ++i) {   // parameters are mutable locals in C
+            Var v;
+            v.kind = Var::Scalar;
+            v.k = storageKind(h.params[i].type);
+            v.ctype = h.params[i].type;
+            v.var = localVar(typeOf(v.k));
+            body(OpStore, {v.var, args[i].id});
+            fn_.scopes.back()[h.params[i].name] = v;
+        }
+        pstmts(h.body);
+        inlining_.erase(h.name);
+        helperCtx_.pop_back();
+        aliveVar_ = savedAlive;
+        predLoops_ = std::move(savedLoops);
+        fn_.scopes = std::move(savedScopes);
+        preVal_ = std::move(savedPre);
+        storeB(activeVar_, E);
+        if (hc.k == VK::Void) return {0, VK::Void};
+        const uint32_t id = newId();
+        body(OpLoad, {typeOf(hc.k), id, hc.retVar});
+        return {id, hc.k};
+    }
     void pstmts(const std::vector<StmtPtr>& list) {
         fn_.scopes.emplace_back();
         for (const auto& s : list) pstmt(*s);
@@ -4574,16 +4700,23 @@ private:
     void pstmt(const Stmt& s) {
         switch (s.kind) {
             case Stmt::Empty: return;
-            case Stmt::Return:
-                if (s.expr) guardIf([&] { rv(*s.expr); });
-                storeB(aliveVar_, false);
+            // Only the active lanes return / leave: a lane that is not executing this
+            // statement (it took another branch, an earlier continue, another case
+            // section) keeps its flags.
+            case Stmt::Return: {
+                if (s.expr) guardIf([&] { if (helperCtx_.empty()) rv(*s.expr); else storeReturn(*s.expr); });
+                const Val a = laneActive();
+                storeB(aliveVar_, andB(loadB(aliveVar_), not1(a)));
                 storeB(activeVar_, false);
                 return;
-            case Stmt::Break: case Stmt::Continue:
+            }
+            case Stmt::Break: case Stmt::Continue: {
                 if (predLoops_.empty()) reject("break out of a switch that contains warp intrinsics or __syncthreads");
-                storeB(s.kind == Stmt::Break ? predLoops_.back().brk : predLoops_.back().cnt, true);
+                const uint32_t flag = s.kind == Stmt::Break ? predLoops_.back().brk : predLoops_.back().cnt;
+                storeB(flag, bin(OpLogicalOr, VK::Bool, loadB(flag).id, laneActive().id));
                 storeB(activeVar_, false);
                 return;
+            }
             default: break;
         }
         if (!usesSync(s)) { guarded(s); return; }
@@ -4624,9 +4757,7 @@ private:
                 return;
             }
             case Stmt::For: case Stmt::While: case Stmt::DoWhile: predLoop(s); return;
-            case Stmt::Switch:
-                reject("a switch containing warp intrinsics or __syncthreads where threads of a warp have diverged is not "
-                       "supported on a device without 32-wide subgroups");
+            case Stmt::Switch: predSwitch(s); return;
             default: reject("unsupported statement");
         }
     }

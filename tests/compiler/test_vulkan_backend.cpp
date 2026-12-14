@@ -568,6 +568,102 @@ extern "C" __global__ void warpdiv(int* o, const int* a, int n) {
             std::printf("  block %ux%u%s: ", b.x, b.y, pass ? " (device subgroups)" : "");
             runCase(c);
         }
+        // Warp calls where only some lanes evaluate them, in divergent code (after a
+        // per-thread return): on the right of && and ||, in the branches of ?:, and in
+        // switch sections (break, fall-through, default, continue to an enclosing loop);
+        // a top-level break / continue / return that only the active lanes take; and a
+        // __device__ helper with warp calls called where lanes have diverged (inlined).
+        const char* d2src = R"(
+__device__ int helperSum(unsigned m, int x) {
+  int s = __reduce_add_sync(m, x);
+  unsigned m2 = __ballot_sync(m, !(x & 1));
+  if (x & 1) return s + 1;
+  s += __reduce_max_sync(m2, x);
+  return s * 2;
+}
+extern "C" __global__ void warpdiv2(int* o, const int* a, int n) {
+  int t = threadIdx.x + blockDim.x * threadIdx.y;
+  int nt = blockDim.x * blockDim.y;
+  int i = blockIdx.x * nt + t;
+  if (i >= n) return;
+  int lane = t & 31;
+  int v = a[i];
+  int* r = o + 10 * i;
+  unsigned mA = __ballot_sync(0xffffffffu, (lane & 3) != 0);
+  r[0] = ((lane & 3) != 0 && __any_sync(mA, v > 500)) ? 1 : 0;
+  unsigned mO = __ballot_sync(0xffffffffu, lane >= 10);
+  r[1] = (lane < 10 || __all_sync(mO, v > 200)) ? 3 : 4;
+  unsigned mOdd = __ballot_sync(0xffffffffu, lane & 1), mEven = __ballot_sync(0xffffffffu, !(lane & 1));
+  r[2] = (lane & 1) ? __shfl_xor_sync(mOdd, v, 2) : __reduce_add_sync(mEven, v);
+  unsigned m0 = __ballot_sync(0xffffffffu, (lane & 3) == 0);
+  unsigned m12 = __ballot_sync(0xffffffffu, (lane & 3) == 1 || (lane & 3) == 2);
+  unsigned m3 = __ballot_sync(0xffffffffu, (lane & 3) == 3);
+  int sw = 0;
+  switch (lane & 3) {
+    case 0: sw = __reduce_max_sync(m0, v); break;
+    case 1: sw = 5;
+    case 2: sw += __shfl_sync(m12, v, (lane + 4) & 31); break;
+    default: sw = (int)__ballot_sync(m3, v & 1);
+  }
+  r[3] = sw;
+  int sc = 0;
+  for (int k = 0; k < 3; ++k) {
+    unsigned mk = __ballot_sync(0xffffffffu, (lane + k) % 3 == 0);
+    switch ((lane + k) % 3) {
+      case 0: sc += (int)(__ballot_sync(mk, v > k * 300) & 255u); continue;
+      case 1: sc += 7; break;
+      default: sc -= 1;
+    }
+    sc *= 2;
+  }
+  r[4] = sc;
+  r[5] = (v & 1) && (lane & 2) ? 9 : 8;
+  // a `continue` in some lanes, then a warp call and `break` in the others: the lanes
+  // that continued must not leave the loop with them
+  int ev = v;
+  unsigned mL = __ballot_sync(0xffffffffu, 1);
+  for (int k = 0; k < 3; ++k) {
+    unsigned me = __ballot_sync(mL, !(lane & 1));
+    mL = __ballot_sync(mL, lane & 1);
+    if (lane & 1) { ev += k + 1; continue; }
+    ev += __shfl_xor_sync(me, ev, 2);
+    break;
+  }
+  r[6] = ev;
+  // a __device__ helper with warp calls (and a per-lane early return) called from a
+  // divergent branch and from the right of &&
+  unsigned mh = __ballot_sync(0xffffffffu, lane & 2);
+  r[8] = 0;
+  int cnt = v;   // the argument is evaluated by the calling lanes only
+  if (lane & 2) r[8] = helperSum(mh, cnt++);
+  r[8] += cnt;
+  unsigned mlt = __ballot_sync(0xffffffffu, lane < 20);
+  r[9] = (lane < 20 && helperSum(mlt, v + lane) > 3000) ? 1 : 0;
+  // a return taken by the lanes of a branch with a warp call: the others go on
+  unsigned m4 = __ballot_sync(0xffffffffu, lane & 4);
+  if (lane & 4) { r[7] = __reduce_add_sync(m4, v); return; }
+  r[7] = -v;
+})";
+        const std::string d2srcNative = std::string("// device subgroups\n") + d2src;
+        if (!hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", "1");
+        for (int pass = 0; pass < 2; ++pass)
+        for (const fe::Extent& b : {fe::Extent{128, 1, 1}, fe::Extent{48, 1, 1}, fe::Extent{32, 3, 1}}) {
+            if (pass == 1 && !hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", nullptr);
+            Case c;
+            c.name = "warpdiv2";
+            c.src = pass ? d2srcNative : std::string(d2src);
+            const int nt = (int)(b.x * b.y);
+            const int blocks = 3;
+            const int n = blocks * nt - 13;
+            c.block = b;
+            c.grid = {(uint32_t)blocks, 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)10 * blocks * nt, 0), ints((size_t)blocks * nt, rng, 0, 999)};
+            c.isFloat = {false, false};
+            c.scalars = {scalar(n)};
+            c.order = {0, 1, -1};
+            std::printf("  warpdiv2 block %ux%u%s: ", b.x, b.y, pass ? " (device subgroups)" : "");
+            runCase(c);
+        }
         if (!hadEnv) setEnv("VGRE_VULKAN_WARP_EMULATION", nullptr);
     }
     {   // structs and CUDA vector types: float4/int2 buffers, a float* viewed as float4*

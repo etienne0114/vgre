@@ -139,9 +139,9 @@ std::string serialize(const HloModule& m) {
     uint32_t integerConstantCount = 0;
     for (size_t i = 0; i < m.size(); ++i) {
         const HloInstruction& I = m.instr((int)i);
-        if (I.op == HloOp::Parameter && isIntegerIndexType(I.param_dtype))
+        if (I.op == HloOp::Parameter && isIndexIntegerType(I.param_dtype))
             ++typedParameterCount;
-        if (I.op == HloOp::Constant && isIntegerIndexType(I.literal.dtype))
+        if (I.op == HloOp::Constant && isIndexIntegerType(I.literal.dtype))
             ++integerConstantCount;
     }
     if (typedParameterCount || integerConstantCount) {
@@ -149,14 +149,14 @@ std::string serialize(const HloModule& m) {
         putU32(b, typedParameterCount);
         for (size_t i = 0; i < m.size(); ++i) {
             const HloInstruction& I = m.instr((int)i);
-            if (I.op != HloOp::Parameter || !isIntegerIndexType(I.param_dtype)) continue;
+            if (I.op != HloOp::Parameter || !isIndexIntegerType(I.param_dtype)) continue;
             putU32(b, (uint32_t)i);
             putU8(b, (uint8_t)I.param_dtype);
         }
         putU32(b, integerConstantCount);
         for (size_t i = 0; i < m.size(); ++i) {
             const HloInstruction& I = m.instr((int)i);
-            if (I.op != HloOp::Constant || !isIntegerIndexType(I.literal.dtype)) continue;
+            if (I.op != HloOp::Constant || !isIndexIntegerType(I.literal.dtype)) continue;
             putU32(b, (uint32_t)i);
             putU8(b, (uint8_t)I.literal.dtype);
             putU32(b, (uint32_t)I.literal.numel());

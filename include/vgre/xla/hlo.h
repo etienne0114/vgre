@@ -46,7 +46,7 @@ struct Shape {
 // to f32 only transiently, when the op consuming it runs, then freed by the
 // engine's liveness-based buffer reuse. Q*_* are ggml/GGUF block formats.
 enum class DType { F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q6_K, I32, I64 };
-inline bool isIntegerIndexType(DType dtype) {
+inline bool isIndexIntegerType(DType dtype) {
     return dtype == DType::I32 || dtype == DType::I64;
 }
 
@@ -88,7 +88,7 @@ struct Literal {
     }
 
     DType exactIntegerType() const {
-        return isIntegerIndexType(dtype) ? dtype : exactIntegerDtype;
+        return isIndexIntegerType(dtype) ? dtype : exactIntegerDtype;
     }
     bool hasExactIntegerPayload() const {
         const DType exactType = exactIntegerType();
@@ -104,7 +104,7 @@ struct Literal {
             ? static_cast<int64_t>(integer32Data[index]) : integerData[index];
     }
     void setExactIntegerValues(DType sourceType, std::vector<int64_t> values) {
-        if (!isIntegerIndexType(sourceType) || values.size() != (size_t)shape.numel())
+        if (!isIndexIntegerType(sourceType) || values.size() != (size_t)shape.numel())
             throw std::invalid_argument("exact integer payload does not match tensor shape/type");
         exactIntegerDtype = sourceType;
         integer32Data.clear();

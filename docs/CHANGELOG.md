@@ -4,6 +4,35 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Vulkan: every divergent warp construct on narrow-subgroup devices; XLA index-type helper
+
+- On devices whose subgroups are not 32 wide (lavapipe's are 8), predicated kernels now also
+  run warp intrinsics (and `__syncthreads`) that only some lanes evaluate:
+  - on the right of `&&` / `||` — the right side's calls are made by every thread with only
+    the lanes the left side does not decide taking part (the left side's value is recorded,
+    so it is not evaluated twice);
+  - in the branches of `?:` — each branch's calls with the lanes taking it;
+  - in `switch` sections — each lane runs from the label its selector matches (or
+    `default`) until a `break`, with fall-through; `break` leaves the switch, `continue`
+    the enclosing loop;
+  - in `__device__` helpers called where lanes have diverged — the helper is inlined as
+    predicated statements run by the calling lanes: arguments evaluated by those lanes, its
+    own `alive` flag and loop stack, a `return` storing the lane's result and ending the
+    helper for that lane only.
+  These were the last divergent constructs left on the CPU tiers (3.1); a helper taking a
+  pointer still is.
+- Fixed (predicated kernels): a top-level `break`, `continue` or `return` in a predicated
+  statement list set its flag for every lane, not only the active ones — in
+  `for (…) { if (x) continue; …warp call…; break; }` the lanes that continued left the loop.
+- `VulkanBackend`: a second divergent-warp kernel (&& / || / ?: / switch with fall-through,
+  default and continue / continue-then-break / a return in a branch / a helper with an
+  early per-lane return, called from a branch with a `cnt++` argument and from the right of
+  &&), run with warp emulation forced and on the device's own subgroups — passing on the
+  Intel Iris Xe and on lavapipe (8-wide subgroups). Mutations of every new piece are caught.
+- XLA: completed the rename of the index-integer predicate to `isIndexIntegerType`
+  (`include/vgre/xla/hlo.h`, the evaluator and the C API's typed-parameter serialization);
+  the half-done rename had left `xla_c_api.cpp` calling an undefined function.
+
 ## 2026-12-14 — Ternary and MXFP4 decode near the memory roofline
 
 - Ternary decode GEMV: each weight's 2-bit code now picks its term from a per-activation
