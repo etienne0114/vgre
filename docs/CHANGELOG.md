@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: eight CUDA threads per AVX instruction
+
+- On CPUs with AVX2 (checked when the kernel is compiled: CPUID plus the OS's saved ymm
+  state), the native x86-64 JIT's vector thread loop now runs eight threads per pass in ymm
+  registers. Every packed instruction is VEX-encoded (`vmovups`, `vaddps`…`vdivps`,
+  `vsqrtps`, `vcmpps`, `vandps`/`vandnps`/`vorps`, `vbroadcastss`), so the loop never mixes
+  SSE and AVX, and a `vzeroupper` follows it before the scalar loop. Results stay bit-identical
+  to the scalar loop. A kernel whose float locals do not fit the spill area as 32-byte slots
+  falls back to four SSE lanes; CPUs without AVX2 keep four SSE lanes.
+  `VGRE_NATIVE_VECTOR=4` keeps to SSE, so both widths are tested on one machine.
+- Fixed: the vector loop's spill layout put the first float local's 16 bytes over the fourth
+  `col + offset` slot, and with two or more scalar locals the lane-limit slot fell on the
+  first offset slot. A body with enough offset accesses and locals read a corrupted offset
+  (the new offset differential crashed on the old code). Slots are now laid out upward from
+  the x-end slot — lane limit, offsets, then locals — and a body that does not fit stays
+  scalar.
+- `CudaNative` runs every random kernel three ways — default width, forced SSE, scalar — and
+  compares bit for bit; half of the random kernels now load and store at `i + c` and `n + i`.
+  On this host 462 of 600 kernels ran on eight lanes and 465 on four. Mutations caught: a
+  wrong VEX source register, a 128-bit-only broadcast, the lane limit checked for 4 instead
+  of 8, 16-byte local slots under AVX.
+- A compute-bound float body (local Alder Lake, 2^20 threads per launch): 0.13 G threads/s scalar, 0.58 on
+  four SSE lanes, 1.05 on eight AVX lanes.
+
 ## 2026-12-14 — Native JIT: four CUDA threads per SSE instruction
 
 - The native x86-64 JIT ran one CUDA thread per pass of its thread loop. Kernels whose body

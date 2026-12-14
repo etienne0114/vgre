@@ -33,6 +33,7 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #define VGRE_NATIVE_X64 1
+#include "vgre/common/cpu_features.h"
 #include "vgre/xla/thread_pool.h"
 #include <cstdlib>
 #if defined(_WIN32)
@@ -217,20 +218,43 @@ struct X64 {
     void andnps(int dst, int src) { u8(0x0F); u8(0x55); u8((uint8_t)(0xC0 | (dst << 3) | src)); }  // dst = ~dst & src
     void orps(int dst, int src) { u8(0x0F); u8(0x56); u8((uint8_t)(0xC0 | (dst << 3) | src)); }    // dst |= src
 
-    // ── packed (4-lane) SSE forms for the lane-vectorized thread loop — every one is
-    // the per-lane twin of a scalar form above (same rounding, same NaN rules) ──
-    void movupsLoadIdx(int xmm, int base) { u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }   // xmm = [base + rsi*4] (16 bytes)
-    void movupsStoreIdx(int base, int xmm) { u8(0x0F); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }  // [base + rsi*4] = xmm
-    void movupsLoadSlot(int xmm, int off) { u8(0x0F); u8(0x10); slot(xmm, off); }    // xmm = 16 bytes at the slot
-    void movupsStoreSlot(int xmm, int off) { u8(0x0F); u8(0x11); slot(xmm, off); }
-    void broadcastLane0(int xmm) { u8(0x0F); u8(0xC6); u8((uint8_t)(0xC0 | (xmm << 3) | xmm)); u8(0x00); }  // shufps xmm, xmm, 0
-    void arithPs(uint8_t opc, int dst, int src) { u8(0x0F); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }  // add 58 / sub 5C / mul 59 / div 5E / sqrt 51 / min 5D / max 5F / xor 57
-    void cmpps(int dst, int src, uint8_t pred) { u8(0x0F); u8(0xC2); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(pred); }
+    // ── packed forms for the lane-vectorized thread loop — every one is the per-lane
+    // twin of a scalar form above (same rounding, same NaN rules). pw selects the
+    // width: 4 lanes = SSE on xmm (baseline x86-64), 8 lanes = AVX on ymm, VEX-encoded
+    // (the two-byte C5 prefix covers every 0F-map op here: registers and bases are all
+    // below 8). The VEX three-operand forms take dst as the first source (vvvv), so
+    // `dst op= src` keeps the SSE operand order; ops without a second source encode
+    // vvvv = 1111. In 8-lane code every instruction is VEX (no SSE/AVX transitions).
+    int pw = 4;
+    void pfx(int vvvv) { if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4)); } else u8(0x0F); }
+    void movupsLoadIdx(int xmm, int base) { pfx(0); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }   // = [base + rsi*4]
+    void movupsStoreIdx(int base, int xmm) { pfx(0); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }  // [base + rsi*4] =
+    void movupsLoadSlot(int xmm, int off) { pfx(0); u8(0x10); slot(xmm, off); }    // = the 16/32 bytes at the slot
+    void movupsStoreSlot(int xmm, int off) { pfx(0); u8(0x11); slot(xmm, off); }
+    void movupsLoadIdxRax(int xmm, int base) { pfx(0); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }   // = [base + rax*4]
+    void movupsStoreIdxRax(int base, int xmm) { pfx(0); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }  // [base + rax*4] =
+    void movapsP(int dst, int src) { pfx(0); u8(0x28); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // dst op= src: add 58 / sub 5C / mul 59 / div 5E / min 5D / max 5F / and 54 / andn 55
+    // (dst = ~dst & src) / or 56 / xor 57; sqrt 51 is dst = sqrt(src) (no second source)
+    void arithPs(uint8_t opc, int dst, int src) { pfx(opc == 0x51 ? 0 : dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    void cmpps(int dst, int src, uint8_t pred) { pfx(dst); u8(0xC2); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(pred); }
+    // lane 0 of xmm r into every lane: shufps r, r, 0 / vbroadcastss ymm r, xmm r (AVX2)
+    void broadcastLane0(int r) {
+        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)(0xC0 | (r << 3) | r)); }
+        else { u8(0x0F); u8(0xC6); u8((uint8_t)(0xC0 | (r << 3) | r)); u8(0x00); }
+    }
+    void movdP(int r) {   // xmm r = eax (movd / vmovd)
+        if (pw == 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
+        u8(0x6E); u8((uint8_t)(0xC0 | (r << 3)));
+    }
+    void broadcastLoad(int r, int base) {   // every lane = the float at [base]
+        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | base)); }   // vbroadcastss ymm, m32
+        else { movssLoad(r, base); broadcastLane0(r); }
+    }
+    void vzeroupper() { u8(0xC5); u8(0xF8); u8(0x77); }
     void addEsiImm8(int8_t v) { u8(0x83); u8(0xC6); u8((uint8_t)v); }   // add esi, imm8
     void cmpEaxSlot(int off) { u8(0x3B); slot(0, off); }                 // cmp eax, [slot]
     void addEaxEsi() { u8(0x01); u8(0xF0); }                             // add eax, esi (zero-extends into rax)
-    void movupsLoadIdxRax(int xmm, int base) { u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }   // xmm = [base + rax*4]
-    void movupsStoreIdxRax(int base, int xmm) { u8(0x0F); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }  // [base + rax*4] = xmm
 
     void patchRel32(size_t at, size_t target) {
         int32_t rel = (int32_t)(target - (at + 4));
@@ -869,22 +893,22 @@ struct Lowerer {
     }
 
     // ── lane-vectorized thread loop ─────────────────────────────────────────────
-    // Four consecutive threads per pass, one per lane of an xmm register, for bodies
-    // made only of float locals, `p[col] = <float expr>` stores and local updates over
-    // float params, p[col] loads, literals, + - * /, unary -, sqrtf, fabsf, fminf /
-    // fmaxf (and float min/max), float comparisons and `?:` on them. Each packed
-    // instruction is the per-lane twin of the scalar code above, in the same order,
-    // so every lane's result is bit-identical to running that thread alone. Threads
-    // still in range of the guard but not filling four lanes, and kernels outside
-    // this set, run in the scalar loop that follows.
-    // Values live in xmm0..xmm5 (volatile under both ABIs); float locals in 16-byte
-    // slots from kVecLocal0, above the hidden x-end / row / limit slots and up to four
-    // 8-byte slots (32..56) for the invariant offsets of `p[col + off]` accesses.
-    static constexpr int kVecLocal0 = 64;
-    static constexpr int kVecOff0 = 32, kVecOffs = 4;
+    // Consecutive threads one per lane — eight per AVX pass on hosts with AVX2, four
+    // per SSE pass otherwise — for bodies made only of float locals, `p[col (+ off)] =
+    // <float expr>` stores and local updates over float params, p[col (+ off)] loads,
+    // literals, + - * /, unary -, sqrtf, fabsf, fminf / fmaxf (and float min/max),
+    // float comparisons and `?:` on them. Each packed instruction is the per-lane twin
+    // of the scalar code above, in the same order, so every lane's result is
+    // bit-identical to running that thread alone. Threads still in range of the guard
+    // but not filling the lanes, and kernels outside this set, run in the scalar loop
+    // that follows.
+    // Values live in xmm/ymm 0..5 (volatile under both ABIs). Spill slots, upward from
+    // the hidden x-end slot: the lane limit (endSlot + 8), one 8-byte slot per
+    // invariant offset of `p[col + off]` accesses, then one 16/32-byte slot per float
+    // local — all inside the 128-byte spill area.
     std::vector<std::pair<const Expr*, int>> voffs;   // offset expression → its slot
     static constexpr int kVecRegs = 6;
-    std::unordered_map<std::string, int> vlocals;   // float local → 16-byte slot offset
+    std::unordered_map<std::string, int> vlocals;   // float local → slot offset
     bool vok = true;
     void vfail() { vok = false; }
 
@@ -918,20 +942,22 @@ struct Lowerer {
         }
         return false;
     }
+    int vslot0 = 0;   // the lane-limit slot; offset slots follow it
     int offSlot(const Expr* off) {   // the slot of an offset expression, allocated on first use
         for (auto& p : voffs) if (p.first == off) return p.second;
-        if ((int)voffs.size() >= kVecOffs) { vfail(); return 0; }
-        voffs.push_back({off, kVecOff0 + 8 * (int)voffs.size()});
-        return voffs.back().second;
+        const int at = vslot0 + 8 * (int)(voffs.size() + 1);
+        if (at > 120) { vfail(); return 0; }
+        voffs.push_back({off, at});
+        return at;
     }
     void collectOffsets(const Expr& e) {   // pre-pass over a vectorizable body
         if (e.kind == Expr::Index && e.args.size() == 2) { const Expr* off; if (colIndex(*e.args[1], off) && off) offSlot(off); }
         for (const auto& a : e.args) if (a) collectOffsets(*a);
     }
 
-    void vconst(uint32_t bits, int r) { asm_.movImmEax(bits); asm_.movdXmmFromEax(r); asm_.broadcastLane0(r); }
+    void vconst(uint32_t bits, int r) { asm_.movImmEax(bits); asm_.movdP(r); asm_.broadcastLane0(r); }
 
-    // Four lanes of a float expression into xmm r; may clobber xmm r+1.., never below r.
+    // Every lane of a float expression into vector register r; may clobber xmm r+1.., never below r.
     void vexpr(const Expr& e, int r) {
         if (!vok) return;
         if (r >= kVecRegs) { vfail(); return; }
@@ -946,7 +972,7 @@ struct Lowerer {
                 if (it != vlocals.end()) { asm_.movupsLoadSlot(r, it->second); return; }
                 const Param* p = param(e.str);
                 if (!p || p->type.isPointer() || p->type.base != Type::Float) { vfail(); return; }
-                asm_.movArg(1, paramIndex(e.str)); asm_.movssLoad(r, 1); asm_.broadcastLane0(r);
+                asm_.movArg(1, paramIndex(e.str)); asm_.broadcastLoad(r, 1);
                 return;
             }
             case Expr::Index: {   // q[col] / q[col + off] on a float* param: four consecutive elements
@@ -972,7 +998,7 @@ struct Lowerer {
                 if (e.args.size() == 1 && e.str == "sqrtf") { vexpr(*e.args[0], r); asm_.arithPs(0x51, r, r); return; }
                 if (e.args.size() == 1 && e.str == "fabsf") {
                     if (r + 1 >= kVecRegs) { vfail(); return; }
-                    vexpr(*e.args[0], r); vconst(0x7fffffffu, r + 1); asm_.andps(r, r + 1); return;
+                    vexpr(*e.args[0], r); vconst(0x7fffffffu, r + 1); asm_.arithPs(0x54, r, r + 1); return;
                 }
                 if (e.args.size() == 2 && (e.str == "fmaxf" || e.str == "fminf" || e.str == "fmax" ||
                                            e.str == "fmin" || e.str == "max" || e.str == "min")) {
@@ -981,11 +1007,11 @@ struct Lowerer {
                     const bool isMax = e.str == "fmaxf" || e.str == "fmax" || e.str == "max";
                     const int a = r, b = r + 1, m = r + 2, keep = r + 3;
                     vexpr(*e.args[0], a); vexpr(*e.args[1], b);
-                    asm_.movapsXmm(m, a); asm_.arithPs(isMax ? 0x5F : 0x5D, m, b);
-                    asm_.movapsXmm(keep, a); asm_.cmpps(keep, b, 0);     // a == b
+                    asm_.movapsP(m, a); asm_.arithPs(isMax ? 0x5F : 0x5D, m, b);
+                    asm_.movapsP(keep, a); asm_.cmpps(keep, b, 0);       // a == b
                     asm_.cmpps(b, b, 3);                                  // isnan(b)
-                    asm_.orps(keep, b);
-                    asm_.andps(a, keep); asm_.andnps(keep, m); asm_.orps(a, keep);
+                    asm_.arithPs(0x56, keep, b);                          // keep |= isnan(b)
+                    asm_.arithPs(0x54, a, keep); asm_.arithPs(0x55, keep, m); asm_.arithPs(0x56, a, keep);
                     return;
                 }
                 vfail(); return;
@@ -995,7 +1021,7 @@ struct Lowerer {
                 if (cmpPredicate(e.str, pred, swap)) {   // 1.0f / 0.0f per lane
                     if (r + 1 >= kVecRegs) { vfail(); return; }
                     vmask(e, pred, swap, r);
-                    vconst(0x3f800000u, r + 1); asm_.andps(r, r + 1);
+                    vconst(0x3f800000u, r + 1); asm_.arithPs(0x54, r, r + 1);
                     return;
                 }
                 const uint8_t opc = e.str == "+" ? 0x58 : e.str == "-" ? 0x5C : e.str == "*" ? 0x59 : e.str == "/" ? 0x5E : 0;
@@ -1011,18 +1037,18 @@ struct Lowerer {
                     r + 2 >= kVecRegs) { vfail(); return; }
                 vmask(c, pred, swap, r);
                 vexpr(*e.args[1], r + 1); vexpr(*e.args[2], r + 2);
-                asm_.andps(r + 1, r);        // t & mask
-                asm_.andnps(r, r + 2);       // ~mask & e
-                asm_.orps(r, r + 1);
+                asm_.arithPs(0x54, r + 1, r);   // t & mask
+                asm_.arithPs(0x55, r, r + 2);   // ~mask & e
+                asm_.arithPs(0x56, r, r + 1);
                 return;
             }
             default: vfail(); return;
         }
     }
-    // The compare mask of `L pred R` (operands as floats) into xmm r; clobbers r+1.
+    // The compare mask of `L pred R` (operands as floats) into register r; clobbers r+1.
     void vmask(const Expr& c, uint8_t pred, bool swap, int r) {
         vexpr(*c.args[0], r); vexpr(*c.args[1], r + 1);
-        if (swap) { asm_.cmpps(r + 1, r, pred); asm_.movapsXmm(r, r + 1); }   // R pred L
+        if (swap) { asm_.cmpps(r + 1, r, pred); asm_.movapsP(r, r + 1); }   // R pred L
         else asm_.cmpps(r, r + 1, pred);                                       // L pred R
     }
 
@@ -1063,57 +1089,75 @@ struct Lowerer {
 
     // Emit the vector loop ahead of the scalar thread loop, or nothing (the code is
     // rolled back) when the body is outside the vector set. Leaves esi at the first
-    // thread the scalar loop must still run.
+    // thread the scalar loop must still run. VGRE_NATIVE_VECTOR=0 turns it off, =4
+    // keeps to SSE on an AVX2 host (so both widths are tested on one machine).
     int vectorLanes = 1;
     void tryVectorLoop(const std::vector<StmtPtr>& body, const Expr* xBound, const Expr* yBound,
                        int endSlot, int rowSlot) {
-        if (const char* e = std::getenv("VGRE_NATIVE_VECTOR"); e && e[0] == '0') return;
-        if (!invariantInt(*xBound) || (yBound && !invariantInt(*yBound))) return;
-        int nv = 0;
-        for (const StmtPtr& s : body) {
-            if (s->kind != Stmt::VarDecl) continue;
-            if (s->type.base != Type::Float || s->type.ptr != 0 || s->arraySize != 0) return;
-            const int off = kVecLocal0 + 16 * nv++;
-            if (off > 128) return;   // the slot must stay inside the 128-byte spill area
-            vlocals[s->name] = off;
-        }
-        const int limSlot = endSlot + 8;   // after the hidden row/x-end slots, below kVecOff0
+        const char* e = std::getenv("VGRE_NATIVE_VECTOR");
+        if (e && e[0] == '0') return;
+        const bool sseOnly = e && e[0] == '4';
+        static const bool avx2 = vgre::cpu::supports("avx2");   // CPUID + OS-enabled ymm state
+        if (!sseOnly && avx2 && tryVectorLoopW(8, body, xBound, yBound, endSlot, rowSlot)) return;
+        tryVectorLoopW(4, body, xBound, yBound, endSlot, rowSlot);
+    }
+    bool tryVectorLoopW(int lanes, const std::vector<StmtPtr>& body, const Expr* xBound, const Expr* yBound,
+                        int endSlot, int rowSlot) {
+        if (!invariantInt(*xBound) || (yBound && !invariantInt(*yBound))) return false;
+        const int vbytes = 4 * lanes;
         const size_t mark = asm_.code.size();
         const bool okBefore = ok;
+        auto rollback = [&] {
+            asm_.code.resize(mark); asm_.pw = 4;
+            ok = okBefore; err.clear(); vlocals.clear(); voffs.clear();
+            return false;
+        };
         vok = true;
-        voffs.clear();
-        for (const StmtPtr& s : body) {
+        vlocals.clear(); voffs.clear();
+        const int limSlot = endSlot + 8;   // the slot above the hidden x-end slot
+        vslot0 = limSlot;
+        for (const StmtPtr& s : body)
             if (s->expr) collectOffsets(*s->expr);
+        if (!vok) return rollback();
+        // A slot `off` spans [rsp - off, rsp - off + vbytes): locals sit above the
+        // last offset slot and must end inside the 128-byte spill area.
+        int nextLocal = vslot0 + 8 * (int)voffs.size() + vbytes;
+        for (const StmtPtr& s : body) {
+            if (s->kind != Stmt::VarDecl) continue;
+            if (s->type.base != Type::Float || s->type.ptr != 0 || s->arraySize != 0) return rollback();
+            if (nextLocal > 128) return rollback();
+            vlocals[s->name] = nextLocal;
+            nextLocal += vbytes;
         }
-        if (!vok) { vlocals.clear(); voffs.clear(); return; }
-        // Set-up code runs before any vector slot is live: its expression scratch goes
-        // above every slot the loop uses (above the offset slots, in the locals area).
+        // Set-up code runs before any vector local is live: its expression scratch
+        // goes above the offset slots.
         const int savedScratch = scratchBase;
-        scratchBase = kVecLocal0;
+        scratchBase = vslot0 + 8 * (int)voffs.size();
         size_t skipY = 0;
         if (yBound) {                       // row < B holds for the whole call or for none of it
             emitInt(*yBound, 0); asm_.reloadEcx(rowSlot); asm_.cmpEcxEax();
             skipY = asm_.jgePlaceholder();
         }
-        emitInt(*xBound, 0); asm_.spillEax(limSlot);   // A: lanes [col, col+4) all satisfy col < A
+        emitInt(*xBound, 0); asm_.spillEax(limSlot);   // A: lanes [col, col+lanes) all satisfy col < A
         for (const auto& o : voffs) { emitInt(*o.first, 0); asm_.spillEax(o.second); }   // offsets, once per call
         scratchBase = savedScratch;
+        if (!ok) return rollback();
+        asm_.pw = lanes;
         const size_t top = asm_.code.size();
-        asm_.movEaxEsi(); asm_.addEaxImm(4);
-        asm_.cmpEaxSlot(endSlot); const size_t exitEnd = asm_.jgPlaceholder();   // col + 4 > xEnd
-        asm_.cmpEaxSlot(limSlot); const size_t exitLim = asm_.jgPlaceholder();   // col + 4 > A
+        asm_.movEaxEsi(); asm_.addEaxImm(lanes);
+        asm_.cmpEaxSlot(endSlot); const size_t exitEnd = asm_.jgPlaceholder();   // col + lanes > xEnd
+        asm_.cmpEaxSlot(limSlot); const size_t exitLim = asm_.jgPlaceholder();   // col + lanes > A
         for (const StmtPtr& s : body)
             if (!vstmt(*s) || !vok) { vok = false; break; }
-        if (!vok || !ok) {                  // outside the vector set: scalar loop only
-            asm_.code.resize(mark);
-            ok = okBefore; err.clear(); vlocals.clear(); voffs.clear();
-            return;
-        }
-        asm_.addEsiImm8(4);
+        if (!vok || !ok) return rollback();   // outside the vector set: scalar loop only
+        asm_.addEsiImm8((int8_t)lanes);
         asm_.jmpBackTo(top);
         asm_.patchHere(exitEnd); asm_.patchHere(exitLim);
+        if (lanes == 8) asm_.vzeroupper();   // clean upper state before the SSE scalar loop
         if (yBound) asm_.patchHere(skipY);
-        vectorLanes = 4;
+        asm_.pw = 4;
+        vectorLanes = lanes;
+        return true;
     }
 
     // Compile the whole kernel; returns false (with err) if it isn't in the subset.

@@ -47,10 +47,11 @@ public:
 
     virtual int numParams() const = 0;
 
-    // Threads run per pass of the generated thread loop: 4 when the body is in the
-    // lane-vectorized set (float data, see native_kernel_x64.cpp; one SSE lane per
-    // thread, bit-identical to the scalar loop, which still runs the leftover
-    // threads), else 1. VGRE_NATIVE_VECTOR=0 keeps every kernel scalar.
+    // Threads run per pass of the generated thread loop: 8 (AVX, on AVX2 hosts) or 4
+    // (SSE) when the body is in the lane-vectorized set (float data, see
+    // native_kernel_x64.cpp; one lane per thread, bit-identical to the scalar loop,
+    // which still runs the leftover threads), else 1. VGRE_NATIVE_VECTOR=0 keeps
+    // every kernel scalar; VGRE_NATIVE_VECTOR=4 keeps to SSE.
     virtual int lanes() const = 0;
 
     // The calling convention generated code uses on this host: "sysv", "win64",

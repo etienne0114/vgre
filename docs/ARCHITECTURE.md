@@ -120,10 +120,12 @@ no memory below `rsp` is used and libm calls are ABI-correct. Its unwind data is
 Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is only float
 locals, float loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
 `row * W + col`), literals, `+ - * /`, unary `-`, `sqrtf`, `fabsf`, `fminf`/`fmaxf`, float
-comparisons and `?:` on them, the thread loop runs four threads per pass, one per SSE lane
-(SSE2 is part of every x86-64 CPU, so no dispatch is needed); each packed instruction is the
-per-lane twin of the scalar code, so results are bit-identical, and the scalar loop runs the
-leftover threads. `VGRE_NATIVE_VECTOR=0` keeps every kernel scalar.
+comparisons and `?:` on them, the thread loop runs eight threads per pass in VEX-encoded
+AVX ymm lanes when the CPU and OS support AVX2 (checked at JIT time with CPUID/XGETBV), and
+four per pass in SSE xmm lanes otherwise (SSE2 is part of every x86-64 CPU); each packed
+instruction is the per-lane twin of the scalar code, so results are bit-identical, and the
+scalar loop runs the leftover threads. `VGRE_NATIVE_VECTOR=0` keeps every kernel scalar,
+`VGRE_NATIVE_VECTOR=4` keeps to SSE.
 
 **SSA backend.** VGRE-IR in SSA form (Braun et al. phi construction) → constant folding,
 dominator-scoped GVN, LICM, DCE → linear-scan register allocation (GPR + XMM/V registers,
