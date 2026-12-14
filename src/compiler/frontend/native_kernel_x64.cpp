@@ -12,7 +12,7 @@
 //   System V: those ARE the argument registers; spills go to the 128-byte red zone
 //             below rsp, and a libm call reserves a 152-byte frame around itself.
 //   Win64:    a prologue saves the callee-saved rdi/rsi, moves rcx/edx/r8d into
-//             rdi/esi/edx and reserves a fixed 168-byte frame (32-byte shadow space
+//             rdi/esi/edx and reserves a fixed 680-byte frame (32-byte shadow space
 //             + the spill area), so no memory below rsp is ever used and every libm
 //             call already has an aligned frame with shadow space. The prologue is
 //             described to the OS with RtlAddFunctionTable unwind data.
@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -60,9 +61,13 @@ namespace frontend {
 
 namespace {
 
-// Win64 frame: [rsp, rsp+32) shadow space for callees, [rsp+40, rsp+168) the spill
-// area. A System V red-zone offset `off` (1..128) maps to [rsp + kWinFrame - off].
-constexpr int32_t kWinFrame = 168;
+// Win64 frame: [rsp, rsp+32) shadow space for callees, [rsp+40, rsp+680) the spill
+// area. A System V spill offset `off` maps to [rsp + kWinFrame - off]: 1..128 are the
+// scalar code's (the System V red zone), 129..640 the vector loop's.
+constexpr int32_t kWinFrame = 680;
+// System V: the vector loop reserves this much below the red zone (`sub rsp`) for its
+// slots, which then sit at offsets 129..kVecFrame from the entry rsp.
+constexpr int32_t kVecFrame = 512;
 
 // ── x86-64 byte emitter (only the instructions this JIT needs) ───────────────
 // GPRs: rax=0, rcx=1, rdx=2 (all we scratch). xmm regs by number.
@@ -88,6 +93,9 @@ struct X64 {
     size_t jmpPlaceholder() { u8(0xE9);            size_t at = code.size(); u32(0); return at; }  // jmp rel32 (forward)
     void patchHere(size_t at) { patchRel32(at, code.size()); }
     void jmpBackTo(size_t target) { u8(0xE9); size_t at = code.size(); u32(0); patchRel32(at, target); }  // jmp target
+    size_t jnePlaceholder() { u8(0x0F); u8(0x85); size_t at = code.size(); u32(0); return at; }  // jne rel32
+    void testEaxEax() { u8(0x85); u8(0xC0); }             // test eax, eax
+    void andEaxImm(uint32_t v) { u8(0x25); u32(v); }      // and eax, imm32
     void cdq() { u8(0x99); }                              // sign-extend eax into edx:eax
     void idivEcx() { u8(0xF7); u8(0xF9); }                // idiv ecx: eax=quotient, edx=remainder
     void movEaxEdx() { u8(0x89); u8(0xD0); }              // mov eax, edx
@@ -95,7 +103,7 @@ struct X64 {
     // (add rsp; pop; pop; ret) so the OS unwinder recognises it.
     void ret() {
         if (win64) {
-            u8(0x48); u8(0x81); u8(0xC4); u32((uint32_t)kWinFrame);   // add rsp, 168
+            u8(0x48); u8(0x81); u8(0xC4); u32((uint32_t)kWinFrame);   // add rsp, kWinFrame
             u8(0x5E);                                                 // pop rsi
             u8(0x5F);                                                 // pop rdi
         }
@@ -106,19 +114,24 @@ struct X64 {
     void win64Prologue() {
         u8(0x57);                                                     // push rdi
         u8(0x56);                                                     // push rsi
-        u8(0x48); u8(0x81); u8(0xEC); u32((uint32_t)kWinFrame);       // sub rsp, 168
+        u8(0x48); u8(0x81); u8(0xEC); u32((uint32_t)kWinFrame);       // sub rsp, kWinFrame
         prologEnd = code.size();
         u8(0x48); u8(0x89); u8(0xCF);                                 // mov rdi, rcx (args)
         u8(0x89); u8(0xD6);                                           // mov esi, edx (x)
         u8(0x44); u8(0x89); u8(0xC2);                                 // mov edx, r8d (y)
         u8(0x44); u8(0x89); u8(0xC9);                                 // mov ecx, r9d (x end)
     }
-    // ModRM/SIB/disp for a spill slot: System V [rsp - off] (red zone, disp8);
-    // Win64 [rsp + kWinFrame - off] (inside the reserved frame, disp32).
+    // ModRM/SIB/disp for a spill slot `off` below the entry rsp: System V [rsp - off]
+    // (red zone), or [rsp + vshift - off] while the vector loop has moved rsp down by
+    // vshift; Win64 [rsp + kWinFrame - off] (inside the reserved frame).
+    int vshift = 0;
     void slot(int reg, int off) {
-        if (win64) { u8((uint8_t)(0x84 | (reg << 3))); u8(0x24); u32((uint32_t)(kWinFrame - off)); }
-        else       { u8((uint8_t)(0x44 | (reg << 3))); u8(0x24); u8((uint8_t)(-off)); }
+        const int32_t d = win64 ? kWinFrame - off : vshift - off;
+        if (d >= -128 && d <= 127) { u8((uint8_t)(0x44 | (reg << 3))); u8(0x24); u8((uint8_t)(int8_t)d); }
+        else { u8((uint8_t)(0x84 | (reg << 3))); u8(0x24); u32((uint32_t)d); }
     }
+    void subRspImm(int32_t v) { u8(0x48); u8(0x81); u8(0xEC); u32((uint32_t)v); }   // sub rsp, imm32
+    void addRspImm(int32_t v) { u8(0x48); u8(0x81); u8(0xC4); u32((uint32_t)v); }   // add rsp, imm32
 
     // movss xmm, [base + rsi*4]   /   movss [base + rsi*4], xmm   (base in rcx/rdx)
     void movssLoadIdx(int xmm, int base) { u8(0xF3); u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }
@@ -252,6 +265,16 @@ struct X64 {
         else { movssLoad(r, base); broadcastLane0(r); }
     }
     void vzeroupper() { u8(0xC5); u8(0xF8); u8(0x77); }
+    // AVX masked moves (8 lanes only): lanes whose mask sign bit is clear are neither
+    // read (they load 0) nor written, and never fault — the lanes of threads that do
+    // not take a branch.  vmaskmovps ymm r, ymm m, [base + idx*4] / [base + idx*4], ymm m, ymm r
+    void vmaskmovMem(uint8_t opc, int r, int m, int base, bool idxRax) {
+        u8(0xC4); u8(0xE2); u8((uint8_t)(((~m & 15) << 3) | 4 | 1)); u8(opc);
+        u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | ((idxRax ? 0 : 6) << 3) | base));
+    }
+    void vmaskLoad(int r, int m, int base, bool idxRax) { vmaskmovMem(0x2C, r, m, base, idxRax); }
+    void vmaskStore(int base, int m, int r, bool idxRax) { vmaskmovMem(0x2E, r, m, base, idxRax); }
+    void vtestps(int a, int b) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x0E); u8((uint8_t)(0xC0 | (a << 3) | b)); }   // ZF = no sign bit of a & b set
     // Packed 32-bit integer forms (66-prefixed; the 0F38 ones are SSE4.1 at 4 lanes,
     // AVX2 at 8). Two's-complement wrap, like the scalar add/sub/imul on r32.
     void pfx66(int vvvv) { if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4 | 1)); } else { u8(0x66); u8(0x0F); } }
@@ -670,6 +693,11 @@ struct Lowerer {
                 if (e.str == "+") { emitInt(*e.args[0], depth); return; }
                 if (e.str == "-") { emitInt(*e.args[0], depth); asm_.negEax(); return; }
                 if (e.str == "~") { emitInt(*e.args[0], depth); asm_.notEax(); return; }
+                if (e.str == "!") {   // (x == 0) ? 1 : 0 — x an int expression (a comparison included)
+                    if (!isIntExpr(*e.args[0])) { fail("native: '!' of a float value"); return; }
+                    emitInt(*e.args[0], depth); asm_.testEaxEax(); asm_.setccAl(0x94); asm_.movzxEaxAl();
+                    return;
+                }
                 fail("native: int unary '" + e.str + "'"); return;
             }
             case Expr::Cast: {     // (int)x
@@ -684,6 +712,19 @@ struct Lowerer {
                 // A bare int comparison yields 0 / 1 (signed cmp + setcc + zero-extend).
                 { uint8_t cc = e.str == "<" ? 0x9C : e.str == "<=" ? 0x9E : e.str == ">" ? 0x9F
                              : e.str == ">=" ? 0x9D : e.str == "==" ? 0x94 : e.str == "!=" ? 0x95 : 0;
+                  if (cc && !(isIntExpr(*e.args[0]) && isIntExpr(*e.args[1]))) {
+                    // A float comparison as an int value (an `if` condition, `!`): the
+                    // same cmpss mask as emitFloat's comparison, its low bit as 0 / 1.
+                    uint8_t pred; bool swap;
+                    if (!cmpPredicate(e.str, pred, swap)) { fail("native: float comparison"); return; }
+                    const int off = evalSlot(depth);
+                    emitFloat(*e.args[0], depth); asm_.spillXmm(0, off);       // [off] = L
+                    emitFloat(*e.args[1], depth + 1); asm_.reloadXmm(1, off);  // xmm1 = L, xmm0 = R
+                    if (swap) { asm_.cmpss(0, 1, pred); asm_.movapsXmm(1, 0); }
+                    else       asm_.cmpss(1, 0, pred);
+                    asm_.movdEaxFromXmm(1); asm_.andEaxImm(1);                 // eax = (L pred R) ? 1 : 0
+                    return;
+                  }
                   if (cc) {
                     const int off = evalSlot(depth);
                     emitInt(*e.args[0], depth); asm_.spillEax(off);       // [off] = L
@@ -858,6 +899,30 @@ struct Lowerer {
         return true;
     }
 
+    // Jump (patch sites appended to `to`) when condition `c` evaluates to `sense`.
+    // `&&` and `||` short-circuit exactly as C does: the right side is not evaluated
+    // (and so its loads not performed) when the left side decides.
+    void emitBranch(const Expr& c, bool sense, std::vector<size_t>& to) {
+        if (!ok) return;
+        if (c.kind == Expr::Binary && c.args.size() == 2 && (c.str == "&&" || c.str == "||")) {
+            const bool isAnd = c.str == "&&";
+            if (sense != isAnd) {          // && to false / || to true: either side decides
+                emitBranch(*c.args[0], sense, to); emitBranch(*c.args[1], sense, to);
+            } else {                       // && to true / || to false: both sides needed
+                std::vector<size_t> skip;
+                emitBranch(*c.args[0], !sense, skip);
+                emitBranch(*c.args[1], sense, to);
+                for (size_t at : skip) asm_.patchHere(at);
+            }
+            return;
+        }
+        if (c.kind == Expr::Unary && c.str == "!" && c.args.size() == 1) { emitBranch(*c.args[0], !sense, to); return; }
+        if (!isIntExpr(c)) { fail("native: if condition must be an int value or a comparison"); return; }
+        emitInt(c, 0); if (!ok) return;
+        asm_.testEaxEax();
+        to.push_back(sense ? asm_.jnePlaceholder() : asm_.jePlaceholder());
+    }
+
     // A single body statement (recursively used for loop bodies).
     bool emitStmt(const Stmt& s) {
         switch (s.kind) {
@@ -873,6 +938,22 @@ struct Lowerer {
                 if (!s.expr) { err = "native: empty statement"; return false; }
                 return emitAssignExpr(*s.expr);
             case Stmt::For: return emitFor(s);
+            case Stmt::Block:
+                for (const StmtPtr& b : s.body) if (!emitStmt(*b) || !ok) return false;
+                return true;
+            case Stmt::If: {   // if (c) { … } [else { … }] — short-circuit && / ||, as C
+                if (!s.expr) { err = "native: if without a condition"; return false; }
+                std::vector<size_t> toElse;
+                emitBranch(*s.expr, false, toElse);
+                if (!ok) { if (err.empty()) err = "native: unsupported if condition"; return false; }
+                for (const StmtPtr& b : s.body) if (!emitStmt(*b) || !ok) return false;
+                if (s.elseBody.empty()) { for (size_t at : toElse) asm_.patchHere(at); return true; }
+                const size_t toEnd = asm_.jmpPlaceholder();
+                for (size_t at : toElse) asm_.patchHere(at);
+                for (const StmtPtr& b : s.elseBody) if (!emitStmt(*b) || !ok) return false;
+                asm_.patchHere(toEnd);
+                return true;
+            }
             default: err = "native: unsupported statement in body"; return false;
         }
     }
@@ -922,10 +1003,13 @@ struct Lowerer {
     // bit-identical to running that thread alone. Threads still in range of the guard
     // but not filling the lanes, and kernels outside this set, run in the scalar loop
     // that follows.
-    // Values live in xmm/ymm 0..5 (volatile under both ABIs). Spill slots, upward from
-    // the hidden x-end slot: the lane limit (endSlot + 8), one 8-byte slot per
-    // invariant offset of `p[col + off]` accesses, then one 16/32-byte slot per float
-    // local — all inside the 128-byte spill area.
+    // Values live in xmm/ymm 0..5 (volatile under both ABIs). The loop's own slots sit
+    // below the scalar code's 128 bytes (System V: in kVecFrame bytes the loop reserves
+    // with `sub rsp`; Win64: in the larger fixed frame), upward from kVecSlot0: the
+    // lane limit, one 8-byte slot per invariant offset of `p[col + off]` accesses,
+    // then one 16/32-byte slot per local.
+    static constexpr int kVecSlot0 = 136;
+    int vecSlotMax() const { return asm_.win64 ? kWinFrame - 40 : kVecFrame; }
     std::vector<std::pair<const Expr*, int>> voffs;   // offset expression → its slot
     static constexpr int kVecRegs = 6;
     std::unordered_map<std::string, int> vlocals;   // float or int local → slot offset
@@ -935,6 +1019,15 @@ struct Lowerer {
     bool vHasSse41() const { static const bool v = vgre::cpu::supports("sse4.1"); return asm_.pw == 8 || v; }
     bool vok = true;
     void vfail() { vok = false; }
+    // Inside an `if` (8 lanes only): the slot holding the active-lane mask (0: all
+    // lanes active). Loads and stores are masked by it, local updates blended.
+    int vmaskSlot = 0;
+    int vnext = 0;   // next free vector slot
+    int vallocSlot() {
+        const int at = vnext; vnext += 4 * asm_.pw;
+        if (at > vecSlotMax()) { vfail(); return kVecSlot0; }
+        return at;
+    }
 
     // Integer expression fixed for a whole call (a guard bound; with allowRow, an
     // access offset): literals, int scalar params, the row index, + - * of them.
@@ -970,7 +1063,7 @@ struct Lowerer {
     int offSlot(const Expr* off) {   // the slot of an offset expression, allocated on first use
         for (auto& p : voffs) if (p.first == off) return p.second;
         const int at = vslot0 + 8 * (int)(voffs.size() + 1);
-        if (at > 120) { vfail(); return 0; }
+        if (at > vecSlotMax()) { vfail(); return 0; }
         voffs.push_back({off, at});
         return at;
     }
@@ -979,6 +1072,12 @@ struct Lowerer {
         for (const auto& a : e.args) if (a) collectOffsets(*a);
     }
 
+    // Register r = the lanes at [rcx + (rax or rsi)*4]; masked inside an `if`.
+    void vload(int r, bool idxRax) {
+        if (vmaskSlot) { asm_.movupsLoadSlot(r, vmaskSlot); asm_.vmaskLoad(r, r, 1, idxRax); }
+        else if (idxRax) asm_.movupsLoadIdxRax(r, 1);
+        else asm_.movupsLoadIdx(r, 1);
+    }
     void vconst(uint32_t bits, int r) { asm_.movImmEax(bits); asm_.movdP(r); asm_.broadcastLane0(r); }
 
     // Every lane of a float expression into vector register r; may clobber xmm r+1.., never below r.
@@ -1008,7 +1107,7 @@ struct Lowerer {
                 if (!p || p->type.base != Type::Float || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
                 if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }   // eax = off + col (32-bit, as the scalar index)
                 asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
-                if (off) asm_.movupsLoadIdxRax(r, 1); else asm_.movupsLoadIdx(r, 1);
+                vload(r, off != nullptr);
                 return;
             }
             case Expr::Unary: {
@@ -1110,7 +1209,7 @@ struct Lowerer {
                 if (!p || p->type.base != Type::Int || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
                 if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
                 asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
-                if (off) asm_.movupsLoadIdxRax(r, 1); else asm_.movupsLoadIdx(r, 1);
+                vload(r, off != nullptr);
                 return;
             }
             case Expr::Unary: {
@@ -1138,13 +1237,9 @@ struct Lowerer {
                 const bool cmp = o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=";
                 if (cmp) {
                     if (!isIntExpr(*e.args[0]) || !isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
-                    ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
-                    // mask: L > R (pcmpgtd r, r+1), R > L, or L == R; <=, >=, != negate one of them
-                    if (o == ">" || o == "<=") asm_.intOp(0x66, r, r + 1);
-                    else if (o == "<" || o == ">=") { asm_.intOp(0x66, r + 1, r); asm_.movapsP(r, r + 1); }
-                    else asm_.intOp(0x76, r, r + 1);
+                    const bool neg = ivcmp(e, r);
                     asm_.shiftImm(2, r, 31);   // all-ones → 1
-                    if (o == "<=" || o == ">=" || o == "!=") { vconst(1u, r + 1); asm_.intOp(0xEF, r, r + 1); }
+                    if (neg) { vconst(1u, r + 1); asm_.intOp(0xEF, r, r + 1); }
                     return;
                 }
                 const uint8_t opc = o == "+" ? 0xFE : o == "-" ? 0xFA : o == "&" ? 0xDB : o == "|" ? 0xEB : o == "^" ? 0xEF : 0;
@@ -1165,6 +1260,56 @@ struct Lowerer {
         }
     }
 
+    // Int comparison of int operands: a mask in r that is either the comparison or, when
+    // this returns true, its negation (<=, >=, != are the negations of >, <, ==).
+    bool ivcmp(const Expr& e, int r) {
+        const std::string& o = e.str;
+        ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+        if (o == ">" || o == "<=") asm_.intOp(0x66, r, r + 1);                              // L > R
+        else if (o == "<" || o == ">=") { asm_.intOp(0x66, r + 1, r); asm_.movapsP(r, r + 1); }   // R > L
+        else asm_.intOp(0x76, r, r + 1);                                                    // L == R
+        return o == "<=" || o == ">=" || o == "!=";
+    }
+    void vnot(int r) { asm_.intOp(0x76, r + 1, r + 1); asm_.arithPs(0x57, r, r + 1); }   // r ^= all-ones; clobbers r+1
+
+    // An `if` condition as a lane mask (all-ones where true) in register r. `&&` / `||`
+    // evaluate their right side with the lanes the left side has not decided, so its
+    // loads are masked exactly as C's short-circuit skips them.
+    void vcond(const Expr& c, int r) {
+        if (!vok) return;
+        if (r + 3 >= kVecRegs) { vfail(); return; }
+        if (c.kind == Expr::Binary && c.args.size() == 2 && (c.str == "&&" || c.str == "||")) {
+            const bool isAnd = c.str == "&&";
+            vcond(*c.args[0], r);
+            if (!vok) return;
+            const int vmark = vnext;   // these slots are dead once the condition is built
+            const int lslot = vallocSlot(), rest = vallocSlot();
+            asm_.movupsStoreSlot(r, lslot);                         // L
+            if (!isAnd) vnot(r);                                    // lanes still open: L (&&) / !L (||)
+            if (vmaskSlot) { asm_.movupsLoadSlot(r + 1, vmaskSlot); asm_.arithPs(0x54, r, r + 1); }
+            asm_.movupsStoreSlot(r, rest);
+            const int saved = vmaskSlot; vmaskSlot = rest;
+            vcond(*c.args[1], r);                                   // R, its loads masked
+            vmaskSlot = saved;
+            asm_.movupsLoadSlot(r + 1, lslot);
+            asm_.arithPs(isAnd ? 0x54 : 0x56, r, r + 1);            // L && R / L || R
+            vnext = vmark;
+            return;
+        }
+        if (c.kind == Expr::Unary && c.str == "!" && c.args.size() == 1) { vcond(*c.args[0], r); vnot(r); return; }
+        uint8_t pred; bool swap;
+        if (c.kind == Expr::Binary && c.args.size() == 2 && cmpPredicate(c.str, pred, swap) &&
+            !(isIntExpr(*c.args[0]) && isIntExpr(*c.args[1]))) { vmask(c, pred, swap, r); return; }   // float compare
+        if (c.kind == Expr::Binary && c.args.size() == 2 && (c.str == "<" || c.str == "<=" || c.str == ">" ||
+            c.str == ">=" || c.str == "==" || c.str == "!=")) {
+            if (ivcmp(c, r)) vnot(r);
+            return;
+        }
+        if (!isIntExpr(c)) { vfail(); return; }
+        ivexpr(c, r);                                               // int value: != 0
+        asm_.intOp(0xEF, r + 1, r + 1); asm_.intOp(0x76, r, r + 1); vnot(r);
+    }
+
     // The compare mask of `L pred R` (operands as floats) into register r; clobbers r+1.
     void vmask(const Expr& c, uint8_t pred, bool swap, int r) {
         vexpr(*c.args[0], r); vexpr(*c.args[1], r + 1);
@@ -1172,8 +1317,51 @@ struct Lowerer {
         else asm_.cmpps(r, r + 1, pred);                                       // L pred R
     }
 
+    // Store register 0 into a local's slot: whole inside straight-line code, only the
+    // active lanes inside an `if` (the others keep their value). Clobbers 1, 2.
+    void vsetLocal(int slot) {
+        if (vmaskSlot) {
+            asm_.movupsLoadSlot(1, slot); asm_.movupsLoadSlot(2, vmaskSlot);
+            asm_.arithPs(0x54, 0, 2); asm_.arithPs(0x55, 2, 1); asm_.arithPs(0x56, 0, 2);   // (new & m) | (old & ~m)
+        }
+        asm_.movupsStoreSlot(0, slot);
+    }
+    bool vstmts(const std::vector<StmtPtr>& ss) {
+        for (const StmtPtr& b : ss) if (!vstmt(*b) || !vok) return false;
+        return true;
+    }
     bool vstmt(const Stmt& s) {
-        if (s.kind == Stmt::VarDecl) {
+        if (s.kind == Stmt::Block) return vstmts(s.body);
+        if (s.kind == Stmt::If) {
+            if (asm_.pw != 8 || !s.expr) return false;   // masked loads/stores are AVX
+            const int vmark = vnext;   // the masks' slots are dead after the statement
+            struct Restore { int& v; int m; ~Restore() { v = m; } } restore{vnext, vmark};
+            vcond(*s.expr, 0); if (!vok) return false;
+            const int cslot = vallocSlot(), tslot = vallocSlot(), eslot = vallocSlot();
+            if (!vok) return false;
+            asm_.movupsStoreSlot(0, cslot);
+            if (vmaskSlot) { asm_.movupsLoadSlot(1, vmaskSlot); asm_.arithPs(0x54, 0, 1); }
+            asm_.movupsStoreSlot(0, tslot);                    // then: active & cond
+            const int saved = vmaskSlot;
+            asm_.vtestps(0, 0); size_t skipThen = asm_.jePlaceholder();   // no lane takes it
+            vmaskSlot = tslot;
+            const bool okThen = vstmts(s.body);
+            vmaskSlot = saved;
+            if (!okThen) return false;
+            asm_.patchHere(skipThen);
+            if (s.elseBody.empty()) return true;
+            asm_.movupsLoadSlot(0, cslot); vnot(0);
+            if (vmaskSlot) { asm_.movupsLoadSlot(1, vmaskSlot); asm_.arithPs(0x54, 0, 1); }
+            asm_.movupsStoreSlot(0, eslot);                    // else: active & !cond
+            asm_.vtestps(0, 0); size_t skipElse = asm_.jePlaceholder();
+            vmaskSlot = eslot;
+            const bool okElse = vstmts(s.elseBody);
+            vmaskSlot = saved;
+            if (!okElse) return false;
+            asm_.patchHere(skipElse);
+            return true;
+        }
+        if (s.kind == Stmt::VarDecl) {   // a fresh variable: every lane may be written
             auto it = vlocals.find(s.name);
             if (it == vlocals.end() || !s.expr) return false;
             if (vIntLocal(s.name)) ivexpr(*s.expr, 0); else vexpr(*s.expr, 0);
@@ -1189,7 +1377,7 @@ struct Lowerer {
             const int slot = vlocals[x.args[0]->str];
             vconst(1u, 1); asm_.movupsLoadSlot(0, slot);
             asm_.intOp(x.str[x.str.size() - 1] == '+' ? 0xFE : 0xFA, 0, 1);
-            asm_.movupsStoreSlot(0, slot);
+            vsetLocal(slot);
             return true;
         }
         if (x.kind != Expr::Assign || x.args.size() != 2) return false;
@@ -1205,7 +1393,9 @@ struct Lowerer {
             if (!vok) return false;
             if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
             asm_.movArg(2, paramIndex(lhs.args[0]->str)); asm_.deref(2);
-            if (off) asm_.movupsStoreIdxRax(2, 0); else asm_.movupsStoreIdx(2, 0);
+            if (vmaskSlot) { asm_.movupsLoadSlot(1, vmaskSlot); asm_.vmaskStore(2, 1, 0, off != nullptr); }
+            else if (off) asm_.movupsStoreIdxRax(2, 0);
+            else asm_.movupsStoreIdx(2, 0);
             return true;
         }
         if (lhs.kind != Expr::Ident) return false;
@@ -1215,7 +1405,7 @@ struct Lowerer {
         if (op == "=") {
             if (isInt) ivexpr(rhs, 0); else vexpr(rhs, 0);
             if (!vok) return false;
-            asm_.movupsStoreSlot(0, it->second); return true;
+            vsetLocal(it->second); return true;
         }
         if (isInt) {   // the scalar code's int compounds: += -= *=
             const uint8_t opc = op == "+=" ? 0xFE : op == "-=" ? 0xFA : 0;
@@ -1224,7 +1414,7 @@ struct Lowerer {
             ivexpr(rhs, 1); if (!vok) return false;
             asm_.movupsLoadSlot(0, it->second);
             if (mul) asm_.intOp38(0x40, 0, 1); else asm_.intOp(opc, 0, 1);   // local op rhs
-            asm_.movupsStoreSlot(0, it->second);
+            vsetLocal(it->second);
             return true;
         }
         const uint8_t opc = op == "+=" ? 0x58 : op == "-=" ? 0x5C : op == "*=" ? 0x59 : op == "/=" ? 0x5E : 0;
@@ -1232,7 +1422,7 @@ struct Lowerer {
         vexpr(rhs, 1); if (!vok) return false;     // xmm1 = rhs
         asm_.movupsLoadSlot(0, it->second);         // xmm0 = local
         asm_.arithPs(opc, 0, 1);                    // local op rhs (the scalar operand order)
-        asm_.movupsStoreSlot(0, it->second);
+        vsetLocal(it->second);
         return true;
     }
 
@@ -1257,32 +1447,41 @@ struct Lowerer {
         const size_t mark = asm_.code.size();
         const bool okBefore = ok;
         auto rollback = [&] {
-            asm_.code.resize(mark); asm_.pw = 4;
+            asm_.code.resize(mark); asm_.pw = 4; asm_.vshift = 0; vmaskSlot = 0;
             ok = okBefore; err.clear(); vlocals.clear(); vlocalInt.clear(); voffs.clear();
             return false;
         };
         vok = true;
         vlocals.clear(); vlocalInt.clear(); voffs.clear();
-        const int limSlot = endSlot + 8;   // the slot above the hidden x-end slot
+        const int limSlot = kVecSlot0;
         vslot0 = limSlot;
-        for (const StmtPtr& s : body)
-            if (s->expr) collectOffsets(*s->expr);
+        std::function<void(const std::vector<StmtPtr>&)> offsetsIn = [&](const std::vector<StmtPtr>& ss) {
+            for (const StmtPtr& s : ss) { if (s->expr) collectOffsets(*s->expr); offsetsIn(s->body); offsetsIn(s->elseBody); }
+        };
+        offsetsIn(body);
         if (!vok) return rollback();
         // A slot `off` spans [rsp - off, rsp - off + vbytes): locals sit above the
-        // last offset slot and must end inside the 128-byte spill area.
-        int nextLocal = vslot0 + 8 * (int)voffs.size() + vbytes;
-        for (const StmtPtr& s : body) {
-            if (s->kind != Stmt::VarDecl) continue;
-            if ((s->type.base != Type::Float && s->type.base != Type::Int) || s->type.ptr != 0 || s->arraySize != 0) return rollback();
-            if (nextLocal > 128) return rollback();
-            vlocals[s->name] = nextLocal;
-            vlocalInt[s->name] = s->type.base == Type::Int;
-            nextLocal += vbytes;
-        }
-        // Set-up code runs before any vector local is live: its expression scratch
-        // goes above the offset slots.
-        const int savedScratch = scratchBase;
-        scratchBase = vslot0 + 8 * (int)voffs.size();
+        // last offset slot and must stay inside the loop's slot area.
+        // (Branch locals too; a name declared again in a later scope keeps its slot — the
+        // scalar pre-pass has already rejected shadowing and type changes.)
+        asm_.pw = lanes; vnext = vslot0 + 8 * (int)voffs.size() + vbytes; vmaskSlot = 0;
+        std::function<bool(const std::vector<StmtPtr>&)> localsIn = [&](const std::vector<StmtPtr>& ss) -> bool {
+            for (const StmtPtr& s : ss) {
+                if (s->kind == Stmt::VarDecl && !vlocals.count(s->name)) {
+                    if ((s->type.base != Type::Float && s->type.base != Type::Int) || s->type.ptr != 0 || s->arraySize != 0) return false;
+                    vlocals[s->name] = vallocSlot();
+                    vlocalInt[s->name] = s->type.base == Type::Int;
+                }
+                if (!localsIn(s->body) || !localsIn(s->elseBody)) return false;
+            }
+            return vok;
+        };
+        const bool localsOk = localsIn(body);
+        asm_.pw = 4;
+        if (!localsOk) return rollback();
+        // Set-up code evaluates the bounds and offsets with the scalar code's scratch
+        // slots (nothing of the scalar code is live there yet).
+        if (!asm_.win64) { asm_.subRspImm(kVecFrame); asm_.vshift = kVecFrame; }
         size_t skipY = 0;
         if (yBound) {                       // row < B holds for the whole call or for none of it
             emitInt(*yBound, 0); asm_.reloadEcx(rowSlot); asm_.cmpEcxEax();
@@ -1290,7 +1489,6 @@ struct Lowerer {
         }
         emitInt(*xBound, 0); asm_.spillEax(limSlot);   // A: lanes [col, col+lanes) all satisfy col < A
         for (const auto& o : voffs) { emitInt(*o.first, 0); asm_.spillEax(o.second); }   // offsets, once per call
-        scratchBase = savedScratch;
         if (!ok) return rollback();
         asm_.pw = lanes;
         const size_t top = asm_.code.size();
@@ -1305,6 +1503,7 @@ struct Lowerer {
         asm_.patchHere(exitEnd); asm_.patchHere(exitLim);
         if (lanes == 8) asm_.vzeroupper();   // clean upper state before the SSE scalar loop
         if (yBound) asm_.patchHere(skipY);
+        if (!asm_.win64) { asm_.addRspImm(kVecFrame); asm_.vshift = 0; }
         asm_.pw = 4;
         vectorLanes = lanes;
         return true;
@@ -1386,12 +1585,42 @@ struct Lowerer {
         // overhead); xEnd lives in this hidden slot.
         const int endSlot = 8 * (nLocals + 1);
         ++nLocals;
-        for (const StmtPtr& s : body) {
-            if (s->kind == Stmt::VarDecl) { if (!registerLocal(*s)) return false; }
-            else if (s->kind == Stmt::For && s->forInit && s->forInit->kind == Stmt::VarDecl) {
-                if (!registerLocal(*s->forInit)) return false;
+        // Locals of `if` branches get slots too. A name may be declared again once its
+        // scope has ended (sequential loops' `int j`, then/else branches): with the same
+        // type it reuses the slot. Shadowing a name still in scope is left to the other
+        // tiers.
+        std::vector<std::vector<std::string>> scopes;
+        auto inScope = [&](const std::string& n) {
+            for (const auto& sc : scopes) for (const auto& v : sc) if (v == n) return true;
+            return false;
+        };
+        auto declare = [&](const Stmt& d) -> bool {
+            if (inScope(d.name) || d.name == idxVar || d.name == rowVar) { err = "native: local '" + d.name + "' shadows another"; return false; }
+            auto it = locals.find(d.name);
+            if (it != locals.end()) {
+                if (it->second.isFloat != (d.type.base == Type::Float) || d.type.ptr != 0 || d.arraySize != 0 || !d.expr) {
+                    err = "native: local '" + d.name + "' redeclared with another type"; return false;
+                }
+            } else if (!registerLocal(d)) return false;
+            scopes.back().push_back(d.name);
+            return true;
+        };
+        std::function<bool(const std::vector<StmtPtr>&)> registerAll = [&](const std::vector<StmtPtr>& ss) -> bool {
+            scopes.emplace_back();
+            bool good = true;
+            for (const StmtPtr& s : ss) {
+                if (s->kind == Stmt::VarDecl) good = declare(*s);
+                else if (s->kind == Stmt::For && s->forInit && s->forInit->kind == Stmt::VarDecl) {
+                    scopes.emplace_back(); good = declare(*s->forInit); scopes.pop_back();
+                }
+                else if (s->kind == Stmt::Block) good = registerAll(s->body);
+                else if (s->kind == Stmt::If) good = registerAll(s->body) && registerAll(s->elseBody);
+                if (!good) break;
             }
-        }
+            scopes.pop_back();
+            return good;
+        };
+        if (!registerAll(body)) return false;
         scratchBase = 8 * nLocals;
 
         // Prologue: (Win64: frame + argument moves) col in esi (zero-extended);

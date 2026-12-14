@@ -4,6 +4,34 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: `if`/`else` in kernel bodies, scalar and under lane masks
+
+- The native JIT compiled only straight-line bodies (plus `for` loops); a kernel with an `if`
+  inside its guard went to the slower tiers. It now compiles `if`/`else`, nested, with
+  conditions built from int values, int and float comparisons (`cmpss`, NaN-correct), `!`,
+  and `&&`/`||` that short-circuit as in C (the right side's loads are not performed when the
+  left side decides). Locals declared inside branches get their own slots; a name declared
+  again after its scope has ended (sequential loops' `int j`, then/else) reuses its slot;
+  shadowing a name still in scope is left to the other tiers.
+- On AVX2 hosts these bodies also run eight threads per pass: each `if` computes a lane mask
+  (the enclosing mask AND the condition; `else` gets the enclosing mask AND NOT it), loads and
+  stores inside run as `vmaskmovps` — a lane whose thread does not take the branch neither
+  reads nor writes, so it cannot fault — and local updates are blended into the inactive
+  lanes' old values. `&&`/`||` evaluate their right side under the lanes the left side left
+  open. A branch no lane takes is skipped (`vtestps`). SSE has no masked store, so with SSE
+  these kernels run on the scalar loop.
+- The vector loop's slots moved out of the 128-byte System V red zone: the loop reserves
+  512 bytes with `sub rsp` (Win64: the fixed frame grew from 168 to 680 bytes), so locals and
+  masks no longer compete with the scalar code's slots.
+- `CudaNative`: 500 random kernels with nested `if`/`else`, `&&`/`||`/`!`, float and int
+  conditions, local updates and stores in branches, compared bit for bit at default width,
+  forced SSE and scalar, and against the compiled tier — all compile natively, 462 run on
+  eight lanes, 0 mismatches. Kernels whose branch-guarded and `&&`-guarded loads would read
+  past an array that ends at an inaccessible page run without faulting. Eight mutations
+  caught (unmasked branch loads — a fault — or stores, no blend of local updates, `else`
+  without negation, `&&` right side unmasked — a fault — the empty-branch skip inverted,
+  `||` combined as `&&`, the enclosing mask ignored).
+
 ## 2026-12-14 — Native JIT: integer lanes
 
 - The native JIT's vector thread loop now takes int data as well as float: `int*` loads and

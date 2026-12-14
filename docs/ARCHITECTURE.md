@@ -121,7 +121,9 @@ Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is 
 or int locals, float/int loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
 `row * W + col`), literals, the thread index, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
 `fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
-shifts, comparisons and `min`/`max`, and int→float casts, the thread loop runs eight threads per pass in VEX-encoded
+shifts, comparisons and `min`/`max`, int→float casts, and `if`/`else` (lane masks, with
+masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
+threads would), the thread loop runs eight threads per pass in VEX-encoded
 AVX ymm lanes when the CPU and OS support AVX2 (checked at JIT time with CPUID/XGETBV), and
 four per pass in SSE xmm lanes otherwise (SSE2 is part of every x86-64 CPU); each packed
 instruction is the per-lane twin of the scalar code, so results are bit-identical, and the

@@ -21,6 +21,13 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#if defined(_WIN32)
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 using namespace vgre::compiler::frontend;
 
@@ -246,6 +253,58 @@ static std::string genIV(int d, int nloc) {
     if (k == 5 && rnd() % 4 == 0) return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " / " : " % ") + genIV(d - 1, nloc) + ")";
     static const char* ops[] = {"+", "-", "*", "&", "|", "^"};
     return "(" + genIV(d - 1, nloc) + " " + ops[rnd() % 6] + " " + genIV(d - 1, nloc) + ")";
+}
+
+// A random `if` condition for the conditional-body sweep: float comparisons over the
+// locals/loads, int tests on the mask array and the thread index, combined with
+// && / || / ! (short-circuit: a guarded load x[i + 1] sits behind `i + 1 < n`).
+static std::string genCond(int d, int nloc) {
+    if (d <= 0 || rnd() % 3 == 0) {
+        static const char* c[] = {"<", "<=", ">", ">=", "==", "!="};
+        switch (rnd() % 6) {
+            case 0: case 1: return "(" + genLocExpr(rint(0, 2), nloc) + " " + c[rnd() % 6] + " " + genLocExpr(rint(0, 1), nloc) + ")";
+            case 2: return "(m[i] " + std::string(c[rnd() % 6]) + " " + std::to_string((int)(rnd() % 5) - 2) + ")";
+            case 3: return "((i & " + std::to_string(1 + rnd() % 7) + ") == " + std::to_string(rnd() % 3) + ")";
+            case 4: return "(i + 1 < n && x[i + 1] > " + genLocExpr(0, nloc) + ")";
+            default: return "(m[i] & " + std::to_string(1 + rnd() % 3) + ")";
+        }
+    }
+    const int k = rnd() % 3;
+    if (k == 0) return "!" + genCond(d - 1, nloc);
+    return "(" + genCond(d - 1, nloc) + (k == 1 ? " && " : " || ") + genCond(d - 1, nloc) + ")";
+}
+// Statements for a branch: local updates and stores (some at an offset).
+static std::string genBranch(int nloc, int depth) {
+    std::string b;
+    const int n = rint(1, 3);
+    for (int j = 0; j < n; ++j) {
+        const int w = rnd() % (depth > 0 ? 5 : 4);
+        if (w == 0 && nloc) { static const char* c[] = {"=", "+=", "-=", "*=", "/="}; b += "t" + std::to_string(rnd() % nloc) + " " + c[rnd() % 5] + " " + genLocExpr(rint(1, 2), nloc) + "; "; }
+        else if (w == 1) b += "out[i] = " + genLocExpr(rint(1, 3), nloc) + "; ";
+        else if (w == 2) b += "o2[i + 1] = " + genLocExpr(rint(1, 2), nloc) + "; ";
+        else if (w == 3) b += "c[i] = m[i] + " + std::to_string(rnd() % 9) + "; ";
+        else b += "if (" + genCond(1, nloc) + ") { " + genBranch(nloc, depth - 1) + "} ";
+    }
+    return b;
+}
+
+// n floats that end exactly at an inaccessible page: reading element n (or beyond)
+// faults, so a kernel that loads past what its threads may read crashes the test.
+static float* guardedFloats(int n) {
+#if defined(_WIN32)
+    SYSTEM_INFO si; GetSystemInfo(&si); const size_t pg = si.dwPageSize;
+#else
+    const size_t pg = (size_t)sysconf(_SC_PAGESIZE);
+#endif
+    const size_t bytes = ((size_t)n * 4 + pg - 1) / pg * pg;
+#if defined(_WIN32)
+    char* base = (char*)VirtualAlloc(nullptr, bytes + pg, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    DWORD old; VirtualProtect(base + bytes, pg, PAGE_NOACCESS, &old);
+#else
+    char* base = (char*)mmap(nullptr, bytes + pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    mprotect(base + bytes, pg, PROT_NONE);
+#endif
+    return (float*)(base + bytes) - n;
 }
 
 int main() {
@@ -1254,6 +1313,91 @@ int main() {
         std::printf("native int vector differential: %d kernels (%d vectorized, %d on forced SSE), %d mismatches\n", iv, ivv, ivq, vmis);
         if (vmis) { std::printf("FAIL: int vector/scalar mismatches\n"); return 1; }
         if (ivv < 150 || ivq < 150) { std::printf("FAIL: too few int kernels vectorized (%d of %d)\n", ivv, iv); return 1; }
+        // Conditional bodies: `if` / `else` (nested, short-circuit && / ||, !) over float
+        // and int conditions — the native code (default width, forced SSE, scalar)
+        // bitwise among itself and against the compiled tier.
+        int cboth = 0, cvec = 0, cmis = 0;
+        for (int it = 0; it < 500 && cmis == 0; ++it) {
+            const int nloc = rint(0, 2);
+            std::string k = "extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n, const int* m, int* c, float* o2) {\n"
+                            "  int i = blockIdx.x*blockDim.x+threadIdx.x;\n  if (i < n) {\n";
+            for (int j = 0; j < nloc; ++j) k += "    float t" + std::to_string(j) + " = " + genLocExpr(rint(1, 2), j) + ";\n";
+            k += "    if (" + genCond(rint(0, 2), nloc) + ") { " + genBranch(nloc, 1) + "}";
+            if (rnd() % 2) k += " else { " + genBranch(nloc, 1) + "}";
+            k += "\n";
+            if (nloc && rnd() % 2) k += "    out[i] = " + genLocExpr(rint(1, 2), nloc) + ";\n";
+            k += "  }\n}";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            if (!vk) { std::printf("FAIL: conditional kernel did not compile natively: %s\n%s\n", err.c_str(), k.c_str()); return 1; }
+            setVec(4);
+            auto qk = NativeKernel::compileSource(k, "fz", err);
+            setVec(0);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(1);
+            auto ck = CompiledKernel::compileSource(k, "fz", err);
+            if (!qk || !sk || !ck) { std::printf("FAIL: conditional kernel compile (%s)\n%s\n", err.c_str(), k.c_str()); return 1; }
+            ++cboth;
+            if (vk->lanes() > 1) ++cvec;
+            const int n = lens[it % 10];
+            const int blk = 32, grd = (n + 8 + blk - 1) / blk, total = grd * blk, alloc = total + 4;
+            float a = special(it), b = special(it + 1);
+            std::vector<float> x(alloc), y(alloc);
+            std::vector<int> m(alloc);
+            for (int i = 0; i < alloc; ++i) { x[i] = special(i + it); y[i] = special(3 * i + it); m[i] = (int)(rnd() % 7) - 3; }
+            std::vector<std::vector<float>> outs(4, std::vector<float>(alloc, 7.f));
+            std::vector<std::vector<int>> cs(4, std::vector<int>(alloc, -9));
+            std::vector<std::vector<float>> o2s(4, std::vector<float>(alloc, 3.f));
+            const float* xp = x.data(); const float* yp = y.data(); const int* mp = m.data(); int nn = n;
+            Extent g{(uint32_t)grd, 1, 1}, bl{(uint32_t)blk, 1, 1};
+            for (int v = 0; v < 4; ++v) {
+                float* op = outs[v].data(); int* cp = cs[v].data(); float* o2p = o2s[v].data();
+                void* av[] = {&a, &b, &xp, &yp, &op, &nn, &mp, &cp, &o2p};
+                const bool okl = v == 0 ? vk->launch(g, bl, av, 9) : v == 1 ? qk->launch(g, bl, av, 9)
+                               : v == 2 ? sk->launch(g, bl, av, 9) : ck->launch(g, bl, av, 9);
+                if (!okl) { std::printf("FAIL: conditional launch %d\n", v); return 1; }
+            }
+            for (int i = 0; i < alloc && !cmis; ++i)
+                for (int v = 0; v < 4; ++v) {
+                    auto eq = [&](float p, float q) {
+                        return v < 3 ? std::memcmp(&p, &q, 4) == 0 : (p == q || (std::isnan(p) && std::isnan(q)));
+                    };
+                    if (!eq(outs[v][i], outs[2][i]) || !eq(o2s[v][i], o2s[2][i]) || cs[v][i] != cs[2][i]) {
+                        std::printf("CONDITIONAL MISMATCH it=%d n=%d i=%d variant=%d (%d lanes): %.9g vs scalar %.9g, c %d vs %d\n%s\n",
+                                    it, n, i, v, vk->lanes(), (double)outs[v][i], (double)outs[2][i], cs[v][i], cs[2][i], k.c_str());
+                        ++cmis; break;
+                    }
+                }
+        }
+        // Loads behind a branch or behind `&&` must not be performed for lanes whose
+        // thread does not reach them: x ends at an inaccessible page, so the last
+        // lanes' x[i + 1] / x[i + 3] would fault.
+        for (int n : {1, 7, 8, 9, 1021, 1024, 4093}) {
+            float* xg = guardedFloats(n);
+            for (int i = 0; i < n; ++i) xg[i] = special(i);
+            const char* ks[] = {
+                "extern \"C\" __global__ void fz(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+                " if (i < n) { float t = x[i]; if (i + 1 < n && x[i + 1] > t) t = x[i + 1]; out[i] = t; } }",
+                "extern \"C\" __global__ void fz(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+                " if (i < n) { if (i + 3 < n) { out[i] = x[i + 3] - x[i]; } else { out[i] = -x[i]; } } }",
+                "extern \"C\" __global__ void fz(const float* x, float* out, int n) { int i = blockIdx.x*blockDim.x+threadIdx.x;"
+                " if (i < n) { out[i] = 0.0f; if (!(i + 2 >= n || x[i + 2] <= 0.0f)) out[i] = x[i + 2]; } }",
+            };
+            for (const char* kk : ks) {
+                auto vk = NativeKernel::compileSource(kk, "fz", err);
+                setVec(0);
+                auto sk = NativeKernel::compileSource(kk, "fz", err);
+                setVec(1);
+                if (!vk || !sk || (VW == 8 && vk->lanes() != 8)) { std::printf("FAIL: guarded-load kernel (%s, %d lanes)\n%s\n", err.c_str(), vk ? vk->lanes() : 0, kk); return 1; }
+                std::vector<float> ov(n + 8, 5.f), os(n + 8, 5.f);
+                float* ovp = ov.data(); float* osp = os.data(); int nn = n;
+                void* av[] = {&xg, &ovp, &nn}; void* as[] = {&xg, &osp, &nn};
+                Extent g{(uint32_t)((n + 63) / 64), 1, 1}, bl{64, 1, 1};
+                if (!vk->launch(g, bl, av, 3) || !sk->launch(g, bl, as, 3)) { std::printf("FAIL: guarded-load launch\n"); return 1; }
+                if (std::memcmp(ov.data(), os.data(), 4 * (n + 8))) { std::printf("FAIL: guarded-load mismatch n=%d\n%s\n", n, kk); return 1; }
+            }
+        }
+        std::printf("native conditional differential: %d kernels (%d vectorized), %d mismatches\n", cboth, cvec, cmis);
+        if (cmis) { std::printf("FAIL: conditional-body mismatches\n"); return 1; }
         // 2-D, indexed row*W + col: rows that fail `row < H` skip the vector loop (and
         // must not write their row); columns leave tails.
         int v2 = 0;
