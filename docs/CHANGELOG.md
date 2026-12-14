@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: four CUDA threads per SSE instruction
+
+- The native x86-64 JIT ran one CUDA thread per pass of its thread loop. Kernels whose body
+  is float locals, float loads and stores at `col` or at `col` plus an offset fixed for the
+  call (`row * W + col`, `i + 2`), literals, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
+  `fminf`/`fmaxf` (and float `min`/`max`), float comparisons and `?:` on them now run four
+  consecutive threads per pass, one per SSE lane — `movups` loads and stores, `addps`…
+  `divps`, `sqrtps`, `cmpps`, the scalar code's ±0/NaN blend for min/max done with packed
+  masks. Each packed instruction is the per-lane twin of the scalar one in the same order,
+  so every result is bit-identical; the scalar loop runs the threads that do not fill four
+  lanes and every kernel outside that set. SSE2 is part of every x86-64 CPU, so this needs
+  no CPU dispatch and runs the same on Linux, macOS and Windows (System V and Win64 shapes).
+  `NativeKernel::lanes()` reports 4 or 1; `VGRE_NATIVE_VECTOR=0` keeps every kernel scalar.
+- `bench_roofline` (local Alder Lake, Release): the saxpy kernel went from 11.8 GB/s (57% of
+  the measured memory bandwidth) to 21.2 GB/s (the bandwidth itself).
+- `CudaNative` (and `CudaNativeWin64Abi`) now compare each random kernel's vector code with
+  the same kernel compiled scalar, bit for bit including NaN payloads — lengths leaving 1–3
+  leftover threads, guards below the launch size, inputs with NaN/±0/±inf/subnormals,
+  compound updates `+= -= *= /=`, 2-D kernels indexed `row * W + col` whose rows outside the
+  guard must not be written, a million-element launch split across the thread pool — and
+  check which kernels take four lanes. The existing differential fuzzers against the
+  compiled tier now run through the vector code too. Mutations caught: the guard limit
+  ignored, an off-by-one lane count, swapped comparison operands, min/max without the NaN
+  arm, a wrong broadcast lane, an inverted row check, a reversed compound update, a
+  dropped load or store offset, negation as subtraction, `fabsf` dropped.
+
 ## 2026-12-14 — XLA BF16 GEMM dispatches to AMX
 
 - `gemm_bf16_rows` now dispatches eligible untransposed row slices to the existing

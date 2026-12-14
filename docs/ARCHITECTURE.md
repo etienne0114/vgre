@@ -117,7 +117,13 @@ against one internal register convention; on Win64 a prologue saves `rdi`/`rsi`,
 Win64 argument registers and reserves a fixed 168-byte frame (shadow space plus spill area), so
 no memory below `rsp` is used and libm calls are ABI-correct. Its unwind data is registered with
 `RtlAddFunctionTable`. The `CudaNativeWin64Abi` test runs the whole differential suite in the
-Win64 shape on every x86-64 lane through `ms_abi` calls.
+Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is only float
+locals, float loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
+`row * W + col`), literals, `+ - * /`, unary `-`, `sqrtf`, `fabsf`, `fminf`/`fmaxf`, float
+comparisons and `?:` on them, the thread loop runs four threads per pass, one per SSE lane
+(SSE2 is part of every x86-64 CPU, so no dispatch is needed); each packed instruction is the
+per-lane twin of the scalar code, so results are bit-identical, and the scalar loop runs the
+leftover threads. `VGRE_NATIVE_VECTOR=0` keeps every kernel scalar.
 
 **SSA backend.** VGRE-IR in SSA form (Braun et al. phi construction) → constant folding,
 dominator-scoped GVN, LICM, DCE → linear-scan register allocation (GPR + XMM/V registers,

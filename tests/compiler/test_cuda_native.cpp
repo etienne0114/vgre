@@ -1054,6 +1054,148 @@ int main() {
     if (rboth < 200) { std::printf("FAIL: too few native reduce kernels compiled (%d)\n", rboth); return 1; }
     if (rmis) { std::printf("FAIL: %d native/compiled reduce mismatches\n", rmis); return 1; }
 
+    // ── Lane-vectorized thread loop (4 threads per SSE pass) ──────────────────
+    // The same kernel compiled with VGRE_NATIVE_VECTOR=0 (scalar loop only) is the
+    // reference: every output must match bit for bit (NaN payloads included), with
+    // lengths that leave 1-3 leftover threads, guards below the launch size, inputs
+    // full of NaN / ±0 / ±inf / subnormals, 1-D and 2-D, and kernels split across
+    // the thread pool's spans. Kernels outside the vector set must report 1 lane.
+    {
+        auto setVec = [](bool on) {
+#if defined(_WIN32)
+            _putenv_s("VGRE_NATIVE_VECTOR", on ? "" : "0");
+#else
+            if (on) unsetenv("VGRE_NATIVE_VECTOR"); else setenv("VGRE_NATIVE_VECTOR", "0", 1);
+#endif
+        };
+        auto special = [](int i) -> float {
+            static const uint32_t bits[] = {0x7fc00000u, 0xffc00001u, 0x80000000u, 0x00000000u, 0x7f800000u,
+                                            0xff800000u, 0x00000001u, 0x807fffffu, 0x3f800000u, 0xbf800000u};
+            if (i % 3 == 0) { float f; std::memcpy(&f, &bits[(i / 3) % 10], 4); return f; }
+            return randFloat();
+        };
+        // Lane counts reported for hand-picked kernels.
+        struct Want { const char* body; int lanes; };
+        const Want wants[] = {
+            {"out[i] = a * x[i] + y[i];", 4},
+            {"float t = x[i] - b; t *= t; t += sqrtf(fabsf(y[i])); out[i] = t / a;", 4},
+            {"out[i] = (x[i] > y[i]) ? fmaxf(x[i], a) : fminf(y[i], -b);", 4},
+            {"out[i] = (x[i] <= 0.5f) + max(x[i], y[i]) - min(a, y[i]);", 4},
+            {"out[i] = expf(x[i]);", 1},              // libm call: scalar
+            {"out[i] = x[i] + (float)i;", 1},          // the thread index as a value: scalar
+            {"out[i] = x[(i + 1) % n];", 1},          // gather: scalar
+            {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 1},   // loop: scalar
+            {"out[i] = rsqrtf(x[i]);", 1},            // computed in double: scalar
+            {"out[i + 2] = x[1 + i] - y[i + n];", 4}, // invariant offsets: contiguous lanes
+            {"out[i * 2] = x[i];", 1},                // strided: scalar
+        };
+        for (const Want& w : wants) {
+            const std::string k = std::string("extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n) {"
+                                              " int i = blockIdx.x*blockDim.x+threadIdx.x; if (i < n) { ") + w.body + " } }";
+            auto nk = NativeKernel::compileSource(k, "fz", err);
+            if (!nk) { std::printf("FAIL: vector lanes kernel did not compile: %s\n  %s\n", err.c_str(), w.body); return 1; }
+            if (nk->lanes() != w.lanes) {
+                std::printf("FAIL: '%s' runs %d lanes, expected %d\n", w.body, nk->lanes(), w.lanes); return 1;
+            }
+            setVec(false);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(true);
+            if (!sk || sk->lanes() != 1) { std::printf("FAIL: VGRE_NATIVE_VECTOR=0 must give a scalar kernel\n"); return 1; }
+        }
+        // Bitwise differential: vector vs scalar native code over random expressions.
+        int vboth = 0, vvec = 0, vmis = 0;
+        const int lens[] = {1, 3, 4, 5, 7, 31, 33, 257, 1021, 9001};
+        for (int it = 0; it < 600 && vmis == 0; ++it) {
+            const int nloc = rint(0, 2);
+            std::string k = "extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n) {\n"
+                            "  int i = blockIdx.x*blockDim.x+threadIdx.x;\n  if (i < n) {\n";
+            for (int j = 0; j < nloc; ++j)
+                k += "    float t" + std::to_string(j) + " = " + genLocExpr(rint(1, 3), j) + ";\n";
+            static const char* cops[] = {"+=", "-=", "*=", "/="};
+            if (nloc && rint(0, 1)) k += "    t0 " + std::string(cops[rnd() % 4]) + " " + src(gen(rint(1, 2)).get()) + ";\n";
+            k += "    out[i] = " + (nloc ? genLocExpr(rint(1, 3), nloc) : src(gen(rint(1, 4)).get())) + ";\n  }\n}";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            setVec(false);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(true);
+            if (!vk || !sk) continue;
+            ++vboth;
+            if (vk->lanes() == 4) ++vvec;
+            const int n = lens[it % 10];
+            const int blk = (it % 4 == 0) ? 64 : 32;
+            const int grd = (n + 8 + blk - 1) / blk;   // more threads than n: the guard trims
+            const int total = grd * blk;
+            float a = special(it), b = special(it + 1);
+            std::vector<float> x(total), y(total), ov(total, 7.f), os(total, 7.f);
+            for (int i = 0; i < total; ++i) { x[i] = special(i + it); y[i] = special(2 * i + it + 1); }
+            float* xp = x.data(); float* yp = y.data(); float* ovp = ov.data(); float* osp = os.data();
+            int nn = n;
+            void* av[] = {&a, &b, &xp, &yp, &ovp, &nn};
+            void* as[] = {&a, &b, &xp, &yp, &osp, &nn};
+            Extent g{(uint32_t)grd, 1, 1}, bl{(uint32_t)blk, 1, 1};
+            if (!vk->launch(g, bl, av, 6) || !sk->launch(g, bl, as, 6)) { std::printf("FAIL: vector differential launch\n"); return 1; }
+            if (std::memcmp(ov.data(), os.data(), sizeof(float) * total) != 0) {
+                for (int i = 0; i < total; ++i)
+                    if (std::memcmp(&ov[i], &os[i], 4) != 0) {
+                        std::printf("VECTOR/SCALAR MISMATCH it=%d n=%d i=%d vector=%.9g scalar=%.9g\n%s\n",
+                                    it, n, i, (double)ov[i], (double)os[i], k.c_str());
+                        break;
+                    }
+                ++vmis;
+            }
+        }
+        // 2-D, indexed row*W + col: rows that fail `row < H` skip the vector loop (and
+        // must not write their row); columns leave tails.
+        int v2 = 0;
+        for (int W : {5, 8, 13, 64, 67}) for (int H : {1, 3, 6}) {
+            const char* k = "extern \"C\" __global__ void fz(const float* A, const float* B, float s, float* C, int W, int H) {"
+                            " int col = blockIdx.x*blockDim.x+threadIdx.x; int row = blockIdx.y*blockDim.y+threadIdx.y;"
+                            " if (col < W && row < H) { float t = A[row * W + col] * s;"
+                            " C[col + row * W] = (t > B[col]) ? t - B[row * W + col] : fmaxf(t, -s); } }";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            setVec(false);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(true);
+            if (!vk || !sk || vk->lanes() != 4) { std::printf("FAIL: 2-D vector kernel (%s)\n", err.c_str()); return 1; }
+            const int bx = 16, by = 4, gx = (W + bx - 1) / bx + 1, gy = (H + by - 1) / by + 1;
+            const int cols = gx * bx * gy * by + gx * bx;   // room for every row the launch covers
+            std::vector<float> A(cols), B(cols), Cv(cols, 3.f), Cs(cols, 3.f);
+            for (int i = 0; i < cols; ++i) { A[i] = special(i); B[i] = special(i + 5); }
+            float s = 1.5f; const float* Ap = A.data(); const float* Bp = B.data(); float* Cvp = Cv.data(); float* Csp = Cs.data();
+            int Wv = W, Hv = H;
+            void* av[] = {&Ap, &Bp, &s, &Cvp, &Wv, &Hv};
+            void* as[] = {&Ap, &Bp, &s, &Csp, &Wv, &Hv};
+            Extent g{(uint32_t)gx, (uint32_t)gy, 1}, bl{(uint32_t)bx, (uint32_t)by, 1};
+            if (!vk->launch(g, bl, av, 6) || !sk->launch(g, bl, as, 6)) { std::printf("FAIL: 2-D vector launch\n"); return 1; }
+            if (std::memcmp(Cv.data(), Cs.data(), sizeof(float) * cols) != 0) { std::printf("FAIL: 2-D vector/scalar mismatch W=%d H=%d\n", W, H); return 1; }
+            ++v2;
+        }
+        // Many threads: spans split across the pool, each starting mid-array.
+        {
+            const char* k = "extern \"C\" __global__ void fz(float a, const float* x, float* y, int n) {"
+                            " int i = blockIdx.x*blockDim.x+threadIdx.x; if (i < n) { y[i] = a * x[i] + y[i]; } }";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            if (!vk || vk->lanes() != 4) { std::printf("FAIL: saxpy is not vectorized\n"); return 1; }
+            const int n = 1 << 20 | 3, blk = 256, grd = (n + blk - 1) / blk;
+            std::vector<float> x(n), y0(n);
+            for (int i = 0; i < n; ++i) { x[i] = special(i); y0[i] = special(i + 7); }
+            std::vector<float> y = y0;
+            float a = -2.5f; float* xp = x.data(); float* yp = y.data(); int nn = n;
+            void* av[] = {&a, &xp, &yp, &nn};
+            if (!vk->launch(Extent{(uint32_t)grd, 1, 1}, Extent{(uint32_t)blk, 1, 1}, av, 4)) { std::printf("FAIL: big saxpy launch\n"); return 1; }
+            for (int i = 0; i < n; ++i) {
+                const float want = a * x[i] + y0[i];
+                if (std::memcmp(&y[i], &want, 4) != 0 && !(std::isnan(y[i]) && std::isnan(want))) {
+                    std::printf("FAIL: vector saxpy at %d: %.9g vs %.9g\n", i, (double)y[i], (double)want); return 1;
+                }
+            }
+        }
+        std::printf("native vector differential: %d kernels (%d on 4 lanes), %d mismatches; 2-D %d shapes\n",
+                    vboth, vvec, vmis, v2);
+        if (vmis) { std::printf("FAIL: vector/scalar mismatches\n"); return 1; }
+        if (vvec < 150) { std::printf("FAIL: too few vectorized kernels (%d)\n", vvec); return 1; }
+    }
+
     std::printf("PASS: native x86-64 JIT matches the compiled tier on %d float + %d int + %d quant + %d locals + %d gather + %d reduce kernels\n",
                 both, iboth, qboth, lboth, gboth, rboth);
     return 0;

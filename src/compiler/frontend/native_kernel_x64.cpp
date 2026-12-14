@@ -217,6 +217,21 @@ struct X64 {
     void andnps(int dst, int src) { u8(0x0F); u8(0x55); u8((uint8_t)(0xC0 | (dst << 3) | src)); }  // dst = ~dst & src
     void orps(int dst, int src) { u8(0x0F); u8(0x56); u8((uint8_t)(0xC0 | (dst << 3) | src)); }    // dst |= src
 
+    // ── packed (4-lane) SSE forms for the lane-vectorized thread loop — every one is
+    // the per-lane twin of a scalar form above (same rounding, same NaN rules) ──
+    void movupsLoadIdx(int xmm, int base) { u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }   // xmm = [base + rsi*4] (16 bytes)
+    void movupsStoreIdx(int base, int xmm) { u8(0x0F); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }  // [base + rsi*4] = xmm
+    void movupsLoadSlot(int xmm, int off) { u8(0x0F); u8(0x10); slot(xmm, off); }    // xmm = 16 bytes at the slot
+    void movupsStoreSlot(int xmm, int off) { u8(0x0F); u8(0x11); slot(xmm, off); }
+    void broadcastLane0(int xmm) { u8(0x0F); u8(0xC6); u8((uint8_t)(0xC0 | (xmm << 3) | xmm)); u8(0x00); }  // shufps xmm, xmm, 0
+    void arithPs(uint8_t opc, int dst, int src) { u8(0x0F); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }  // add 58 / sub 5C / mul 59 / div 5E / sqrt 51 / min 5D / max 5F / xor 57
+    void cmpps(int dst, int src, uint8_t pred) { u8(0x0F); u8(0xC2); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(pred); }
+    void addEsiImm8(int8_t v) { u8(0x83); u8(0xC6); u8((uint8_t)v); }   // add esi, imm8
+    void cmpEaxSlot(int off) { u8(0x3B); slot(0, off); }                 // cmp eax, [slot]
+    void addEaxEsi() { u8(0x01); u8(0xF0); }                             // add eax, esi (zero-extends into rax)
+    void movupsLoadIdxRax(int xmm, int base) { u8(0x0F); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }   // xmm = [base + rax*4]
+    void movupsStoreIdxRax(int base, int xmm) { u8(0x0F); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }  // [base + rax*4] = xmm
+
     void patchRel32(size_t at, size_t target) {
         int32_t rel = (int32_t)(target - (at + 4));
         for (int i = 0; i < 4; ++i) code[at + i] = (uint8_t)((uint32_t)rel >> (8 * i));
@@ -853,6 +868,254 @@ struct Lowerer {
         return true;
     }
 
+    // ── lane-vectorized thread loop ─────────────────────────────────────────────
+    // Four consecutive threads per pass, one per lane of an xmm register, for bodies
+    // made only of float locals, `p[col] = <float expr>` stores and local updates over
+    // float params, p[col] loads, literals, + - * /, unary -, sqrtf, fabsf, fminf /
+    // fmaxf (and float min/max), float comparisons and `?:` on them. Each packed
+    // instruction is the per-lane twin of the scalar code above, in the same order,
+    // so every lane's result is bit-identical to running that thread alone. Threads
+    // still in range of the guard but not filling four lanes, and kernels outside
+    // this set, run in the scalar loop that follows.
+    // Values live in xmm0..xmm5 (volatile under both ABIs); float locals in 16-byte
+    // slots from kVecLocal0, above the hidden x-end / row / limit slots and up to four
+    // 8-byte slots (32..56) for the invariant offsets of `p[col + off]` accesses.
+    static constexpr int kVecLocal0 = 64;
+    static constexpr int kVecOff0 = 32, kVecOffs = 4;
+    std::vector<std::pair<const Expr*, int>> voffs;   // offset expression → its slot
+    static constexpr int kVecRegs = 6;
+    std::unordered_map<std::string, int> vlocals;   // float local → 16-byte slot offset
+    bool vok = true;
+    void vfail() { vok = false; }
+
+    // Integer expression fixed for a whole call (a guard bound; with allowRow, an
+    // access offset): literals, int scalar params, the row index, + - * of them.
+    bool invariantInt(const Expr& e, bool allowRow = false) const {
+        switch (e.kind) {
+            case Expr::IntLit: return !e.wide;
+            case Expr::Ident: {
+                if (allowRow && !rowVar.empty() && e.str == rowVar) return true;
+                if (e.str == idxVar || locals.count(e.str)) return false;
+                const Param* p = param(e.str);
+                return p && !p->type.isPointer() && p->type.base == Type::Int;
+            }
+            case Expr::Unary: return e.str == "-" && e.args.size() == 1 && invariantInt(*e.args[0], allowRow);
+            case Expr::Binary:
+                return (e.str == "+" || e.str == "-" || e.str == "*") && e.args.size() == 2 &&
+                       invariantInt(*e.args[0], allowRow) && invariantInt(*e.args[1], allowRow);
+            default: return false;
+        }
+    }
+    // A lane-contiguous index: `col` (off = null) or `col + off` / `off + col` with an
+    // invariant off — the four lanes touch four consecutive elements.
+    bool colIndex(const Expr& ix, const Expr*& off) const {
+        off = nullptr;
+        if (ix.kind == Expr::Ident && ix.str == idxVar) return true;
+        if (ix.kind != Expr::Binary || ix.str != "+" || ix.args.size() != 2) return false;
+        for (int s = 0; s < 2; ++s) {
+            const Expr& c = *ix.args[s]; const Expr& o = *ix.args[1 - s];
+            if (c.kind == Expr::Ident && c.str == idxVar && invariantInt(o, true)) { off = &o; return true; }
+        }
+        return false;
+    }
+    int offSlot(const Expr* off) {   // the slot of an offset expression, allocated on first use
+        for (auto& p : voffs) if (p.first == off) return p.second;
+        if ((int)voffs.size() >= kVecOffs) { vfail(); return 0; }
+        voffs.push_back({off, kVecOff0 + 8 * (int)voffs.size()});
+        return voffs.back().second;
+    }
+    void collectOffsets(const Expr& e) {   // pre-pass over a vectorizable body
+        if (e.kind == Expr::Index && e.args.size() == 2) { const Expr* off; if (colIndex(*e.args[1], off) && off) offSlot(off); }
+        for (const auto& a : e.args) if (a) collectOffsets(*a);
+    }
+
+    void vconst(uint32_t bits, int r) { asm_.movImmEax(bits); asm_.movdXmmFromEax(r); asm_.broadcastLane0(r); }
+
+    // Four lanes of a float expression into xmm r; may clobber xmm r+1.., never below r.
+    void vexpr(const Expr& e, int r) {
+        if (!vok) return;
+        if (r >= kVecRegs) { vfail(); return; }
+        switch (e.kind) {
+            case Expr::FloatLit: { float f = (float)e.fval; uint32_t b; std::memcpy(&b, &f, 4); vconst(b, r); return; }
+            case Expr::IntLit: {
+                if (e.wide) { vfail(); return; }
+                float f = (float)e.ival; uint32_t b; std::memcpy(&b, &f, 4); vconst(b, r); return;
+            }
+            case Expr::Ident: {
+                auto it = vlocals.find(e.str);
+                if (it != vlocals.end()) { asm_.movupsLoadSlot(r, it->second); return; }
+                const Param* p = param(e.str);
+                if (!p || p->type.isPointer() || p->type.base != Type::Float) { vfail(); return; }
+                asm_.movArg(1, paramIndex(e.str)); asm_.movssLoad(r, 1); asm_.broadcastLane0(r);
+                return;
+            }
+            case Expr::Index: {   // q[col] / q[col + off] on a float* param: four consecutive elements
+                const Param* p = (e.args.size() == 2 && e.args[0]->kind == Expr::Ident) ? param(e.args[0]->str) : nullptr;
+                const Expr* off = nullptr;
+                if (!p || p->type.base != Type::Float || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
+                if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }   // eax = off + col (32-bit, as the scalar index)
+                asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+                if (off) asm_.movupsLoadIdxRax(r, 1); else asm_.movupsLoadIdx(r, 1);
+                return;
+            }
+            case Expr::Unary: {
+                if (e.str == "+") { vexpr(*e.args[0], r); return; }
+                if (e.str != "-" || r + 1 >= kVecRegs) { vfail(); return; }
+                vexpr(*e.args[0], r);
+                vconst(0x80000000u, r + 1); asm_.arithPs(0x57, r, r + 1);   // flip the sign bit (xorps)
+                return;
+            }
+            case Expr::Cast:   // (float) of a float expression is a no-op; int→float stays scalar
+                if (e.castType.base != Type::Float || e.castType.ptr != 0 || isIntExpr(*e.args[0])) { vfail(); return; }
+                vexpr(*e.args[0], r); return;
+            case Expr::Call: {
+                if (e.args.size() == 1 && e.str == "sqrtf") { vexpr(*e.args[0], r); asm_.arithPs(0x51, r, r); return; }
+                if (e.args.size() == 1 && e.str == "fabsf") {
+                    if (r + 1 >= kVecRegs) { vfail(); return; }
+                    vexpr(*e.args[0], r); vconst(0x7fffffffu, r + 1); asm_.andps(r, r + 1); return;
+                }
+                if (e.args.size() == 2 && (e.str == "fmaxf" || e.str == "fminf" || e.str == "fmax" ||
+                                           e.str == "fmin" || e.str == "max" || e.str == "min")) {
+                    // (a==b || isnan(b)) ? a : {max,min}ps(a,b) — the scalar blend, per lane
+                    if (r + 3 >= kVecRegs) { vfail(); return; }
+                    const bool isMax = e.str == "fmaxf" || e.str == "fmax" || e.str == "max";
+                    const int a = r, b = r + 1, m = r + 2, keep = r + 3;
+                    vexpr(*e.args[0], a); vexpr(*e.args[1], b);
+                    asm_.movapsXmm(m, a); asm_.arithPs(isMax ? 0x5F : 0x5D, m, b);
+                    asm_.movapsXmm(keep, a); asm_.cmpps(keep, b, 0);     // a == b
+                    asm_.cmpps(b, b, 3);                                  // isnan(b)
+                    asm_.orps(keep, b);
+                    asm_.andps(a, keep); asm_.andnps(keep, m); asm_.orps(a, keep);
+                    return;
+                }
+                vfail(); return;
+            }
+            case Expr::Binary: {
+                uint8_t pred; bool swap;
+                if (cmpPredicate(e.str, pred, swap)) {   // 1.0f / 0.0f per lane
+                    if (r + 1 >= kVecRegs) { vfail(); return; }
+                    vmask(e, pred, swap, r);
+                    vconst(0x3f800000u, r + 1); asm_.andps(r, r + 1);
+                    return;
+                }
+                const uint8_t opc = e.str == "+" ? 0x58 : e.str == "-" ? 0x5C : e.str == "*" ? 0x59 : e.str == "/" ? 0x5E : 0;
+                if (!opc || r + 1 >= kVecRegs) { vfail(); return; }
+                vexpr(*e.args[0], r); vexpr(*e.args[1], r + 1);
+                asm_.arithPs(opc, r, r + 1);   // L op R
+                return;
+            }
+            case Expr::Ternary: {   // (<float cmp>) ? t : e — mask blend
+                const Expr& c = *e.args[0];
+                uint8_t pred; bool swap;
+                if (c.kind != Expr::Binary || c.args.size() != 2 || !cmpPredicate(c.str, pred, swap) ||
+                    r + 2 >= kVecRegs) { vfail(); return; }
+                vmask(c, pred, swap, r);
+                vexpr(*e.args[1], r + 1); vexpr(*e.args[2], r + 2);
+                asm_.andps(r + 1, r);        // t & mask
+                asm_.andnps(r, r + 2);       // ~mask & e
+                asm_.orps(r, r + 1);
+                return;
+            }
+            default: vfail(); return;
+        }
+    }
+    // The compare mask of `L pred R` (operands as floats) into xmm r; clobbers r+1.
+    void vmask(const Expr& c, uint8_t pred, bool swap, int r) {
+        vexpr(*c.args[0], r); vexpr(*c.args[1], r + 1);
+        if (swap) { asm_.cmpps(r + 1, r, pred); asm_.movapsXmm(r, r + 1); }   // R pred L
+        else asm_.cmpps(r, r + 1, pred);                                       // L pred R
+    }
+
+    bool vstmt(const Stmt& s) {
+        if (s.kind == Stmt::VarDecl) {
+            auto it = vlocals.find(s.name);
+            if (it == vlocals.end() || !s.expr) return false;
+            vexpr(*s.expr, 0); if (!vok) return false;
+            asm_.movupsStoreSlot(0, it->second);
+            return true;
+        }
+        if (s.kind != Stmt::ExprStmt || !s.expr || s.expr->kind != Expr::Assign || s.expr->args.size() != 2) return false;
+        const Expr& lhs = *s.expr->args[0];
+        const Expr& rhs = *s.expr->args[1];
+        const std::string& op = s.expr->str;
+        if (lhs.kind == Expr::Index) {   // p[col (+ off)] = <float expr>
+            const Param* p = (lhs.args.size() == 2 && lhs.args[0]->kind == Expr::Ident) ? param(lhs.args[0]->str) : nullptr;
+            const Expr* off = nullptr;
+            if (op != "=" || !p || p->type.base != Type::Float || p->type.ptr != 1 || !colIndex(*lhs.args[1], off)) return false;
+            vexpr(rhs, 0); if (!vok) return false;
+            if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
+            asm_.movArg(2, paramIndex(lhs.args[0]->str)); asm_.deref(2);
+            if (off) asm_.movupsStoreIdxRax(2, 0); else asm_.movupsStoreIdx(2, 0);
+            return true;
+        }
+        if (lhs.kind != Expr::Ident) return false;
+        auto it = vlocals.find(lhs.str);
+        if (it == vlocals.end()) return false;
+        if (op == "=") { vexpr(rhs, 0); if (!vok) return false; asm_.movupsStoreSlot(0, it->second); return true; }
+        const uint8_t opc = op == "+=" ? 0x58 : op == "-=" ? 0x5C : op == "*=" ? 0x59 : op == "/=" ? 0x5E : 0;
+        if (!opc) return false;
+        vexpr(rhs, 1); if (!vok) return false;     // xmm1 = rhs
+        asm_.movupsLoadSlot(0, it->second);         // xmm0 = local
+        asm_.arithPs(opc, 0, 1);                    // local op rhs (the scalar operand order)
+        asm_.movupsStoreSlot(0, it->second);
+        return true;
+    }
+
+    // Emit the vector loop ahead of the scalar thread loop, or nothing (the code is
+    // rolled back) when the body is outside the vector set. Leaves esi at the first
+    // thread the scalar loop must still run.
+    int vectorLanes = 1;
+    void tryVectorLoop(const std::vector<StmtPtr>& body, const Expr* xBound, const Expr* yBound,
+                       int endSlot, int rowSlot) {
+        if (const char* e = std::getenv("VGRE_NATIVE_VECTOR"); e && e[0] == '0') return;
+        if (!invariantInt(*xBound) || (yBound && !invariantInt(*yBound))) return;
+        int nv = 0;
+        for (const StmtPtr& s : body) {
+            if (s->kind != Stmt::VarDecl) continue;
+            if (s->type.base != Type::Float || s->type.ptr != 0 || s->arraySize != 0) return;
+            const int off = kVecLocal0 + 16 * nv++;
+            if (off > 128) return;   // the slot must stay inside the 128-byte spill area
+            vlocals[s->name] = off;
+        }
+        const int limSlot = endSlot + 8;   // after the hidden row/x-end slots, below kVecOff0
+        const size_t mark = asm_.code.size();
+        const bool okBefore = ok;
+        vok = true;
+        voffs.clear();
+        for (const StmtPtr& s : body) {
+            if (s->expr) collectOffsets(*s->expr);
+        }
+        if (!vok) { vlocals.clear(); voffs.clear(); return; }
+        // Set-up code runs before any vector slot is live: its expression scratch goes
+        // above every slot the loop uses (above the offset slots, in the locals area).
+        const int savedScratch = scratchBase;
+        scratchBase = kVecLocal0;
+        size_t skipY = 0;
+        if (yBound) {                       // row < B holds for the whole call or for none of it
+            emitInt(*yBound, 0); asm_.reloadEcx(rowSlot); asm_.cmpEcxEax();
+            skipY = asm_.jgePlaceholder();
+        }
+        emitInt(*xBound, 0); asm_.spillEax(limSlot);   // A: lanes [col, col+4) all satisfy col < A
+        for (const auto& o : voffs) { emitInt(*o.first, 0); asm_.spillEax(o.second); }   // offsets, once per call
+        scratchBase = savedScratch;
+        const size_t top = asm_.code.size();
+        asm_.movEaxEsi(); asm_.addEaxImm(4);
+        asm_.cmpEaxSlot(endSlot); const size_t exitEnd = asm_.jgPlaceholder();   // col + 4 > xEnd
+        asm_.cmpEaxSlot(limSlot); const size_t exitLim = asm_.jgPlaceholder();   // col + 4 > A
+        for (const StmtPtr& s : body)
+            if (!vstmt(*s) || !vok) { vok = false; break; }
+        if (!vok || !ok) {                  // outside the vector set: scalar loop only
+            asm_.code.resize(mark);
+            ok = okBefore; err.clear(); vlocals.clear(); voffs.clear();
+            return;
+        }
+        asm_.addEsiImm8(4);
+        asm_.jmpBackTo(top);
+        asm_.patchHere(exitEnd); asm_.patchHere(exitLim);
+        if (yBound) asm_.patchHere(skipY);
+        vectorLanes = 4;
+    }
+
     // Compile the whole kernel; returns false (with err) if it isn't in the subset.
     bool compile() {
         // Only float*/int* pointers and float/int scalars — the elementwise subset.
@@ -943,6 +1206,9 @@ struct Lowerer {
         asm_.movEsiEsi();
         if (is2D) asm_.spillEdx(rowSlot);
         asm_.spillEcx(endSlot);
+
+        // Four threads per pass where the body allows it; the scalar loop finishes.
+        tryVectorLoop(body, xBound, yBound, endSlot, rowSlot);
 
         // Thread loop: for (col = x; col < xEnd; ++col) { guarded body }.
         const size_t loopTop = asm_.code.size();
@@ -1070,12 +1336,13 @@ private:
 
 class NativeKernelImpl : public NativeKernel {
 public:
-    NativeKernelImpl(int nparams, bool win64) : nparams_(nparams), win64_(win64) {}
+    NativeKernelImpl(int nparams, bool win64, int lanes) : nparams_(nparams), win64_(win64), lanes_(lanes) {}
     bool init(const std::vector<uint8_t>& code, size_t prologEnd) {
         return buf_.create(code, win64_, prologEnd);
     }
 
     int numParams() const override { return nparams_; }
+    int lanes() const override { return lanes_; }
 
     bool launch(const Extent& grid, const Extent& block, void* const* args, int numArgs) override {
         if (numArgs != nparams_ || !buf_.data()) return false;
@@ -1111,6 +1378,7 @@ private:
     ExecBuffer buf_;
     int nparams_ = 0;
     bool win64_ = false;
+    int lanes_ = 1;
 };
 
 }  // namespace
@@ -1130,7 +1398,7 @@ std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string& sou
     const bool win64 = hostWantsWin64();
     Lowerer low(*target, win64);
     if (!low.compile()) { err = low.err; return nullptr; }
-    auto impl = std::make_unique<NativeKernelImpl>((int)target->params.size(), win64);
+    auto impl = std::make_unique<NativeKernelImpl>((int)target->params.size(), win64, low.vectorLanes);
     if (!impl->init(low.asm_.code, low.asm_.prologEnd)) {
         err = "native: could not map executable memory";
         return nullptr;
