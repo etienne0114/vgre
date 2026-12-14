@@ -21,6 +21,12 @@ Chronological record of notable changes. The current state of the project is in
   `x[i + j]` for `j < min(n - i, 9)` with `x` ending at an inaccessible page. Mutations
   (dropping the sticky AND, ignoring the enclosing mask, running the body unmasked,
   rejecting the uniform load) are all caught.
+- CI fix: the macOS job's x86-64 build under Rosetta 2 has no AVX, so loop kernels with a
+  branch stay scalar there and `CudaNative`'s "at least half the loop kernels vectorize"
+  check failed (results were bit-identical). The check is now per kernel — branches and
+  lane-varying trip counts must run at 8+ lanes on AVX hosts and scalar on SSE, everything
+  else vectorized at every width — and a new `CudaNativeSse` test runs the suite at 4 lanes
+  on every x86-64 host, so the SSE-only expectations are no longer tested only on CI.
 
 ## 2026-12-14 — Native JIT: sixteen lanes on AVX-512
 

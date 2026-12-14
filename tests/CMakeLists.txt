@@ -1645,6 +1645,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # width the host can run gets the whole differential suite.
     add_test(NAME CudaNativeAvx2 COMMAND test_cuda_native)
     set_tests_properties(CudaNativeAvx2 PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE ENVIRONMENT "VGRE_NATIVE_VECTOR=8")
+    # And at 4 lanes, as on an SSE-only host (x86-64 code under Rosetta 2): bodies with
+    # branches or lane-varying loops must stay scalar there, the rest vectorize.
+    add_test(NAME CudaNativeSse COMMAND test_cuda_native)
+    set_tests_properties(CudaNativeSse PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE ENVIRONMENT "VGRE_NATIVE_VECTOR=4")
 endif()
 
 # Native tier speedup demo: times native vs compiled vs interpreter on saxpy.

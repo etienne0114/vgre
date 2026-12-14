@@ -1165,7 +1165,8 @@ int main() {
         };
         const bool avx512 = vgre::cpu::supports("avx512f") && vgre::cpu::supports("avx512dq");
         const int hostW = avx512 ? 16 : vgre::cpu::supports("avx2") ? 8 : 4;
-        const int VW = startVec == "8" ? std::min(hostW, 8) : hostW;   // the width this run tests
+        // The width this run tests (CudaNativeSse: an SSE-only host, as under Rosetta 2).
+        const int VW = startVec == "4" ? 4 : startVec == "8" ? std::min(hostW, 8) : hostW;
         std::printf("native vector width under test: %d lanes\n", VW);
         auto special = [](int i) -> float {
             static const uint32_t bits[] = {0x7fc00000u, 0xffc00001u, 0x80000000u, 0x00000000u, 0x7f800000u,
@@ -1437,7 +1438,8 @@ int main() {
                  ((rnd() & 1) ? "<" : "<=") + " " + (bk == 4 ? std::string("(i & 2) + 3") : bound) +
                  "; " + ((rnd() % 4) ? "++j" : "j += 2") + ") {\n";
             k += "      t0 " + std::string((rnd() & 1) ? "+=" : "-=") + " x[i + j] * w[j + 3]" + ((rnd() & 1) ? " - y[j + 3 + i]" : "") + ";\n";
-            if (rnd() % 2) k += "      if (x[i + j] > t0 || (j & 1) == 1) { t0 = t0 * " + genLocExpr(0, 1) + "; }\n";
+            const bool innerIf = rnd() % 2;
+            if (innerIf) k += "      if (x[i + j] > t0 || (j & 1) == 1) { t0 = t0 * " + genLocExpr(0, 1) + "; }\n";
             k += std::string("    }\n") + (inIf ? "    }\n" : "") + "    out[i] = t0" + std::string((rnd() & 1) ? " + (float)K" : "") + ";\n  }\n}";
             auto vk = NativeKernel::compileSource(k, "fz", err);
             setVec(4);
@@ -1449,6 +1451,14 @@ int main() {
             if (!vk || !qk || !sk || !ck) { std::printf("FAIL: loop kernel did not compile (%s)\n%s\n", err.c_str(), k.c_str()); return 1; }
             ++lboth2;
             if (vk->lanes() > 1) ++lvec;
+            // Branches and lane-varying trip counts need masked stores (AVX and up);
+            // everything else vectorizes at every width.
+            const bool needsMask = inIf || innerIf || bk == 1 || bk == 2 || bk == 4;
+            if (vk->lanes() != (needsMask && VW < 8 ? 1 : VW) || qk->lanes() != (needsMask ? 1 : 4)) {
+                std::printf("FAIL: loop kernel runs %d lanes (%d forced SSE), expected %d\n%s\n", vk->lanes(), qk->lanes(),
+                            needsMask && VW < 8 ? 1 : VW, k.c_str());
+                return 1;
+            }
             const int n = lens[it % 10];
             const int blk = 32, grd = (n + 8 + blk - 1) / blk, total = grd * blk, pad = 8;
             float a = special(it), b = special(it + 1);
@@ -1520,7 +1530,6 @@ int main() {
                 if (op[i - 4] != xp[i - 3] * 2.0f + xp[i - 5]) { std::printf("FAIL: negative index (vec=%d) at %d\n", vec, i); return 1; }
         }
         std::printf("native loop differential: %d kernels (%d vectorized), 0 mismatches; matmul 18 shapes\n", lboth2, lvec);
-        if (lvec < lboth2 / 2) { std::printf("FAIL: too few loop kernels vectorized\n"); return 1; }
         // 2-D, indexed row*W + col: rows that fail `row < H` skip the vector loop (and
         // must not write their row); columns leave tails.
         int v2 = 0;
