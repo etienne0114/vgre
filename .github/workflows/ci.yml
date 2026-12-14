@@ -359,10 +359,13 @@ jobs:
         run: >
           ctest --output-on-failure -j 2 --test-load 4 --timeout 300
 
-      - name: SSA lane timing (printed, not asserted)
-        # One thread per call vs the four NEON lanes (arm64) on saxpy and a naive matmul.
+      - name: Lane and quantized-decode timing (printed, not asserted)
+        # One thread per call vs the four NEON lanes (arm64) on saxpy and a naive matmul,
+        # and the ternary / MXFP4 decode GEMVs against the measured memory bandwidth.
         working-directory: build_min
-        run: ./tests/test_ssa_vector | grep -E "lane\(s\) per call"
+        run: |
+          ./tests/test_ssa_vector | grep -E "lane\(s\) per call"
+          ./tools/bench_roofline | grep -E "triad|ternary|MXFP4"
 
       - name: Upload test logs on failure
         if: failure()

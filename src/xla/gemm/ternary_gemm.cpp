@@ -312,28 +312,14 @@ void gemm_packed_panel_neon(int64_t N, int64_t K, int mb, const float* Apanel,
 // ── Decode GEMV (M = 1) on the packed weights ─────────────────────────────────
 // The panel kernels above keep an L1 accumulator array that is loaded and stored
 // for every k; at M = 1 (LLM decode) that traffic, not the weights, is the limit.
-// Here a 64-column strip keeps its 8 accumulators in registers for the whole K
-// loop, and each packed byte (4 columns) becomes its per-column term through two
-// 16-byte lookup masks: term = (a & keep) ^ sign, i.e. +a, -a or +0. Adding
-// +0 where the weight is 0 equals skipping it (an accumulator that starts at +0
-// can never be -0), and acc + (-a) is acc - a, so per column the sum is the same
-// sequence of IEEE operations as the panel kernels — bit-identical for every
-// non-NaN input (a NaN activation stays NaN; only its sign bit may differ).
+// Here a 64-column strip keeps its accumulators in registers for the whole K loop,
+// and each weight's 2-bit code selects its term from a per-k table {-a, +0, +a, +0}
+// (a permute on AVX2, a byte table lookup on NEON): +a, a ^ sign (= -a) or +0.
+// Adding +0 where the weight is 0 equals skipping it (an accumulator that starts at
+// +0 can never be -0), and acc + (-a) is acc - a, so per column the sum is the same
+// sequence of IEEE operations as the panel kernels — bit-identical for every non-NaN
+// input (a NaN activation stays NaN; only its sign bit may differ).
 constexpr int kGemvStrip = 64;   // columns per register-resident strip
-
-struct TernLut {
-    alignas(16) uint32_t keep[256][4];
-    alignas(16) uint32_t sign[256][4];
-    TernLut() {
-        for (int b = 0; b < 256; ++b)
-            for (int j = 0; j < 4; ++j) {
-                const int code = (b >> (6 - 2 * j)) & 3;   // MSB-first; 2 → +1, 0 → -1
-                keep[b][j] = (code == 2 || code == 0) ? 0xFFFFFFFFu : 0u;
-                sign[b][j] = code == 0 ? 0x80000000u : 0u;
-            }
-    }
-};
-const TernLut& ternLut() { static const TernLut t; return t; }
 
 // Scalar tail for columns [c0, c1) of the GEMV (same per-column operation order).
 void gemvColumnsScalar(int64_t N, int64_t K, const float* a, const uint8_t* packed,
@@ -356,8 +342,15 @@ __attribute__((target("avx2")))
 #endif
 void gemv_packed_avx2(int64_t N, int64_t K, const float* a, const uint8_t* packed,
                       const float* colScale, float* c, int64_t nBegin, int64_t nEnd) {
+    // Per k an 8-entry term table {-a, +0, +a, +0, -a, +0, +a, +0}: lane q's 2-bit code,
+    // shifted to the bottom of a broadcast 16-bit weight word, indexes it with vpermps
+    // (which reads the low 3 bits; the table repeats, so the neighbouring code's bit in
+    // bit 2 does not matter). The terms are the ones the masks gave: +a, a ^ sign, +0.
     const int64_t rb = (N + 3) / 4;
-    const TernLut& L = ternLut();
+    const __m256i shift = _mm256_setr_epi32(6, 4, 2, 0, 14, 12, 10, 8);   // byte 0 MSB-first, then byte 1
+    const __m256 signBit = _mm256_castsi256_ps(_mm256_set1_epi32((int)0x80000000u));
+    const __m256 posSel = _mm256_castsi256_ps(_mm256_setr_epi32(0, 0, -1, 0, 0, 0, -1, 0));
+    const __m256 negSel = _mm256_castsi256_ps(_mm256_setr_epi32(-1, 0, 0, 0, -1, 0, 0, 0));
     int64_t n0 = nBegin;
     for (; n0 + kGemvStrip <= nEnd; n0 += kGemvStrip) {
         __m256 acc[8];
@@ -365,15 +358,11 @@ void gemv_packed_avx2(int64_t N, int64_t K, const float* a, const uint8_t* packe
         const uint8_t* p = packed + (n0 >> 2);
         for (int64_t k = 0; k < K; ++k, p += rb) {
             const __m256 va = _mm256_set1_ps(a[k]);
+            const __m256 tbl = _mm256_or_ps(_mm256_and_ps(va, posSel), _mm256_and_ps(_mm256_xor_ps(va, signBit), negSel));
             for (int j = 0; j < 8; ++j) {
-                const uint8_t b0 = p[2 * j], b1 = p[2 * j + 1];
-                const __m256 keep = _mm256_castsi256_ps(_mm256_inserti128_si256(
-                    _mm256_castsi128_si256(_mm_load_si128((const __m128i*)L.keep[b0])),
-                    _mm_load_si128((const __m128i*)L.keep[b1]), 1));
-                const __m256 sign = _mm256_castsi256_ps(_mm256_inserti128_si256(
-                    _mm256_castsi128_si256(_mm_load_si128((const __m128i*)L.sign[b0])),
-                    _mm_load_si128((const __m128i*)L.sign[b1]), 1));
-                acc[j] = _mm256_add_ps(acc[j], _mm256_xor_ps(_mm256_and_ps(va, keep), sign));
+                uint16_t wd; std::memcpy(&wd, p + 2 * j, 2);
+                const __m256i idx = _mm256_srlv_epi32(_mm256_set1_epi16((short)wd), shift);
+                acc[j] = _mm256_add_ps(acc[j], _mm256_permutevar8x32_ps(tbl, idx));
             }
         }
         for (int j = 0; j < 8; ++j)
@@ -384,10 +373,29 @@ void gemv_packed_avx2(int64_t N, int64_t K, const float* a, const uint8_t* packe
 #endif
 
 #if defined(VGRE_TERNARY_NEON)
+// Byte b's four codes as tbl indices into the 16-byte term table {-a, +0, +a, +0}:
+// lane j gets bytes 4c .. 4c+3 for its code c.
+struct TernIdx {
+    alignas(16) uint8_t idx[256][16];
+    TernIdx() {
+        for (int b = 0; b < 256; ++b)
+            for (int j = 0; j < 4; ++j) {
+                const int code = (b >> (6 - 2 * j)) & 3;
+                for (int q = 0; q < 4; ++q) idx[b][4 * j + q] = (uint8_t)(4 * code + q);
+            }
+    }
+};
+const TernIdx& ternIdx() { static const TernIdx t; return t; }
+
 void gemv_packed_neon(int64_t N, int64_t K, const float* a, const uint8_t* packed,
                       const float* colScale, float* c, int64_t nBegin, int64_t nEnd) {
+    // Per k the term table {-a, +0, +a, +0} (a ^ sign for -a); each packed byte (4
+    // columns) picks its lanes' terms with one tbl — the same +a / a ^ sign / +0 terms
+    // as the masks gave, so the sums are bit-identical.
     const int64_t rb = (N + 3) / 4;
-    const TernLut& L = ternLut();
+    const TernIdx& I = ternIdx();
+    static const uint32_t posBits[4] = {0, 0, 0xFFFFFFFFu, 0}, negBits[4] = {0xFFFFFFFFu, 0, 0, 0};
+    const uint32x4_t posSel = vld1q_u32(posBits), negSel = vld1q_u32(negBits), signBit = vdupq_n_u32(0x80000000u);
     int64_t n0 = nBegin;
     for (; n0 + kGemvStrip <= nEnd; n0 += kGemvStrip) {
         float32x4_t acc[16];
@@ -395,11 +403,9 @@ void gemv_packed_neon(int64_t N, int64_t K, const float* a, const uint8_t* packe
         const uint8_t* p = packed + (n0 >> 2);
         for (int64_t k = 0; k < K; ++k, p += rb) {
             const uint32x4_t va = vreinterpretq_u32_f32(vdupq_n_f32(a[k]));
-            for (int j = 0; j < 16; ++j) {
-                const uint8_t b = p[j];
-                const uint32x4_t term = veorq_u32(vandq_u32(va, vld1q_u32(L.keep[b])), vld1q_u32(L.sign[b]));
-                acc[j] = vaddq_f32(acc[j], vreinterpretq_f32_u32(term));
-            }
+            const uint8x16_t tbl = vreinterpretq_u8_u32(vorrq_u32(vandq_u32(va, posSel), vandq_u32(veorq_u32(va, signBit), negSel)));
+            for (int j = 0; j < 16; ++j)
+                acc[j] = vaddq_f32(acc[j], vreinterpretq_f32_u8(vqtbl1q_u8(tbl, vld1q_u8(I.idx[p[j]]))));
         }
         for (int j = 0; j < 16; ++j)
             vst1q_f32(c + n0 + 4 * j, vmulq_f32(acc[j], vld1q_f32(colScale + n0 + 4 * j)));
@@ -412,7 +418,9 @@ void gemv_packed_neon(int64_t N, int64_t K, const float* a, const uint8_t* packe
 template <typename Strip>
 void forGemvChunks(int64_t N, const Strip& strip) {
     auto& pool = vgre::xla::ThreadPool::global();
-    const int64_t chunk = 4 * kGemvStrip;
+    // One strip per task: the pool's threads differ in speed (performance and efficiency
+    // cores), and 4096 columns in 256-column chunks left 16 tasks for 12 threads.
+    const int64_t chunk = kGemvStrip;
     const int64_t chunks = (N + chunk - 1) / chunk;
     auto task = [&](int64_t t) { strip(t * chunk, std::min(N, t * chunk + chunk)); };
     if (chunks > 1 && pool.concurrency() > 1) pool.parallelFor(chunks, 1, task);

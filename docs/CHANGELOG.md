@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Ternary and MXFP4 decode near the memory roofline
+
+- Ternary decode GEMV: each weight's 2-bit code now picks its term from a per-activation
+  table {-a, +0, +a, +0} — on AVX2 a 16-bit weight word broadcast, one `vpsrlvd` and a
+  `vpermps` per 8 columns (the table repeats, so the neighbouring code's bit needs no
+  mask); on NEON one `tbl` per 4 columns through a 256-entry byte-index table — instead
+  of two 16-byte mask loads per 4 columns. The terms are the same (+a, a ^ sign, +0), so
+  results stay bit-identical to the int8-code path. One thread: 25 → 37 GFLOP/s.
+- Ternary and MXFP4 GEMVs hand the thread pool one 64-column strip per task instead of
+  four: on this laptop's 2 performance + 8 efficiency cores, 4096 columns in 256-column
+  chunks left 16 unequal tasks for 12 threads. `bench_roofline` (best of 4): ternary 95 →
+  149 GFLOP/s, MXFP4 63 → 73 GFLOP/s — about 90% of their memory-bandwidth bounds (were
+  56% and 77%). The 1.4 row's earlier "34 and 24 GFLOP/s" figures were stale.
+- `XlaTernaryGemm`: a pass with ±inf, NaN, -0, subnormal and huge activations (bitwise,
+  NaN sign free); mutations of the shift order, the table entries, the sign flip and the
+  NEON byte indices are caught (NEON executed under qemu).
+- The arm64 CI job also prints the ternary/MXFP4 decode rates against its bandwidth.
+
 ## 2026-12-14 — SSA backend: NEON lanes for kernels with loops
 
 - The AArch64 four-lane variant now covers loops (`for`, `while`, `break`, nested loops,

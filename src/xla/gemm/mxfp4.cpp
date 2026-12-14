@@ -215,7 +215,8 @@ void gemm(int64_t M, int64_t N, int64_t K,
     if (M == 1 && (N % 2) == 0 && N >= kStrip && simd) {
         const int64_t full = N / kStrip * kStrip;
         ThreadPool& pool = ThreadPool::global();
-        const int64_t per = 4 * kStrip, tasks = (full + per - 1) / per;
+        // one strip per task: the threads differ in speed (performance and efficiency cores)
+        const int64_t per = kStrip, tasks = (full + per - 1) / per;
         auto strip = [&](int64_t t) {
 #if defined(VGRE_MXFP4_AVX2)
             gemvStripsAvx2(N, K, A, codes, scales, C, t * per, std::min(full, t * per + per));

@@ -112,6 +112,32 @@ int main() {
     }
     printf("[ternary] packed GEMV/panels bit-identical to the int8 path\n");
 
+    // 5. Special activations (±inf, NaN, -0, subnormals, huge): still bit-identical, except
+    // that a NaN result may carry either sign (x - NaN vs x + (NaN ^ sign)).
+    {
+        const float specials[] = {INFINITY, -INFINITY, NAN, -0.0f, 0.0f, 1e-40f, -3e-39f, 3.0e38f, -3.0e38f, 1.0f};
+        for (const auto& sh : shapes) {
+            const int64_t KK = sh[0], NN = sh[1];
+            std::vector<float> WW(KK * NN), AA(KK);
+            for (auto& x : WW) x = nd(rng);
+            for (int64_t k = 0; k < KK; ++k) AA[k] = (k % 3 == 0) ? specials[(k / 3) % 10] : nd(rng);
+            std::vector<int8_t> cc(KK * NN);
+            std::vector<float> sc(NN);
+            ternary::quantize(KK, NN, WW.data(), cc.data(), sc.data());
+            std::vector<uint8_t> pk(ternary::packedBytes(KK, NN));
+            ternary::pack2bit(KK, NN, cc.data(), pk.data());
+            std::vector<float> ref(NN), got(NN, -9.0f);
+            ternary::gemm(1, NN, KK, AA.data(), cc.data(), sc.data(), ref.data());
+            ternary::gemm_packed(1, NN, KK, AA.data(), pk.data(), sc.data(), got.data());
+            for (int64_t n = 0; n < NN; ++n) {
+                const bool same = std::memcmp(&ref[n], &got[n], 4) == 0 || (std::isnan(ref[n]) && std::isnan(got[n]));
+                if (!same) { printf("special activations: K=%lld N=%lld n=%lld ref %g got %g\n", (long long)KK, (long long)NN, (long long)n, ref[n], got[n]); }
+                assert(same && "packed GEMV must match the int8 path on special activations");
+            }
+        }
+        printf("[ternary] special activations: packed GEMV == int8 path\n");
+    }
+
     printf("TERNARY GEMM PASS\n");
     return 0;
 }
