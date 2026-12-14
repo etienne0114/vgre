@@ -12,7 +12,7 @@
 //   System V: those ARE the argument registers; spills go to the 128-byte red zone
 //             below rsp, and a libm call reserves a 152-byte frame around itself.
 //   Win64:    a prologue saves the callee-saved rdi/rsi, moves rcx/edx/r8d into
-//             rdi/esi/edx and reserves a fixed 680-byte frame (32-byte shadow space
+//             rdi/esi/edx and reserves a fixed 1192-byte frame (32-byte shadow space
 //             + the spill area), so no memory below rsp is ever used and every libm
 //             call already has an aligned frame with shadow space. The prologue is
 //             described to the OS with RtlAddFunctionTable unwind data.
@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -61,13 +62,13 @@ namespace frontend {
 
 namespace {
 
-// Win64 frame: [rsp, rsp+32) shadow space for callees, [rsp+40, rsp+680) the spill
+// Win64 frame: [rsp, rsp+32) shadow space for callees, [rsp+40, rsp+1192) the spill
 // area. A System V spill offset `off` maps to [rsp + kWinFrame - off]: 1..128 are the
-// scalar code's (the System V red zone), 129..640 the vector loop's.
-constexpr int32_t kWinFrame = 680;
+// scalar code's (the System V red zone), 129..1152 the vector loop's.
+constexpr int32_t kWinFrame = 1192;
 // System V: the vector loop reserves this much below the red zone (`sub rsp`) for its
 // slots, which then sit at offsets 129..kVecFrame from the entry rsp.
-constexpr int32_t kVecFrame = 512;
+constexpr int32_t kVecFrame = 1024;
 
 // ── x86-64 byte emitter (only the instructions this JIT needs) ───────────────
 // GPRs: rax=0, rcx=1, rdx=2 (all we scratch). xmm regs by number.
@@ -126,9 +127,10 @@ struct X64 {
     // (red zone), or [rsp + vshift - off] while the vector loop has moved rsp down by
     // vshift; Win64 [rsp + kWinFrame - off] (inside the reserved frame).
     int vshift = 0;
+    bool evexMem = false;   // an EVEX instruction's disp8 is scaled by the operand size: use disp32
     void slot(int reg, int off) {
         const int32_t d = win64 ? kWinFrame - off : vshift - off;
-        if (d >= -128 && d <= 127) { u8((uint8_t)(0x44 | (reg << 3))); u8(0x24); u8((uint8_t)(int8_t)d); }
+        if (d >= -128 && d <= 127 && !evexMem) { u8((uint8_t)(0x44 | (reg << 3))); u8(0x24); u8((uint8_t)(int8_t)d); }
         else { u8((uint8_t)(0x84 | (reg << 3))); u8(0x24); u32((uint32_t)d); }
     }
     void subRspImm(int32_t v) { u8(0x48); u8(0x81); u8(0xEC); u32((uint32_t)v); }   // sub rsp, imm32
@@ -240,63 +242,108 @@ struct X64 {
     // `dst op= src` keeps the SSE operand order; ops without a second source encode
     // vvvv = 1111. In 8-lane code every instruction is VEX (no SSE/AVX transitions).
     int pw = 4;
-    void pfx(int vvvv) { if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4)); } else u8(0x0F); }
+    // 16 lanes = AVX-512 on zmm, EVEX-encoded: 62 P0 P1 P2 with R/X/B/R' = 1 (all
+    // registers below 8), W0, the 512-bit length, mask register aaa (0: none), z zeroing.
+    void evex(int mm, int pp, int vvvv, int aaa = 0, bool z = false) {
+        u8(0x62); u8((uint8_t)(0xF0 | mm)); u8((uint8_t)(((~vvvv & 15) << 3) | 4 | pp));
+        u8((uint8_t)((z ? 0x80 : 0) | 0x40 | 0x08 | aaa));
+    }
+    void pfx(int vvvv) {
+        if (pw == 16) evex(1, 0, vvvv);
+        else if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4)); }
+        else u8(0x0F);
+    }
+    void memSlot(int r, int off) { evexMem = pw == 16; slot(r, off); evexMem = false; }
     void movupsLoadIdx(int xmm, int base) { pfx(0); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }   // = [base + rsi*4]
     void movupsStoreIdx(int base, int xmm) { pfx(0); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | (6 << 3) | base)); }  // [base + rsi*4] =
-    void movupsLoadSlot(int xmm, int off) { pfx(0); u8(0x10); slot(xmm, off); }    // = the 16/32 bytes at the slot
-    void movupsStoreSlot(int xmm, int off) { pfx(0); u8(0x11); slot(xmm, off); }
+    void movupsLoadSlot(int xmm, int off) { pfx(0); u8(0x10); memSlot(xmm, off); }    // = the 16/32/64 bytes at the slot
+    void movupsStoreSlot(int xmm, int off) { pfx(0); u8(0x11); memSlot(xmm, off); }
     void movupsLoadIdxRax(int xmm, int base) { pfx(0); u8(0x10); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }   // = [base + rax*4]
     void movupsStoreIdxRax(int base, int xmm) { pfx(0); u8(0x11); u8((uint8_t)((xmm << 3) | 4)); u8((uint8_t)(0x80 | base)); }  // [base + rax*4] =
     void movapsP(int dst, int src) { pfx(0); u8(0x28); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // AVX-512 compares write a mask register (k1 here); the loop keeps masks as
+    // vectors, so the result is expanded back (vpmovm2d: all-ones per set bit).
+    void kToVec(int r) { evex(2, 2, 0); u8(0x38); u8((uint8_t)(0xC0 | (r << 3) | 1)); }      // vpmovm2d zmm r, k1
+    void vecToK(int r) { evex(2, 2, 0); u8(0x39); u8((uint8_t)(0xC0 | (1 << 3) | r)); }      // vpmovd2m k1, zmm r (sign bits)
     // dst op= src: add 58 / sub 5C / mul 59 / div 5E / min 5D / max 5F / and 54 / andn 55
-    // (dst = ~dst & src) / or 56 / xor 57; sqrt 51 is dst = sqrt(src) (no second source)
-    void arithPs(uint8_t opc, int dst, int src) { pfx(opc == 0x51 ? 0 : dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
-    void cmpps(int dst, int src, uint8_t pred) { pfx(dst); u8(0xC2); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(pred); }
-    // lane 0 of xmm r into every lane: shufps r, r, 0 / vbroadcastss ymm r, xmm r (AVX2)
+    // (dst = ~dst & src) / or 56 / xor 57; sqrt 51 is dst = sqrt(src) (no second source).
+    // At 16 lanes the bitwise ones are the AVX-512F integer forms (vpandd …; bit-identical).
+    void arithPs(uint8_t opc, int dst, int src) {
+        if (pw == 16 && opc >= 0x54 && opc <= 0x57) {
+            static const uint8_t intOpc[4] = {0xDB, 0xDF, 0xEB, 0xEF};
+            evex(1, 1, dst); u8(intOpc[opc - 0x54]); u8((uint8_t)(0xC0 | (dst << 3) | src)); return;
+        }
+        pfx(opc == 0x51 ? 0 : dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src));
+    }
+    void cmpps(int dst, int src, uint8_t pred) {
+        if (pw == 16) { evex(1, 0, dst); u8(0xC2); u8((uint8_t)(0xC0 | (1 << 3) | src)); u8(pred); kToVec(dst); return; }
+        pfx(dst); u8(0xC2); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(pred);
+    }
+    // lane 0 of xmm r into every lane: shufps r, r, 0 / vbroadcastss r, xmm r (AVX2 / AVX-512)
     void broadcastLane0(int r) {
-        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)(0xC0 | (r << 3) | r)); }
+        if (pw == 16) { evex(2, 1, 0); u8(0x18); u8((uint8_t)(0xC0 | (r << 3) | r)); }
+        else if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)(0xC0 | (r << 3) | r)); }
         else { u8(0x0F); u8(0xC6); u8((uint8_t)(0xC0 | (r << 3) | r)); u8(0x00); }
     }
     void movdP(int r) {   // xmm r = eax (movd / vmovd)
-        if (pw == 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
+        if (pw >= 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
         u8(0x6E); u8((uint8_t)(0xC0 | (r << 3)));
     }
     void broadcastLoad(int r, int base) {   // every lane = the float at [base]
-        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | base)); }   // vbroadcastss ymm, m32
+        if (pw == 16) { evex(2, 1, 0); u8(0x18); u8((uint8_t)((r << 3) | base)); }
+        else if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | base)); }   // vbroadcastss ymm, m32
         else { movssLoad(r, base); broadcastLane0(r); }
     }
     void vzeroupper() { u8(0xC5); u8(0xF8); u8(0x77); }
     void broadcastLoadIdxRax(int r, int base) {   // every lane = the float at [base + rax*4]
-        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); }
+        if (pw == 16) { evex(2, 1, 0); u8(0x18); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); }
+        else if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); }
         else { u8(0xF3); u8(0x0F); u8(0x10); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); broadcastLane0(r); }
     }
-    // AVX masked moves (8 lanes only): lanes whose mask sign bit is clear are neither
+    // Masked moves (8 and 16 lanes): lanes whose mask sign bit is clear are neither
     // read (they load 0) nor written, and never fault — the lanes of threads that do
-    // not take a branch.  vmaskmovps ymm r, ymm m, [base + idx*4] / [base + idx*4], ymm m, ymm r
+    // not take a branch. AVX: vmaskmovps; AVX-512: vmovups with the mask in k1.
     void vmaskmovMem(uint8_t opc, int r, int m, int base, bool idxRax) {
-        u8(0xC4); u8(0xE2); u8((uint8_t)(((~m & 15) << 3) | 4 | 1)); u8(opc);
+        if (pw == 16) {
+            vecToK(m);
+            evex(1, 0, 0, 1, opc == 0x2C);   // vmovups zmm r {k1}{z}, [mem] / vmovups [mem] {k1}, zmm r
+            u8(opc == 0x2C ? 0x10 : 0x11);
+        } else { u8(0xC4); u8(0xE2); u8((uint8_t)(((~m & 15) << 3) | 4 | 1)); u8(opc); }
         u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | ((idxRax ? 0 : 6) << 3) | base));
     }
     void vmaskLoad(int r, int m, int base, bool idxRax) { vmaskmovMem(0x2C, r, m, base, idxRax); }
     void vmaskStore(int base, int m, int r, bool idxRax) { vmaskmovMem(0x2E, r, m, base, idxRax); }
-    void vtestps(int a, int b) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x0E); u8((uint8_t)(0xC0 | (a << 3) | b)); }   // ZF = no sign bit of a & b set
+    void vtestps(int a, int b) {   // ZF = no sign bit of a (& b) set
+        if (pw == 16) { (void)b; vecToK(a); u8(0xC5); u8(0xF8); u8(0x98); u8((uint8_t)(0xC0 | (1 << 3) | 1)); return; }   // kortestw k1, k1
+        u8(0xC4); u8(0xE2); u8(0x7D); u8(0x0E); u8((uint8_t)(0xC0 | (a << 3) | b));
+    }
     // Packed 32-bit integer forms (66-prefixed; the 0F38 ones are SSE4.1 at 4 lanes,
-    // AVX2 at 8). Two's-complement wrap, like the scalar add/sub/imul on r32.
-    void pfx66(int vvvv) { if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4 | 1)); } else { u8(0x66); u8(0x0F); } }
+    // AVX2 at 8, AVX-512F at 16). Two's-complement wrap, like the scalar add/sub/imul on r32.
+    void pfx66(int vvvv) {
+        if (pw == 16) evex(1, 1, vvvv);
+        else if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4 | 1)); }
+        else { u8(0x66); u8(0x0F); }
+    }
     void pfx66_38(int vvvv) {
-        if (pw == 8) { u8(0xC4); u8(0xE2); u8((uint8_t)(((~vvvv & 15) << 3) | 4 | 1)); }
+        if (pw == 16) evex(2, 1, vvvv);
+        else if (pw == 8) { u8(0xC4); u8(0xE2); u8((uint8_t)(((~vvvv & 15) << 3) | 4 | 1)); }
         else { u8(0x66); u8(0x0F); u8(0x38); }
     }
     // dst op= src: paddd FE / psubd FA / pand DB / por EB / pxor EF / pcmpgtd 66 (dst > src,
-    // signed) / pcmpeqd 76
-    void intOp(uint8_t opc, int dst, int src) { pfx66(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // signed) / pcmpeqd 76 (at 16 lanes the compares go through k1)
+    void intOp(uint8_t opc, int dst, int src) {
+        if (pw == 16 && (opc == 0x66 || opc == 0x76)) {
+            evex(1, 1, dst); u8(opc); u8((uint8_t)(0xC0 | (1 << 3) | src)); kToVec(dst); return;
+        }
+        pfx66(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src));
+    }
     // dst op= src: pmulld 40 (low 32 bits) / pminsd 39 / pmaxsd 3D (signed)
     void intOp38(uint8_t opc, int dst, int src) { pfx66_38(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
     // r = r shifted by imm: ext 6 = pslld, 4 = psrad (arithmetic), 2 = psrld (logical)
     void shiftImm(int ext, int r, uint8_t imm) { pfx66(r); u8(0x72); u8((uint8_t)(0xC0 | (ext << 3) | r)); u8(imm); }
     void cvtdq2ps(int r) { pfx(0); u8(0x5B); u8((uint8_t)(0xC0 | (r << 3) | r)); }   // int lanes → float, MXCSR rounding (= cvtsi2ss)
     void movdEsiP(int r) {   // xmm r = esi
-        if (pw == 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
+        if (pw >= 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
         u8(0x6E); u8((uint8_t)(0xC0 | (r << 3) | 6));
     }
     void movupsLoadRax(int r) { pfx(0); u8(0x10); u8((uint8_t)(r << 3)); }   // = [rax]
@@ -1023,7 +1070,7 @@ struct Lowerer {
     std::unordered_map<std::string, bool> vlocalInt; // local → is int
     bool vIntLocal(const std::string& n) const { auto it = vlocalInt.find(n); return it != vlocalInt.end() && it->second; }
     // pmulld / pminsd / pmaxsd: SSE4.1 at four lanes (AVX2 at eight is checked already).
-    bool vHasSse41() const { static const bool v = vgre::cpu::supports("sse4.1"); return asm_.pw == 8 || v; }
+    bool vHasSse41() const { static const bool v = vgre::cpu::supports("sse4.1"); return asm_.pw >= 8 || v; }
     bool vok = true;
     void vfail() { vok = false; }
     // Inside an `if` (8 lanes only): the slot holding the active-lane mask (0: all
@@ -1240,7 +1287,7 @@ struct Lowerer {
             case Expr::Ident: {
                 if (e.str == idxVar) {   // col + {0, 1, 2, ...}
                     if (r + 1 >= kVecRegs) { vfail(); return; }
-                    static const int32_t iota[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+                    static const int32_t iota[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
                     asm_.movdEsiP(r); asm_.broadcastLane0(r);
                     asm_.movabsRax((uint64_t)(uintptr_t)iota); asm_.movupsLoadRax(r + 1);
                     asm_.intOp(0xFE, r, r + 1);
@@ -1415,7 +1462,7 @@ struct Lowerer {
             return true;
         }
         if (s.kind == Stmt::If) {
-            if (asm_.pw != 8 || !s.expr) return false;   // masked loads/stores are AVX
+            if (asm_.pw < 8 || !s.expr) return false;   // masked loads/stores are AVX / AVX-512
             const int vmark = vnext;   // the masks' slots are dead after the statement
             struct Restore { int& v; int m; ~Restore() { v = m; } } restore{vnext, vmark};
             vcond(*s.expr, 0); if (!vok) return false;
@@ -1511,14 +1558,17 @@ struct Lowerer {
     // Emit the vector loop ahead of the scalar thread loop, or nothing (the code is
     // rolled back) when the body is outside the vector set. Leaves esi at the first
     // thread the scalar loop must still run. VGRE_NATIVE_VECTOR=0 turns it off, =4
-    // keeps to SSE on an AVX2 host (so both widths are tested on one machine).
+    // keeps to SSE and =8 to AVX on a wider host (so every width is tested on one machine).
     int vectorLanes = 1;
     void tryVectorLoop(const std::vector<StmtPtr>& body, const Expr* xBound, const Expr* yBound,
                        int endSlot, int rowSlot) {
         const char* e = std::getenv("VGRE_NATIVE_VECTOR");
         if (e && e[0] == '0') return;
         const bool sseOnly = e && e[0] == '4';
+        const bool avxOnly = e && e[0] == '8';
         static const bool avx2 = vgre::cpu::supports("avx2");   // CPUID + OS-enabled ymm state
+        static const bool avx512 = vgre::cpu::supports("avx512f") && vgre::cpu::supports("avx512dq");   // + zmm/opmask state
+        if (!sseOnly && !avxOnly && avx512 && tryVectorLoopW(16, body, xBound, yBound, endSlot, rowSlot)) return;
         if (!sseOnly && avx2 && tryVectorLoopW(8, body, xBound, yBound, endSlot, rowSlot)) return;
         tryVectorLoopW(4, body, xBound, yBound, endSlot, rowSlot);
     }
@@ -1583,7 +1633,7 @@ struct Lowerer {
         asm_.addEsiImm8((int8_t)lanes);
         asm_.jmpBackTo(top);
         asm_.patchHere(exitEnd); asm_.patchHere(exitLim);
-        if (lanes == 8) asm_.vzeroupper();   // clean upper state before the SSE scalar loop
+        if (lanes >= 8) asm_.vzeroupper();   // clean upper state before the SSE scalar loop
         if (yBound) asm_.patchHere(skipY);
         if (!asm_.win64) { asm_.addRspImm(kVecFrame); asm_.vshift = 0; }
         asm_.pw = 4;
@@ -1886,7 +1936,144 @@ private:
     int lanes_ = 1;
 };
 
+// Byte-exact check of every packed encoder at 16 (EVEX), 8 (VEX) and 4 (SSE) lanes
+// against what llvm-mc assembles for the intended instruction. Hosts without
+// AVX-512 cannot execute the 16-lane code, so this is what proves its encodings
+// everywhere; Intel SDE / AVX-512 hosts then run it.
+struct EncCase { int lanes; void (*emit)(X64&); const char* hex; const char* asmText; };
+static const EncCase kEncCases[] = {
+        {16, [](X64& a) { a.movupsLoadIdx(3, 1); }, "62F17C48101CB1", "vmovups zmm3, [rcx+rsi*4]"},
+        {16, [](X64& a) { a.movupsStoreIdx(2, 3); }, "62F17C48111CB2", "vmovups [rdx+rsi*4], zmm3"},
+        {16, [](X64& a) { a.movupsLoadSlot(3, 1000); }, "62F17C48109C2418000000", "vmovups zmm3, [rsp+24]"},
+        {16, [](X64& a) { a.movupsStoreSlot(3, 200); }, "62F17C48119C2438030000", "vmovups [rsp+824], zmm3"},
+        {16, [](X64& a) { a.movupsLoadIdxRax(3, 1); }, "62F17C48101C81", "vmovups zmm3, [rcx+rax*4]"},
+        {16, [](X64& a) { a.movupsStoreIdxRax(2, 3); }, "62F17C48111C82", "vmovups [rdx+rax*4], zmm3"},
+        {16, [](X64& a) { a.movapsP(3, 5); }, "62F17C4828DD", "vmovaps zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x58, 3, 5); }, "62F1644858DD", "vaddps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x5C, 3, 5); }, "62F164485CDD", "vsubps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x59, 3, 5); }, "62F1644859DD", "vmulps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x5E, 3, 5); }, "62F164485EDD", "vdivps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x5D, 3, 5); }, "62F164485DDD", "vminps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x5F, 3, 5); }, "62F164485FDD", "vmaxps zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x51, 3, 5); }, "62F17C4851DD", "vsqrtps zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x54, 3, 5); }, "62F16548DBDD", "vpandd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x55, 3, 5); }, "62F16548DFDD", "vpandnd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x56, 3, 5); }, "62F16548EBDD", "vpord zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.arithPs(0x57, 3, 5); }, "62F16548EFDD", "vpxord zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.cmpps(3, 5, 1); }, "62F16448C2CD0162F27E4838D9", "vcmpltps k1, zmm3, zmm5; vpmovm2d zmm3, k1"},
+        {16, [](X64& a) { a.broadcastLane0(3); }, "62F27D4818DB", "vbroadcastss zmm3, xmm3"},
+        {16, [](X64& a) { a.movdP(3); }, "C5F96ED8", "vmovd xmm3, eax"},
+        {16, [](X64& a) { a.broadcastLoad(3, 1); }, "62F27D481819", "vbroadcastss zmm3, dword ptr [rcx]"},
+        {16, [](X64& a) { a.broadcastLoadIdxRax(3, 1); }, "62F27D48181C81", "vbroadcastss zmm3, dword ptr [rcx+rax*4]"},
+        {16, [](X64& a) { a.vmaskLoad(3, 4, 1, false); }, "62F27E4839CC62F17CC9101CB1", "vpmovd2m k1, zmm4; vmovups zmm3 {k1} {z}, [rcx+rsi*4]"},
+        {16, [](X64& a) { a.vmaskStore(2, 4, 3, true); }, "62F27E4839CC62F17C49111C82", "vpmovd2m k1, zmm4; vmovups [rdx+rax*4] {k1}, zmm3"},
+        {16, [](X64& a) { a.vtestps(3, 3); }, "62F27E4839CBC5F898C9", "vpmovd2m k1, zmm3; kortestw k1, k1"},
+        {16, [](X64& a) { a.intOp(0xFE, 3, 5); }, "62F16548FEDD", "vpaddd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.intOp(0xFA, 3, 5); }, "62F16548FADD", "vpsubd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.intOp(0xEF, 3, 5); }, "62F16548EFDD", "vpxord zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.intOp(0x66, 3, 5); }, "62F1654866CD62F27E4838D9", "vpcmpgtd k1, zmm3, zmm5; vpmovm2d zmm3, k1"},
+        {16, [](X64& a) { a.intOp(0x76, 3, 5); }, "62F1654876CD62F27E4838D9", "vpcmpeqd k1, zmm3, zmm5; vpmovm2d zmm3, k1"},
+        {16, [](X64& a) { a.intOp38(0x40, 3, 5); }, "62F2654840DD", "vpmulld zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.intOp38(0x39, 3, 5); }, "62F2654839DD", "vpminsd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.intOp38(0x3D, 3, 5); }, "62F265483DDD", "vpmaxsd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.shiftImm(6, 3, 7); }, "62F1654872F307", "vpslld zmm3, zmm3, 7"},
+        {16, [](X64& a) { a.shiftImm(4, 3, 7); }, "62F1654872E307", "vpsrad zmm3, zmm3, 7"},
+        {16, [](X64& a) { a.shiftImm(2, 3, 7); }, "62F1654872D307", "vpsrld zmm3, zmm3, 7"},
+        {16, [](X64& a) { a.cvtdq2ps(3); }, "62F17C485BDB", "vcvtdq2ps zmm3, zmm3"},
+        {16, [](X64& a) { a.movdEsiP(3); }, "C5F96EDE", "vmovd xmm3, esi"},
+        {16, [](X64& a) { a.movupsLoadRax(3); }, "62F17C481018", "vmovups zmm3, [rax]"},
+        { 8, [](X64& a) { a.movupsLoadIdx(3, 1); }, "C5FC101CB1", "vmovups ymm3, [rcx+rsi*4]"},
+        { 8, [](X64& a) { a.movupsStoreIdx(2, 3); }, "C5FC111CB2", "vmovups [rdx+rsi*4], ymm3"},
+        { 8, [](X64& a) { a.movupsLoadSlot(3, 1000); }, "C5FC105C2418", "vmovups ymm3, [rsp+24]"},
+        { 8, [](X64& a) { a.movupsStoreSlot(3, 200); }, "C5FC119C2438030000", "vmovups [rsp+824], ymm3"},
+        { 8, [](X64& a) { a.movupsLoadIdxRax(3, 1); }, "C5FC101C81", "vmovups ymm3, [rcx+rax*4]"},
+        { 8, [](X64& a) { a.movupsStoreIdxRax(2, 3); }, "C5FC111C82", "vmovups [rdx+rax*4], ymm3"},
+        { 8, [](X64& a) { a.movapsP(3, 5); }, "C5FC28DD", "vmovaps ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x58, 3, 5); }, "C5E458DD", "vaddps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x5C, 3, 5); }, "C5E45CDD", "vsubps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x59, 3, 5); }, "C5E459DD", "vmulps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x5E, 3, 5); }, "C5E45EDD", "vdivps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x5D, 3, 5); }, "C5E45DDD", "vminps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x5F, 3, 5); }, "C5E45FDD", "vmaxps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x51, 3, 5); }, "C5FC51DD", "vsqrtps ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x54, 3, 5); }, "C5E454DD", "vandps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x55, 3, 5); }, "C5E455DD", "vandnps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x56, 3, 5); }, "C5E456DD", "vorps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.arithPs(0x57, 3, 5); }, "C5E457DD", "vxorps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.cmpps(3, 5, 1); }, "C5E4C2DD01", "vcmpltps ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.broadcastLane0(3); }, "C4E27D18DB", "vbroadcastss ymm3, xmm3"},
+        { 8, [](X64& a) { a.movdP(3); }, "C5F96ED8", "vmovd xmm3, eax"},
+        { 8, [](X64& a) { a.broadcastLoad(3, 1); }, "C4E27D1819", "vbroadcastss ymm3, dword ptr [rcx]"},
+        { 8, [](X64& a) { a.broadcastLoadIdxRax(3, 1); }, "C4E27D181C81", "vbroadcastss ymm3, dword ptr [rcx+rax*4]"},
+        { 8, [](X64& a) { a.vmaskLoad(3, 4, 1, false); }, "C4E25D2C1CB1", "vmaskmovps ymm3, ymm4, [rcx+rsi*4]"},
+        { 8, [](X64& a) { a.vmaskStore(2, 4, 3, true); }, "C4E25D2E1C82", "vmaskmovps [rdx+rax*4], ymm4, ymm3"},
+        { 8, [](X64& a) { a.vtestps(3, 3); }, "C4E27D0EDB", "vtestps ymm3, ymm3"},
+        { 8, [](X64& a) { a.intOp(0xFE, 3, 5); }, "C5E5FEDD", "vpaddd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp(0xFA, 3, 5); }, "C5E5FADD", "vpsubd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp(0xEF, 3, 5); }, "C5E5EFDD", "vpxor ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp(0x66, 3, 5); }, "C5E566DD", "vpcmpgtd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp(0x76, 3, 5); }, "C5E576DD", "vpcmpeqd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp38(0x40, 3, 5); }, "C4E26540DD", "vpmulld ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp38(0x39, 3, 5); }, "C4E26539DD", "vpminsd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.intOp38(0x3D, 3, 5); }, "C4E2653DDD", "vpmaxsd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.shiftImm(6, 3, 7); }, "C5E572F307", "vpslld ymm3, ymm3, 7"},
+        { 8, [](X64& a) { a.shiftImm(4, 3, 7); }, "C5E572E307", "vpsrad ymm3, ymm3, 7"},
+        { 8, [](X64& a) { a.shiftImm(2, 3, 7); }, "C5E572D307", "vpsrld ymm3, ymm3, 7"},
+        { 8, [](X64& a) { a.cvtdq2ps(3); }, "C5FC5BDB", "vcvtdq2ps ymm3, ymm3"},
+        { 8, [](X64& a) { a.movdEsiP(3); }, "C5F96EDE", "vmovd xmm3, esi"},
+        { 8, [](X64& a) { a.movupsLoadRax(3); }, "C5FC1018", "vmovups ymm3, [rax]"},
+        { 4, [](X64& a) { a.movupsLoadIdx(3, 1); }, "0F101CB1", "movups xmm3, [rcx+rsi*4]"},
+        { 4, [](X64& a) { a.movupsStoreIdx(2, 3); }, "0F111CB2", "movups [rdx+rsi*4], xmm3"},
+        { 4, [](X64& a) { a.movupsLoadSlot(3, 1000); }, "0F105C2418", "movups xmm3, [rsp+24]"},
+        { 4, [](X64& a) { a.movupsStoreSlot(3, 200); }, "0F119C2438030000", "movups [rsp+824], xmm3"},
+        { 4, [](X64& a) { a.movupsLoadIdxRax(3, 1); }, "0F101C81", "movups xmm3, [rcx+rax*4]"},
+        { 4, [](X64& a) { a.movupsStoreIdxRax(2, 3); }, "0F111C82", "movups [rdx+rax*4], xmm3"},
+        { 4, [](X64& a) { a.movapsP(3, 5); }, "0F28DD", "movaps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x58, 3, 5); }, "0F58DD", "addps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x5C, 3, 5); }, "0F5CDD", "subps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x59, 3, 5); }, "0F59DD", "mulps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x5E, 3, 5); }, "0F5EDD", "divps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x5D, 3, 5); }, "0F5DDD", "minps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x5F, 3, 5); }, "0F5FDD", "maxps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x51, 3, 5); }, "0F51DD", "sqrtps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x54, 3, 5); }, "0F54DD", "andps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x55, 3, 5); }, "0F55DD", "andnps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x56, 3, 5); }, "0F56DD", "orps xmm3, xmm5"},
+        { 4, [](X64& a) { a.arithPs(0x57, 3, 5); }, "0F57DD", "xorps xmm3, xmm5"},
+        { 4, [](X64& a) { a.cmpps(3, 5, 1); }, "0FC2DD01", "cmpltps xmm3, xmm5"},
+        { 4, [](X64& a) { a.broadcastLane0(3); }, "0FC6DB00", "shufps xmm3, xmm3, 0"},
+        { 4, [](X64& a) { a.movdP(3); }, "660F6ED8", "movd xmm3, eax"},
+        { 4, [](X64& a) { a.broadcastLoad(3, 1); }, "F30F10190FC6DB00", "movss xmm3, dword ptr [rcx]; shufps xmm3, xmm3, 0"},
+        { 4, [](X64& a) { a.broadcastLoadIdxRax(3, 1); }, "F30F101C810FC6DB00", "movss xmm3, dword ptr [rcx+rax*4]; shufps xmm3, xmm3, 0"},
+        { 4, [](X64& a) { a.intOp(0xFE, 3, 5); }, "660FFEDD", "paddd xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp(0xFA, 3, 5); }, "660FFADD", "psubd xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp(0xEF, 3, 5); }, "660FEFDD", "pxor xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp(0x66, 3, 5); }, "660F66DD", "pcmpgtd xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp(0x76, 3, 5); }, "660F76DD", "pcmpeqd xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp38(0x40, 3, 5); }, "660F3840DD", "pmulld xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp38(0x39, 3, 5); }, "660F3839DD", "pminsd xmm3, xmm5"},
+        { 4, [](X64& a) { a.intOp38(0x3D, 3, 5); }, "660F383DDD", "pmaxsd xmm3, xmm5"},
+        { 4, [](X64& a) { a.shiftImm(6, 3, 7); }, "660F72F307", "pslld xmm3, 7"},
+        { 4, [](X64& a) { a.shiftImm(4, 3, 7); }, "660F72E307", "psrad xmm3, 7"},
+        { 4, [](X64& a) { a.shiftImm(2, 3, 7); }, "660F72D307", "psrld xmm3, 7"},
+        { 4, [](X64& a) { a.cvtdq2ps(3); }, "0F5BDB", "cvtdq2ps xmm3, xmm3"},
+        { 4, [](X64& a) { a.movdEsiP(3); }, "660F6EDE", "movd xmm3, esi"},
+        { 4, [](X64& a) { a.movupsLoadRax(3); }, "0F1018", "movups xmm3, [rax]"},
+
+};
+
 }  // namespace
+
+bool NativeKernel::vectorEncodingSelfTest(std::string& err) {
+    for (const EncCase& c : kEncCases) {
+        X64 a; a.pw = c.lanes; a.vshift = kVecFrame;   // slots as inside the System V vector loop
+        c.emit(a);
+        std::string got;
+        for (uint8_t b : a.code) { char h[3]; std::snprintf(h, sizeof h, "%02X", b); got += h; }
+        if (got != c.hex) { err = std::string(c.asmText) + " (" + std::to_string(c.lanes) + " lanes): emitted " + got + ", expected " + c.hex; return false; }
+    }
+    return true;
+}
 
 const char* NativeKernel::abi() { return hostWantsWin64() ? "win64" : "sysv"; }
 
@@ -1914,6 +2101,7 @@ std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string& sou
 #else   // not x86-64 — this tier emits x86-64 only; AArch64 hosts use the SSA tier.
 
 const char* NativeKernel::abi() { return "none"; }
+bool NativeKernel::vectorEncodingSelfTest(std::string&) { return true; }   // nothing is emitted here
 
 std::unique_ptr<NativeKernel> NativeKernel::compileSource(const std::string&, const std::string&, std::string& err) {
     err = "native tier: x86-64 hosts only (AArch64 uses the SSA native backend)";

@@ -47,17 +47,22 @@ public:
 
     virtual int numParams() const = 0;
 
-    // Threads run per pass of the generated thread loop: 8 (AVX, on AVX2 hosts) or 4
-    // (SSE) when the body is in the lane-vectorized set (float data, see
+    // Threads run per pass of the generated thread loop: 16 (AVX-512F+DQ hosts), 8 (AVX,
+    // on AVX2 hosts) or 4 (SSE) when the body is in the lane-vectorized set (float data, see
     // native_kernel_x64.cpp; one lane per thread, bit-identical to the scalar loop,
     // which still runs the leftover threads), else 1. VGRE_NATIVE_VECTOR=0 keeps
-    // every kernel scalar; VGRE_NATIVE_VECTOR=4 keeps to SSE.
+    // every kernel scalar; VGRE_NATIVE_VECTOR=4 keeps to SSE, =8 to AVX.
     virtual int lanes() const = 0;
 
     // The calling convention generated code uses on this host: "sysv", "win64",
     // or "none" when the host is not x86-64. VGRE_NATIVE_ABI=win64 selects the
     // Win64 shape on System V hosts (for cross-ABI testing).
     static const char* abi();
+
+    // Compares every packed (vector-loop) instruction encoder, at 4, 8 and 16 lanes,
+    // byte for byte with llvm-mc's encoding of the intended instruction. True on
+    // non-x86-64 hosts (nothing is emitted there).
+    static bool vectorEncodingSelfTest(std::string& err);
 };
 
 }  // namespace frontend

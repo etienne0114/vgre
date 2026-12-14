@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: sixteen lanes on AVX-512
+
+- On CPUs with AVX-512F and AVX-512DQ (and the OS saving zmm/opmask state) the vector thread
+  loop runs sixteen threads per pass in zmm registers, EVEX-encoded. Compares go through an
+  opmask register and are expanded back to lane masks (`vpmovm2d`), so the `if`/`&&`/`||`
+  logic is unchanged; masked branch loads and stores are `vmovups` under `k1` (zeroing on
+  loads, fault-suppressing for inactive lanes); `vpandd`/`vpord`/`vpxord`/`vpandnd` replace
+  the float bitwise ops; memory operands in slots use 32-bit displacements (EVEX scales an
+  8-bit one by 64). The slot area grew to 1 KB (System V: `sub rsp, 1024`; Win64: a
+  1192-byte frame) for 64-byte locals and masks. `VGRE_NATIVE_VECTOR=8` keeps to AVX, `=4`
+  to SSE; a new `CudaNativeAvx2` test runs the whole differential suite at 8 lanes, so an
+  AVX-512 host tests every width.
+- `cpu::supports("avx512dq")`.
+- `NativeKernel::vectorEncodingSelfTest()`: every packed encoder, at 4, 8 and 16 lanes (117
+  instructions), is compared byte for byte with llvm-mc's encoding of the intended
+  instruction; `CudaNative` runs it first on every x86-64 host. All matched on the first
+  run; mutations of the EVEX length, the slot displacement, the `vpmovm2d` prefix and the
+  zeroing bit are caught. This laptop has no AVX-512, so the 16-lane code has not been
+  executed here (running Intel SDE locally was not permitted); it runs wherever CI or users
+  have AVX-512 hardware.
+
 ## 2026-12-14 — Native JIT: vector `for` loops; negative indices sign-extended
 
 - `for` loops inside a kernel body now run in the vector thread loop when their trip count

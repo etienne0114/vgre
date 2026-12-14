@@ -1641,6 +1641,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     add_test(NAME CudaNativeWin64Abi COMMAND test_cuda_native)
     set_tests_properties(CudaNativeWin64Abi PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE
         ENVIRONMENT "VGRE_NATIVE_ABI=win64;VGRE_EXPECT_NATIVE_ABI=win64")
+    # The vector loop at 8 lanes (AVX) where the host would pick 16 (AVX-512): every
+    # width the host can run gets the whole differential suite.
+    add_test(NAME CudaNativeAvx2 COMMAND test_cuda_native)
+    set_tests_properties(CudaNativeAvx2 PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE ENVIRONMENT "VGRE_NATIVE_VECTOR=8")
 endif()
 
 # Native tier speedup demo: times native vs compiled vs interpreter on saxpy.

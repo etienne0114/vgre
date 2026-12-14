@@ -24,7 +24,7 @@ namespace vgre {
 namespace cpu {
 
 // Returns true if the running CPU supports `feature`, one of:
-//   "sse4.1", "sse4.2", "aes", "pclmul", "fma", "avx", "avx2", "avx512f".
+//   "sse4.1", "sse4.2", "aes", "pclmul", "fma", "avx", "avx2", "avx512f", "avx512dq".
 // Any other string, or a non-x86 target, returns false. The result reflects the
 // live CPU (and, for AVX/AVX-512, OS state), so callers may cache it in a static.
 inline bool supports(const char* feature) noexcept {
@@ -60,6 +60,7 @@ inline bool supports(const char* feature) noexcept {
     if (!std::strcmp(feature, "avx"))     return bit(ecx1, 28) && osAvx;
     if (!std::strcmp(feature, "avx2"))    return bit(ebx7, 5)  && osAvx;
     if (!std::strcmp(feature, "avx512f")) return bit(ebx7, 16) && osAvx512;
+    if (!std::strcmp(feature, "avx512dq")) return bit(ebx7, 17) && osAvx512;
     return false;
 #  else
     (void)feature;  // non-x86 MSVC target (e.g. ARM64) — no x86 SIMD
@@ -76,6 +77,7 @@ inline bool supports(const char* feature) noexcept {
     if (!std::strcmp(feature, "avx"))     return __builtin_cpu_supports("avx");
     if (!std::strcmp(feature, "avx2"))    return __builtin_cpu_supports("avx2");
     if (!std::strcmp(feature, "avx512f")) return __builtin_cpu_supports("avx512f");
+    if (!std::strcmp(feature, "avx512dq")) return __builtin_cpu_supports("avx512dq");
     return false;
 #else
     (void)feature;  // non-x86 GCC/Clang (e.g. Apple-Silicon arm64)

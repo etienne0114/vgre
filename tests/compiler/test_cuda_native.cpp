@@ -12,6 +12,7 @@
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/native_kernel.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -317,6 +318,8 @@ int main() {
         }
     }
     std::string err;
+    if (!NativeKernel::vectorEncodingSelfTest(err)) { std::printf("FAIL: vector encoding: %s\n", err.c_str()); return 1; }
+    std::printf("vector encodings (SSE, AVX, AVX-512) match llvm-mc\n");
     {
         auto probe = NativeKernel::compileSource(
             "extern \"C\" __global__ void fz(float* out, const float* x, int n){"
@@ -1148,16 +1151,22 @@ int main() {
     // full of NaN / ±0 / ±inf / subnormals, 1-D and 2-D, and kernels split across
     // the thread pool's spans. Kernels outside the vector set must report 1 lane.
     {
-        // setVec(1): default width; setVec(0): scalar only; setVec(4): SSE even on AVX2.
+        // setVec(1): the width this run tests (the host's widest, or VGRE_NATIVE_VECTOR=8
+        // as the test was started with — CudaNativeAvx2 checks 8 lanes on AVX-512 hosts);
+        // setVec(0): scalar only; setVec(4): SSE even on wider hosts.
+        static const std::string startVec = std::getenv("VGRE_NATIVE_VECTOR") ? std::getenv("VGRE_NATIVE_VECTOR") : "";
         auto setVec = [](int mode) {
-            const char* v = mode == 0 ? "0" : mode == 4 ? "4" : "";
+            const char* v = mode == 0 ? "0" : mode == 4 ? "4" : startVec.c_str();
 #if defined(_WIN32)
             _putenv_s("VGRE_NATIVE_VECTOR", v);
 #else
             if (!*v) unsetenv("VGRE_NATIVE_VECTOR"); else setenv("VGRE_NATIVE_VECTOR", v, 1);
 #endif
         };
-        const int VW = vgre::cpu::supports("avx2") ? 8 : 4;   // the default vector width here
+        const bool avx512 = vgre::cpu::supports("avx512f") && vgre::cpu::supports("avx512dq");
+        const int hostW = avx512 ? 16 : vgre::cpu::supports("avx2") ? 8 : 4;
+        const int VW = startVec == "8" ? std::min(hostW, 8) : hostW;   // the width this run tests
+        std::printf("native vector width under test: %d lanes\n", VW);
         auto special = [](int i) -> float {
             static const uint32_t bits[] = {0x7fc00000u, 0xffc00001u, 0x80000000u, 0x00000000u, 0x7f800000u,
                                             0xff800000u, 0x00000001u, 0x807fffffu, 0x3f800000u, 0xbf800000u};
@@ -1232,7 +1241,7 @@ int main() {
             ++vboth;
             if (vk->lanes() == VW) ++vvec;
             if (qk->lanes() == 4) ++vvec4;
-            if (VW == 8 && vk->lanes() == 4) ++vfall;   // too many locals for 32-byte slots: SSE instead
+            if (VW > 4 && vk->lanes() < VW && vk->lanes() > 1) ++vfall;   // a narrower width instead
             const int n = lens[it % 10];
             const int blk = (it % 4 == 0) ? 64 : 32;
             const int grd = (n + 8 + blk - 1) / blk;   // more threads than n: the guard trims
@@ -1389,7 +1398,7 @@ int main() {
                 setVec(0);
                 auto sk = NativeKernel::compileSource(kk, "fz", err);
                 setVec(1);
-                if (!vk || !sk || (VW == 8 && vk->lanes() != 8)) { std::printf("FAIL: guarded-load kernel (%s, %d lanes)\n%s\n", err.c_str(), vk ? vk->lanes() : 0, kk); return 1; }
+                if (!vk || !sk || (VW >= 8 && vk->lanes() != VW)) { std::printf("FAIL: guarded-load kernel (%s, %d lanes)\n%s\n", err.c_str(), vk ? vk->lanes() : 0, kk); return 1; }
                 std::vector<float> ov(n + 8, 5.f), os(n + 8, 5.f);
                 float* ovp = ov.data(); float* osp = os.data(); int nn = n;
                 void* av[] = {&xg, &ovp, &nn}; void* as[] = {&xg, &osp, &nn};

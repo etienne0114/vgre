@@ -35,7 +35,7 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 437 / 437 passed (2026-12-14, including `CudaNative`'s eight-lane AVX and four-lane SSE thread loops checked bit-for-bit against the scalar loop and the XLA fusion/exact-integer tests; earlier 436 / 436 on 2026-12-09, Vulkan tier on an Intel Iris Xe GPU; `VulkanBackend` also run on lavapipe — 64-bit atomics under spin locks, lane-divergent warp code predicated, `CudaWarpDivergent` on every CPU tier) |
+| LLVM-free Release (`build_portable`) | 438 / 438 passed (2026-12-14, including `CudaNativeAvx2`; including `CudaNative`'s eight-lane AVX and four-lane SSE thread loops checked bit-for-bit against the scalar loop and the XLA fusion/exact-integer tests; earlier 436 / 436 on 2026-12-09, Vulkan tier on an Intel Iris Xe GPU; `VulkanBackend` also run on lavapipe — 64-bit atomics under spin locks, lane-divergent warp code predicated, `CudaWarpDivergent` on every CPU tier) |
 | Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 436 / 436 passed (2026-12-14; earlier 435 / 435 on 2026-12-09); `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
 | Full build with LLVM 18 + OpenMP (`build`, Debug) | 455 / 455 passed (2026-12-14; 454 / 454 on 2026-12-09; earlier 450 / 450 on 2026-12-07, including the Vulkan MoE experts, float atomics, 64-bit integers, 8/16-bit and `__half` data, mixed-member structs, SIMD `gemm_q`, bf16 panel widening, `TokenStorage`, the CPU-tier struct-array and 64-bit fixes) |
 

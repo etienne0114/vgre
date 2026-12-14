@@ -124,9 +124,10 @@ or int locals, float/int loads and stores at `col` or `col + <offset fixed for t
 shifts, comparisons and `min`/`max`, int→float casts, and `if`/`else` (lane masks, with
 masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
 threads would), and `for` loops whose trip count is the same in every lane (the loop
-variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous), the thread loop runs eight threads per pass in VEX-encoded
-AVX ymm lanes when the CPU and OS support AVX2 (checked at JIT time with CPUID/XGETBV), and
-four per pass in SSE xmm lanes otherwise (SSE2 is part of every x86-64 CPU); each packed
+variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous), the thread loop runs sixteen threads per pass in EVEX-encoded
+AVX-512 zmm lanes when the CPU and OS support AVX-512F+DQ, eight in VEX-encoded AVX ymm lanes
+when they support AVX2 (checked at JIT time with CPUID/XGETBV), and four per pass in SSE xmm
+lanes otherwise (SSE2 is part of every x86-64 CPU); each packed
 instruction is the per-lane twin of the scalar code, so results are bit-identical, and the
 scalar loop runs the leftover threads. `VGRE_NATIVE_VECTOR=0` keeps every kernel scalar,
 `VGRE_NATIVE_VECTOR=4` keeps to SSE.
