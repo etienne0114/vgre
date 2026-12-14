@@ -255,6 +255,17 @@ struct Lowerer {
         return emit(std::move(sl));
     }
     void emitBr(int target) { Inst in; in.op = Op::Br; in.bbT = target; emit(std::move(in)); }
+    // An expression that reads or writes memory or assigns: the right side of && / ||
+    // and the arms of ?: that contain one are lowered with branches, so they run only
+    // when C would evaluate them (a guarded load must not touch memory past the end).
+    int scTemps = 0;
+    static bool touchesMemory(const Expr& e) {
+        if (e.kind == Expr::Index || e.kind == Expr::Assign) return true;
+        if (e.kind == Expr::Unary && (e.str == "*" || e.str == "pre++" || e.str == "post++" || e.str == "pre--" || e.str == "post--" ||
+                                      e.str == "++" || e.str == "--")) return true;
+        for (const auto& a : e.args) if (a && touchesMemory(*a)) return true;
+        return false;
+    }
 
     // ── Braun SSA variable access ────────────────────────────────────────────────
     void writeVar(const std::string& v, int block, int val) { curDef[v][block] = val; }
@@ -496,6 +507,25 @@ struct Lowerer {
                 return emit(std::move(in));
             }
             case Expr::Ternary: {
+                if (touchesMemory(*e.args[1]) || touchesMemory(*e.args[2])) {
+                    // Only the chosen arm runs (`i < n ? x[i] : 0.0f` must not read x[n]).
+                    const int c = lowerExpr(*e.args[0]); if (!ok) return 0;
+                    const Type rt = typeOf(e);
+                    const std::string tmp = "$sc" + std::to_string(scTemps++);
+                    vtype[tmp] = rt;
+                    const int tB = newBlock(), fB = newBlock(), merge = newBlock();
+                    Inst cb; cb.op = Op::CondBr; cb.a = {c}; cb.bbT = tB; cb.bbF = fB; emit(std::move(cb));
+                    addEdge(cur, tB); addEdge(cur, fB); sealBlock(tB); sealBlock(fB);
+                    for (int arm = 0; arm < 2; ++arm) {
+                        cur = arm == 0 ? tB : fB;
+                        const int v = lowerExpr(*e.args[(size_t)(1 + arm)]); if (!ok) return 0;
+                        Inst cv; cv.op = Op::Cast; cv.ty = rt; cv.a = {v};
+                        writeVar(tmp, cur, emit(std::move(cv)));
+                        emitBr(merge); addEdge(cur, merge);
+                    }
+                    sealBlock(merge); cur = merge;
+                    return readVar(tmp, cur);
+                }
                 int c = lowerExpr(*e.args[0]);
                 int a = lowerExpr(*e.args[1]);
                 int b = lowerExpr(*e.args[2]);
@@ -524,7 +554,26 @@ struct Lowerer {
                         Inst cm; cm.op = Op::Cmp; cm.s = "!="; cm.ty = scalar(Type::Int); cm.a = {v, z};
                         return emit(std::move(cm));
                     };
-                    int ta = truth(*e.args[0]); int tb = truth(*e.args[1]); if (!ok) return 0;
+                    int ta = truth(*e.args[0]); if (!ok) return 0;
+                    if (touchesMemory(*e.args[1])) {
+                        // Short-circuit: the right side runs only when the left does not
+                        // decide (`i + 1 < n && x[i + 1] > t` must not read x[n]).
+                        const std::string tmp = "$sc" + std::to_string(scTemps++);
+                        vtype[tmp] = scalar(Type::Int);
+                        writeVar(tmp, cur, ta);
+                        const int rhsB = newBlock(), merge = newBlock();
+                        Inst cb; cb.op = Op::CondBr; cb.a = {ta};
+                        cb.bbT = o == "&&" ? rhsB : merge; cb.bbF = o == "&&" ? merge : rhsB; emit(std::move(cb));
+                        addEdge(cur, cb.bbT == rhsB ? rhsB : merge); addEdge(cur, cb.bbT == rhsB ? merge : rhsB);
+                        sealBlock(rhsB);
+                        cur = rhsB;
+                        const int tb = truth(*e.args[1]); if (!ok) return 0;
+                        writeVar(tmp, cur, tb);
+                        emitBr(merge); addEdge(cur, merge);
+                        sealBlock(merge); cur = merge;
+                        return readVar(tmp, cur);
+                    }
+                    int tb = truth(*e.args[1]); if (!ok) return 0;
                     Inst in; in.op = Op::Bin; in.s = (o == "&&") ? "&" : "|"; in.ty = scalar(Type::Int); in.a = {ta, tb};
                     return emit(std::move(in));
                 }
@@ -1857,7 +1906,7 @@ struct X64Asm {
             case Op::Sel: {
                 const bool fl = in.ty.isFloating();                              // arms are float ⇒ move via xmm
                 if (fl) { ldX(0, in.a[2]); stX(0, id); } else { ldG(0, in.a[2]); stG(0, id); }   // res = else
-                ldG(0, in.a[0]); testRR(0, 0);                                    // condition is always int
+                ldG(1, in.a[0]); testRR(1, 1);                                    // condition is always int (rcx: rax keeps the result for the peephole)
                 b(0x0F); b(0x84); size_t js = c.size(); d32(0);                  // jz skip
                 if (fl) { ldX(0, in.a[1]); stX(0, id); } else { ldG(0, in.a[1]); stG(0, id); }   // res = then
                 uint32_t rel = (uint32_t)(c.size() - (js + 4)); std::memcpy(&c[js], &rel, 4);
@@ -2414,6 +2463,396 @@ struct Arm64Asm {
         }
         return ok;
     }
+
+    // ── NEON: four consecutive x-threads per call (buildVec) ─────────────────────────
+    // Encodings checked against llvm-mc in arm64EncSelfTest.
+    enum : uint32_t {
+        V_ADD = 0x4ea08400u, V_SUB = 0x6ea08400u, V_MUL = 0x4ea09c00u, V_AND = 0x4e201c00u, V_ORR = 0x4ea01c00u,
+        V_EOR = 0x6e201c00u, V_BIC = 0x4e601c00u, V_BIT = 0x6ea01c00u, V_BSL = 0x6e601c00u,
+        V_CMEQ = 0x6ea08c00u, V_CMGT = 0x4ea03400u, V_CMGE = 0x4ea03c00u, V_CMHI = 0x6ea03400u, V_CMHS = 0x6ea03c00u,
+        V_CMTST = 0x4ea08c00u, V_SMIN = 0x4ea06c00u, V_SMAX = 0x4ea06400u, V_UMIN = 0x6ea06c00u, V_UMAX = 0x6ea06400u,
+        V_FADD = 0x4e20d400u, V_FSUB = 0x4ea0d400u, V_FMUL = 0x6e20dc00u, V_FDIV = 0x6e20fc00u,
+        V_FCMEQ = 0x4e20e400u, V_FCMGE = 0x6e20e400u, V_FCMGT = 0x6ea0e400u,
+        V_NEG = 0x6ea0b800u, V_MVN = 0x6e205800u, V_FSQRT = 0x6ea1f800u, V_FABS = 0x4ea0f800u, V_FNEG = 0x6ea0f800u,
+        V_SCVTF = 0x4e21d800u, V_UCVTF = 0x6e21d800u, V_UMAXV = 0x6eb0a800u, V_UMINV = 0x6eb1a800u,
+        V_DUPW = 0x4e040c00u, V_DUP0 = 0x4e040400u
+    };
+    void vq3(uint32_t op, int d, int n, int m) { w(op | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
+    void vq2(uint32_t op, int d, int n) { w(op | ((uint32_t)n << 5) | (uint32_t)d); }
+    void vzero(int d) { w(0x6f00e400u | (uint32_t)d); }                     // movi vd.2d, #0
+    void vones(int d) { w(0x6f07e7e0u | (uint32_t)d); }                     // movi vd.2d, #-1
+    void vshl(int d, int n, int s)  { w(0x4f005400u | ((uint32_t)(32 + s) << 16) | ((uint32_t)n << 5) | d); }
+    void vsshr(int d, int n, int s) { w(0x4f000400u | ((uint32_t)(64 - s) << 16) | ((uint32_t)n << 5) | d); }   // s in 1..32
+    void vushr(int d, int n, int s) { w(0x6f000400u | ((uint32_t)(64 - s) << 16) | ((uint32_t)n << 5) | d); }
+    void fmovWS(int wd, int sn) { w(0x1e260000u | ((uint32_t)sn << 5) | wd); }
+    void fmovS1(int sd) { w(0x1e2e1000u | (uint32_t)sd); }                  // fmov sd, #1.0
+    void ldQ(int q, int off) { w(0x3dc00000u | ((uint32_t)(off / 16) << 10) | (31u << 5) | q); }   // ldr q,[sp,#off]
+    void stQ(int q, int off) { w(0x3d800000u | ((uint32_t)(off / 16) << 10) | (31u << 5) | q); }
+    void ldQreg(int q, int rn) { w(0x3dc00000u | ((uint32_t)rn << 5) | q); }
+    void stQreg(int q, int rn) { w(0x3d800000u | ((uint32_t)rn << 5) | q); }
+    void csetmNe(int d) { w(0x5a9f03e0u | (uint32_t)d); }                    // csetm wd, ne
+    void addExtW(int d, int n, int m, bool uns) { w((uns ? 0x8b204800u : 0x8b20c800u) | ((uint32_t)m << 16) | ((uint32_t)n << 5) | d); }   // xd = xn + (s|u)xtw(wm) << 2
+    void cmpW(int n, int m) { w(0x6b00001fu | ((uint32_t)m << 16) | ((uint32_t)n << 5)); }
+    size_t bcond(int cond) { size_t at = c.size(); w(0x54000000u | (uint32_t)cond); return at; }   // patched with patchCbz
+    size_t cbzW(int r) { size_t at = c.size(); w(0x34000000u | (uint32_t)r); return at; }
+    size_t bFwd() { size_t at = c.size(); w(0x14000000u); return at; }
+    void patchB(size_t at, size_t target) {
+        uint32_t word; std::memcpy(&word, &c[at], 4);
+        word |= (uint32_t)(((int64_t)target - (int64_t)at) / 4) & 0x3ffffffu; std::memcpy(&c[at], &word, 4);
+    }
+    void ldrSWofs(int rt, int rn, int off) { w(0xb9800000u | ((uint32_t)(off / 4) << 10) | ((uint32_t)rn << 5) | rt); }
+    void strWofs(int rt, int rn, int off)  { w(0xb9000000u | ((uint32_t)(off / 4) << 10) | ((uint32_t)rn << 5) | rt); }
+    void ldrSofs(int rt, int rn, int off)  { w(0xbd400000u | ((uint32_t)(off / 4) << 10) | ((uint32_t)rn << 5) | rt); }
+    void strSofs(int rt, int rn, int off)  { w(0xbd000000u | ((uint32_t)(off / 4) << 10) | ((uint32_t)rn << 5) | rt); }
+    void strXofs(int rt, int rn, int off)  { w(0xf9000000u | ((uint32_t)(off / 8) << 10) | ((uint32_t)rn << 5) | rt); }
+    void spAddr(int d, int off) {   // xd = sp + off (off < 2^24)
+        const int hi = off >> 12, lo = off & 0xfff;
+        if (!hi) { w(0x91000000u | ((uint32_t)lo << 10) | (31u << 5) | d); return; }
+        w(0x91400000u | ((uint32_t)hi << 10) | (31u << 5) | d);
+        if (lo) w(0x91000000u | ((uint32_t)lo << 10) | ((uint32_t)d << 5) | d);
+    }
+
+    // Values of the vector function. A value is *uniform* when it is the same for the
+    // four lanes (parameters, constants, block/grid indices, threadIdx.y/z, anything
+    // computed only from those): it lives in its scalar slot and is computed by the
+    // scalar emitter once. Every other value is *varying*: four lanes in a 32-byte slot,
+    // 4 × 32 bits for float and ≤32-bit integer types (`k32`), 4 × 64 bits (the scalar
+    // slot's representation) for the rest. Control flow is if-converted: blocks run in
+    // a topological order under a lane mask (a block no lane reaches is skipped), edges
+    // carry masks, phis select by edge mask, and memory operations touch only active
+    // lanes. Operations NEON does exactly as the scalar code does (float + - * /, sqrt,
+    // fabs, compares, selects, int→float, 32-bit integer arithmetic, consecutive
+    // loads/stores) run four lanes per instruction; the rest run the scalar emitter's
+    // code once per lane.
+    bool vecMode = false;
+    std::vector<char> varying;
+    std::vector<int> vslotOf, strideOf, bmask;
+    std::vector<char> bfull;
+    std::vector<std::pair<std::pair<int, int>, int>> emaskList;
+    int iotaOff = 0, oneOff = 0, fastOps = 0;
+    static constexpr int kUnknownStride = -2147483647 - 1;
+
+    static bool k32(const Type& t) {
+        if (t.ptr) return false;
+        return t.base == Type::Float || t.base == Type::Bool || t.base == Type::Char || t.base == Type::Short || t.base == Type::Int;
+    }
+    static bool k32i(const Type& t) { return k32(t) && t.base != Type::Float; }
+    static bool isF32(const Type& t) { return !t.ptr && t.base == Type::Float; }
+    static bool i32(const Type& t) { return k32i(t) && t.elemBytes() == 4; }
+    const Type& tyOf(int id) const { return fn.vals[id].ty; }
+    int emask(int p, int s) const {
+        for (auto& e : emaskList) if (e.first.first == p && e.first.second == s) return e.second;
+        return -1;
+    }
+
+    // Lanes of `id` → q register (a uniform value is broadcast; float as single).
+    void vget(int q, int id) {
+        if (varying[id]) { ldQ(q, vslotOf[id]); return; }
+        if (isF32(tyOf(id))) { ldrDslot(q, slot(id)); fcvtSD(q, q); vq2(V_DUP0, q, q); }
+        else { ldrXslot(0, slot(id)); vq2(V_DUPW, q, 0); }
+    }
+    void vput(int q, int id) { stQ(q, vslotOf[id]); }
+    void laneToScalar(int id, int k) {
+        const Type& t = tyOf(id); spAddr(9, vslotOf[id]);
+        if (!k32(t)) { ldrXofs(0, 9, 8 * k); strXslot(0, slot(id)); return; }
+        if (isF32(t)) { ldrSofs(0, 9, 4 * k); fcvtDS(0, 0); strDslot(0, slot(id)); return; }
+        if (t.isUnsigned) ldrWofs(0, 9, 4 * k); else ldrSWofs(0, 9, 4 * k);
+        strXslot(0, slot(id));
+    }
+    void scalarToLane(int id, int k) {
+        const Type& t = tyOf(id);
+        if (isF32(t)) { ldrDslot(0, slot(id)); fcvtSD(0, 0); spAddr(9, vslotOf[id]); strSofs(0, 9, 4 * k); return; }
+        ldrXslot(0, slot(id)); spAddr(9, vslotOf[id]);
+        if (k32(t)) strWofs(0, 9, 4 * k); else strXofs(0, 9, 8 * k);
+    }
+    // The scalar code of `id` once per lane (memory operations only for active lanes).
+    void perLane(int id, int blk) {
+        const Inst& in = fn.vals[id];
+        const bool mem = in.op == Op::Load || in.op == Op::Store;
+        for (int k = 0; k < 4; ++k) {
+            size_t skip = 0;
+            if (mem && !bfull[blk]) { spAddr(9, bmask[blk]); ldrWofs(0, 9, 4 * k); skip = cbzW(0); }
+            for (size_t j = 0; j < in.a.size(); ++j) {
+                const int a = in.a[j];
+                bool seen = false;
+                for (size_t q = 0; q < j; ++q) seen |= in.a[q] == a;
+                if (varying[a] && !seen) laneToScalar(a, k);
+            }
+            cX0 = cD0 = -1;
+            emitInst(id);
+            cX0 = cD0 = -1;
+            if (in.op != Op::Store) scalarToLane(id, k);
+            if (mem && !bfull[blk]) patchCbz(skip, c.size());
+        }
+    }
+    // A uniform int operand used as 32-bit lanes, or a ≤32-bit varying one.
+    bool intOperand(int a) const { const Type& t = tyOf(a); return varying[a] ? k32i(t) : (!t.ptr && !t.isFloating() && t.base != Type::Struct && t.base != Type::Half); }
+    bool sameSign(int a, int b) const { return k32i(tyOf(a)) && k32i(tyOf(b)) && tyOf(a).isUnsigned == tyOf(b).isUnsigned; }
+    // Consecutive 4-byte access at base[idx] (uniform base, idx = lane0 + lane): the
+    // four lanes at once when every lane is active and idx does not wrap, else perLane.
+    void contiguous(int id, int blk, int base, int idx, bool isStore, int val) {
+        std::vector<size_t> toSlow;
+        if (!bfull[blk]) { ldQ(1, bmask[blk]); vq2(V_UMINV, 1, 1); fmovWS(0, 1); toSlow.push_back(cbzW(0)); }
+        const bool uns = tyOf(idx).isUnsigned;
+        spAddr(9, vslotOf[idx]); ldrWofs(0, 9, 0);
+        movImm(1, uns ? 0xfffffffcu : 0x7ffffffcu); cmpW(0, 1); toSlow.push_back(bcond(uns ? 8 : 12));   // b.hi / b.gt
+        if (isStore) {
+            vget(0, val);   // (may use x0)
+            spAddr(9, vslotOf[idx]); ldrWofs(2, 9, 0); ldrXslot(1, slot(base)); addExtW(3, 1, 2, uns); stQreg(0, 3);
+        } else {
+            ldrXslot(1, slot(base)); addExtW(0, 1, 0, uns); ldQreg(0, 0);
+            if (isF32(tyOf(id))) { ldQ(1, oneOff); vq3(V_FMUL, 0, 0, 1); }   // quiets a signaling NaN, as the scalar float→double load does
+            vput(0, id);
+        }
+        const size_t done = bFwd();
+        for (size_t at : toSlow) patchCbz(at, c.size());
+        perLane(id, blk);
+        patchB(done, c.size());
+    }
+    void boolToOne(int q) { vushr(q, q, 31); }   // all-ones lane → 1
+    // NEON for `id` when its result is bit-identical to the scalar code's; else false.
+    bool fastInst(int id, int blk) {
+        const Inst& in = fn.vals[id];
+        const Type& t = in.ty;
+        auto A = [&](int j) { return in.a[(size_t)j]; };
+        switch (in.op) {
+            case Op::Tid:   // dim 0 (the only varying index): ctx.idx[0] + {0,1,2,3}
+                ldrWofs(0, 19, 8); vq2(V_DUPW, 0, 0); ldQ(1, iotaOff); vq3(V_ADD, 0, 0, 1); vput(0, id); return true;
+            case Op::Bin: {
+                const std::string& o = in.s;
+                if (isF32(t) && isF32(tyOf(A(0))) && isF32(tyOf(A(1))) && (o == "+" || o == "-" || o == "*" || o == "/")) {
+                    vget(1, A(0)); vget(2, A(1));
+                    vq3(o == "+" ? V_FADD : o == "-" ? V_FSUB : o == "*" ? V_FMUL : V_FDIV, 0, 1, 2); vput(0, id); return true;
+                }
+                if (!i32(t)) return false;
+                if ((o == "+" || o == "-" || o == "*" || o == "&" || o == "|" || o == "^") && intOperand(A(0)) && intOperand(A(1))) {
+                    vget(1, A(0)); vget(2, A(1));
+                    vq3(o == "+" ? V_ADD : o == "-" ? V_SUB : o == "*" ? V_MUL : o == "&" ? V_AND : o == "|" ? V_ORR : V_EOR, 0, 1, 2);
+                    vput(0, id); return true;
+                }
+                if ((o == "<<" || o == ">>") && varying[A(0)] && k32i(tyOf(A(0))) && fn.vals[A(1)].op == Op::ConstI &&
+                    fn.vals[A(1)].ci >= 0 && fn.vals[A(1)].ci < 32) {
+                    const int s = (int)fn.vals[A(1)].ci;
+                    vget(1, A(0));
+                    if (s == 0) vput(1, id);
+                    else {
+                        // low 32 bits of the 64-bit shift of the operand's extension
+                        if (o == "<<") vshl(0, 1, s); else if (tyOf(A(0)).isUnsigned) vushr(0, 1, s); else vsshr(0, 1, s);
+                        vput(0, id);
+                    }
+                    return true;
+                }
+                return false;
+            }
+            case Op::Cmp: {
+                const std::string& o = in.s;
+                const int a = A(0), b = A(1);
+                if (isF32(tyOf(a)) && isF32(tyOf(b))) {
+                    vget(1, a); vget(2, b);
+                    if (o == "<") vq3(V_FCMGT, 0, 2, 1); else if (o == "<=") vq3(V_FCMGE, 0, 2, 1);
+                    else if (o == ">") vq3(V_FCMGT, 0, 1, 2); else if (o == ">=") vq3(V_FCMGE, 0, 1, 2);
+                    else { vq3(V_FCMEQ, 0, 1, 2); if (o == "!=") vq2(V_MVN, 0, 0); }
+                } else if (sameSign(a, b)) {
+                    const bool u = tyOf(a).isUnsigned;
+                    const uint32_t gt = u ? V_CMHI : V_CMGT, ge = u ? V_CMHS : V_CMGE;
+                    vget(1, a); vget(2, b);
+                    if (o == "<") vq3(gt, 0, 2, 1); else if (o == "<=") vq3(ge, 0, 2, 1);
+                    else if (o == ">") vq3(gt, 0, 1, 2); else if (o == ">=") vq3(ge, 0, 1, 2);
+                    else { vq3(V_CMEQ, 0, 1, 2); if (o == "!=") vq2(V_MVN, 0, 0); }
+                } else return false;
+                boolToOne(0); vput(0, id); return true;
+            }
+            case Op::Un: {
+                if (in.s == "-" && isF32(t) && isF32(tyOf(A(0)))) { vget(1, A(0)); vq2(V_FNEG, 0, 1); vput(0, id); return true; }
+                if (in.s == "!" && k32i(tyOf(A(0)))) { vget(1, A(0)); vzero(2); vq3(V_CMEQ, 0, 1, 2); boolToOne(0); vput(0, id); return true; }
+                if ((in.s == "-" || in.s == "~") && i32(t) && k32i(tyOf(A(0)))) { vget(1, A(0)); vq2(in.s == "-" ? V_NEG : V_MVN, 0, 1); vput(0, id); return true; }
+                return false;
+            }
+            case Op::Sel: {
+                const int cnd = A(0), a = A(1), b = A(2);
+                if (!k32i(tyOf(cnd))) return false;
+                const bool fl = isF32(t) && isF32(tyOf(a)) && isF32(tyOf(b));
+                const bool in32 = i32(t) && i32(tyOf(a)) && i32(tyOf(b)) && tyOf(a).isUnsigned == t.isUnsigned && tyOf(b).isUnsigned == t.isUnsigned;
+                if (!fl && !in32) return false;
+                vget(0, cnd); vq3(V_CMTST, 0, 0, 0); vget(1, a); vget(2, b); vq3(V_BSL, 0, 1, 2); vput(0, id); return true;
+            }
+            case Op::Cast: {
+                const int a = A(0);
+                if (isF32(t) && k32i(tyOf(a))) { vget(1, a); vq2(tyOf(a).isUnsigned ? V_UCVTF : V_SCVTF, 0, 1); vput(0, id); return true; }
+                if ((isF32(t) && isF32(tyOf(a))) || (i32(t) && k32i(tyOf(a)))) { vget(0, a); vput(0, id); return true; }
+                return false;
+            }
+            case Op::CallMath: {
+                if (in.a.size() == 1 && isF32(t) && isF32(tyOf(A(0)))) {
+                    const int mid = mathId(in.s);
+                    if (mid != 0 && mid != 1) return false;   // sqrt, fabs
+                    vget(1, A(0)); vq2(mid == 0 ? V_FSQRT : V_FABS, 0, 1); vput(0, id); return true;
+                }
+                if (in.a.size() == 2 && i32(t) && (in.s == "min" || in.s == "max") && sameSign(A(0), A(1)) && tyOf(A(0)).isUnsigned == t.isUnsigned) {
+                    vget(1, A(0)); vget(2, A(1));
+                    const bool u = t.isUnsigned;
+                    vq3(in.s == "min" ? (u ? V_UMIN : V_SMIN) : (u ? V_UMAX : V_SMAX), 0, 1, 2); vput(0, id); return true;
+                }
+                return false;
+            }
+            case Op::Load: {
+                const int base = A(0), idx = A(1);
+                if (in.elemBytes != 4 || !k32(t) || t.elemBytes() != 4 || varying[base] || !varying[idx] || !i32(tyOf(idx)) || strideOf[idx] != 1) return false;
+                contiguous(id, blk, base, idx, false, -1); return true;
+            }
+            case Op::Store: {
+                const int base = A(0), idx = A(1), v = A(2);
+                if (in.elemBytes != 4 || !k32(t) || t.elemBytes() != 4 || varying[base] || !varying[idx] || !i32(tyOf(idx)) || strideOf[idx] != 1) return false;
+                if (isF32(t) ? !isF32(tyOf(v)) : !intOperand(v)) return false;
+                contiguous(id, blk, base, idx, true, v); return true;
+            }
+            default: return false;
+        }
+    }
+    void stride(int id) {
+        const Inst& in = fn.vals[id];
+        int s = kUnknownStride;
+        if (!varying[id]) s = 0;
+        else if (in.op == Op::Tid) s = 1;
+        else if (i32(in.ty)) {
+            auto sa = [&](int j) { return strideOf[in.a[(size_t)j]]; };
+            if (in.op == Op::Bin && (in.s == "+" || in.s == "-") && sa(0) != kUnknownStride && sa(1) != kUnknownStride) {
+                const int64_t v = in.s == "+" ? (int64_t)sa(0) + sa(1) : (int64_t)sa(0) - sa(1);
+                if (v > -65536 && v < 65536) s = (int)v;
+            } else if (in.op == Op::Bin && in.s == "*") {
+                for (int j = 0; j < 2; ++j) {
+                    const Inst& o = fn.vals[in.a[(size_t)(1 - j)]];
+                    if (o.op == Op::ConstI && sa(j) != kUnknownStride && o.ci > -65536 && o.ci < 65536) {
+                        const int64_t v = (int64_t)sa(j) * o.ci;
+                        if (v > -65536 && v < 65536) s = (int)v;
+                    }
+                }
+            } else if (in.op == Op::Cast && i32(fn.vals[in.a[0]].ty)) s = sa(0);
+        }
+        strideOf[id] = s;
+    }
+
+    bool buildVec() {
+        vecMode = true;
+        if (!fn.localArrays.empty() || !fn.sharedArrays.empty()) return false;
+        const int n = (int)fn.bbs.size();
+        // Topological order (reverse postorder); a back edge (a loop) → no vector variant.
+        std::vector<int> state(n, 0), post;
+        bool cyclic = false;
+        std::function<void(int)> dfs = [&](int b) {
+            state[b] = 1;
+            const Inst& t = fn.vals[fn.bbs[b].insts.back()];
+            std::vector<int> succ;
+            if (t.op == Op::Br) succ = {t.bbT}; else if (t.op == Op::CondBr) succ = {t.bbT, t.bbF};
+            for (int s : succ) { if (state[s] == 1) cyclic = true; else if (!state[s]) dfs(s); }
+            state[b] = 2; post.push_back(b);
+        };
+        dfs(fn.entry);
+        if (cyclic) return false;
+        std::vector<int> order(post.rbegin(), post.rend());
+        varying.assign(nvals, 0); vslotOf.assign(nvals, -1); strideOf.assign(nvals, kUnknownStride);
+        for (int b : order)
+            for (int id : fn.bbs[b].insts) {
+                const Inst& in = fn.vals[id];
+                switch (in.op) {
+                    case Op::LoadL: case Op::StoreL: case Op::LoadS: case Op::StoreS: case Op::Barrier: case Op::WarpShfl:
+                    case Op::WarpVote: case Op::WarpReduce: case Op::WarpMatch: case Op::WarpActive: case Op::ParamMember: return false;
+                    default: break;
+                }
+                bool v = (in.op == Op::Tid && in.dim == 0) || in.op == Op::Phi;
+                for (int a : in.a) v |= varying[a] != 0;
+                varying[id] = v;
+                stride(id);
+            }
+        // Frame: the scalar slots (as build()), then the vector area.
+        int maxTemps = 0;
+        for (auto& bb : fn.bbs) { int p = 0; for (int id : bb.insts) { if (fn.vals[id].op == Op::Phi) ++p; else break; } maxTemps = std::max(maxTemps, p); }
+        int off = (((nvals + maxTemps) * 8 + 15) / 16) * 16;
+        if (off > 32760) return false;
+        iotaOff = off; off += 16; oneOff = off; off += 16;
+        bmask.assign(n, -1); bfull.assign(n, 0);
+        for (int b : order) { bmask[b] = off; off += 16; }
+        for (int b : order) {
+            const Inst& t = fn.vals[fn.bbs[b].insts.back()];
+            for (int s : {t.op == Op::Br || t.op == Op::CondBr ? t.bbT : -1, t.op == Op::CondBr ? t.bbF : -1})
+                if (s >= 0 && emask(b, s) < 0) { emaskList.push_back({{b, s}, off}); off += 16; }
+        }
+        for (int id = 0; id < nvals; ++id) if (varying[id]) { vslotOf[id] = off; off += 32; }
+        frame = (off + 15) / 16 * 16;
+        if (frame > 65520) return false;
+        prologue();
+        vzero(0);
+        for (auto& e : emaskList) stQ(0, e.second);
+        movImm(0, 0x0000000100000000ull); spAddr(9, iotaOff); strXofs(0, 9, 0);
+        movImm(0, 0x0000000300000002ull); strXofs(0, 9, 8);
+        fmovS1(0); vq2(V_DUP0, 0, 0); stQ(0, oneOff);
+        for (int b : order) {
+            cX0 = cD0 = -1;
+            size_t skip = 0; bool canSkip = false;
+            if (b == fn.entry) { vones(0); stQ(0, bmask[b]); bfull[b] = 1; }
+            else {
+                vzero(0);
+                for (size_t i = 0; i < fn.preds[b].size(); ++i) {
+                    const int p = fn.preds[b][i];
+                    bool dup = false;
+                    for (size_t j = 0; j < i; ++j) dup |= fn.preds[b][j] == p;
+                    const int e = emask(p, b);
+                    if (dup || e < 0) continue;
+                    ldQ(1, e); vq3(V_ORR, 0, 0, 1);
+                }
+                stQ(0, bmask[b]);
+                vq2(V_UMAXV, 1, 0); fmovWS(0, 1); skip = cbzW(0); canSkip = true;   // no lane here
+            }
+            for (int id : fn.bbs[b].insts) {
+                const Inst& in = fn.vals[id];
+                if (in.op == Op::Phi) {
+                    if (k32(in.ty)) {
+                        vzero(0);
+                        for (size_t k = 0; k < in.a.size(); ++k) {
+                            const int e = emask(in.phiPred[k], b);
+                            if (e < 0) continue;
+                            vget(1, in.a[k]); ldQ(2, e); vq3(V_BIT, 0, 1, 2);
+                        }
+                        vput(0, id);
+                    } else {
+                        for (int l = 0; l < 4; ++l)
+                            for (size_t k = 0; k < in.a.size(); ++k) {
+                                const int e = emask(in.phiPred[k], b);
+                                if (e < 0) continue;
+                                spAddr(9, e); ldrWofs(0, 9, 4 * l); const size_t s = cbzW(0);
+                                const int a = in.a[k];
+                                if (varying[a]) { spAddr(9, vslotOf[a]); ldrXofs(0, 9, 8 * l); } else ldrXslot(0, slot(a));
+                                spAddr(9, vslotOf[id]); strXofs(0, 9, 8 * l);
+                                patchCbz(s, c.size());
+                            }
+                    }
+                    cX0 = cD0 = -1;
+                    continue;
+                }
+                if (in.op == Op::Ret) break;
+                if (in.op == Op::Br || in.op == Op::CondBr) {
+                    cX0 = cD0 = -1;
+                    ldQ(0, bmask[b]);
+                    if (in.op == Op::Br) { const int e = emask(b, in.bbT); ldQ(1, e); vq3(V_ORR, 1, 1, 0); stQ(1, e); break; }
+                    const int cnd = in.a[0];
+                    if (varying[cnd]) { if (!k32i(tyOf(cnd))) return false; ldQ(1, vslotOf[cnd]); vq3(V_CMTST, 1, 1, 1); }
+                    else { ldrXslot(0, slot(cnd)); cmpRR(0, 31); csetmNe(0); vq2(V_DUPW, 1, 0); }
+                    const int eT = emask(b, in.bbT), eF = emask(b, in.bbF);
+                    vq3(V_AND, 2, 0, 1); ldQ(3, eT); vq3(V_ORR, 3, 3, 2); stQ(3, eT);
+                    vq3(V_BIC, 2, 0, 1); ldQ(3, eF); vq3(V_ORR, 3, 3, 2); stQ(3, eF);
+                    break;
+                }
+                if (!varying[id]) { emitInst(id); if (!ok) return false; setResultCache(in, id); continue; }
+                cX0 = cD0 = -1;
+                if (fastInst(id, b)) ++fastOps; else perLane(id, b);
+                cX0 = cD0 = -1;
+                if (!ok) return false;
+            }
+            if (canSkip) patchCbz(skip, c.size());
+        }
+        epilogue();
+        return ok && fastOps > 0;
+    }
 };
 #endif  // VGRE_SSA_X64 || VGRE_SSA_ARM64
 
@@ -2508,6 +2947,70 @@ bool arm64EncSelfTest(std::string& err) {
     a.cselC(0, 0, 1, 10); chk("csel ge",     {0x00, 0xa0, 0x81, 0x9a});
     a.addFromSp(2, 0);    chk("add x2,sp,#0",  {0xe2, 0x03, 0x00, 0x91});
     a.addFromSp(2, 16);   chk("add x2,sp,#16", {0xe2, 0x43, 0x00, 0x91});
+    // NEON lanes (buildVec) and the helpers it adds
+    a.vq3(Arm64Asm::V_ADD, 0, 1, 2);   chk("add v0.4s, v1.4s, v2.4s", {0x20, 0x84, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_SUB, 0, 1, 2);   chk("sub v0.4s, v1.4s, v2.4s", {0x20, 0x84, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_MUL, 0, 1, 2);   chk("mul v0.4s, v1.4s, v2.4s", {0x20, 0x9c, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_AND, 0, 1, 2);   chk("and v0.16b, v1.16b, v2.16b", {0x20, 0x1c, 0x22, 0x4e});
+    a.vq3(Arm64Asm::V_ORR, 0, 1, 2);   chk("orr v0.16b, v1.16b, v2.16b", {0x20, 0x1c, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_EOR, 0, 1, 2);   chk("eor v0.16b, v1.16b, v2.16b", {0x20, 0x1c, 0x22, 0x6e});
+    a.vq3(Arm64Asm::V_BIC, 2, 0, 1);   chk("bic v2.16b, v0.16b, v1.16b", {0x02, 0x1c, 0x61, 0x4e});
+    a.vq3(Arm64Asm::V_BIT, 0, 1, 2);   chk("bit v0.16b, v1.16b, v2.16b", {0x20, 0x1c, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_BSL, 0, 1, 2);   chk("bsl v0.16b, v1.16b, v2.16b", {0x20, 0x1c, 0x62, 0x6e});
+    a.vq3(Arm64Asm::V_CMEQ, 0, 1, 2);  chk("cmeq v0.4s, v1.4s, v2.4s", {0x20, 0x8c, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_CMGT, 0, 2, 1);  chk("cmgt v0.4s, v2.4s, v1.4s", {0x40, 0x34, 0xa1, 0x4e});
+    a.vq3(Arm64Asm::V_CMGE, 0, 1, 2);  chk("cmge v0.4s, v1.4s, v2.4s", {0x20, 0x3c, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_CMHI, 0, 1, 2);  chk("cmhi v0.4s, v1.4s, v2.4s", {0x20, 0x34, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_CMHS, 0, 1, 2);  chk("cmhs v0.4s, v1.4s, v2.4s", {0x20, 0x3c, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_CMTST, 1, 1, 1); chk("cmtst v1.4s, v1.4s, v1.4s", {0x21, 0x8c, 0xa1, 0x4e});
+    a.vq3(Arm64Asm::V_SMIN, 0, 1, 2);  chk("smin v0.4s, v1.4s, v2.4s", {0x20, 0x6c, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_SMAX, 0, 1, 2);  chk("smax v0.4s, v1.4s, v2.4s", {0x20, 0x64, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_UMIN, 0, 1, 2);  chk("umin v0.4s, v1.4s, v2.4s", {0x20, 0x6c, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_UMAX, 0, 1, 2);  chk("umax v0.4s, v1.4s, v2.4s", {0x20, 0x64, 0xa2, 0x6e});
+    a.vq3(Arm64Asm::V_FADD, 0, 1, 2);  chk("fadd v0.4s, v1.4s, v2.4s", {0x20, 0xd4, 0x22, 0x4e});
+    a.vq3(Arm64Asm::V_FSUB, 0, 1, 2);  chk("fsub v0.4s, v1.4s, v2.4s", {0x20, 0xd4, 0xa2, 0x4e});
+    a.vq3(Arm64Asm::V_FMUL, 0, 0, 1);  chk("fmul v0.4s, v0.4s, v1.4s", {0x00, 0xdc, 0x21, 0x6e});
+    a.vq3(Arm64Asm::V_FDIV, 0, 1, 2);  chk("fdiv v0.4s, v1.4s, v2.4s", {0x20, 0xfc, 0x22, 0x6e});
+    a.vq3(Arm64Asm::V_FCMEQ, 0, 1, 2); chk("fcmeq v0.4s, v1.4s, v2.4s", {0x20, 0xe4, 0x22, 0x4e});
+    a.vq3(Arm64Asm::V_FCMGE, 0, 2, 1); chk("fcmge v0.4s, v2.4s, v1.4s", {0x40, 0xe4, 0x21, 0x6e});
+    a.vq3(Arm64Asm::V_FCMGT, 0, 1, 2); chk("fcmgt v0.4s, v1.4s, v2.4s", {0x20, 0xe4, 0xa2, 0x6e});
+    a.vq2(Arm64Asm::V_NEG, 0, 1);      chk("neg v0.4s, v1.4s", {0x20, 0xb8, 0xa0, 0x6e});
+    a.vq2(Arm64Asm::V_MVN, 0, 0);      chk("mvn v0.16b, v0.16b", {0x00, 0x58, 0x20, 0x6e});
+    a.vq2(Arm64Asm::V_FSQRT, 0, 1);    chk("fsqrt v0.4s, v1.4s", {0x20, 0xf8, 0xa1, 0x6e});
+    a.vq2(Arm64Asm::V_FABS, 0, 1);     chk("fabs v0.4s, v1.4s", {0x20, 0xf8, 0xa0, 0x4e});
+    a.vq2(Arm64Asm::V_FNEG, 0, 1);     chk("fneg v0.4s, v1.4s", {0x20, 0xf8, 0xa0, 0x6e});
+    a.vq2(Arm64Asm::V_SCVTF, 0, 1);    chk("scvtf v0.4s, v1.4s", {0x20, 0xd8, 0x21, 0x4e});
+    a.vq2(Arm64Asm::V_UCVTF, 0, 1);    chk("ucvtf v0.4s, v1.4s", {0x20, 0xd8, 0x21, 0x6e});
+    a.vq2(Arm64Asm::V_UMAXV, 1, 0);    chk("umaxv s1, v0.4s", {0x01, 0xa8, 0xb0, 0x6e});
+    a.vq2(Arm64Asm::V_UMINV, 1, 1);    chk("uminv s1, v1.4s", {0x21, 0xa8, 0xb1, 0x6e});
+    a.vq2(Arm64Asm::V_DUPW, 1, 0);     chk("dup v1.4s, w0", {0x01, 0x0c, 0x04, 0x4e});
+    a.vq2(Arm64Asm::V_DUP0, 3, 3);     chk("dup v3.4s, v3.s[0]", {0x63, 0x04, 0x04, 0x4e});
+    a.vzero(0);                        chk("movi v0.2d, #0", {0x00, 0xe4, 0x00, 0x6f});
+    a.vones(0);                        chk("movi v0.2d, #0xffffffffffffffff", {0xe0, 0xe7, 0x07, 0x6f});
+    a.vshl(0, 1, 2);                   chk("shl v0.4s, v1.4s, #2", {0x20, 0x54, 0x22, 0x4f});
+    a.vsshr(0, 1, 3);                  chk("sshr v0.4s, v1.4s, #3", {0x20, 0x04, 0x3d, 0x4f});
+    a.vushr(0, 1, 31);                 chk("ushr v0.4s, v1.4s, #31", {0x20, 0x04, 0x21, 0x6f});
+    a.fmovWS(0, 1);                    chk("fmov w0, s1", {0x20, 0x00, 0x26, 0x1e});
+    a.fmovS1(0);                       chk("fmov s0, #1.0", {0x00, 0x10, 0x2e, 0x1e});
+    a.ldQ(1, 48);                      chk("ldr q1, [sp, #48]", {0xe1, 0x0f, 0xc0, 0x3d});
+    a.stQ(3, 65520);                   chk("str q3, [sp, #65520]", {0xe3, 0xff, 0xbf, 0x3d});
+    a.ldQreg(0, 0);                    chk("ldr q0, [x0]", {0x00, 0x00, 0xc0, 0x3d});
+    a.stQreg(0, 3);                    chk("str q0, [x3]", {0x60, 0x00, 0x80, 0x3d});
+    a.csetmNe(0);                      chk("csetm w0, ne", {0xe0, 0x03, 0x9f, 0x5a});
+    a.addExtW(0, 1, 0, false);         chk("add x0, x1, w0, sxtw #2", {0x20, 0xc8, 0x20, 0x8b});
+    a.addExtW(3, 1, 2, true);          chk("add x3, x1, w2, uxtw #2", {0x23, 0x48, 0x22, 0x8b});
+    a.cmpW(0, 1);                      chk("cmp w0, w1", {0x1f, 0x00, 0x01, 0x6b});
+    a.ldrSWofs(0, 9, 12);              chk("ldrsw x0, [x9, #12]", {0x20, 0x0d, 0x80, 0xb9});
+    a.strWofs(0, 9, 8);                chk("str w0, [x9, #8]", {0x20, 0x09, 0x00, 0xb9});
+    a.ldrSofs(0, 9, 4);                chk("ldr s0, [x9, #4]", {0x20, 0x05, 0x40, 0xbd});
+    a.strSofs(0, 9, 12);               chk("str s0, [x9, #12]", {0x20, 0x0d, 0x00, 0xbd});
+    a.strXofs(0, 9, 24);               chk("str x0, [x9, #24]", {0x20, 0x0d, 0x00, 0xf9});
+    a.bcond(12);                       chk("b.gt #0", {0x0c, 0x00, 0x00, 0x54});
+    a.bcond(8);                        chk("b.hi #0", {0x08, 0x00, 0x00, 0x54});
+    a.cbzW(0);                         chk("cbz w0, #0", {0x00, 0x00, 0x00, 0x34});
+    a.spAddr(9, 4000);                 chk("add x9, sp, #4000", {0xe9, 0x83, 0x3e, 0x91});
+    a.spAddr(9, 8192);                 chk("add x9, sp, #2, lsl #12", {0xe9, 0x0b, 0x40, 0x91});
+    a.spAddr(9, 8200);                 chk("add x9, sp, #2, lsl #12; add x9, x9, #8", {0xe9, 0x0b, 0x40, 0x91, 0x29, 0x21, 0x00, 0x91});
     if (ok) err.clear();
     return ok;
 #else
@@ -2541,10 +3044,13 @@ struct SsaProgram::Impl {
     void* code = nullptr;      // mmap'd W^X machine code (null ⇒ use the evaluator)
     size_t codeSize = 0;
     SsaFn nativeFn = nullptr;
+    void* vcode = nullptr;     // AArch64: the four-lane NEON variant (null ⇒ one thread per call)
+    size_t vcodeSize = 0;
+    SsaFn vecFn = nullptr;
 #if defined(VGRE_SSA_WIN)
     ~Impl() { if (code) VirtualFree(code, 0, MEM_RELEASE); }
 #else
-    ~Impl() { if (code) munmap(code, codeSize); }
+    ~Impl() { if (code) munmap(code, codeSize); if (vcode) munmap(vcode, vcodeSize); }
 #endif
 #endif
 };
@@ -2556,6 +3062,13 @@ bool SsaProgram::usedNative() const {
     return p_->nativeFn != nullptr;
 #else
     return false;
+#endif
+}
+int SsaProgram::lanes() const {
+#if VGRE_SSA_X64 || VGRE_SSA_ARM64
+    return p_->vecFn ? 4 : 1;
+#else
+    return 1;
 #endif
 }
 int SsaProgram::numBlocks() const { return (int)p_->fn.bbs.size(); }
@@ -2636,34 +3149,49 @@ std::unique_ptr<SsaProgram> SsaProgram::compile(const std::string& source, const
                                ? true   // default ON (HW-validated)
                                : !(armEnv[0] == '0' || armEnv[0] == 'n' || armEnv[0] == 'N' ||
                                    armEnv[0] == 'f' || armEnv[0] == 'F');
+    // Machine code → executable memory (null on failure).
+    auto install = [](const std::vector<uint8_t>& code, size_t& size) -> void* {
+        const size_t sz = ((code.size() + 4095) / 4096) * 4096;
+#if defined(__APPLE__)
+        // Apple Silicon: MAP_JIT memory, per-thread W^X toggle, and an explicit
+        // I-cache flush (mandatory for self-modifying code on ARM).
+        void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+        if (mem == MAP_FAILED) return nullptr;
+        pthread_jit_write_protect_np(0);
+        std::memcpy(mem, code.data(), code.size());
+        pthread_jit_write_protect_np(1);
+        sys_icache_invalidate(mem, code.size());
+#else
+        // ARM Linux: RW → RX via mprotect, then flush the I-cache.
+        void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (mem == MAP_FAILED) return nullptr;
+        std::memcpy(mem, code.data(), code.size());
+        if (mprotect(mem, sz, PROT_READ | PROT_EXEC) != 0) { munmap(mem, sz); return nullptr; }
+        __builtin___clear_cache(reinterpret_cast<char*>(mem), reinterpret_cast<char*>(mem) + code.size());
+#endif
+        size = sz;
+        return mem;
+    };
     if (armNative && nativeOn) {
         Arm64Asm asmb(prog->p_->fn);
         if (asmb.build() && !asmb.c.empty()) {
-            size_t sz = ((asmb.c.size() + 4095) / 4096) * 4096;
-#if defined(__APPLE__)
-            // Apple Silicon: MAP_JIT memory, per-thread W^X toggle, and an explicit
-            // I-cache flush (mandatory for self-modifying code on ARM).
-            void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
-            if (mem != MAP_FAILED) {
-                pthread_jit_write_protect_np(0);
-                std::memcpy(mem, asmb.c.data(), asmb.c.size());
-                pthread_jit_write_protect_np(1);
-                sys_icache_invalidate(mem, asmb.c.size());
-                prog->p_->code = mem; prog->p_->codeSize = sz;
+            if (void* mem = install(asmb.c, prog->p_->codeSize)) {
+                prog->p_->code = mem;
                 prog->p_->nativeFn = reinterpret_cast<SsaFn>(mem);
             }
-#else
-            // ARM Linux: RW → RX via mprotect, then flush the I-cache.
-            void* mem = mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (mem != MAP_FAILED) {
-                std::memcpy(mem, asmb.c.data(), asmb.c.size());
-                if (mprotect(mem, sz, PROT_READ | PROT_EXEC) == 0) {
-                    __builtin___clear_cache(reinterpret_cast<char*>(mem), reinterpret_cast<char*>(mem) + asmb.c.size());
-                    prog->p_->code = mem; prog->p_->codeSize = sz;
-                    prog->p_->nativeFn = reinterpret_cast<SsaFn>(mem);
-                } else { munmap(mem, sz); }
+        }
+        // Four x-threads per call in NEON lanes, for kernels without __shared__,
+        // barriers, warp intrinsics, per-thread arrays or loops (VGRE_SSA_VECTOR=0: off).
+        const char* vecEnv = std::getenv("VGRE_SSA_VECTOR");
+        const bool vecOn = !vecEnv || !*vecEnv || !(vecEnv[0] == '0' || vecEnv[0] == 'n' || vecEnv[0] == 'N' || vecEnv[0] == 'f' || vecEnv[0] == 'F');
+        if (prog->p_->nativeFn && !prog->p_->coop && vecOn) {
+            Arm64Asm vb(prog->p_->fn);
+            if (vb.buildVec() && !vb.c.empty()) {
+                if (void* mem = install(vb.c, prog->p_->vcodeSize)) {
+                    prog->p_->vcode = mem;
+                    prog->p_->vecFn = reinterpret_cast<SsaFn>(mem);
+                }
             }
-#endif
         }
     }
 #endif
@@ -2854,12 +3382,15 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
             ThreadCtx ctx; ctx.pvals = pvals.data(); ctx.shared = nullptr;
             for (uint32_t tz = 0; tz < bz; ++tz)
             for (uint32_t ty = 0; ty < by; ++ty)
-            for (uint32_t tx = 0; tx < bx; ++tx) {
-                ctx.idx[0] = tx; ctx.idx[1] = ty; ctx.idx[2] = tz;
+            {
+                ctx.idx[1] = ty; ctx.idx[2] = tz;
                 ctx.idx[3] = gx; ctx.idx[4] = gy; ctx.idx[5] = gz;
                 ctx.idx[6] = bx; ctx.idx[7] = by; ctx.idx[8] = bz;
                 ctx.idx[9] = grid.x; ctx.idx[10] = grid.y; ctx.idx[11] = grid.z;
-                p_->nativeFn(&ctx);
+                uint32_t tx = 0;
+                if (p_->vecFn)   // threads tx .. tx+3 in the NEON lanes
+                    for (; tx + 4 <= bx; tx += 4) { ctx.idx[0] = tx; p_->vecFn(&ctx); }
+                for (; tx < bx; ++tx) { ctx.idx[0] = tx; p_->nativeFn(&ctx); }
             }
         });
         return true;

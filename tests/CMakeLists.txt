@@ -1715,6 +1715,11 @@ add_executable(test_ssa_ir compiler/test_ssa_ir.cpp)
 target_link_libraries(test_ssa_ir PRIVATE vgre Threads::Threads)
 add_test(NAME SsaIr COMMAND test_ssa_ir)
 set_tests_properties(SsaIr PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+# NEON lanes of the SSA backend (AArch64; elsewhere scalar against scalar).
+add_executable(test_ssa_vector compiler/test_ssa_vector.cpp)
+target_link_libraries(test_ssa_vector PRIVATE vgre Threads::Threads)
+add_test(NAME SsaVector COMMAND test_ssa_vector)
+set_tests_properties(SsaVector PROPERTIES TIMEOUT 300)
 
 # Tier-2 AArch64 native emitter: its instruction encodings verified against llvm-mc
 # (baked-in bytes), runnable on any host incl. x86-64 CI.

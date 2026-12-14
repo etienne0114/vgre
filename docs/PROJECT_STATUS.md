@@ -35,9 +35,9 @@ Local verification of the 2026-12 changes on Linux x86-64 (Alder Lake):
 
 | Build | Tests |
 |---|---|
-| LLVM-free Release (`build_portable`) | 439 / 439 passed (2026-12-14, including `CudaNativeAvx2`, `CudaNativeSse` and masked lane-varying loops; including `CudaNative`'s eight-lane AVX and four-lane SSE thread loops checked bit-for-bit against the scalar loop and the XLA fusion/exact-integer tests; earlier 436 / 436 on 2026-12-09, Vulkan tier on an Intel Iris Xe GPU; `VulkanBackend` also run on lavapipe — 64-bit atomics under spin locks, lane-divergent warp code predicated, `CudaWarpDivergent` on every CPU tier) |
-| Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 438 / 438 passed (2026-12-14; earlier 435 / 435 on 2026-12-09); `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
-| Full build with LLVM 18 + OpenMP (`build`, Debug) | 457 / 457 passed (2026-12-14; 455 / 455 earlier that day; 454 / 454 on 2026-12-09; earlier 450 / 450 on 2026-12-07, including the Vulkan MoE experts, float atomics, 64-bit integers, 8/16-bit and `__half` data, mixed-member structs, SIMD `gemm_q`, bf16 panel widening, `TokenStorage`, the CPU-tier struct-array and 64-bit fixes) |
+| LLVM-free Release (`build_portable`) | 440 / 440 passed (2026-12-14, including `SsaVector`, `CudaNativeAvx2`, `CudaNativeSse` and masked lane-varying loops; including `CudaNative`'s eight-lane AVX and four-lane SSE thread loops checked bit-for-bit against the scalar loop and the XLA fusion/exact-integer tests; earlier 436 / 436 on 2026-12-09, Vulkan tier on an Intel Iris Xe GPU; `VulkanBackend` also run on lavapipe — 64-bit atomics under spin locks, lane-divergent warp code predicated, `CudaWarpDivergent` on every CPU tier) |
+| Lean wheel profile (`VGRE_MINIMAL`, `build_min`) | 439 / 439 passed (2026-12-14; the SSA/NEON subset also cross-built for AArch64 and run under qemu; earlier 435 / 435 on 2026-12-09); `libvgre` links only libc, libm, libstdc++, libgcc, libkeyutils |
+| Full build with LLVM 18 + OpenMP (`build`, Debug) | 458 / 458 passed (2026-12-14; 455 / 455 earlier that day; 454 / 454 on 2026-12-09; earlier 450 / 450 on 2026-12-07, including the Vulkan MoE experts, float atomics, 64-bit integers, 8/16-bit and `__half` data, mixed-member structs, SIMD `gemm_q`, bf16 panel widening, `TokenStorage`, the CPU-tier struct-array and 64-bit fixes) |
 
 The Vulkan MoE experts were checked on the Intel Iris Xe GPU and on lavapipe, and with no
 device (refusal path); mutation checks (perturbed activation, dropped bf16 rounding, dropped

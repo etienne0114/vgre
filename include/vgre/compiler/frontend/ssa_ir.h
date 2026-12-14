@@ -54,6 +54,10 @@ public:
     // launch() will run; false means launch() uses the portable evaluator.
     bool usedNative() const;
 
+    // Threads one native call runs: 4 when the AArch64 backend built its NEON variant
+    // (four consecutive x-threads per call, bit-identical to four scalar calls), else 1.
+    int lanes() const;
+
     // Human-readable IR dump (for tests / debugging).
     std::string dump() const;
 

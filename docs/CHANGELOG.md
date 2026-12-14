@@ -4,6 +4,40 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — SSA backend: four NEON lanes per call on AArch64; two SSA fixes
+
+- On AArch64 the SSA backend also builds, for kernels without `__shared__`, barriers, warp
+  intrinsics, per-thread arrays or loops, a variant that runs four consecutive x-threads per
+  call (`SsaProgram::lanes()` = 4; `VGRE_SSA_VECTOR=0` turns it off). Values the same for
+  the four threads (parameters, constants, block indices, `threadIdx.y/z`) are computed once
+  by the scalar code; the rest have four lanes. Branches are if-converted: blocks run in a
+  topological order under a lane mask, a block no lane reaches is skipped, edges carry
+  masks, phis select by edge mask, and loads and stores touch only active lanes. Float
+  `+ - * /`, `sqrtf`, `fabsf`, compares, selects, int→float casts, 32-bit integer
+  arithmetic, constant shifts, `min`/`max` and loads/stores at consecutive indices run four
+  lanes per NEON instruction; other operations run the scalar code once per lane, so the
+  results are those of four scalar calls.
+- AArch64 code is now executed on this x86-64 host: the lean build cross-compiled with clang
+  against an arm64 Ubuntu sysroot and run under `qemu-aarch64-static` (`SsaIr`,
+  `SsaBackend` and the new `SsaVector` pass there).
+- New `SsaVector` test: 400 random kernels (if/else, early returns, float and int
+  arithmetic, ternaries, integer division, libm calls, consecutive / reversed / gathered /
+  uniform loads, special floats including signaling NaNs, odd block sizes, n not a multiple
+  of four) — every one on four lanes under qemu, bit-identical to one thread per call and
+  equal to the compiled tier; loads next to an inaccessible page; signaling NaNs quieted as
+  the scalar path does; a store in a branch no lane takes; 2-D blocks. Mutations of the
+  lane-mask checks, compares, phi selects, shifts, int→float signedness, uniform branch
+  masks, false-edge masks, per-lane memory masking, NaN quieting and the empty-block skip
+  are caught.
+- Fixed (SSA backend, x86-64): an integer `?:` whose condition was false could produce the
+  condition's value instead of the else operand — the select loaded the condition into the
+  register the redundant-load peephole assumed held the result
+  (`(x[i] < y[i] ? threadIdx.x : i) - i` gave `-i`).
+- Fixed (SSA backend, all hosts): `&&`, `||` and `?:` evaluated both sides, so
+  `i + 1 < n && x[i + 1] > t` read `x[n]` (a crash when the array ends at a page). A right
+  side or arm that reads or writes memory or assigns is now lowered with branches and runs
+  only when C would evaluate it.
+
 ## 2026-12-14 — Native JIT: loops whose trip count differs between lanes
 
 - `for` loops whose bound differs between lanes (`for (int j = 0; j < i; ++j)`,
