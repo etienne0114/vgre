@@ -1177,7 +1177,9 @@ int main() {
             {"out[i] = (float)(n / (i + 1));", 1},     // int division: scalar
             {"int t = (i << 3) ^ n; t += min(i, n); out[i] = (float)t * a;", 4},   // int lanes
             {"out[i] = x[(i + 1) % n];", 1},          // gather: scalar
-            {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 1},   // loop: scalar
+            {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 4},   // a loop with the same trip count in every lane
+            {"float s = 0.0f; for (int j = 0; j < i; ++j) s += x[j]; out[i] = s;", 1},   // trip count varies by lane: scalar
+            {"float s = 0.0f; for (int j = 0; j < n; ++j) s += x[j] * y[i + j]; out[i] = s;", 4},   // x[j] broadcast, y[i + j] contiguous
             {"out[i] = rsqrtf(x[i]);", 1},            // computed in double: scalar
             {"out[i + 2] = x[1 + i] - y[i + n];", 4}, // invariant offsets: contiguous lanes
             {"out[i * 2] = x[i];", 1},                // strided: scalar
@@ -1398,6 +1400,103 @@ int main() {
         }
         std::printf("native conditional differential: %d kernels (%d vectorized), %d mismatches\n", cboth, cvec, cmis);
         if (cmis) { std::printf("FAIL: conditional-body mismatches\n"); return 1; }
+        // Loops in the body: random stencils / dot products over a loop variable that is
+        // the same in every lane (x[i + j] contiguous, w[j] broadcast), with branches and
+        // loop-carried locals, vector vs forced SSE vs scalar vs the compiled tier.
+        int lboth2 = 0, lvec = 0;
+        for (int it = 0; it < 300; ++it) {
+            const int j0 = rint(-3, 1), j1 = rint(0, 5);
+            std::string k = "extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n, const float* w, int K) {\n"
+                            "  int i = blockIdx.x*blockDim.x+threadIdx.x;\n  if (i < n) {\n"
+                            "    float t0 = " + genLocExpr(rint(0, 2), 0) + ";\n";
+            const bool useK = rnd() % 3 == 0;
+            k += "    for (int j = " + std::to_string(j0) + "; j " + ((rnd() & 1) ? "<" : "<=") + " " + (useK ? std::string("K") : std::to_string(j1)) +
+                 "; " + ((rnd() % 4) ? "++j" : "j += 2") + ") {\n";
+            k += "      t0 " + std::string((rnd() & 1) ? "+=" : "-=") + " x[i + j] * w[j + 3]" + ((rnd() & 1) ? " - y[j + 3 + i]" : "") + ";\n";
+            if (rnd() % 2) k += "      if (x[i + j] > t0 || (j & 1) == 1) { t0 = t0 * " + genLocExpr(0, 1) + "; }\n";
+            k += "    }\n    out[i] = t0" + std::string((rnd() & 1) ? " + (float)K" : "") + ";\n  }\n}";
+            auto vk = NativeKernel::compileSource(k, "fz", err);
+            setVec(4);
+            auto qk = NativeKernel::compileSource(k, "fz", err);
+            setVec(0);
+            auto sk = NativeKernel::compileSource(k, "fz", err);
+            setVec(1);
+            auto ck = CompiledKernel::compileSource(k, "fz", err);
+            if (!vk || !qk || !sk || !ck) { std::printf("FAIL: loop kernel did not compile (%s)\n%s\n", err.c_str(), k.c_str()); return 1; }
+            ++lboth2;
+            if (vk->lanes() > 1) ++lvec;
+            const int n = lens[it % 10];
+            const int blk = 32, grd = (n + 8 + blk - 1) / blk, total = grd * blk, pad = 8;
+            float a = special(it), b = special(it + 1);
+            int K = rint(-1, 5);
+            std::vector<float> xs(total + 2 * pad + 8), ys(total + 2 * pad + 16), w(16);
+            for (size_t i = 0; i < xs.size(); ++i) xs[i] = special((int)i + it);
+            for (size_t i = 0; i < ys.size(); ++i) ys[i] = special(3 * (int)i + it);
+            for (int i = 0; i < 16; ++i) w[i] = special(5 * i + it);
+            const float* xp = xs.data() + pad; const float* yp = ys.data() + pad; const float* wp = w.data(); int nn = n;
+            std::vector<std::vector<float>> outs(4, std::vector<float>(total, 7.f));
+            Extent g{(uint32_t)grd, 1, 1}, bl{(uint32_t)blk, 1, 1};
+            for (int v = 0; v < 4; ++v) {
+                float* op = outs[v].data();
+                void* av[] = {&a, &b, &xp, &yp, &op, &nn, &wp, &K};
+                const bool okl = v == 0 ? vk->launch(g, bl, av, 8) : v == 1 ? qk->launch(g, bl, av, 8)
+                               : v == 2 ? sk->launch(g, bl, av, 8) : ck->launch(g, bl, av, 8);
+                if (!okl) { std::printf("FAIL: loop kernel launch %d\n", v); return 1; }
+            }
+            for (int i = 0; i < total; ++i)
+                for (int v = 0; v < 4; ++v) {
+                    const float p = outs[v][i], q = outs[2][i];
+                    const bool same = v < 3 ? std::memcmp(&p, &q, 4) == 0 : (p == q || (std::isnan(p) && std::isnan(q)));
+                    if (!same) {
+                        std::printf("LOOP MISMATCH it=%d n=%d K=%d i=%d variant=%d (%d lanes): %.9g vs scalar %.9g\n%s\n",
+                                    it, n, K, i, v, vk->lanes(), (double)p, (double)q, k.c_str());
+                        return 1;
+                    }
+                }
+        }
+        // C = A x B, one thread per output column of a row: A[row*K + k] the same in every
+        // lane, B[k*N + col] contiguous.
+        for (int N : {1, 7, 8, 13, 64, 67}) for (int K : {1, 5, 32}) {
+            const char* kk = "extern \"C\" __global__ void mm(const float* A, const float* B, float* C, int M, int N, int K) {"
+                             " int col = blockIdx.x*blockDim.x+threadIdx.x; int row = blockIdx.y*blockDim.y+threadIdx.y;"
+                             " if (col < N && row < M) { float acc = 0.0f;"
+                             " for (int k = 0; k < K; ++k) acc += A[row * K + k] * B[k * N + col];"
+                             " C[row * N + col] = acc; } }";
+            auto vk = NativeKernel::compileSource(kk, "mm", err);
+            setVec(0);
+            auto sk = NativeKernel::compileSource(kk, "mm", err);
+            setVec(1);
+            if (!vk || !sk || vk->lanes() != VW) { std::printf("FAIL: matmul kernel not vectorized (%s)\n", err.c_str()); return 1; }
+            const int M = 5;
+            std::vector<float> A(M * K), B(K * N), Cv(M * N, 1.f), Cs(M * N, 1.f);
+            for (int i = 0; i < M * K; ++i) A[i] = randFloat();
+            for (int i = 0; i < K * N; ++i) B[i] = randFloat();
+            const float* Ap = A.data(); const float* Bp = B.data(); float* Cvp = Cv.data(); float* Csp = Cs.data();
+            int Mv = M, Nv = N, Kv = K;
+            void* av[] = {&Ap, &Bp, &Cvp, &Mv, &Nv, &Kv}; void* as[] = {&Ap, &Bp, &Csp, &Mv, &Nv, &Kv};
+            Extent g{(uint32_t)((N + 15) / 16), (uint32_t)((M + 3) / 4), 1}, bl{16, 4, 1};
+            if (!vk->launch(g, bl, av, 6) || !sk->launch(g, bl, as, 6)) { std::printf("FAIL: matmul launch\n"); return 1; }
+            if (std::memcmp(Cv.data(), Cs.data(), 4 * M * N)) { std::printf("FAIL: matmul vector/scalar mismatch N=%d K=%d\n", N, K); return 1; }
+        }
+        // Negative C indices (x points into the middle of its buffer): `int` index
+        // arithmetic is sign-extended, scalar and vector, loads and stores.
+        for (int vec : {0, 1}) {
+            setVec(vec);
+            const char* kk = "extern \"C\" __global__ void fz(const float* x, float* out, int n, int s) {"
+                             " int i = blockIdx.x*blockDim.x+threadIdx.x; if (i < n) { out[i - 4] = x[i - 3] * 2.0f + x[s + i]; } }";
+            auto nk = NativeKernel::compileSource(kk, "fz", err);
+            setVec(1);
+            if (!nk) { std::printf("FAIL: negative-index kernel (%s)\n", err.c_str()); return 1; }
+            const int n = 37; std::vector<float> xb(n + 16), ob(n + 16, 9.f);
+            for (int i = 0; i < n + 16; ++i) xb[i] = (float)(i * 3 - 7);
+            const float* xp = xb.data() + 8; float* op = ob.data() + 8; int nn = n, sv = -5;
+            void* av[] = {&xp, &op, &nn, &sv};
+            if (!nk->launch(Extent{2, 1, 1}, Extent{32, 1, 1}, av, 4)) { std::printf("FAIL: negative-index launch\n"); return 1; }
+            for (int i = 0; i < n; ++i)
+                if (op[i - 4] != xp[i - 3] * 2.0f + xp[i - 5]) { std::printf("FAIL: negative index (vec=%d) at %d\n", vec, i); return 1; }
+        }
+        std::printf("native loop differential: %d kernels (%d vectorized), 0 mismatches; matmul 18 shapes\n", lboth2, lvec);
+        if (lvec < lboth2 / 2) { std::printf("FAIL: too few loop kernels vectorized\n"); return 1; }
         // 2-D, indexed row*W + col: rows that fail `row < H` skip the vector loop (and
         // must not write their row); columns leave tails.
         int v2 = 0;

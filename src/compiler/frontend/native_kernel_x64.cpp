@@ -94,7 +94,8 @@ struct X64 {
     void patchHere(size_t at) { patchRel32(at, code.size()); }
     void jmpBackTo(size_t target) { u8(0xE9); size_t at = code.size(); u32(0); patchRel32(at, target); }  // jmp target
     size_t jnePlaceholder() { u8(0x0F); u8(0x85); size_t at = code.size(); u32(0); return at; }  // jne rel32
-    void testEaxEax() { u8(0x85); u8(0xC0); }             // test eax, eax
+    void testEaxEax() { u8(0x85); u8(0xC0); }
+    void movsxdRaxEax() { u8(0x48); u8(0x63); u8(0xC0); }   // rax = (int64)eax: a C `int` index may be negative             // test eax, eax
     void andEaxImm(uint32_t v) { u8(0x25); u32(v); }      // and eax, imm32
     void cdq() { u8(0x99); }                              // sign-extend eax into edx:eax
     void idivEcx() { u8(0xF7); u8(0xF9); }                // idiv ecx: eax=quotient, edx=remainder
@@ -265,6 +266,10 @@ struct X64 {
         else { movssLoad(r, base); broadcastLane0(r); }
     }
     void vzeroupper() { u8(0xC5); u8(0xF8); u8(0x77); }
+    void broadcastLoadIdxRax(int r, int base) {   // every lane = the float at [base + rax*4]
+        if (pw == 8) { u8(0xC4); u8(0xE2); u8(0x7D); u8(0x18); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); }
+        else { u8(0xF3); u8(0x0F); u8(0x10); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | base)); broadcastLane0(r); }
+    }
     // AVX masked moves (8 lanes only): lanes whose mask sign bit is clear are neither
     // read (they load 0) nor written, and never fault — the lanes of threads that do
     // not take a branch.  vmaskmovps ymm r, ymm m, [base + idx*4] / [base + idx*4], ymm m, ymm r
@@ -486,8 +491,9 @@ struct Lowerer {
                     asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);         // rcx = q pointer
                     asm_.movssLoadIdx(0, 1);                                           // xmm0 = [rcx + rsi*4]
                 } else {                                                              // q[expr]: compute index → rax, then [base + rax*4]
-                    emitInt(*e.args[1], depth);                                        // eax = index (rax zero-extended)
+                    emitInt(*e.args[1], depth);                                        // eax = index
                     if (!ok) return;
+                    asm_.movsxdRaxEax();                                               // rax = (int64)index
                     asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);         // rcx = q pointer (rax preserved)
                     asm_.movssLoadIdxRax(0, 1);                                        // xmm0 = [rcx + rax*4]
                 }
@@ -682,8 +688,9 @@ struct Lowerer {
                     asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);         // rcx = q pointer
                     asm_.movEaxIdx(1);                                                 // eax = [rcx + rsi*4]
                 } else {                                                              // q[expr]: index → rax, then [base + rax*4]
-                    emitInt(*e.args[1], depth);                                        // eax = index (rax zero-extended)
+                    emitInt(*e.args[1], depth);                                        // eax = index
                     if (!ok) return;
+                    asm_.movsxdRaxEax();                                               // rax = (int64)index
                     asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);         // rcx = q pointer (rax preserved)
                     asm_.movEaxLoadIdxRax(1);                                          // eax = [rcx + rax*4]
                 }
@@ -841,12 +848,12 @@ struct Lowerer {
         if (isInt) {
             emitInt(rhs, 1); if (!ok) { err = err.empty() ? "native: unsupported store expression" : err; return false; }
             asm_.movEcxEax();                                          // ecx = value
-            asm_.movEaxFromSlot(idxSlot);                             // eax = index (rax)
+            asm_.movEaxFromSlot(idxSlot); asm_.movsxdRaxEax();        // rax = (int64)index
             asm_.movArg(2, pIdx); asm_.deref(2);                      // rdx = base
             asm_.movStoreEcxIdxRax(2);                                // [rdx + rax*4] = ecx
         } else {
             emitFloat(rhs, 1); if (!ok) { err = err.empty() ? "native: unsupported store expression" : err; return false; }
-            asm_.movEaxFromSlot(idxSlot);                            // eax = index (rax); value stays in xmm0
+            asm_.movEaxFromSlot(idxSlot); asm_.movsxdRaxEax();       // rax = (int64)index; value stays in xmm0
             asm_.movArg(2, pIdx); asm_.deref(2);                     // rdx = base
             asm_.movssStoreIdxRax(2, 0);                             // movss [rdx + rax*4], xmm0
         }
@@ -1049,13 +1056,38 @@ struct Lowerer {
     }
     // A lane-contiguous index: `col` (off = null) or `col + off` / `off + col` with an
     // invariant off — the four lanes touch four consecutive elements.
+    // An int expression with the same value in every lane of a pass: invariant terms,
+    // the row index and the induction variables of vector `for` loops, combined by the
+    // scalar int operators (evaluated once per pass with emitInt).
+    std::vector<std::string> vuniform;   // live vector-loop induction variables
+    bool uniformInt(const Expr& e) const {
+        switch (e.kind) {
+            case Expr::IntLit: return !e.wide && !e.u32;
+            case Expr::Ident: {
+                if (e.str == idxVar || vlocals.count(e.str)) return false;
+                if ((!rowVar.empty() && e.str == rowVar) ||
+                    std::find(vuniform.begin(), vuniform.end(), e.str) != vuniform.end()) return true;
+                if (locals.count(e.str)) return false;
+                const Param* p = param(e.str);
+                return p && !p->type.isPointer() && p->type.base == Type::Int;
+            }
+            case Expr::Unary: return (e.str == "-" || e.str == "~") && e.args.size() == 1 && uniformInt(*e.args[0]);
+            case Expr::Binary: {
+                static const char* ops[] = {"+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"};
+                bool known = false;
+                for (const char* o : ops) known |= e.str == o;
+                return known && e.args.size() == 2 && uniformInt(*e.args[0]) && uniformInt(*e.args[1]);
+            }
+            default: return false;
+        }
+    }
     bool colIndex(const Expr& ix, const Expr*& off) const {
         off = nullptr;
         if (ix.kind == Expr::Ident && ix.str == idxVar) return true;
         if (ix.kind != Expr::Binary || ix.str != "+" || ix.args.size() != 2) return false;
         for (int s = 0; s < 2; ++s) {
             const Expr& c = *ix.args[s]; const Expr& o = *ix.args[1 - s];
-            if (c.kind == Expr::Ident && c.str == idxVar && invariantInt(o, true)) { off = &o; return true; }
+            if (c.kind == Expr::Ident && c.str == idxVar && uniformInt(o)) { off = &o; return true; }
         }
         return false;
     }
@@ -1068,10 +1100,39 @@ struct Lowerer {
         return at;
     }
     void collectOffsets(const Expr& e) {   // pre-pass over a vectorizable body
-        if (e.kind == Expr::Index && e.args.size() == 2) { const Expr* off; if (colIndex(*e.args[1], off) && off) offSlot(off); }
+        if (e.kind == Expr::Index && e.args.size() == 2) {
+            const Expr* off;
+            if (colIndex(*e.args[1], off) && off && invariantInt(*off, true)) offSlot(off);
+        }
         for (const auto& a : e.args) if (a) collectOffsets(*a);
     }
 
+    // rax = col + off for a lane-contiguous access with an offset: a call-invariant
+    // offset from its slot, a per-pass one (loop variable) evaluated here.
+    void vaddr(const Expr* off) {
+        if (!off) return;
+        if (invariantInt(*off, true)) asm_.movEaxFromSlot(offSlot(off));
+        else emitInt(*off, 0);
+        asm_.addEaxEsi(); asm_.movsxdRaxEax();   // the C index `col + off` (an int), sign-extended
+    }
+    // Register r = p[index] for a float* (wantInt false) / int* param: the lanes'
+    // consecutive elements (col + off), or one element the same for every lane
+    // (a uniform index), broadcast.
+    void vloadIndex(const Expr& e, bool wantInt, int r) {
+        const Param* p = (e.args.size() == 2 && e.args[0]->kind == Expr::Ident) ? param(e.args[0]->str) : nullptr;
+        if (!p || p->type.base != (wantInt ? Type::Int : Type::Float) || p->type.ptr != 1) { vfail(); return; }
+        const Expr* off = nullptr;
+        if (colIndex(*e.args[1], off)) {
+            vaddr(off);
+            asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+            vload(r, off != nullptr);
+            return;
+        }
+        if (!uniformInt(*e.args[1]) || vmaskSlot) { vfail(); return; }   // (inside a branch it could read past the data)
+        emitInt(*e.args[1], 0); asm_.movsxdRaxEax();
+        asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+        asm_.broadcastLoadIdxRax(r, 1);
+    }
     // Register r = the lanes at [rcx + (rax or rsi)*4]; masked inside an `if`.
     void vload(int r, bool idxRax) {
         if (vmaskSlot) { asm_.movupsLoadSlot(r, vmaskSlot); asm_.vmaskLoad(r, r, 1, idxRax); }
@@ -1101,15 +1162,7 @@ struct Lowerer {
                 asm_.movArg(1, paramIndex(e.str)); asm_.broadcastLoad(r, 1);
                 return;
             }
-            case Expr::Index: {   // q[col] / q[col + off] on a float* param: four consecutive elements
-                const Param* p = (e.args.size() == 2 && e.args[0]->kind == Expr::Ident) ? param(e.args[0]->str) : nullptr;
-                const Expr* off = nullptr;
-                if (!p || p->type.base != Type::Float || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
-                if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }   // eax = off + col (32-bit, as the scalar index)
-                asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
-                vload(r, off != nullptr);
-                return;
-            }
+            case Expr::Index: vloadIndex(e, false, r); return;   // q[col (+ off)] or q[uniform] on a float* param
             case Expr::Unary: {
                 if (e.str == "+") { vexpr(*e.args[0], r); return; }
                 if (e.str != "-" || r + 1 >= kVecRegs) { vfail(); return; }
@@ -1198,20 +1251,17 @@ struct Lowerer {
                     if (!vIntLocal(e.str)) { vfail(); return; }
                     asm_.movupsLoadSlot(r, it->second); return;
                 }
+                if (locals.count(e.str)) {   // the row index or a vector-loop variable: one value, every lane
+                    if (!uniformInt(e)) { vfail(); return; }
+                    asm_.movEaxFromSlot(locals.at(e.str).off); asm_.movdP(r); asm_.broadcastLane0(r);
+                    return;
+                }
                 const Param* p = param(e.str);
                 if (!p || p->type.isPointer() || p->type.base != Type::Int) { vfail(); return; }
                 asm_.movArg(1, paramIndex(e.str)); asm_.broadcastLoad(r, 1);
                 return;
             }
-            case Expr::Index: {
-                const Param* p = (e.args.size() == 2 && e.args[0]->kind == Expr::Ident) ? param(e.args[0]->str) : nullptr;
-                const Expr* off = nullptr;
-                if (!p || p->type.base != Type::Int || p->type.ptr != 1 || !colIndex(*e.args[1], off)) { vfail(); return; }
-                if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
-                asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
-                vload(r, off != nullptr);
-                return;
-            }
+            case Expr::Index: vloadIndex(e, true, r); return;
             case Expr::Unary: {
                 if (e.args.size() != 1) { vfail(); return; }
                 if (e.str == "+") { ivexpr(*e.args[0], r); return; }
@@ -1332,6 +1382,38 @@ struct Lowerer {
     }
     bool vstmt(const Stmt& s) {
         if (s.kind == Stmt::Block) return vstmts(s.body);
+        if (s.kind == Stmt::For) {   // a loop whose trip count is the same for every lane
+            if (!s.forInit || s.forInit->kind != Stmt::VarDecl || !s.forInit->expr || !s.forCond || !s.forIncr) return false;
+            const std::string& j = s.forInit->name;
+            auto lj = locals.find(j);
+            if (lj == locals.end() || lj->second.isFloat || !uniformInt(*s.forInit->expr)) return false;
+            vuniform.push_back(j);
+            struct Pop { std::vector<std::string>& v; ~Pop() { v.pop_back(); } } pop{vuniform};
+            const Expr& c = *s.forCond;
+            if (c.kind != Expr::Binary || c.args.size() != 2 || (c.str != "<" && c.str != "<=") ||
+                !uniformInt(*c.args[0]) || !uniformInt(*c.args[1])) return false;
+            const Expr& inc = *s.forIncr;   // j++ / ++j / j-- / --j / j += u / j -= u
+            const bool incOk =
+                (inc.kind == Expr::Unary && inc.args.size() == 1 && inc.args[0]->kind == Expr::Ident && inc.args[0]->str == j &&
+                 (inc.str == "pre++" || inc.str == "post++" || inc.str == "pre--" || inc.str == "post--")) ||
+                (inc.kind == Expr::Assign && inc.args.size() == 2 && inc.args[0]->kind == Expr::Ident && inc.args[0]->str == j &&
+                 (inc.str == "+=" || inc.str == "-=") && uniformInt(*inc.args[1]));
+            if (!incOk) return false;
+            for (const StmtPtr& b : s.body) if (b->kind == Stmt::VarDecl) return false;   // (the scalar code has no slot for them)
+            // The scalar loop's code, on j's scalar slot: init, test, body, step.
+            emitInt(*s.forInit->expr, 0); if (!ok) return false; asm_.spillEax(lj->second.off);
+            const size_t top = asm_.code.size();
+            emitInt(*c.args[0], 0); if (!ok) return false;
+            asm_.spillEax(evalSlot(0));
+            emitInt(*c.args[1], 1); if (!ok) return false;
+            asm_.reloadEcx(evalSlot(0)); asm_.cmpEcxEax();
+            const size_t exitJmp = c.str == "<=" ? asm_.jgPlaceholder() : asm_.jgePlaceholder();
+            if (!vstmts(s.body)) return false;
+            if (!emitAssignExpr(inc) || !ok) return false;
+            asm_.jmpBackTo(top);
+            asm_.patchHere(exitJmp);
+            return true;
+        }
         if (s.kind == Stmt::If) {
             if (asm_.pw != 8 || !s.expr) return false;   // masked loads/stores are AVX
             const int vmark = vnext;   // the masks' slots are dead after the statement
@@ -1391,7 +1473,7 @@ struct Lowerer {
                 !colIndex(*lhs.args[1], off)) return false;
             if (p->type.base == Type::Int) ivexpr(rhs, 0); else vexpr(rhs, 0);
             if (!vok) return false;
-            if (off) { asm_.movEaxFromSlot(offSlot(off)); asm_.addEaxEsi(); }
+            vaddr(off);
             asm_.movArg(2, paramIndex(lhs.args[0]->str)); asm_.deref(2);
             if (vmaskSlot) { asm_.movupsLoadSlot(1, vmaskSlot); asm_.vmaskStore(2, 1, 0, off != nullptr); }
             else if (off) asm_.movupsStoreIdxRax(2, 0);

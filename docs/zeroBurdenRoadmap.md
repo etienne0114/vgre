@@ -352,7 +352,8 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
 - [ ] **Warp-SIMD codegen** — execute 8/16 threads per AVX2/AVX-512/NEON vector (the #1 lever).
       The native x86-64 JIT runs eight threads per AVX pass (AVX2 hosts) or four per SSE
       pass for float and int elementwise bodies (2026-12-14, bit-identical; saxpy at the memory
-      roofline; `if`/`else` bodies under lane masks on AVX); the AVX-512 width, loops inside the body and the
+      roofline; `if`/`else` bodies under lane masks on AVX; `for` loops with a lane-uniform trip count — the naive
+      matmul kernel 7× faster); the AVX-512 width, lane-varying loops and the
       SSA/AArch64 backends remain.
 - [ ] **AMX bf16 + VNNI int8 GEMM micro-kernels** as the default bf16/int8 matmul.
       XLA dispatches full-tile untransposed bf16 row slices to runtime-gated AMX when

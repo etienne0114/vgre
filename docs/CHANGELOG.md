@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-14 — Native JIT: vector `for` loops; negative indices sign-extended
+
+- `for` loops inside a kernel body now run in the vector thread loop when their trip count
+  is the same for every lane: init, bound and step built from call-invariant values, the row
+  index and enclosing loop variables. The loop variable stays a scalar in its slot; an
+  access `p[col + <uniform>]` loads/stores the lanes' consecutive elements (the offset
+  computed each iteration), `p[<uniform>]` loads one element broadcast to every lane
+  (`vbroadcastss`), and `(float)j` broadcasts the loop variable. Loop-carried locals are
+  ordinary lane vectors, and branches inside loops keep their lane masks. The naive CUDA
+  matmul kernel (`acc += A[row * K + k] * B[k * N + col]`) at 512³ on the local Alder Lake:
+  2.5 GFLOP/s scalar, 8.3 on four SSE lanes, 17.4 on eight AVX lanes, bit-identical.
+- Fixed: the native JIT zero-extended a computed `int` index into the 64-bit address, so a
+  negative index (`x[i - 3]` with `x` pointing into the middle of a buffer, legal C/CUDA)
+  addressed 16 GB past the base and crashed. Every computed index is now sign-extended
+  (`movsxd`), scalar and vector, loads and stores.
+- `CudaNative`: 300 random stencil/dot-product loop kernels (negative starts, `<`/`<=`,
+  `j += 2`, a parameter bound that may skip the loop, branches inside) — all vectorized,
+  identical at default width, forced SSE and scalar and equal to the compiled tier; the
+  matmul kernel over 18 shapes; negative indices scalar and vector. Mutations caught: no
+  sign extension (a crash), a contiguous load instead of a broadcast, a doubled step, `<=`
+  compiled as `<`, the per-iteration offset dropped.
+
 ## 2026-12-14 — Native JIT: `if`/`else` in kernel bodies, scalar and under lane masks
 
 - The native JIT compiled only straight-line bodies (plus `for` loops); a kernel with an `if`
