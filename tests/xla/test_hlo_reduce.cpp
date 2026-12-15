@@ -84,6 +84,29 @@ int main() {
                 }
             }
         }
+    // large shapes: the parallel path (outer index ranges on the thread pool)
+    for (const std::vector<int64_t>& dims : {std::vector<int64_t>{300, 257}, std::vector<int64_t>{64, 3, 517},
+                                              std::vector<int64_t>{1000, 70}}) {
+        int64_t n = 1;
+        for (int64_t d : dims) n *= d;
+        std::vector<float> x((size_t)n);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (i % 9 == 4) ? specials[i % 5] : nd(rng);
+        for (int mask = 1; mask < (1 << dims.size()); ++mask)
+            for (int kk = 0; kk < 4; ++kk) {
+                std::vector<int64_t> red;
+                for (size_t d = 0; d < dims.size(); ++d) if (mask & (1 << d)) red.push_back((int64_t)d);
+                HloModule m;
+                const int p = m.parameter(0, Shape{dims});
+                m.reduce(p, red, kinds[kk], inits[kk]);
+                const Literal got = m.evaluate({Literal::make(Shape{dims}, x)});
+                const std::vector<float> want = reference(dims, x, red, kinds[kk], inits[kk]);
+                bool same = got.data.size() == want.size();
+                for (size_t q = 0; same && q < want.size(); ++q)
+                    same = std::memcmp(&got.data[q], &want[q], 4) == 0 || (std::isnan(got.data[q]) && std::isnan(want[q]));
+                assert(same && "Reduce (parallel path) must equal the row-major reference");
+                ++cases;
+            }
+    }
     std::printf("[reduce] %d cases bit-identical to the row-major reference\n", cases);
 
     {   // timing (printed, not asserted): [1024, 4096] summed over axis 1, then axis 0

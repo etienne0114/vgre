@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Reduce fused with its input region; parallel Reduce
+
+- A fused elementwise region whose only consumer is a `Reduce` is reduced as it is
+  evaluated: the input is walked row-major as before, each row filled block by block from
+  the region, and the region is never materialized. When the outermost dimension is kept,
+  outer index ranges run on the thread pool (they write disjoint outputs, each still
+  accumulated in row-major order) — for the fused reduce and for a plain `Reduce` of a
+  materialized value alike. The softmax denominator sum(exp(x − max(x))) over
+  [1024, 4096]: 17 → 5.5 ms (47 ms unfused), the same bits.
+- `XlaHloElementwiseFuzz`: 92 Reduce-of-fused-region graphs (2-D and 3-D, every subset of
+  reduced dimensions, every kind, NaN / inf inputs) against reducing the materialized
+  region; `XlaHloReduce`: large shapes on the parallel path. Mutations of the fused
+  reduce's init, its row blocks, and both parallel splits are caught.
+
 ## 2026-12-15 — Block evaluation for fused regions with broadcast / transposed / sliced inputs
 
 - A fused region containing a layout node (Broadcast, Reshape, Transpose, Slice, Reverse)

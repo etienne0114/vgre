@@ -134,6 +134,51 @@ int main() {
             ++graphs2;
         }
     std::printf("[fusion] %d 2-D graphs with broadcast / transposed / sliced inputs: fused == materialized\n", graphs2);
+
+    // A fused region consumed only by a Reduce is reduced as it is evaluated (never
+    // materialized): every subset of reduced dimensions, every kind, 2-D and 3-D shapes
+    // (a large outermost dimension takes the parallel path) — same values as reducing the
+    // materialized region.
+    int graphs3 = 0;
+    const std::vector<std::vector<int64_t>> rshapes = {{1, 1}, {5, 7}, {300, 129}, {2, 3, 4}, {64, 3, 257}};
+    const char* kinds[] = {"sum", "prod", "max", "min"};
+    const float inits[] = {0.0f, 1.0f, -1e30f, 1e30f};
+    for (const auto& dims : rshapes)
+        for (int mask = 1; mask < (1 << dims.size()); ++mask)
+            for (int kk = 0; kk < 4; ++kk) {
+                const Shape sh{dims};
+                HloModule m;
+                std::vector<Literal> params;
+                std::vector<int> ps;
+                for (int p = 0; p < 2; ++p) {
+                    std::vector<float> d((size_t)sh.numel());
+                    for (size_t i = 0; i < d.size(); ++i)
+                        d[i] = (i % 11 == 5) ? specials[(i + p) % 8] : nd(rng) * (kk == 1 ? 0.05f : 1.0f) + (kk == 1 ? 1.0f : 0.0f);
+                    params.push_back(Literal::make(sh, d));
+                    ps.push_back(m.parameter(p, sh));
+                }
+                int last = m.binary(HloOp::Subtract, ps[0], ps[1]);
+                last = m.unary(kk == 1 ? HloOp::Abs : HloOp::Exp, last);
+                if (rng() & 1) last = m.binary(HloOp::Multiply, last, ps[0]);
+                if (rng() & 1) last = m.select(m.compare(last, ps[1], "GT"), last, ps[1]);
+                std::vector<int64_t> red;
+                for (size_t d = 0; d < dims.size(); ++d) if (mask & (1 << d)) red.push_back((int64_t)d);
+                m.reduce(last, red, kinds[kk], inits[kk]);
+                const Literal fused = m.evaluate(params);
+                const Literal mat = m.evaluateUnfused(params);
+                assert(fused.data.size() == mat.data.size());
+                for (size_t i = 0; i < fused.data.size(); ++i) {
+                    const bool same = std::memcmp(&fused.data[i], &mat.data[i], 4) == 0 ||
+                                      (std::isnan(fused.data[i]) && std::isnan(mat.data[i]));
+                    if (!same) {
+                        std::fprintf(stderr, "reduce-fused %s mask %d rank %zu i=%zu: fused %g materialized %g\n", kinds[kk], mask,
+                                     dims.size(), i, fused.data[i], mat.data[i]);
+                        assert(false && "a Reduce of a fused region must equal reducing the materialized region");
+                    }
+                }
+                ++graphs3;
+            }
+    std::printf("[fusion] %d Reduce-of-fused-region graphs: fused == materialized\n", graphs3);
     std::printf("HLO ELEMENTWISE FUZZ PASS\n");
     return 0;
 }

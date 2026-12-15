@@ -1130,8 +1130,32 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
         }
     };
 
+    // A fused region whose only consumer is a Reduce can be reduced as it is evaluated
+    // (reduceOf[root] = that Reduce): the region is never materialized.
+    std::vector<int> reduceOf(instrs_.size(), -1);
+    std::vector<uint8_t> precomputed(instrs_.size(), 0);
+    if (enableElementwiseFusion) {
+        std::vector<int> users(instrs_.size(), 0), onlyUser(instrs_.size(), -1);
+        for (size_t j = 0; j < instrs_.size(); ++j)
+            for (int op : instrs_[j].operands)
+                if (op >= 0 && op < (int)instrs_.size()) { ++users[(size_t)op]; onlyUser[(size_t)op] = (int)j; }
+        for (size_t j = 0; j < instrs_.size(); ++j) {
+            if (fusion_programs[j].empty() || users[j] != 1 || (int)j == root_) continue;
+            const int r = onlyUser[j];
+            const HloInstruction& R = instrs_[(size_t)r];
+            if (R.op == HloOp::Reduce && R.operands.size() == 1 && R.operands[0] == (int)j &&
+                !isIndexIntegerType(exactIndexTypes[j]) && !isIndexIntegerType(exactIndexTypes[(size_t)r]))
+                reduceOf[j] = r;
+        }
+    }
+
     for (size_t idx = 0; idx < instrs_.size(); ++idx) {
         const HloInstruction& I = instrs_[idx];
+
+        if (precomputed[idx]) {   // a Reduce computed with its fused input region
+            releaseValues(idx);
+            continue;
+        }
 
         if (enableElementwiseFusion && fusion_owner[idx] >= 0 &&
             fusion_owner[idx] != (int)idx) {
@@ -1144,7 +1168,6 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
         if (enableElementwiseFusion && !fusion_programs[idx].empty()) {
             Literal out;
             out.shape = I.shape;
-            out.data.resize((size_t)I.shape.numel());
             const std::vector<int>& program = fusion_programs[idx];
 
             const int64_t elements = I.shape.numel();
@@ -1227,16 +1250,13 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     if (v.data.empty() || !(v.data.size() == 1 || v.shape.dims == I.shape.dims)) { blockable = false; break; }
                 }
             }
-            auto processBlocks = [&](int64_t chunk) {
-                constexpr int64_t B = 256;
-                const int64_t begin = chunk * grain;
-                const int64_t end = std::min(elements, begin + grain);
-                std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B);
-                for (int64_t b0 = begin; b0 < end; b0 += B) {
-                    const int64_t len = std::min(B, end - b0);
+            constexpr int64_t B = 256;
+            // Elements [b0, b0 + len) (len <= B) of the region into `blk` (program.size()·B
+            // floats; the root's block is the last); `bcast` is 3·B floats of scratch.
+            auto evalBlock = [&](int64_t b0, int64_t len, float* blk, float* bcastBuf) -> const float* {
                     for (size_t slot = 0; slot < program.size(); ++slot) {
                         const HloInstruction& node = instrs_[(size_t)program[slot]];
-                        float* y = blk.data() + slot * (size_t)B;
+                        float* y = blk + slot * (size_t)B;
                         if (node.op == HloOp::Broadcast || node.op == HloOp::Reshape || node.op == HloOp::Transpose ||
                             node.op == HloOp::Slice || node.op == HloOp::Reverse) {   // a materialized input, remapped
                             const Literal& v = vals[(size_t)node.operands[0]];
@@ -1275,11 +1295,11 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                         for (size_t k = 0; k < node.operands.size() && k < 3; ++k) {
                             const int operand = node.operands[k];
                             if (fusion_owner[(size_t)operand] == (int)idx) {
-                                in[k] = blk.data() + (size_t)fusion_slot[(size_t)operand] * (size_t)B;
+                                in[k] = blk + (size_t)fusion_slot[(size_t)operand] * (size_t)B;
                             } else {
                                 const std::vector<float>& d = vals[(size_t)operand].data;
                                 if (d.size() == 1) {
-                                    float* t = bcast.data() + k * (size_t)B;
+                                    float* t = bcastBuf + k * (size_t)B;
                                     std::fill(t, t + len, d[0]);
                                     in[k] = t;
                                 } else in[k] = d.data() + b0;
@@ -1308,9 +1328,110 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                             default: for (int64_t j = 0; j < len; ++j) y[j] = applyUnary(node.op, a[j]); break;
                         }
                     }
-                    std::memcpy(out.data.data() + b0, blk.data() + (program.size() - 1) * (size_t)B, (size_t)len * sizeof(float));
+                    return blk + (program.size() - 1) * (size_t)B;
+            };
+            auto processBlocks = [&](int64_t chunk) {
+                const int64_t begin = chunk * grain;
+                const int64_t end = std::min(elements, begin + grain);
+                std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B);
+                for (int64_t b0 = begin; b0 < end; b0 += B) {
+                    const int64_t len = std::min(B, end - b0);
+                    const float* r = evalBlock(b0, len, blk.data(), bcast.data());
+                    std::memcpy(out.data.data() + b0, r, (size_t)len * sizeof(float));
                 }
             };
+            if (blockable && reduceOf[idx] >= 0 && elements > 0) {
+                // The consuming Reduce, over the region's values as they are produced:
+                // the input walked row-major (rows of the innermost dimension, each filled
+                // block by block), the output offset kept incrementally — the Reduce
+                // case's order, so the same results. Outer index ranges run in parallel
+                // when the outermost dimension is kept (they touch disjoint outputs).
+                const int r = reduceOf[idx];
+                const HloInstruction& R = instrs_[(size_t)r];
+                Literal red;
+                red.shape = R.shape;
+                red.data.assign((size_t)R.shape.numel(), R.init_value);
+                const std::vector<int64_t>& dims = I.shape.dims;
+                const int rank = (int)dims.size();
+                std::vector<bool> isRed((size_t)rank, false);
+                for (int64_t d : R.dimensions) isRed[(size_t)d] = true;
+                std::vector<int64_t> ostr((size_t)rank, 0);
+                for (int64_t d = rank - 1, st = 1; d >= 0; --d)
+                    if (!isRed[(size_t)d]) { ostr[(size_t)d] = st; st *= dims[(size_t)d]; }
+                int kind;
+                if (R.reduce_kind == "sum") kind = 0;
+                else if (R.reduce_kind == "prod") kind = 1;
+                else if (R.reduce_kind == "max") kind = 2;
+                else if (R.reduce_kind == "min") kind = 3;
+                else throw std::runtime_error("bad reduce kind: " + R.reduce_kind);
+                const int64_t inner = rank ? dims[(size_t)rank - 1] : 1;
+                const int64_t ios = rank ? ostr[(size_t)rank - 1] : 0;
+                const int64_t rows = elements / inner;
+                // rows per outermost index (the unit of parallel work when dim 0 is kept)
+                const int64_t rowsPerOuter = rank >= 2 ? rows / dims[0] : rows;
+                const bool splitOuter = rank >= 2 && !isRed[0] && dims[0] > 1;
+                float* op = red.data.data();
+                auto reduceRows = [&](int64_t row0, int64_t row1) {
+                    std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B), rowBuf((size_t)inner);
+                    // output offset and outer coordinates of row `row0`
+                    std::vector<int64_t> c((size_t)std::max(rank - 1, 0), 0);
+                    int64_t o = 0;
+                    for (int64_t rem = row0, d = rank - 2; d >= 0; --d) {
+                        c[(size_t)d] = rem % dims[(size_t)d];
+                        rem /= dims[(size_t)d];
+                        o += c[(size_t)d] * ostr[(size_t)d];
+                    }
+                    for (int64_t row = row0; row < row1; ++row) {
+                        const int64_t base = row * inner;
+                        for (int64_t j0 = 0; j0 < inner; j0 += B) {
+                            const int64_t len = std::min(B, inner - j0);
+                            std::memcpy(rowBuf.data() + j0, evalBlock(base + j0, len, blk.data(), bcast.data()),
+                                        (size_t)len * sizeof(float));
+                        }
+                        const float* x = rowBuf.data();
+                        if (ios == 0) {
+                            float acc = op[o];
+                            switch (kind) {
+                                case 0: for (int64_t j = 0; j < inner; ++j) acc += x[j]; break;
+                                case 1: for (int64_t j = 0; j < inner; ++j) acc *= x[j]; break;
+                                case 2: for (int64_t j = 0; j < inner; ++j) acc = acc > x[j] ? acc : x[j]; break;
+                                default: for (int64_t j = 0; j < inner; ++j) acc = acc < x[j] ? acc : x[j]; break;
+                            }
+                            op[o] = acc;
+                        } else {
+                            float* y = op + o;
+                            switch (kind) {
+                                case 0: for (int64_t j = 0; j < inner; ++j) y[j] += x[j]; break;
+                                case 1: for (int64_t j = 0; j < inner; ++j) y[j] *= x[j]; break;
+                                case 2: for (int64_t j = 0; j < inner; ++j) y[j] = y[j] > x[j] ? y[j] : x[j]; break;
+                                default: for (int64_t j = 0; j < inner; ++j) y[j] = y[j] < x[j] ? y[j] : x[j]; break;
+                            }
+                        }
+                        for (int d = rank - 2; d >= 0; --d) {
+                            o += ostr[(size_t)d];
+                            if (++c[(size_t)d] < dims[(size_t)d]) break;
+                            o -= ostr[(size_t)d] * dims[(size_t)d];
+                            c[(size_t)d] = 0;
+                        }
+                    }
+                };
+                if (splitOuter && parallel) {
+                    const int64_t tasks = std::min<int64_t>(dims[0], (int64_t)pool->concurrency() * 4);
+                    const int64_t per = (dims[0] + tasks - 1) / tasks;
+                    pool->parallelFor(tasks, 1, [&](int64_t t) {
+                        const int64_t a = std::min(dims[0], t * per), b = std::min(dims[0], t * per + per);
+                        if (a < b) reduceRows(a * rowsPerOuter, b * rowsPerOuter);
+                    });
+                } else {
+                    reduceRows(0, rows);
+                }
+                vals[(size_t)r] = std::move(red);
+                precomputed[(size_t)r] = 1;
+                vals[idx] = std::move(out);   // (never materialized)
+                releaseValues(idx);
+                continue;
+            }
+            out.data.resize((size_t)elements);
             if (blockable) {
                 if (parallel) pool->parallelFor(chunks, 1, processBlocks);
                 else processBlocks(0);
@@ -1464,9 +1585,18 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 const int64_t ios = r ? ostr[(size_t)r - 1] : 0;
                 float* op = out.data.data();
                 const float* xp = a.data.data();
+                // Rows [row0, row1) of the innermost dimension; outer index ranges run in
+                // parallel when the outermost dimension is kept (disjoint outputs, each
+                // still accumulated in row-major order).
+                auto reduceRows = [&](int64_t row0, int64_t row1) {
                 std::vector<int64_t> c((size_t)std::max(r - 1, 0), 0);
                 int64_t o = 0;
-                for (int64_t base = 0; base < n; base += inner) {
+                for (int64_t rem = row0, d = r - 2; d >= 0; --d) {
+                    c[(size_t)d] = rem % dims[(size_t)d];
+                    rem /= dims[(size_t)d];
+                    o += c[(size_t)d] * ostr[(size_t)d];
+                }
+                for (int64_t base = row0 * inner; base < row1 * inner; base += inner) {
                     const float* x = xp + base;
                     if (ios == 0) {   // the innermost dimension is reduced: one output
                         float acc = op[o];
@@ -1492,6 +1622,20 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                         o -= ostr[(size_t)d] * dims[(size_t)d];
                         c[(size_t)d] = 0;
                     }
+                }
+                };
+                const int64_t rows = n / inner;
+                ThreadPool& rpool = ThreadPool::global();
+                if (r >= 2 && !isRed[0] && dims[0] > 1 && n >= (1 << 16) && rpool.concurrency() > 1) {
+                    const int64_t rowsPerOuter = rows / dims[0];
+                    const int64_t tasks = std::min<int64_t>(dims[0], (int64_t)rpool.concurrency() * 4);
+                    const int64_t per = (dims[0] + tasks - 1) / tasks;
+                    rpool.parallelFor(tasks, 1, [&](int64_t t) {
+                        const int64_t lo = std::min(dims[0], t * per), hi = std::min(dims[0], t * per + per);
+                        if (lo < hi) reduceRows(lo * rowsPerOuter, hi * rowsPerOuter);
+                    });
+                } else {
+                    reduceRows(0, rows);
                 }
                 break;
             }
