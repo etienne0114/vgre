@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Fused elementwise regions in blocks; W8A8 strips; MXFP4 NEON table kernel reverted
+
+- Fused elementwise regions whose nodes are plain elementwise ops on the root's shape
+  (binary ops, Compare, Select, the unary functions) and whose materialized inputs are
+  that shape or a scalar are evaluated 256 elements at a time: each node runs as one loop
+  over contiguous memory (`+ - * /`, Negate inline; the rest through the same
+  `applyBinary` / `applyUnary` / `cmp` as before) instead of interpreting the region once
+  per element. A five-op chain (exp, multiply, add, tanh, max) over 4M elements: 51 →
+  15 ms, the same bits as materialized evaluation. Regions with layout ops keep the
+  per-element path.
+- `XlaHloElementwiseFuzz`: 175 random elementwise DAGs (chains that fuse, reused nodes
+  that stay materialized, broadcast scalars, NaN / ±inf / -0 / subnormal inputs, sizes 1
+  to 100,003 across block and chunk edges) — fused == materialized; mutations of the
+  block loops (operand order, select arms, compare order, block length, negate) caught.
+- W8A8 kernels walk 64-column strips with k outermost and 8 (AVX2 / AVX-VNNI) or 16
+  (NEON, NEON-sdot) independent accumulators: on the arm64 CI runner the 4-column NEON
+  loops were slower than the compiler-vectorized scalar loop (35.5 / 39.0 vs 42.7 GOP/s),
+  their single accumulator per group serialising the dot products. On the laptop AVX2
+  41 → 54 and AVX-VNNI 51 → 71 GOP/s; still bit-identical (exact integer sums).
+- The MXFP4 NEON product-table kernel (cb9f0c96) is reverted: on the arm64 CI runner it
+  measured 29 GFLOP/s, below the 38–43 GFLOP/s the previous kernel had measured there
+  (the four-register `tbl` lookups cost more than the loads they replace). Its
+  special-activation test stays.
+
 ## 2026-12-15 — HLO Reduce without per-element allocation; Windows W8A8 build fix
 
 - HLO `Reduce` walked its input with two `std::vector` allocations and a coordinate

@@ -103,7 +103,26 @@ void dotScalar(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
 __attribute__((target("avx2")))
 void dotAvx2(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
     const int G = W.Kp / 4;
+    const __m256i order = _mm256_setr_epi32(0, 1, 4, 5, 2, 3, 6, 7);
     int n = n0;
+    // 64-column strips, k outermost: eight independent accumulators per k-group
+    for (; n + 64 <= n1; n += 64) {
+        __m256i s[8];
+        for (int j = 0; j < 8; ++j) s[j] = _mm256_setzero_si256();
+        for (int g = 0; g < G; ++g) {
+            int32_t a4; std::memcpy(&a4, q + 4 * g, 4);
+            const __m256i a16 = _mm256_broadcastq_epi64(_mm_cvtepi8_epi16(_mm_cvtsi32_si128(a4)));
+            const int8_t* wg = W.w.data() + ((size_t)g * W.N + n) * 4;
+            for (int j = 0; j < 8; ++j) {
+                const __m256i w8 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wg + 32 * j));
+                const __m256i lo = _mm256_cvtepi8_epi16(_mm256_castsi256_si128(w8));
+                const __m256i hi = _mm256_cvtepi8_epi16(_mm256_extracti128_si256(w8, 1));
+                s[j] = _mm256_add_epi32(s[j], _mm256_hadd_epi32(_mm256_madd_epi16(lo, a16), _mm256_madd_epi16(hi, a16)));
+            }
+        }
+        for (int j = 0; j < 8; ++j)
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(acc + n + 8 * j), _mm256_permutevar8x32_epi32(s[j], order));
+    }
     for (; n + 8 <= n1; n += 8) {
         __m256i s = _mm256_setzero_si256();
         for (int g = 0; g < G; ++g) {
@@ -127,6 +146,22 @@ __attribute__((target("avx2,avxvnni")))
 void dotVnni(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
     const int G = W.Kp / 4;
     int n = n0;
+    // 64-column strips, k outermost: eight independent accumulators per k-group
+    for (; n + 64 <= n1; n += 64) {
+        __m256i s[8];
+        for (int j = 0; j < 8; ++j) s[j] = _mm256_setzero_si256();
+        for (int g = 0; g < G; ++g) {
+            uint32_t a4; std::memcpy(&a4, q + 4 * g, 4);
+            const __m256i ua = _mm256_set1_epi32((int)(a4 ^ 0x80808080u));
+            const int8_t* wg = W.w.data() + ((size_t)g * W.N + n) * 4;
+            for (int j = 0; j < 8; ++j)
+                s[j] = _mm256_dpbusd_avx_epi32(s[j], ua, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(wg + 32 * j)));
+        }
+        for (int j = 0; j < 8; ++j) {
+            const __m256i cs = _mm256_slli_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(W.colSum.data() + n + 8 * j)), 7);
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(acc + n + 8 * j), _mm256_sub_epi32(s[j], cs));
+        }
+    }
     for (; n + 16 <= n1; n += 16) {
         __m256i s0 = _mm256_setzero_si256(), s1 = _mm256_setzero_si256();
         for (int g = 0; g < G; ++g) {
@@ -150,6 +185,23 @@ void dotVnni(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
 void dotNeon(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
     const int G = W.Kp / 4;
     int n = n0;
+    // 64-column strips, k outermost: sixteen independent accumulators per k-group
+    for (; n + 64 <= n1; n += 64) {
+        int32x4_t s[16];
+        for (int j = 0; j < 16; ++j) s[j] = vdupq_n_s32(0);
+        for (int g = 0; g < G; ++g) {
+            uint32_t a4; std::memcpy(&a4, q + 4 * g, 4);
+            const int8x16_t a = vreinterpretq_s8_u32(vdupq_n_u32(a4));
+            const int8_t* wg = W.w.data() + ((size_t)g * W.N + n) * 4;
+            for (int j = 0; j < 16; ++j) {
+                const int8x16_t w = vld1q_s8(wg + 16 * j);
+                const int32x4_t lo = vpaddlq_s16(vmull_s8(vget_low_s8(w), vget_low_s8(a)));
+                const int32x4_t hi = vpaddlq_s16(vmull_high_s8(w, a));
+                s[j] = vaddq_s32(s[j], vpaddq_s32(lo, hi));
+            }
+        }
+        for (int j = 0; j < 16; ++j) vst1q_s32(acc + n + 4 * j, s[j]);
+    }
     for (; n + 4 <= n1; n += 4) {
         int32x4_t s = vdupq_n_s32(0);
         for (int g = 0; g < G; ++g) {
@@ -169,6 +221,18 @@ __attribute__((target("+dotprod")))
 void dotNeonDot(const int8_t* q, const Packed& W, int32_t* acc, int n0, int n1) {
     const int G = W.Kp / 4;
     int n = n0;
+    // 64-column strips, k outermost: sixteen independent sdot accumulators per k-group
+    for (; n + 64 <= n1; n += 64) {
+        int32x4_t s[16];
+        for (int j = 0; j < 16; ++j) s[j] = vdupq_n_s32(0);
+        for (int g = 0; g < G; ++g) {
+            uint32_t a4; std::memcpy(&a4, q + 4 * g, 4);
+            const int8x16_t a = vreinterpretq_s8_u32(vdupq_n_u32(a4));
+            const int8_t* wg = W.w.data() + ((size_t)g * W.N + n) * 4;
+            for (int j = 0; j < 16; ++j) s[j] = vdotq_s32(s[j], vld1q_s8(wg + 16 * j), a);
+        }
+        for (int j = 0; j < 16; ++j) vst1q_s32(acc + n + 4 * j, s[j]);
+    }
     for (; n + 4 <= n1; n += 4) {
         int32x4_t s = vdupq_n_s32(0);
         for (int g = 0; g < G; ++g) {

@@ -1189,7 +1189,88 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     out.data[(size_t)element] = scratch.back();
                 }
             };
-            if (parallel) pool->parallelFor(chunks, 1, processChunk);
+            // Block evaluation: when every node is a plain elementwise op on the root's
+            // shape and every materialized input is that shape or a scalar, a node's
+            // value at element e reads its inputs at e (or index 0). Then 256 elements
+            // at a time run each node as one loop over contiguous memory — the same
+            // per-element operations, without the per-element dispatch.
+            bool blockable = fusion_identity[idx] != 0;
+            for (int id : program) {
+                const HloInstruction& node = instrs_[(size_t)id];
+                if (!blockable) break;
+                switch (node.op) {
+                    case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
+                    case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::And:
+                    case HloOp::Or: case HloOp::Xor: case HloOp::Compare: case HloOp::Select:
+                    case HloOp::Negate: case HloOp::Exp: case HloOp::Log: case HloOp::Tanh:
+                    case HloOp::Abs: case HloOp::Rsqrt: case HloOp::Sqrt: case HloOp::Sign:
+                    case HloOp::Floor: case HloOp::Ceil: case HloOp::Logistic: case HloOp::Not:
+                    case HloOp::IsFinite: case HloOp::RoundNearestEven: case HloOp::RoundNearestAfz:
+                    case HloOp::Erf: case HloOp::Erfc: case HloOp::Cos: case HloOp::Sin:
+                        break;
+                    default: blockable = false; continue;
+                }
+                if (node.shape.dims != I.shape.dims) { blockable = false; break; }
+                for (int operand : node.operands) {
+                    if (fusion_owner[(size_t)operand] == (int)idx) continue;   // a node of this region
+                    const Literal& v = vals[(size_t)operand];
+                    if (v.data.empty() || !(v.data.size() == 1 || v.shape.dims == I.shape.dims)) { blockable = false; break; }
+                }
+            }
+            auto processBlocks = [&](int64_t chunk) {
+                constexpr int64_t B = 256;
+                const int64_t begin = chunk * grain;
+                const int64_t end = std::min(elements, begin + grain);
+                std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B);
+                for (int64_t b0 = begin; b0 < end; b0 += B) {
+                    const int64_t len = std::min(B, end - b0);
+                    for (size_t slot = 0; slot < program.size(); ++slot) {
+                        const HloInstruction& node = instrs_[(size_t)program[slot]];
+                        float* y = blk.data() + slot * (size_t)B;
+                        const float* in[3] = {nullptr, nullptr, nullptr};
+                        for (size_t k = 0; k < node.operands.size() && k < 3; ++k) {
+                            const int operand = node.operands[k];
+                            if (fusion_owner[(size_t)operand] == (int)idx) {
+                                in[k] = blk.data() + (size_t)fusion_slot[(size_t)operand] * (size_t)B;
+                            } else {
+                                const std::vector<float>& d = vals[(size_t)operand].data;
+                                if (d.size() == 1) {
+                                    float* t = bcast.data() + k * (size_t)B;
+                                    std::fill(t, t + len, d[0]);
+                                    in[k] = t;
+                                } else in[k] = d.data() + b0;
+                            }
+                        }
+                        const float* a = in[0];
+                        const float* b = in[1];
+                        switch (node.op) {
+                            case HloOp::Add:      for (int64_t j = 0; j < len; ++j) y[j] = a[j] + b[j]; break;
+                            case HloOp::Subtract: for (int64_t j = 0; j < len; ++j) y[j] = a[j] - b[j]; break;
+                            case HloOp::Multiply: for (int64_t j = 0; j < len; ++j) y[j] = a[j] * b[j]; break;
+                            case HloOp::Divide:   for (int64_t j = 0; j < len; ++j) y[j] = a[j] / b[j]; break;
+                            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power:
+                            case HloOp::And: case HloOp::Or: case HloOp::Xor:
+                                for (int64_t j = 0; j < len; ++j) y[j] = applyBinary(node.op, a[j], b[j]);
+                                break;
+                            case HloOp::Compare:
+                                for (int64_t j = 0; j < len; ++j) y[j] = cmp(node.compare_dir, a[j], b[j]) ? 1.0f : 0.0f;
+                                break;
+                            case HloOp::Select: {
+                                const float* c = in[2];
+                                for (int64_t j = 0; j < len; ++j) y[j] = a[j] != 0.0f ? b[j] : c[j];
+                                break;
+                            }
+                            case HloOp::Negate: for (int64_t j = 0; j < len; ++j) y[j] = -a[j]; break;
+                            default: for (int64_t j = 0; j < len; ++j) y[j] = applyUnary(node.op, a[j]); break;
+                        }
+                    }
+                    std::memcpy(out.data.data() + b0, blk.data() + (program.size() - 1) * (size_t)B, (size_t)len * sizeof(float));
+                }
+            };
+            if (blockable) {
+                if (parallel) pool->parallelFor(chunks, 1, processBlocks);
+                else processBlocks(0);
+            } else if (parallel) pool->parallelFor(chunks, 1, processChunk);
             else processChunk(0);
             if (isIndexIntegerType(exactIndexTypes[idx]))
                 attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);

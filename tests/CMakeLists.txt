@@ -921,6 +921,12 @@ add_executable(test_hlo_reduce xla/test_hlo_reduce.cpp)
 target_link_libraries(test_hlo_reduce PRIVATE vgre)
 add_test(NAME XlaHloReduce COMMAND test_hlo_reduce)
 set_tests_properties(XlaHloReduce PROPERTIES TIMEOUT 120)
+# Fused elementwise regions (incl. block evaluation) == materialized evaluation over
+# random DAGs of every elementwise op, scalar operands, special values, block/chunk edges.
+add_executable(test_hlo_elementwise_fuzz xla/test_hlo_elementwise_fuzz.cpp)
+target_link_libraries(test_hlo_elementwise_fuzz PRIVATE vgre)
+add_test(NAME XlaHloElementwiseFuzz COMMAND test_hlo_elementwise_fuzz)
+set_tests_properties(XlaHloElementwiseFuzz PROPERTIES TIMEOUT 120)
 
 # XLA executable C ABI: serialize → compile → execute (PJRT lifecycle substrate).
 add_executable(test_xla_c_api xla/test_xla_c_api.cpp)
