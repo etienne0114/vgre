@@ -123,6 +123,8 @@ class VgreHlo:
         L.vgre_xla_b_constant_u32.restype = c_int
         L.vgre_xla_b_constant_u64.argtypes = [c_uint64, _I64P, c_int, POINTER(ctypes.c_uint64), c_int]
         L.vgre_xla_b_constant_u64.restype = c_int
+        L.vgre_xla_b_constant_int.argtypes = [c_uint64, _I64P, c_int, _I64P, c_int, c_int]
+        L.vgre_xla_b_constant_int.restype = c_int
         L.vgre_xla_execute_multi_exact.argtypes = [c_uint64, POINTER(c_void_p), _I64P, POINTER(c_int), c_int,
                                                    _F32P, _I64P, c_int64, POINTER(c_int), c_int]
         L.vgre_xla_execute_multi_exact.restype = c_int64
@@ -213,8 +215,10 @@ class VgreHlo:
         fa = (c_float * len(flat))(*flat.tolist())
         return _ck(self.lib.vgre_xla_b_constant(b, a, n, fa, len(flat)), "constant")
 
-    # dtype names for the typed calls: "f32", "i32", "i64" (VGRE_XLA_F32 / _I32 / _I64)
-    DTYPE = {"f32": 0, "i32": 1, "i64": 2, "u32": 3, "u64": 4}
+    # dtype names for the typed calls -> vgre_xla_dtype codes, and their numpy types
+    DTYPE = {"f32": 0, "i32": 1, "i64": 2, "u32": 3, "u64": 4, "i8": 5, "u8": 6, "i16": 7, "u16": 8}
+    NP = {"i32": np.int32, "i64": np.int64, "u32": np.uint32, "u64": np.uint64,
+          "i8": np.int8, "u8": np.uint8, "i16": np.int16, "u16": np.uint16}
 
     def parameter_typed(self, b, index, dims, dtype):
         a, n = _i64arr(dims)
@@ -234,6 +238,10 @@ class VgreHlo:
             flat = np.asarray(data, dtype=np.uint32).ravel()
             arr = (ctypes.c_uint32 * len(flat))(*flat.tolist())
             return _ck(self.lib.vgre_xla_b_constant_u32(b, a, n, arr, len(flat)), "constant_u32")
+        if dtype in ("i8", "u8", "i16", "u16"):
+            flat = np.asarray(data).astype(self.NP[dtype]).astype(np.int64).ravel()   # wrapped to the type
+            arr = (c_int64 * len(flat))(*flat.tolist())
+            return _ck(self.lib.vgre_xla_b_constant_int(b, a, n, arr, len(flat), self.DTYPE[dtype]), "constant_int")
         flat = np.asarray(data, dtype=np.int64).ravel()
         arr = (c_int64 * len(flat))(*flat.tolist())
         return _ck(self.lib.vgre_xla_b_constant_i64(b, a, n, arr, len(flat)), "constant_i64")
@@ -438,19 +446,15 @@ class VgreHlo:
         return res
 
     def execute_multi_exact(self, exe, inputs, out_numels) -> list:
-        """Execute with inputs in their own dtypes (float32 / int32 / int64) and return
-        one ndarray per output: int32 / int64 for exact integer outputs, else float32."""
+        """Execute with inputs in their own dtypes (float32 or an 8 / 16 / 32 / 64-bit
+        integer type) and return one ndarray per output: the exact integer type for an
+        integer output, else float32."""
+        by_np = {np.dtype(t): self.DTYPE[k] for k, t in self.NP.items()}
         keep, ptrs, numels, dtypes = [], [], [], []
         for x in inputs:
             a = np.asarray(x)
-            if a.dtype == np.uint64:
-                buf, dt = np.ascontiguousarray(a.ravel()), 4
-            elif a.dtype == np.uint32:
-                buf, dt = np.ascontiguousarray(a.ravel()), 3
-            elif a.dtype == np.int32:
-                buf, dt = np.ascontiguousarray(a.ravel()), 1
-            elif a.dtype == np.int64:
-                buf, dt = np.ascontiguousarray(a.ravel()), 2
+            if a.dtype in by_np:
+                buf, dt = np.ascontiguousarray(a.ravel()), by_np[a.dtype]
             else:
                 buf, dt = np.ascontiguousarray(a.ravel(), dtype=np.float32), 0
             keep.append(buf)
@@ -472,15 +476,12 @@ class VgreHlo:
         flat = np.array(out[:n], dtype=np.float32)
         flat_i = np.array(exact[:n], dtype=np.int64)
         res, off = [], 0
+        by_code = {self.DTYPE[k]: t for k, t in self.NP.items()}
         for k, cnt in enumerate(out_numels):
-            if out_dt[k] == 1:
-                res.append(flat_i[off:off + cnt].astype(np.int32))
-            elif out_dt[k] == 3:
-                res.append(flat_i[off:off + cnt].astype(np.uint32))
-            elif out_dt[k] == 4:
+            if out_dt[k] == 4:   # U64: the payload holds the bit pattern
                 res.append(flat_i[off:off + cnt].view(np.uint64).copy())
-            elif out_dt[k] == 2:
-                res.append(flat_i[off:off + cnt].copy())
+            elif out_dt[k] in by_code:
+                res.append(flat_i[off:off + cnt].astype(by_code[out_dt[k]]))
             else:
                 res.append(flat[off:off + cnt])
             off += cnt

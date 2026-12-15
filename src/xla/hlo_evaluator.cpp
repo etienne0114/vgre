@@ -859,13 +859,15 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 outputType = t;
                 break;
             }
-            case HloOp::BitcastConvert: {   // 32-bit F32 <-> I32 / U32
+            case HloOp::BitcastConvert: {   // F32 <-> I32 / U32, or integer <-> integer of one width
                 const DType in = I.operands.empty() ? DType::F32 : inputType(0);
-                const bool ok = isIndexIntegerType(I.param_dtype) ? (in == DType::F32 && I.param_dtype != DType::I64)
-                                                                  : (in == DType::I32 || in == DType::U32);
+                const int inBits = isIndexIntegerType(in) ? integerTypeBits(in) : 32;   // F32: 32
+                const int outBits = isIndexIntegerType(I.param_dtype) ? integerTypeBits(I.param_dtype) : 32;
+                const bool ok = inBits == outBits && (isIndexIntegerType(in) || isIndexIntegerType(I.param_dtype));
                 if (!ok) {
                     error = "BitcastConvert at instruction " + std::to_string(index) +
-                            " must reinterpret 32 bits between F32 and I32 / U32";
+                            " must reinterpret bits between types of one width (F32 <-> I32 / U32, "
+                            "or two integer types)";
                     return false;
                 }
                 outputType = isIndexIntegerType(I.param_dtype) ? I.param_dtype : DType::F32;
@@ -1071,14 +1073,16 @@ Literal elementScalar(const Literal& a, size_t i) {
 
 struct IntType {
     DType t;
-    unsigned width() const { return t == DType::I64 || t == DType::U64 ? 64 : 32; }
-    bool isSigned() const { return t == DType::I32 || t == DType::I64; }
+    unsigned width() const { return (unsigned)integerTypeBits(t); }
+    bool isSigned() const { return !isUnsignedIntegerType(t); }
+    // the payload of the low width() bits: sign- or zero-extended (U64: the bits)
     int64_t canon(uint64_t bits) const {
-        switch (t) {
-            case DType::I32: return (int64_t)(int32_t)(uint32_t)bits;
-            case DType::U32: return (int64_t)(uint32_t)bits;
-            default: return (int64_t)bits;   // I64, U64 (bits)
-        }
+        const unsigned w = width();
+        if (w == 64) return (int64_t)bits;
+        const uint64_t low = bits & ((1ULL << w) - 1);
+        if (!isSigned()) return (int64_t)low;
+        const uint64_t sign = 1ULL << (w - 1);
+        return (int64_t)(low ^ sign) - (int64_t)sign;
     }
     bool less(int64_t x, int64_t y) const { return isSigned() ? x < y : (uint64_t)x < (uint64_t)y; }
     float toFloat(int64_t v) const { return exactIntegerToFloat(v, t); }
@@ -1088,6 +1092,13 @@ struct IntType {
 // (XLA's saturating conversion); returns the payload value.
 int64_t saturateToInteger(float f, DType to) {
     if (std::isnan(f)) return 0;
+    if (integerTypeBits(to) < 32) {   // 8 / 16-bit: every bound is exact in float
+        int64_t lo = 0, hi = 0;
+        integerPayloadRange(to, lo, hi);
+        if (f >= (float)hi) return hi;
+        if (f <= (float)lo) return lo;
+        return (int64_t)std::trunc(f);
+    }
     switch (to) {
         case DType::I32:
             if (f >= 2147483648.0f) return std::numeric_limits<int32_t>::max();
@@ -1138,10 +1149,18 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
         out.setExactIntegerValues(I.param_dtype, std::move(r));
         return true;
     }
-    if (I.op == HloOp::BitcastConvert) {   // 32-bit F32 <-> I32 / U32
+    if (I.op == HloOp::BitcastConvert) {   // F32 <-> I32 / U32, or integer <-> integer of one width
         const Literal& a = vals[(size_t)I.operands[0]];
         const int64_t n = out.shape.numel();
-        if (isIndexIntegerType(I.param_dtype)) {
+        if (a.hasExactIntegerPayload() && isIndexIntegerType(I.param_dtype)) {   // same width: rewrap the bits
+            const IntType dst{I.param_dtype};
+            std::vector<int64_t> r((size_t)n);
+            for (int64_t i = 0; i < n; ++i) {
+                r[(size_t)i] = dst.canon((uint64_t)a.exactIntegerAt((size_t)i));
+                out.data[(size_t)i] = dst.toFloat(r[(size_t)i]);
+            }
+            out.setExactIntegerValues(I.param_dtype, std::move(r));
+        } else if (isIndexIntegerType(I.param_dtype)) {
             const IntType dst{I.param_dtype};
             std::vector<int64_t> r((size_t)n);
             for (int64_t i = 0; i < n; ++i) {
@@ -1163,7 +1182,7 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
         const Literal& b = vals[(size_t)I.operands[1]];
         const IntType T{a.exactIntegerType()};
         const unsigned w = T.width();
-        const uint64_t mask = w == 64 ? ~0ULL : 0xFFFFFFFFULL;
+        const uint64_t mask = w == 64 ? ~0ULL : (1ULL << w) - 1;
         const int64_t n = out.shape.numel();
         std::vector<int64_t> r((size_t)n);
         for (int64_t i = 0; i < n; ++i) {
@@ -1173,7 +1192,7 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
             if (I.op == HloOp::ShiftLeft) res = s >= w ? 0 : (bits << s) & mask;
             else if (I.op == HloOp::ShiftRightLogical) res = s >= w ? 0 : bits >> s;
             else {   // arithmetic: on the signed value of the bits
-                const int64_t sv = w == 32 ? (int64_t)(int32_t)(uint32_t)bits : (int64_t)bits;
+                const int64_t sv = IntType{w == 64 ? DType::I64 : w == 32 ? DType::I32 : w == 16 ? DType::I16 : DType::I8}.canon(bits);
                 res = (uint64_t)(s >= w ? (sv < 0 ? -1 : 0) : sv >> s) & mask;
             }
             r[(size_t)i] = T.canon(res);
@@ -1237,7 +1256,7 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
         if (!b->hasExactIntegerPayload() || b->exactIntegerType() != T.t) return false;
     }
     const bool sgn = T.isSigned();
-    const int64_t minV = T.canon(T.width() == 64 ? (1ULL << 63) : (1ULL << 31));   // the signed minimum
+    const int64_t minV = T.canon(1ULL << (T.width() - 1));   // the signed minimum
     const int64_t n = out.shape.numel();
     std::vector<int64_t> r((size_t)n);
     for (int64_t i = 0; i < n; ++i) {
@@ -2576,8 +2595,8 @@ bool HloModule::validate(std::string& err) const {
             return false;
         }
         if (I.op == HloOp::BitcastConvert && (I.operands.size() != 1 ||
-            (I.param_dtype != DType::F32 && I.param_dtype != DType::I32 && I.param_dtype != DType::U32))) {
-            err = "instruction " + std::to_string(i) + " is a BitcastConvert without one operand and an F32 / I32 / U32 target";
+            (I.param_dtype != DType::F32 && !isIndexIntegerType(I.param_dtype)))) {
+            err = "instruction " + std::to_string(i) + " is a BitcastConvert without one operand and an F32 / integer target";
             return false;
         }
         if (I.op == HloOp::Gather && !hasValidGatherMap(I, instrs_)) {

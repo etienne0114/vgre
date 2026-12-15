@@ -60,12 +60,38 @@ constexpr uint32_t kIntegerTypeExtensionMagic = 0x31505449; // bytes "ITP1"
 constexpr uint32_t kConvertTypeExtensionMagic = 0x31545643;  // bytes "CVT1": Convert targets
 
 bool decodeIndexIntegerType(uint8_t encoded, DType& dtype) {
-    if (encoded == (uint8_t)DType::I32) dtype = DType::I32;
-    else if (encoded == (uint8_t)DType::I64) dtype = DType::I64;
-    else if (encoded == (uint8_t)DType::U32) dtype = DType::U32;
-    else if (encoded == (uint8_t)DType::U64) dtype = DType::U64;
-    else return false;
+    if (encoded > (uint8_t)DType::U16 || !isIndexIntegerType((DType)encoded)) return false;
+    dtype = (DType)encoded;
     return true;
+}
+
+// vgre_xla_dtype <-> DType (F32 and the exact integer types)
+bool fromCDtype(int c, DType& t) {
+    switch (c) {
+        case VGRE_XLA_F32: t = DType::F32; return true;
+        case VGRE_XLA_I32: t = DType::I32; return true;
+        case VGRE_XLA_I64: t = DType::I64; return true;
+        case VGRE_XLA_U32: t = DType::U32; return true;
+        case VGRE_XLA_U64: t = DType::U64; return true;
+        case VGRE_XLA_I8: t = DType::I8; return true;
+        case VGRE_XLA_U8: t = DType::U8; return true;
+        case VGRE_XLA_I16: t = DType::I16; return true;
+        case VGRE_XLA_U16: t = DType::U16; return true;
+        default: return false;
+    }
+}
+int toCDtype(DType t) {
+    switch (t) {
+        case DType::I32: return VGRE_XLA_I32;
+        case DType::I64: return VGRE_XLA_I64;
+        case DType::U32: return VGRE_XLA_U32;
+        case DType::U64: return VGRE_XLA_U64;
+        case DType::I8: return VGRE_XLA_I8;
+        case DType::U8: return VGRE_XLA_U8;
+        case DType::I16: return VGRE_XLA_I16;
+        case DType::U16: return VGRE_XLA_U16;
+        default: return VGRE_XLA_F32;
+    }
 }
 } // namespace
 
@@ -304,6 +330,8 @@ bool deserialize(const std::string& blob, HloModule& out) {
                             decoded > std::numeric_limits<int32_t>::max()) return false;
                         instruction.literal.integer32Data.push_back((int32_t)decoded);
                     } else {
+                        int64_t lo = 0, hi = 0;   // 8 / 16-bit / U32 values in range
+                        if (integerPayloadRange(dtype, lo, hi) && (decoded < lo || decoded > hi)) return false;
                         instruction.literal.integerData.push_back(decoded);
                     }
                 }
@@ -411,12 +439,7 @@ bool bindTypedParams(const HloModule& mod, const void* const* in_data,
             return false;
         }
         DType supplied;
-        if (in_dtype[pi] == VGRE_XLA_F32) supplied = DType::F32;
-        else if (in_dtype[pi] == VGRE_XLA_I32) supplied = DType::I32;
-        else if (in_dtype[pi] == VGRE_XLA_I64) supplied = DType::I64;
-        else if (in_dtype[pi] == VGRE_XLA_U32) supplied = DType::U32;
-        else if (in_dtype[pi] == VGRE_XLA_U64) supplied = DType::U64;
-        else { setError("unsupported runtime parameter dtype"); return false; }
+        if (!fromCDtype(in_dtype[pi], supplied)) { setError("unsupported runtime parameter dtype"); return false; }
         if (supplied != I.param_dtype) {
             setError("input " + std::to_string(pi) + " dtype mismatch"); return false;
         }
@@ -443,6 +466,18 @@ bool bindTypedParams(const HloModule& mod, const void* const* in_data,
             std::vector<uint64_t> copy;
             if (in_numel[pi]) copy.assign(values, values + in_numel[pi]);
             lit = Literal::makeU64(I.shape, copy);
+        } else if (integerTypeBits(supplied) < 32) {   // 8 / 16-bit buffers of the C type
+            auto widen = [&](auto* typed) {
+                return std::vector<int64_t>(typed, typed + in_numel[pi]);
+            };
+            std::vector<int64_t> v;
+            if (in_numel[pi]) {
+                if (supplied == DType::I8) v = widen(static_cast<const int8_t*>(in_data[pi]));
+                else if (supplied == DType::U8) v = widen(static_cast<const uint8_t*>(in_data[pi]));
+                else if (supplied == DType::I16) v = widen(static_cast<const int16_t*>(in_data[pi]));
+                else v = widen(static_cast<const uint16_t*>(in_data[pi]));
+            }
+            lit = Literal::makeInteger(supplied, I.shape, std::move(v));
         } else {
             const int64_t* values = static_cast<const int64_t*>(in_data[pi]);
             std::vector<int64_t> copy;
@@ -634,8 +669,7 @@ extern "C" int64_t vgre_xla_execute_multi_exact(uint64_t exe, const void* const*
         if (n) std::memcpy(out_data + offset, result.data.data(), (size_t)n * sizeof(float));
         if (result.hasExactIntegerPayload() && result.numel() == n) {
             const DType et = result.exactIntegerType();
-            out_dtype[k] = et == DType::I32 ? VGRE_XLA_I32 : et == DType::U32 ? VGRE_XLA_U32
-                         : et == DType::U64 ? VGRE_XLA_U64 : VGRE_XLA_I64;
+            out_dtype[k] = toCDtype(et);
             for (int64_t i = 0; i < n; ++i) out_exact[offset + i] = result.exactIntegerAt((size_t)i);
         } else {
             out_dtype[k] = VGRE_XLA_F32;
@@ -682,12 +716,7 @@ extern "C" int vgre_xla_b_parameter(uint64_t b, int index, const int64_t* dims, 
 extern "C" int vgre_xla_b_parameter_typed(uint64_t b, int index,
                                             const int64_t* dims, int ndim, int dtype) {
     DType internalType;
-    if (dtype == VGRE_XLA_F32) internalType = DType::F32;
-    else if (dtype == VGRE_XLA_I32) internalType = DType::I32;
-    else if (dtype == VGRE_XLA_I64) internalType = DType::I64;
-    else if (dtype == VGRE_XLA_U32) internalType = DType::U32;
-    else if (dtype == VGRE_XLA_U64) internalType = DType::U64;
-    else return -1;
+    if (!fromCDtype(dtype, internalType)) return -1;
     if (ndim < 0 || (ndim && !dims)) return -1;
     return withBuilder(b, [&](HloModule& m) {
         std::vector<int64_t> shapeDims;
@@ -752,27 +781,35 @@ extern "C" int vgre_xla_b_constant_u64(uint64_t b, const int64_t* dims, int ndim
     });
 }
 
+extern "C" int vgre_xla_b_constant_int(uint64_t b, const int64_t* dims, int ndim,
+                                        const int64_t* data, int n, int dtype) {
+    DType t;
+    if (!fromCDtype(dtype, t) || !isIndexIntegerType(t)) return -1;
+    if (ndim < 0 || n < 0 || (ndim && !dims) || (n && !data)) return -1;
+    return withBuilder(b, [&](HloModule& m) {
+        std::vector<int64_t> shapeDims;
+        if (ndim) shapeDims.assign(dims, dims + ndim);
+        std::vector<int64_t> values;
+        if (n) values.assign(data, data + n);
+        try {
+            return m.constant(Literal::makeInteger(t, Shape{std::move(shapeDims)}, std::move(values)));
+        } catch (const std::exception& e) { setError(e.what()); return -1; }
+    });
+}
+
 extern "C" int vgre_xla_b_binary(uint64_t b, int op, int lhs, int rhs) {
     return withBuilder(b, [&](HloModule& m) { return m.binary((HloOp)op, lhs, rhs); });
 }
 
 extern "C" int vgre_xla_b_convert(uint64_t b, int x, int dtype) {
     DType to;
-    if (dtype == VGRE_XLA_F32) to = DType::F32;
-    else if (dtype == VGRE_XLA_I32) to = DType::I32;
-    else if (dtype == VGRE_XLA_I64) to = DType::I64;
-    else if (dtype == VGRE_XLA_U32) to = DType::U32;
-    else if (dtype == VGRE_XLA_U64) to = DType::U64;
-    else return -1;
+    if (!fromCDtype(dtype, to)) return -1;
     return withBuilder(b, [&](HloModule& m) { return m.convert(x, to); });
 }
 
 extern "C" int vgre_xla_b_bitcast_convert(uint64_t b, int x, int dtype) {
     DType to;
-    if (dtype == VGRE_XLA_F32) to = DType::F32;
-    else if (dtype == VGRE_XLA_I32) to = DType::I32;
-    else if (dtype == VGRE_XLA_U32) to = DType::U32;
-    else return -1;
+    if (!fromCDtype(dtype, to)) return -1;
     return withBuilder(b, [&](HloModule& m) { return m.bitcastConvert(x, to); });
 }
 

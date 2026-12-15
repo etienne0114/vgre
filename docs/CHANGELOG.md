@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Exact 8 / 16-bit integers; BitcastConvert between same-width integers
+
+- New exact integer types `I8`, `U8`, `I16`, `U16` (appended to `DType`, so older blobs keep
+  their meaning), held as values in the int64 payload with a range check
+  (`Literal::makeInteger`, `integerTypeBits`, `integerPayloadRange`). The integer evaluator
+  is now width-generic: wrap / sign-extend via one `canon`, shifts masked to the width,
+  signed minimum per width, saturating float → 8 / 16-bit conversion.
+- `BitcastConvert` also reinterprets between integer types of one width (I8 ↔ U8,
+  I16 ↔ U16, I32 ↔ U32, I64 ↔ U64); mismatched widths fail validation. (There is no F64
+  type, so I64 ↔ U64 is the whole 64-bit case.)
+- C ABI: `VGRE_XLA_I8` / `_U8` / `_I16` / `_U16` for typed parameters, inputs (buffers of the
+  C type), outputs, Convert and BitcastConvert; `vgre_xla_b_constant_int` builds a constant
+  of any integer type; the dtype mapping is one helper instead of five if-chains.
+  Deserialization range-checks narrow integer constants.
+- JAX: `i8` / `ui8` / `i16` / `ui16` are translated as exact types (they used to run as
+  float32, so int8 arithmetic did not wrap); unsupported widths such as `i4` still fall back.
+- Tests: `XlaHloIntArith` runs the full op matrix over all eight integer types (12,696
+  exact results each) plus conversions, bitcasts, serialization (including a patched
+  out-of-range payload) and range rejection; `JaxStableHloBackend` grows to 91 cases.
+  Mutations caught: 9 of 9 (one needed the new patched-blob test).
+
 ## 2026-12-15 — Cluster all-reduce failures are reported, not hidden
 
 - The autograd all-reduce hook, `all_reduce_gradients` and the LM trainer's gradient sync

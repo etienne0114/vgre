@@ -58,10 +58,19 @@ def _elem(value) -> str:
 
 
 def _int_kind(value):
-    """'i32' / 'i64' / 'u32' for a 32 / 64-bit signed or 32-bit unsigned integer tensor,
-    else None (floats, i1)."""
-    t = _elem(value)
-    return {"ui32": "u32", "ui64": "u64", "i32": "i32", "i64": "i64"}.get(t)
+    """'i8' / 'u8' / 'i16' / 'u16' / 'i32' / 'u32' / 'i64' / 'u64' for an 8 / 16 / 32 / 64-bit
+    signed or unsigned integer tensor, else None (floats, i1)."""
+    return _INT_KINDS.get(_elem(value))
+
+
+_INT_KINDS = {"i8": "i8", "ui8": "u8", "i16": "i16", "ui16": "u16",
+              "i32": "i32", "ui32": "u32", "i64": "i64", "ui64": "u64"}
+_KIND_BITS = {"i8": 8, "u8": 8, "i16": 16, "u16": 16, "i32": 32, "u32": 32, "i64": 64, "u64": 64}
+
+
+def _is_unsupported_int(elem: str) -> bool:
+    """An integer element type the engine has no exact type for (e.g. i4); i1 is a predicate."""
+    return (elem.startswith("i") or elem.startswith("ui")) and elem != "i1" and elem not in _INT_KINDS
 
 
 def _const_ints(attr, numel: int):
@@ -362,10 +371,13 @@ class Translator:
         if name == "stablehlo.bitcast_convert":
             if not self._typed:
                 raise NotImplementedError("bitcast_convert needs exact integer tensors")
-            dkind = _int_kind(op.results[0])
-            if _elem(op.results[0]) == "f32" and _int_kind(op.operands[0]) in ("i32", "u32"):
+            dkind, skind = _int_kind(op.results[0]), _int_kind(op.operands[0])
+            if _elem(op.results[0]) == "f32" and skind in ("i32", "u32"):
                 return rt.bitcast_convert(b, ref(0), "f32"), None
             if dkind in ("i32", "u32") and _elem(op.operands[0]) == "f32":
+                return rt.bitcast_convert(b, ref(0), dkind), None
+            if dkind and skind and _KIND_BITS[dkind] == _KIND_BITS[skind] and \
+                    _shape(op.results[0]) == _shape(op.operands[0]):       # same-width integers
                 return rt.bitcast_convert(b, ref(0), dkind), None
             raise NotImplementedError(f"bitcast_convert {_elem(op.operands[0])} -> {_elem(op.results[0])}")
         if name == "stablehlo.convert":
@@ -373,8 +385,8 @@ class Translator:
             sc = const_scalar.get(op.operands[0])
             if self._typed:
                 dkind, skind = _int_kind(op.results[0]), _int_kind(op.operands[0])
-                if (dst.startswith("ui") and dst not in ("ui32", "ui64")) or (src.startswith("ui") and src not in ("ui32", "ui64")):
-                    raise NotImplementedError(f"unsigned integer convert {src} -> {dst}")
+                if _is_unsupported_int(dst) or _is_unsupported_int(src):
+                    raise NotImplementedError(f"integer convert {src} -> {dst}")
                 if dkind:                                   # to an exact integer
                     return rt.convert(b, ref(0), dkind), sc
                 if dst == "i1":                             # to bool: x != 0 (a 0 / 1 predicate)
@@ -528,7 +540,8 @@ class Executable:
         self.param_dtypes = param_dtypes or []
 
     def _inputs(self, inputs):
-        np_type = {"f32": np.float32, "i32": np.int32, "i64": np.int64, "u32": np.uint32, "u64": np.uint64}
+        np_type = {"f32": np.float32, "i8": np.int8, "u8": np.uint8, "i16": np.int16, "u16": np.uint16,
+                   "i32": np.int32, "i64": np.int64, "u32": np.uint32, "u64": np.uint64}
         return [np.asarray(x, dtype=np_type[self.param_dtypes[i]] if i < len(self.param_dtypes) else np.float32)
                 for i, x in enumerate(inputs)]
 

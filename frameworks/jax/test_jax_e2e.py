@@ -388,6 +388,25 @@ def main():
     int_case("sort float keys carrying an int32 payload", lambda x, i: jax.lax.sort((x, i), num_keys=1), vals, keys)
     int_case("int32 top_k", lambda i: jax.lax.top_k(i, 3), keys)
     int_case("uint32 sort", lambda a: jnp.sort(a), u)
+    # 8 / 16-bit integers: wrap at their width, saturate from float, bitcast between widths
+    i8 = np.array([127, -128, 100, -1, 0, 55, -77, 3], np.int8)
+    j8 = np.array([1, -1, 100, -128, 7, 2, -3, 127], np.int8)
+    u8 = np.array([255, 0, 200, 128, 1, 17, 99, 250], np.uint8)
+    i16 = np.array([32767, -32768, 1000, -1, 0, 300, -30000, 12345], np.int16)
+    u16 = np.array([65535, 0, 40000, 1, 2, 300, 65000, 7], np.uint16)
+    fq = np.array([1.5, -300.7, 1e9, -1e9, np.nan, 127.9, -128.9, 0.4], np.float32)
+    int_case("int8 + * - // % (wrap)", lambda a, b: (a + b, a * b, a - b, a // jnp.where(b == 0, 1, b),
+                                                     a % jnp.where(b == 0, 1, b)), i8, j8)
+    int_case("uint8 arith / max / compare / shifts", lambda a: (a + a, a * 3, jnp.maximum(a, 128),
+                                                                (a > 100).astype(jnp.uint8), a >> 3, a << 2), u8)
+    int_case("int16 / uint16 arith and reductions", lambda a, b: (a * a, a + 1, b * b, b >> 4, jnp.sum(a), jnp.max(b)),
+             i16, u16)
+    int_case("float -> int8 / uint8 / int16 / uint16 (saturating)",
+             lambda x: (x.astype(jnp.int8), x.astype(jnp.uint8), x.astype(jnp.int16), x.astype(jnp.uint16)), fq)
+    int_case("int8 <-> uint8, int16 <-> uint16 bitcast",
+             lambda a: (jax.lax.bitcast_convert_type(a, jnp.uint8),
+                        jax.lax.bitcast_convert_type(a.astype(jnp.int16), jnp.uint16)), i8)
+    int_case("uint8 sort / argmax", lambda a: (jnp.sort(a), jnp.argmax(a)), u8)
     print(f"\n{PASS} / {PASS + FAIL} passed")
     return 0 if FAIL == 0 else 1
 

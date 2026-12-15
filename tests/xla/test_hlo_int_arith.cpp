@@ -59,7 +59,11 @@ static int64_t refOp(HloOp op, int64_t x, int64_t y) {
 }
 
 static const char* typeName(DType dt) {
-    return dt == DType::I32 ? "I32" : dt == DType::I64 ? "I64" : dt == DType::U32 ? "U32" : "U64";
+    switch (dt) {
+        case DType::I32: return "I32"; case DType::I64: return "I64"; case DType::U32: return "U32";
+        case DType::U64: return "U64"; case DType::I8: return "I8"; case DType::U8: return "U8";
+        case DType::I16: return "I16"; default: return "U16";
+    }
 }
 
 template <typename T>
@@ -76,6 +80,7 @@ static int run(DType dt) {
         if (dt == DType::I32) { std::vector<int32_t> d(v.begin(), v.end()); return Literal::makeI32(sh, d); }
         if (dt == DType::U32) { std::vector<uint32_t> d(v.begin(), v.end()); return Literal::makeU32(sh, d); }
         if (dt == DType::U64) { std::vector<uint64_t> d(v.begin(), v.end()); return Literal::makeU64(sh, d); }
+        if (integerTypeBits(dt) < 32) return Literal::makeInteger(dt, sh, v);
         return Literal::makeI64(sh, v);
     };
     int checked = 0;
@@ -145,6 +150,10 @@ int main() {
     run<int64_t>(DType::I64);
     run<uint32_t>(DType::U32);
     run<uint64_t>(DType::U64);
+    run<int8_t>(DType::I8);
+    run<uint8_t>(DType::U8);
+    run<int16_t>(DType::I16);
+    run<uint16_t>(DType::U16);
 
     // an integer result as an index: table[i + j] through DynamicSlice
     {
@@ -417,6 +426,78 @@ int main() {
         assert(threw && "an unsigned parameter given float values must be rejected at the parameter");
     }
     std::printf("[int] unsigned parameters given float values rejected: ok\n");
+
+    // 8 / 16-bit types: Convert wraps between integer types and saturates from float,
+    // BitcastConvert reinterprets between integer types of one width (I8 <-> U8, I64 <-> U64)
+    // and is rejected across widths; typed parameters and constants round-trip through
+    // serialization; out-of-range payloads are rejected
+    {
+        HloModule m;
+        const int w = m.parameter(0, Shape{{4}}, DType::I32);
+        const int f = m.parameter(1, Shape{{4}});
+        const int u16 = m.parameter(2, Shape{{4}}, DType::U16);
+        const int c8 = m.constant(Literal::makeInteger(DType::I8, Shape{{4}}, {-128, 127, -1, 5}));
+        const int big = m.parameter(3, Shape{{2}}, DType::I64);
+        m.tuple({m.convert(w, DType::I8), m.convert(w, DType::U8), m.convert(f, DType::I8), m.convert(f, DType::U16),
+                 m.bitcastConvert(c8, DType::U8), m.binary(HloOp::Add, c8, c8), m.convert(u16, DType::I16),
+                 m.bitcastConvert(big, DType::U64), m.convert(c8, DType::U64)});
+        const std::vector<Literal> in = {Literal::makeI32(Shape{{4}}, {300, -129, 65535, -32769}),
+                                         Literal::make(Shape{{4}}, {-1e9f, 1e9f, NAN, 77.9f}),
+                                         Literal::makeInteger(DType::U16, Shape{{4}}, {65535, 32768, 32767, 0}),
+                                         Literal::makeI64(Shape{{2}}, {-1, 5})};
+        for (int pass = 0; pass < 2; ++pass) {
+            HloModule mm;
+            if (pass == 0) mm = m;
+            else { const bool ok = deserialize(serialize(m), mm); assert(ok && "8 / 16-bit types must round-trip"); }
+            const std::vector<Literal> r = mm.evaluateMulti(in);
+            const int64_t toI8[] = {44, 127, -1, -1}, toU8[] = {44, 127, 255, 255};
+            for (int i = 0; i < 4; ++i) {
+                assert(r[0].exactIntegerType() == DType::I8 && r[0].exactIntegerAt((size_t)i) == toI8[i] && "I32 -> I8 wraps");
+                assert(r[1].exactIntegerAt((size_t)i) == toU8[i] && "I32 -> U8 wraps");
+            }
+            assert(r[2].exactIntegerAt(0) == -128 && r[2].exactIntegerAt(1) == 127 && r[2].exactIntegerAt(2) == 0 &&
+                   r[2].exactIntegerAt(3) == 77 && "float -> I8 saturates");
+            assert(r[3].exactIntegerAt(0) == 0 && r[3].exactIntegerAt(1) == 65535 && "float -> U16 saturates");
+            assert(r[4].exactIntegerType() == DType::U8 && r[4].exactIntegerAt(0) == 128 && r[4].exactIntegerAt(2) == 255 &&
+                   "I8 -> U8 bitcast");
+            assert(r[5].exactIntegerAt(0) == 0 && r[5].exactIntegerAt(1) == -2 && r[5].exactIntegerAt(2) == -2 && "I8 add wraps");
+            assert(r[6].exactIntegerAt(0) == -1 && r[6].exactIntegerAt(1) == -32768 && r[6].exactIntegerAt(2) == 32767 &&
+                   "U16 -> I16 wraps");
+            assert(r[7].exactIntegerType() == DType::U64 && r[7].exactIntegerAt(0) == -1 && r[7].data[0] == 18446744073709551616.0f &&
+                   "I64 -> U64 bitcast keeps the bits");
+            assert((uint64_t)r[8].exactIntegerAt(0) == 0xFFFFFFFFFFFFFF80ull && "I8 -> U64 sign-extends");
+        }
+        HloModule bad;
+        bad.bitcastConvert(bad.parameter(0, Shape{{2}}, DType::I8), DType::F32);
+        std::string err;
+        assert(!bad.validate(err) && "an 8-bit -> F32 bitcast must be rejected");
+        HloModule bad2;
+        bad2.bitcastConvert(bad2.parameter(0, Shape{{2}}, DType::I16), DType::U32);
+        assert(!bad2.validate(err) && "a 16 -> 32-bit integer bitcast must be rejected");
+        bool threw = false;
+        try { Literal::makeInteger(DType::U8, Shape{{1}}, {256}); } catch (const std::overflow_error&) { threw = true; }
+        assert(threw && "a U8 payload of 256 must be rejected");
+        threw = false;
+        try { Literal::makeInteger(DType::I16, Shape{{1}}, {-32769}); } catch (const std::overflow_error&) { threw = true; }
+        assert(threw && "an I16 payload of -32769 must be rejected");
+        // a serialized I8 constant whose payload is patched out of range (300) must not load
+        {
+            HloModule cm;
+            cm.constant(Literal::makeInteger(DType::I8, Shape{{1}}, {93}));
+            std::string blob = serialize(cm);
+            const size_t ext = blob.find("ITP1");
+            assert(ext != std::string::npos && "the integer-type extension is written");
+            const std::string v93("\x5d\0\0\0\0\0\0\0", 8);
+            const size_t at = blob.find(v93, ext);
+            assert(at != std::string::npos && "the I8 payload is serialized");
+            HloModule ok;
+            assert(deserialize(blob, ok) && "the unpatched blob loads");
+            blob[at] = (char)0x2c; blob[at + 1] = (char)0x01;   // 300
+            HloModule rejected;
+            assert(!deserialize(blob, rejected) && "an out-of-range I8 payload must be rejected on load");
+        }
+        std::printf("[int] 8 / 16-bit Convert / BitcastConvert / constants (round-tripped; mismatched widths rejected): ok\n");
+    }
     std::printf("HLO INTEGER ARITHMETIC PASS\n");
     return 0;
 }

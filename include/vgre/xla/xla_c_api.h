@@ -15,7 +15,9 @@ extern "C" {
 
 // Runtime parameter storage types accepted by vgre_xla_execute_typed and the
 // matching typed builder calls. The legacy execute API continues to accept F32.
-enum vgre_xla_dtype { VGRE_XLA_F32 = 0, VGRE_XLA_I32 = 1, VGRE_XLA_I64 = 2, VGRE_XLA_U32 = 3, VGRE_XLA_U64 = 4 };
+// Integer inputs are buffers of the matching C type (int8_t ... uint64_t).
+enum vgre_xla_dtype { VGRE_XLA_F32 = 0, VGRE_XLA_I32 = 1, VGRE_XLA_I64 = 2, VGRE_XLA_U32 = 3, VGRE_XLA_U64 = 4,
+                      VGRE_XLA_I8 = 5, VGRE_XLA_U8 = 6, VGRE_XLA_I16 = 7, VGRE_XLA_U16 = 8 };
 
 // Human-readable description of the most recent failure on the calling thread
 // (empty string if none). Valid until the next failing call on this thread.
@@ -59,8 +61,8 @@ int64_t vgre_xla_execute_multi_typed(uint64_t exe, const void* const* in_data,
 
 // Multi-output execute that also returns exact integer results: every output's float
 // values go to out_data as in execute_multi; an output with an exact integer value
-// (an I32 / I64 tensor) also has its exact values in out_exact at the same offsets, and
-// out_dtype[k] (max_outputs entries) gives each output's type (VGRE_XLA_F32 / _I32 / _I64).
+// (any integer tensor) also has its exact values in out_exact at the same offsets (U64: the
+// bit pattern), and out_dtype[k] (max_outputs entries) gives each output's vgre_xla_dtype.
 int64_t vgre_xla_execute_multi_exact(uint64_t exe, const void* const* in_data,
                                      const int64_t* in_numel, const int* in_dtype, int n_in,
                                      float* out_data, int64_t* out_exact, int64_t out_capacity,
@@ -87,6 +89,9 @@ int vgre_xla_b_convert(uint64_t b, int x, int dtype);
 int vgre_xla_b_bitcast_convert(uint64_t b, int x, int dtype);
 int vgre_xla_b_constant_u32(uint64_t b, const int64_t* dims, int ndim, const uint32_t* data, int n);
 int vgre_xla_b_constant_u64(uint64_t b, const int64_t* dims, int ndim, const uint64_t* data, int n);
+// An integer constant of any vgre_xla_dtype from int64 values (U64: bit patterns);
+// -1 when a value is outside the type's range.
+int vgre_xla_b_constant_int(uint64_t b, const int64_t* dims, int ndim, const int64_t* data, int n, int dtype);
 int vgre_xla_b_binary(uint64_t b, int op, int lhs, int rhs);
 int vgre_xla_b_unary(uint64_t b, int op, int x);
 int vgre_xla_b_broadcast(uint64_t b, int x, const int64_t* out_dims, int n_out,
