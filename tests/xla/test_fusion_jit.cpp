@@ -365,6 +365,25 @@ int main() {
             for (int64_t i = 0; i < n; ++i) assert(sameBits(f.data[(size_t)i], u.data[(size_t)i]));
             ++checked;
         }
+        {   // elementwise subtrees under layout maps (each its own native group over a
+            // gathered index set) feeding a root group: transpose, broadcast of a computed
+            // row, a strided slice and a reverse, at a size off the lane multiple
+            const int64_t R = 67, C = 45;
+            HloModule m;
+            const Shape sq{{R, C}}, tq{{C, R}};
+            const int a = m.parameter(0, tq), b = m.parameter(1, tq), r = m.parameter(2, Shape{{C}});
+            const int big = m.parameter(3, Shape{{2 * R, C}});
+            const int t = m.transpose(m.unary(HloOp::Tanh, m.binary(HloOp::Add, m.binary(HloOp::Multiply, a, b), a)), {1, 0});
+            const int row = m.broadcast(m.unary(HloOp::Exp, m.binary(HloOp::Multiply, r, r)), sq, {1});
+            const int sl = m.slice(m.unary(HloOp::Log, m.unary(HloOp::Abs, big)), {1, 0}, {2 * R, C}, {2, 1}, sq);
+            const int rv = m.reverse(m.unary(HloOp::Logistic, m.transpose(b, {1, 0})), {0, 1});
+            m.binary(HloOp::Add, m.binary(HloOp::Multiply, t, row), m.binary(HloOp::Subtract, sl, rv));
+            auto fill = [&](const Shape& sh) { std::vector<float> v((size_t)sh.numel()); for (auto& f : v) f = nd(rng); return Literal::make(sh, v); };
+            const std::vector<Literal> p = {fill(tq), fill(tq), fill(Shape{{C}}), fill(Shape{{2 * R, C}})};
+            const Literal f = m.evaluate(p), u = m.evaluateUnfused(p);
+            for (size_t i = 0; i < f.data.size(); ++i) assert(sameBits(f.data[i], u.data[i]));
+            ++checked;
+        }
         {   // GEMM + bias + relu epilogue (in place on the GEMM output), then a row Reduce
             const int64_t R = 96, K = 40, C = 136;
             HloModule m;

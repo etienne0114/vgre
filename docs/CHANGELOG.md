@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Native code under layout maps: every elementwise group of a region
+
+- A fused region's elementwise nodes are partitioned into groups that share one index set:
+  a node joins its consumer's group when the edge keeps the index (an elementwise consumer
+  or a Reshape). Besides the root's group, each elementwise subtree under a Broadcast /
+  Transpose / Slice / Reverse / DynamicSlice (and the operands of Pad / Concatenate /
+  Gather) is now its own native loop, run over that subtree's index set: materialized
+  inputs are read contiguously or gathered through the block program's index list, other
+  slots' block values are read directly. Previously only the root-aligned part was native.
+- transpose(tanh(a·b+c))·d at 1024², parameters taken over: 4.8 → 3.6 ms (the transposed
+  reads, not the arithmetic, now dominate).
+- `XlaHloElementwiseFuzz` adds 2,048+-element shapes ([64, 96], [8, 24, 33], 64×64 DAGs) so
+  its layout and DAG graphs run the native groups; `XlaFusionJit` adds a graph with tanh
+  under a transpose, exp under a broadcast of a computed row, log under a strided slice and
+  logistic under a reverse. Mutations: 4 of 7 caught, the 3 survivors equivalent (an Affine
+  user can never be in a group; a shared value's users are always in one group; the root
+  group computed twice gives the same values).
+
 ## 2026-12-16 — exp / tanh / log / logistic: in-tree, vectorized, the same on every host
 
 - The HLO evaluator's `Exp`, `Tanh`, `Log` and `Logistic` no longer call libm: VGRE's own

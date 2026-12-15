@@ -275,7 +275,8 @@ int main() {
                 }
             }
         };
-        const std::vector<std::vector<int64_t>> shapes = {{1}, {300}, {5, 7}, {33, 65}, {2, 3, 4}, {9, 17, 20}};
+        // (shapes of 2048+ elements also run the native groups: under each layout map and at the root)
+        const std::vector<std::vector<int64_t>> shapes = {{1}, {300}, {5, 7}, {33, 65}, {2, 3, 4}, {9, 17, 20}, {64, 96}, {8, 24, 33}};
         for (const auto& dims : shapes)
             for (int trial = 0; trial < 40; ++trial) {
                 const Shape sh{dims};
@@ -315,7 +316,7 @@ int main() {
     // or Reverse by others (then it must stay materialized); scalar-predicate Selects and
     // a final Reduce on half of the graphs.
     int graphs5 = 0;
-    for (int64_t n : {1, 3, 16, 45, 130})
+    for (int64_t n : {1, 3, 16, 45, 64, 130})
         for (int trial = 0; trial < 40; ++trial) {
             const Shape sh{{n, n}};
             HloModule m;
