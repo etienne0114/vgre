@@ -174,6 +174,17 @@ int main() {
         // must clearly still follow the learned sequence.
         if (m3 >= T - 1) std::printf("[PASS] int8-weight inference stays coherent\n");
         else { std::printf("[FAIL] int8 inference diverged (%d/%d)\n", m3, T + 1); ++g_fail; }
+        // W8A8: the activations quantized to int8 as well (integer dot products on
+        // AVX-VNNI / AVX2 / NEON); still follows the learned sequence, deterministically
+        gpt.set_int8_activations(true);
+        std::vector<int> ga = gpt.generate_cached({seq[0]}, T);
+        std::vector<int> ga2 = gpt.generate_cached({seq[0]}, T);
+        int m4 = 0;
+        for (int i = 0; i <= T && i < (int)ga.size(); ++i) if (ga[i] == seq[i]) ++m4;
+        std::printf("int8 weights + int8 activations (%s): generation matches %d/%d\n", vgre::xla::w8a8::isa(), m4, T + 1);
+        if (m4 >= T - 1 && ga == ga2) std::printf("[PASS] W8A8 inference stays coherent and deterministic\n");
+        else { std::printf("[FAIL] W8A8 inference diverged (%d/%d) or is not deterministic\n", m4, T + 1); ++g_fail; }
+        gpt.set_int8_activations(false);
         gpt.set_int8_inference(false);
     }
 

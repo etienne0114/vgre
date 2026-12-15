@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "vgre/xla/autograd.h"
+#include "vgre/xla/w8a8_gemm.h"
 #include "vgre/core/moe.h"
 
 namespace vgre {
@@ -450,6 +451,13 @@ public:
     void set_int8_inference(bool on);
     bool int8_inference() const { return int8_inference_; }
 
+    // Also quantize the activations (W8A8): each activation row is rounded to int8 with
+    // its own scale (max|x| / 127) and the matmuls become exact int32 dot products on
+    // AVX-VNNI / AVX2 / NEON (vgre/xla/w8a8_gemm.h). Lossy beyond weight-only int8 by at
+    // most ws·(xs/2)·Σ|w8| per output; opt-in. Turning it on turns int8 inference on.
+    void set_int8_activations(bool on);
+    bool int8_activations() const { return int8_activations_; }
+
     // Enable 2-bit packed ternary (BitNet b1.58) weight-only inference: each of the
     // seven per-layer matmul weights is quantized to ternary {-1,0,+1} with a
     // per-output-column scale and packed 4 codes/byte (16× smaller than fp32). The
@@ -547,7 +555,8 @@ private:
     struct ExpertGpu;                       // GPU expert backend state (shared, thread-safe)
     std::shared_ptr<ExpertGpu> egpu_;
     // int8 weight + per-output-channel scale, for weight-only int8 inference.
-    struct Q8 { std::vector<int8_t> w; std::vector<float> scale; };
+    // `pk`: the same weight repacked for int8 activations (built only when they are on).
+    struct Q8 { std::vector<int8_t> w; std::vector<float> scale; w8a8::Packed pk; };
     // 2-bit packed ternary weight + per-output-column scale, for BitNet inference.
     struct TernW { std::vector<uint8_t> packed; std::vector<float> scale; };
     // A matmul weight with its quantized inference caches.
@@ -692,6 +701,7 @@ private:
     std::vector<Var>  params_;
     bool                  bf16_inference_ = false;
     bool                  int8_inference_ = false;
+    bool                  int8_activations_ = false;   // W8A8 (with int8_inference_)
     bool                  ternary_inference_ = false;
     bool                  int8_kv_cache_  = false;
     bool                  int4_kv_cache_  = false;

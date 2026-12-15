@@ -77,6 +77,8 @@ def _bind() -> None:
     _lib.vgre_lm_set_bf16_inference.argtypes = [c.c_void_p, c.c_int]
     _lib.vgre_lm_set_ternary_inference.argtypes = [c.c_void_p, c.c_int]
     _lib.vgre_lm_set_int8_inference.argtypes = [c.c_void_p, c.c_int]
+    if hasattr(_lib, "vgre_lm_set_int8_activations"):
+        _lib.vgre_lm_set_int8_activations.argtypes = [c.c_void_p, c.c_int]
     _lib.vgre_lm_set_int8_kv_cache.argtypes = [c.c_void_p, c.c_int]
     _lib.vgre_lm_set_int4_kv_cache.argtypes = [c.c_void_p, c.c_int]
     _lib.vgre_lm_set_batched_prefill.argtypes = [c.c_void_p, c.c_int]
@@ -1495,6 +1497,12 @@ class LanguageModel:
         scale, fp32 accumulation). Mutually exclusive with bf16; training stays
         fp32."""
         _lib.vgre_lm_set_int8_inference(self._h, 1 if on else 0)
+
+    def set_int8_activations(self, on: bool = True) -> None:
+        """Also quantize activations to int8 per row (W8A8): the matmuls become exact
+        integer dot products (AVX-VNNI / AVX2 / NEON). Turns int8 inference on. Lossy
+        beyond weight-only int8 by at most ws*(xs/2)*sum|w8| per output; opt-in."""
+        _lib.vgre_lm_set_int8_activations(self._h, 1 if on else 0)
 
     def set_ternary_inference(self, on: bool = True) -> None:
         """Use packed 2-bit ternary weights for faster inference at reduced quality."""

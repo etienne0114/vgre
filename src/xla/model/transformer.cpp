@@ -3,6 +3,7 @@
 #include "vgre/xla/model.h"
 #include "vgre/xla/intree_gemm.h"
 #include "vgre/xla/ternary_gemm.h"
+#include "vgre/xla/w8a8_gemm.h"
 #include "vgre/xla/half.h"
 #include "vgre/common/cpu_features.h"
 #include "vgre/xla/thread_pool.h"
@@ -2064,7 +2065,8 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         if (tern && tw) {
             ternary::gemm_packed(1, N, K, xv, tw->packed.data(), tw->scale.data(), y);
         } else if (int8) {
-            gemm_int8_rows(xv, 1, q8->w.data(), q8->scale.data(), y, K, N, i8acc);  // P=1 (per-token)
+            if (!q8->pk.empty()) w8a8::gemm(xv, 1, q8->pk, y);   // int8 activations
+            else gemm_int8_rows(xv, 1, q8->w.data(), q8->scale.data(), y, K, N, i8acc);  // P=1 (per-token)
         } else if (bf16) {
             xbf.resize(K);
             for (int i = 0; i < K; ++i) xbf[i] = f32_to_bf16(xv[i]);
@@ -2086,7 +2088,8 @@ std::vector<int> GPT::generate_cached(std::vector<int> prompt, int n_new,
         if (tern && tw) {
             ternary::gemm_packed(P, N, K, Xf, tw->packed.data(), tw->scale.data(), Y);
         } else if (int8) {
-            gemm_int8_rows(Xf, P, q8->w.data(), q8->scale.data(), Y, K, N, i8accB);
+            if (!q8->pk.empty()) w8a8::gemm(Xf, P, q8->pk, Y);   // int8 activations
+            else gemm_int8_rows(Xf, P, q8->w.data(), q8->scale.data(), Y, K, N, i8accB);
         } else if (bf16) {
             xbfB.resize((size_t)P * K);
             for (int i = 0; i < P * K; ++i) xbfB[i] = f32_to_bf16(Xf[i]);
@@ -2592,8 +2595,13 @@ void GPT::set_int8_inference(bool on) {
     };
     quantRows(tok_emb_->data, V, D, tok_emb_q8_);   // embedding gather + tied head
     // Per-output-channel symmetric int8 quantization of a [K,N] weight.
-    auto quant = [](const std::vector<float>& W, int K, int N, Q8& q) {
-        if ((int64_t)q.w.size() == (int64_t)K * N) return;   // already built
+    const bool act = int8_activations_;
+    auto quant = [act](const std::vector<float>& W, int K, int N, Q8& q) {
+        if ((int64_t)q.w.size() == (int64_t)K * N) {   // already built
+            if (act && q.pk.empty()) w8a8::pack(q.w.data(), q.scale.data(), K, N, q.pk);
+            if (!act) q.pk = w8a8::Packed{};
+            return;
+        }
         q.w.resize((size_t)K * N);
         q.scale.resize(N);
         for (int n = 0; n < N; ++n) {
@@ -2608,6 +2616,7 @@ void GPT::set_int8_inference(bool on) {
                 q.w[(size_t)k * N + n] = (int8_t)v;
             }
         }
+        if (act) w8a8::pack(q.w.data(), q.scale.data(), K, N, q.pk);
     };
     auto qv = [&](const Var& w, Q8& q) { if (w) quant(w->data, (int)w->shape[0], (int)w->shape[1], q); };
     for (Layer* Lp : allLayers()) {
@@ -2626,6 +2635,12 @@ void GPT::set_int8_inference(bool on) {
         qv(ple_proj_.w, ple_proj_.q8);
     }
     if (lm_head_) quant(lm_head_->data, D, V, lm_head_q8_);   // untied head; tied uses tok_emb_q8_
+}
+
+void GPT::set_int8_activations(bool on) {
+    int8_activations_ = on;
+    // (re)build: packs every int8 weight for W8A8, or drops the packed copies
+    if (on || int8_inference_) set_int8_inference(true);
 }
 
 void GPT::set_ternary_inference(bool on) {
@@ -2994,7 +3009,8 @@ struct BatchDecoder::Impl {
         if (tern && tw) {
             ternary::gemm_packed(P, N, K, Xf, tw->packed.data(), tw->scale.data(), Y);
         } else if (int8) {
-            gemm_int8_rows(Xf, P, q8->w.data(), q8->scale.data(), Y, K, N, i8accB);
+            if (!q8->pk.empty()) w8a8::gemm(Xf, P, q8->pk, Y);   // int8 activations
+            else gemm_int8_rows(Xf, P, q8->w.data(), q8->scale.data(), Y, K, N, i8accB);
         } else if (bf16) {
             xbfB.resize((size_t)P * K);
             for (int i = 0; i < P * K; ++i) xbfB[i] = f32_to_bf16(Xf[i]);

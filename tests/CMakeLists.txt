@@ -1853,6 +1853,12 @@ if(TARGET vgre_nn)
     target_link_libraries(test_ternary_gemm PRIVATE vgre_nn Threads::Threads)
     add_test(NAME XlaTernaryGemm COMMAND test_ternary_gemm)
     set_tests_properties(XlaTernaryGemm PROPERTIES TIMEOUT 30)
+    # W8A8 (int8 weights x int8 activations): AVX-VNNI / AVX2 / NEON kernels bit-identical,
+    # exact integer formula, error within the documented bound.
+    add_executable(test_w8a8_gemm xla/test_w8a8_gemm.cpp)
+    target_link_libraries(test_w8a8_gemm PRIVATE vgre_nn Threads::Threads)
+    add_test(NAME XlaW8A8Gemm COMMAND test_w8a8_gemm)
+    set_tests_properties(XlaW8A8Gemm PROPERTIES TIMEOUT 120)
 
     # MXFP4 (OCP microscaling 4-bit, roadmap T5): dequant-in-GEMM exactness +
     # codec round-trip + footprint.

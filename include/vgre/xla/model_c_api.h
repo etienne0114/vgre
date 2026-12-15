@@ -74,6 +74,10 @@ VGRE_PUBLIC_API void      vgre_lm_set_ternary_inference(vgre_lm* m, int on);
 // Enable weight-only int8 inference (~4× smaller matmul weights, per-channel
 // scale, fp32 accumulation). Mutually exclusive with bf16. on=0 disables.
 VGRE_PUBLIC_API void      vgre_lm_set_int8_inference(vgre_lm* m, int on);
+// Also quantize activations to int8 per row (W8A8: exact int32 dot products on
+// AVX-VNNI / AVX2 / NEON); turns int8 inference on. Lossy beyond weight-only int8 by at
+// most ws·(xs/2)·Σ|w8| per output (vgre/xla/w8a8_gemm.h). on=0 returns to weight-only.
+VGRE_PUBLIC_API void      vgre_lm_set_int8_activations(vgre_lm* m, int on);
 VGRE_PUBLIC_API void      vgre_lm_set_int8_kv_cache(vgre_lm* m, int on);  // int8 KV cache
 VGRE_PUBLIC_API void      vgre_lm_set_int4_kv_cache(vgre_lm* m, int on);  // int4 packed KV cache
 VGRE_PUBLIC_API void      vgre_lm_set_batched_prefill(vgre_lm* m, int on); // batched prompt prefill (default on)

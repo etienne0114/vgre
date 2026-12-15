@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — W8A8: int8 activations on AVX-VNNI / AVX2 / NEON
+
+- `GPT::set_int8_activations` (C API `vgre_lm_set_int8_activations`, Python
+  `LanguageModel.set_int8_activations`): on top of weight-only int8 inference, each
+  activation row is quantized to int8 with its own scale (max|x| / 127) and the model's
+  matmuls (generate_cached and the batch decoder, decode and batched prefill) become exact
+  int32 dot products — `vgre/xla/w8a8_gemm.h`. Opt-in; the weight-only path stays the
+  default.
+- Kernels: AVX-VNNI `vpdpbusd` (activations as q + 128, corrected by 128·Σw per column),
+  AVX2 `vpmaddwd` on widened int16, NEON `smull` + pairwise adds, NEON `sdot` (compiled
+  with a target attribute and chosen at run time from `HWCAP_ASIMDDP` / the
+  `FEAT_DotProd` sysctl), scalar. Integer sums are exact, so every kernel gives the same
+  bits; `cpu::supports("avxvnni")` added.
+- Accuracy contract: |y_w8a8 − y_weight-only| ≤ ws[n]·(xs/2)·Σ_k|w8[k][n]| (+ float
+  rounding), `w8a8::errorBound`. A row with a NaN / inf activation is computed with fp32
+  activations (they propagate).
+- `XlaW8A8Gemm`: 17,304 outputs over 42 shapes (zero rows, outliers): every kernel on the
+  CPU bit-identical to scalar, each output equal to the exact integer formula, within the
+  bound; batch rows equal single rows; non-finite rows. AVX-VNNI, AVX2 and scalar run
+  here, NEON and NEON-sdot under qemu. `XlaModel`: the trained toy model reproduces its
+  sequence with W8A8, deterministically. Mutations of the VNNI correction, the unsigned
+  offset, the AVX2 column order, the quantization scale, the NaN fallback, the NEON pair
+  order and the sdot operand are caught.
+- Decode GEMV 1×4096×4096 on the Alder Lake laptop: scalar 22.7, AVX2 41.2, AVX-VNNI
+  51.4 GOP/s (25.7 GB/s of int8 weights — the memory bandwidth).
+
 ## 2026-12-14 — Vulkan: every divergent warp construct on narrow-subgroup devices; XLA index-type helper
 
 - On devices whose subgroups are not 32 wide (lavapipe's are 8), predicated kernels now also

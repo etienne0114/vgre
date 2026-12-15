@@ -15,6 +15,9 @@
 #define VGRE_COMMON_CPU_FEATURES_H
 
 #include <cstring>
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER) && (defined(__x86_64__) || defined(__i386__))
+#  include <cpuid.h>    // __get_cpuid_count
+#endif
 
 #if defined(_MSC_VER)
 #  include <intrin.h>   // __cpuid, __cpuidex, _xgetbv (MSVC + clang-cl)
@@ -24,7 +27,8 @@ namespace vgre {
 namespace cpu {
 
 // Returns true if the running CPU supports `feature`, one of:
-//   "sse4.1", "sse4.2", "aes", "pclmul", "fma", "avx", "avx2", "avx512f", "avx512dq".
+//   "sse4.1", "sse4.2", "aes", "pclmul", "fma", "avx", "avx2", "avx512f", "avx512dq",
+//   "avxvnni" (AVX-VNNI, VEX-encoded vpdpbusd: CPUID.(7,1).EAX[4] with AVX state).
 // Any other string, or a non-x86 target, returns false. The result reflects the
 // live CPU (and, for AVX/AVX-512, OS state), so callers may cache it in a static.
 inline bool supports(const char* feature) noexcept {
@@ -61,6 +65,11 @@ inline bool supports(const char* feature) noexcept {
     if (!std::strcmp(feature, "avx2"))    return bit(ebx7, 5)  && osAvx;
     if (!std::strcmp(feature, "avx512f")) return bit(ebx7, 16) && osAvx512;
     if (!std::strcmp(feature, "avx512dq")) return bit(ebx7, 17) && osAvx512;
+    if (!std::strcmp(feature, "avxvnni")) {
+        int leaf71[4] = {0, 0, 0, 0};
+        if (maxLeaf >= 7) __cpuidex(leaf71, 7, 1);
+        return bit(static_cast<unsigned>(leaf71[0]), 4) && osAvx;
+    }
     return false;
 #  else
     (void)feature;  // non-x86 MSVC target (e.g. ARM64) — no x86 SIMD
@@ -78,6 +87,11 @@ inline bool supports(const char* feature) noexcept {
     if (!std::strcmp(feature, "avx2"))    return __builtin_cpu_supports("avx2");
     if (!std::strcmp(feature, "avx512f")) return __builtin_cpu_supports("avx512f");
     if (!std::strcmp(feature, "avx512dq")) return __builtin_cpu_supports("avx512dq");
+    if (!std::strcmp(feature, "avxvnni")) {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (!__get_cpuid_count(7, 1, &a, &b, &c, &d)) return false;
+        return ((a >> 4) & 1u) && __builtin_cpu_supports("avx");   // ("avx" includes the OS state)
+    }
     return false;
 #else
     (void)feature;  // non-x86 GCC/Clang (e.g. Apple-Silicon arm64)
