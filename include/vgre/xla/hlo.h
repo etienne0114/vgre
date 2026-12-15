@@ -45,9 +45,16 @@ struct Shape {
 // int4 (Q4_0/Q4_1) → ~4.5 GB, vs 32 GB fp32. A narrow parameter is decompressed
 // to f32 only transiently, when the op consuming it runs, then freed by the
 // engine's liveness-based buffer reuse. Q*_* are ggml/GGUF block formats.
-enum class DType { F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q6_K, I32, I64 };
+// U32: unsigned 32-bit integers, held as their values (0 .. 2^32 - 1) in the int64 payload;
+// U64: unsigned 64-bit integers, held as their bit patterns in the int64 payload.
+enum class DType { F32, F16, BF16, Q8_0, Q4_0, Q4_1, Q4_K, Q6_K, I32, I64, U32, U64 };
 inline bool isIndexIntegerType(DType dtype) {
-    return dtype == DType::I32 || dtype == DType::I64;
+    return dtype == DType::I32 || dtype == DType::I64 || dtype == DType::U32 || dtype == DType::U64;
+}
+inline bool isUnsignedIntegerType(DType dtype) { return dtype == DType::U32 || dtype == DType::U64; }
+// The value an exact integer payload entry stands for, as a float.
+inline float exactIntegerToFloat(int64_t v, DType t) {
+    return t == DType::U64 ? static_cast<float>(static_cast<uint64_t>(v)) : static_cast<float>(v);
 }
 
 inline int ggmlTypeOf(DType d) {
@@ -86,6 +93,19 @@ struct Literal {
         out.exactIntegerDtype = DType::I64;
         return out;
     }
+    static Literal makeU32(Shape s, const std::vector<uint32_t>& d) {
+        Literal out; out.shape = std::move(s); out.dtype = DType::U32;
+        out.integerData.assign(d.begin(), d.end());
+        out.exactIntegerDtype = DType::U32;
+        return out;
+    }
+    static Literal makeU64(Shape s, const std::vector<uint64_t>& d) {
+        Literal out; out.shape = std::move(s); out.dtype = DType::U64;
+        out.integerData.reserve(d.size());
+        for (uint64_t v : d) out.integerData.push_back(static_cast<int64_t>(v));   // the bits
+        out.exactIntegerDtype = DType::U64;
+        return out;
+    }
 
     DType exactIntegerType() const {
         return isIndexIntegerType(dtype) ? dtype : exactIntegerDtype;
@@ -94,7 +114,7 @@ struct Literal {
         const DType exactType = exactIntegerType();
         return exactType == DType::I32
             ? integer32Data.size() == (size_t)shape.numel()
-            : exactType == DType::I64 &&
+            : (exactType == DType::I64 || exactType == DType::U32 || exactType == DType::U64) &&
                   integerData.size() == (size_t)shape.numel();
     }
     int64_t exactIntegerAt(size_t index) const {
@@ -118,6 +138,10 @@ struct Literal {
                 integer32Data.push_back(static_cast<int32_t>(value));
             }
         } else {
+            if (sourceType == DType::U32)
+                for (int64_t value : values)
+                    if (value < 0 || value > (int64_t)std::numeric_limits<uint32_t>::max())
+                        throw std::overflow_error("exact U32 payload value is out of range");
             integerData = std::move(values);
         }
     }
@@ -128,7 +152,9 @@ struct Literal {
             case DType::F16:
             case DType::BF16: return (int64_t)half.size();
             case DType::I32:  return (int64_t)integer32Data.size();
-            case DType::I64:  return (int64_t)integerData.size();
+            case DType::I64:
+            case DType::U32:
+            case DType::U64:  return (int64_t)integerData.size();
             default:          return shape.numel();  // quantized: count from shape
         }
     }
@@ -141,7 +167,9 @@ struct Literal {
             case DType::BF16: return bf16_to_f32(half[(size_t)i]);
             case DType::F16:  return f16_to_f32(half[(size_t)i]);
             case DType::I32:  return static_cast<float>(integer32Data[(size_t)i]);
-            case DType::I64:  return static_cast<float>(integerData[(size_t)i]);
+            case DType::I64:
+            case DType::U32:  return static_cast<float>(integerData[(size_t)i]);
+            case DType::U64:  return static_cast<float>(static_cast<uint64_t>(integerData[(size_t)i]));
             default: {  // quantized: dequant the containing block, return element
                 const int gt = ggmlTypeOf(dtype);
                 const int be = quantBlockElems(gt);
@@ -163,6 +191,8 @@ struct Literal {
             case DType::BF16: return half.size() * sizeof(uint16_t);
             case DType::I32:  return integer32Data.size() * sizeof(int32_t);
             case DType::I64:  return integerData.size() * sizeof(int64_t);
+            case DType::U32:  return integerData.size() * sizeof(uint32_t);
+            case DType::U64:  return integerData.size() * sizeof(uint64_t);
             default:          return quant.size();
         }
     }
@@ -174,7 +204,7 @@ struct Literal {
         Literal o; o.shape = shape; o.dtype = DType::F32;
         const int64_t n = numel();
         o.data.resize((size_t)n);
-        if (dtype == DType::I32 || dtype == DType::I64) {
+        if (isIndexIntegerType(dtype)) {
             o.exactIntegerDtype = dtype;
             if (dtype == DType::I32) o.integer32Data = integer32Data;
             else o.integerData = integerData;
@@ -182,7 +212,7 @@ struct Literal {
                 const int64_t exact = dtype == DType::I32
                     ? static_cast<int64_t>(integer32Data[(size_t)i])
                     : integerData[(size_t)i];
-                o.data[(size_t)i] = static_cast<float>(exact);
+                o.data[(size_t)i] = exactIntegerToFloat(exact, dtype);
             }
             // Keep the exact source alongside the compute view so Gather can
             // consume integer indices without a lossy float round-trip.
@@ -224,8 +254,13 @@ enum class HloOp {
     Reverse,
     Sort, ReduceGeneral, And, Or, Xor, Not,  // sort/argmax + boolean ops
     Scatter, IsFinite, RoundNearestEven, RoundNearestAfz,
-    Convert,   // element type conversion: target in param_dtype (F32 / I32 / I64)
+    Convert,   // element type conversion: target in param_dtype (F32 / I32 / I64 / U32)
     Remainder, // x - trunc(x / y) * y: fmod for floats (the dividend's sign), C % for integers
+    // integer shifts (exact integer operands; a shift amount >= the bit width gives 0, or
+    // the sign for an arithmetic right shift)
+    ShiftLeft, ShiftRightArithmetic, ShiftRightLogical,
+    BitcastConvert,   // same-width bit reinterpretation F32 <-> I32 / U32 (target in param_dtype)
+    ErfInv,           // inverse error function (Giles' single-precision approximation, as XLA)
 };
 
 struct HloInstruction {
@@ -342,6 +377,8 @@ public:
     // wraps / sign-extends to the target width; float → integer truncates toward zero
     // and saturates at the target's range, NaN → 0 (XLA's saturating conversion).
     int convert(int x, DType to);
+    // Reinterpret the 32-bit pattern of x as `to` (F32 <-> I32 / U32).
+    int bitcastConvert(int x, DType to);
     int iota(Shape out, int64_t dim);
     // Sort `operands` together along `dim` using comparator `cmp` (2*n scalar
     // params -> bool "a precedes b"). Produces n sorted arrays (a tuple).

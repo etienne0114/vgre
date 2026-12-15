@@ -15,7 +15,7 @@ extern "C" {
 
 // Runtime parameter storage types accepted by vgre_xla_execute_typed and the
 // matching typed builder calls. The legacy execute API continues to accept F32.
-enum vgre_xla_dtype { VGRE_XLA_F32 = 0, VGRE_XLA_I32 = 1, VGRE_XLA_I64 = 2 };
+enum vgre_xla_dtype { VGRE_XLA_F32 = 0, VGRE_XLA_I32 = 1, VGRE_XLA_I64 = 2, VGRE_XLA_U32 = 3, VGRE_XLA_U64 = 4 };
 
 // Human-readable description of the most recent failure on the calling thread
 // (empty string if none). Valid until the next failing call on this thread.
@@ -81,8 +81,12 @@ int vgre_xla_b_parameter_typed(uint64_t b, int index, const int64_t* dims, int n
 int vgre_xla_b_constant(uint64_t b, const int64_t* dims, int ndim, const float* data, int n);
 int vgre_xla_b_constant_i32(uint64_t b, const int64_t* dims, int ndim, const int32_t* data, int n);
 int vgre_xla_b_constant_i64(uint64_t b, const int64_t* dims, int ndim, const int64_t* data, int n);
-// Convert x to dtype (VGRE_XLA_F32 / _I32 / _I64): see HloModule::convert.
+// Convert x to dtype (VGRE_XLA_F32 / _I32 / _I64 / _U32): see HloModule::convert.
 int vgre_xla_b_convert(uint64_t b, int x, int dtype);
+// Reinterpret the 32-bit pattern of x as dtype (F32 <-> I32 / U32).
+int vgre_xla_b_bitcast_convert(uint64_t b, int x, int dtype);
+int vgre_xla_b_constant_u32(uint64_t b, const int64_t* dims, int ndim, const uint32_t* data, int n);
+int vgre_xla_b_constant_u64(uint64_t b, const int64_t* dims, int ndim, const uint64_t* data, int n);
 int vgre_xla_b_binary(uint64_t b, int op, int lhs, int rhs);
 int vgre_xla_b_unary(uint64_t b, int op, int x);
 int vgre_xla_b_broadcast(uint64_t b, int x, const int64_t* out_dims, int n_out,

@@ -13,12 +13,15 @@
 #include "vgre/xla/hlo_serialize.h"
 
 #include <cassert>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <cstring>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using namespace vgre::xla;
@@ -26,41 +29,58 @@ using namespace vgre::xla;
 template <typename T>
 static int64_t refOp(HloOp op, int64_t x, int64_t y) {
     using U = typename std::make_unsigned<T>::type;
+    using S = typename std::make_signed<T>::type;
+    constexpr bool sg = std::is_signed<T>::value;
+    constexpr unsigned w = sizeof(T) * 8;
     const T a = (T)x, b = (T)y;
+    const bool minNeg1 = sg && a == std::numeric_limits<T>::min() && (S)b == -1;
+    T r;
     switch (op) {
-        case HloOp::Add: return (T)(U)((U)a + (U)b);
-        case HloOp::Subtract: return (T)(U)((U)a - (U)b);
-        case HloOp::Multiply: return (T)(U)((U)a * (U)b);
-        case HloOp::Divide: return b == 0 ? -1 : (a == std::numeric_limits<T>::min() && b == -1) ? a : a / b;
-        case HloOp::Remainder: return b == 0 ? a : (a == std::numeric_limits<T>::min() && b == -1) ? 0 : a % b;
-        case HloOp::And: return a & b;
-        case HloOp::Or: return a | b;
-        case HloOp::Xor: return a ^ b;
-        case HloOp::Not: return (T)~a;
-        case HloOp::Maximum: return a > b ? a : b;
-        case HloOp::Minimum: return a < b ? a : b;
-        case HloOp::Negate: return (T)(U)((U)0 - (U)a);
-        case HloOp::Abs: return a < 0 ? (T)(U)((U)0 - (U)a) : a;
-        default: return (a > 0) - (a < 0);   // Sign
+        case HloOp::Add: r = (T)(U)((U)a + (U)b); break;
+        case HloOp::Subtract: r = (T)(U)((U)a - (U)b); break;
+        case HloOp::Multiply: r = (T)(U)((U)a * (U)b); break;
+        case HloOp::Divide: r = b == 0 ? (T)(U)~(U)0 : minNeg1 ? a : (T)(a / b); break;
+        case HloOp::Remainder: r = b == 0 ? a : minNeg1 ? (T)0 : (T)(a % b); break;
+        case HloOp::And: r = a & b; break;
+        case HloOp::Or: r = a | b; break;
+        case HloOp::Xor: r = a ^ b; break;
+        case HloOp::Not: r = (T)~a; break;
+        case HloOp::Maximum: r = a > b ? a : b; break;
+        case HloOp::Minimum: r = a < b ? a : b; break;
+        case HloOp::Negate: r = (T)(U)((U)0 - (U)a); break;
+        case HloOp::Abs: r = (sg && a < (T)0) ? (T)(U)((U)0 - (U)a) : a; break;
+        case HloOp::ShiftLeft: r = (U)b >= w ? (T)0 : (T)(U)((U)a << (U)b); break;
+        case HloOp::ShiftRightLogical: r = (U)b >= w ? (T)0 : (T)(U)((U)a >> (U)b); break;
+        case HloOp::ShiftRightArithmetic: r = (T)(U)(S)((U)b >= w ? ((S)a < 0 ? -1 : 0) : (S)a >> (U)b); break;
+        default: r = (T)((a > (T)0) - (sg && a < (T)0)); break;   // Sign
     }
+    return (int64_t)r;   // the payload: the value (I32 / I64 / U32), the bit pattern (U64)
+}
+
+static const char* typeName(DType dt) {
+    return dt == DType::I32 ? "I32" : dt == DType::I64 ? "I64" : dt == DType::U32 ? "U32" : "U64";
 }
 
 template <typename T>
 static int run(DType dt) {
     const std::vector<int64_t> vals = {0, 1, -1, 2, -7, 16777217, -16777217, 1000003, 46341, -46341,
                                        (int64_t)std::numeric_limits<T>::max(), (int64_t)std::numeric_limits<T>::min(),
-                                       (int64_t)std::numeric_limits<T>::max() - 1, (int64_t)std::numeric_limits<T>::min() + 1};
-    std::vector<int64_t> xs, ys;
-    for (int64_t x : vals) for (int64_t y : vals) { xs.push_back(x); ys.push_back(y); }
+                                       (int64_t)std::numeric_limits<T>::max() - 1, (int64_t)std::numeric_limits<T>::min() + 1,
+                                       5, 31, 32, 33, 63, 64, 0x80000000LL, 0xFFFFFFFFLL, 0x7FFFFFFF00000001LL};
+    std::vector<int64_t> xs, ys;   // canonical payloads of the type
+    for (int64_t x : vals) for (int64_t y : vals) { xs.push_back((int64_t)(T)x); ys.push_back((int64_t)(T)y); }
     const int64_t n = (int64_t)xs.size();
     const Shape sh{{n}};
     auto lit = [&](const std::vector<int64_t>& v) {
         if (dt == DType::I32) { std::vector<int32_t> d(v.begin(), v.end()); return Literal::makeI32(sh, d); }
+        if (dt == DType::U32) { std::vector<uint32_t> d(v.begin(), v.end()); return Literal::makeU32(sh, d); }
+        if (dt == DType::U64) { std::vector<uint64_t> d(v.begin(), v.end()); return Literal::makeU64(sh, d); }
         return Literal::makeI64(sh, v);
     };
     int checked = 0;
     const HloOp bin[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Remainder, HloOp::Maximum,
-                         HloOp::Minimum, HloOp::And, HloOp::Or, HloOp::Xor};
+                         HloOp::Minimum, HloOp::And, HloOp::Or, HloOp::Xor, HloOp::ShiftLeft,
+                         HloOp::ShiftRightArithmetic, HloOp::ShiftRightLogical};
     for (HloOp op : bin) {
         HloModule m;
         const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
@@ -93,7 +113,7 @@ static int run(DType dt) {
         m.compare(a, b, dir);
         const Literal out = m.evaluate({lit(xs), lit(ys)});
         for (int64_t i = 0; i < n; ++i) {
-            const int64_t x = xs[(size_t)i], y = ys[(size_t)i];
+            const T x = (T)xs[(size_t)i], y = (T)ys[(size_t)i];
             const std::string d = dir;
             const bool c = d == "GT" ? x > y : d == "GE" ? x >= y : d == "LT" ? x < y : d == "LE" ? x <= y : d == "EQ" ? x == y : x != y;
             assert(out.data[(size_t)i] == (c ? 1.0f : 0.0f) && "integer Compare is exact");
@@ -104,25 +124,26 @@ static int run(DType dt) {
     {
         HloModule m;
         const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
-        const int three = m.constant(dt == DType::I32 ? Literal::makeI32(sh, std::vector<int32_t>((size_t)n, 3))
-                                                      : Literal::makeI64(sh, std::vector<int64_t>((size_t)n, 3)));
+        const int three = m.constant(lit(std::vector<int64_t>((size_t)n, 3)));
         const int s = m.binary(HloOp::Subtract, m.binary(HloOp::Multiply, m.binary(HloOp::Add, a, b), three), b);
         m.select(m.compare(s, a, "GT"), s, a);
         const Literal out = m.evaluate({lit(xs), lit(ys)});
         for (int64_t i = 0; i < n; ++i) {
             const int64_t x = xs[(size_t)i], y = ys[(size_t)i];
             const int64_t v = refOp<T>(HloOp::Subtract, refOp<T>(HloOp::Multiply, refOp<T>(HloOp::Add, x, y), 3), y);
-            assert(out.exactIntegerAt((size_t)i) == (v > x ? v : x) && "integer chain");
+            assert(out.exactIntegerAt((size_t)i) == ((T)v > (T)x ? v : x) && "integer chain");
             ++checked;
         }
     }
-    std::printf("[int] %s: %d exact results\n", dt == DType::I32 ? "I32" : "I64", checked);
+    std::printf("[int] %s: %d exact results\n", typeName(dt), checked);
     return checked;
 }
 
 int main() {
     run<int32_t>(DType::I32);
     run<int64_t>(DType::I64);
+    run<uint32_t>(DType::U32);
+    run<uint64_t>(DType::U64);
 
     // an integer result as an index: table[i + j] through DynamicSlice
     {
@@ -233,6 +254,103 @@ int main() {
         } catch (const std::exception& e) { threw = true; err = e.what(); }
         assert(threw && "integer + float must be rejected");
         std::printf("[int] integer + float rejected: %s\n", err.c_str());
+    }
+
+    // Convert between signed and unsigned types: I32 -> U32 / U64 reinterprets with sign
+    // extension, U32 -> I32 wraps, U64 -> F32 is the unsigned value, float -> U32 / U64
+    // saturates at 0 and the maximum
+    {
+        HloModule m;
+        const int i = m.parameter(0, Shape{{3}}, DType::I32);
+        const int u = m.parameter(1, Shape{{3}}, DType::U32);
+        const int f = m.parameter(2, Shape{{4}});
+        const int big = m.parameter(3, Shape{{2}}, DType::U64);
+        m.tuple({m.convert(i, DType::U32), m.convert(i, DType::U64), m.convert(u, DType::I32), m.convert(u, DType::I64),
+                 m.convert(f, DType::U32), m.convert(f, DType::U64), m.convert(big, DType::F32), m.convert(big, DType::U32)});
+        const std::vector<Literal> in = {Literal::makeI32(Shape{{3}}, {-1, 7, -2147483647 - 1}),
+                                         Literal::makeU32(Shape{{3}}, {4294967295u, 7u, 2147483648u}),
+                                         Literal::make(Shape{{4}}, {-3.5f, 3.9f, 5e9f, 3e19f}),
+                                         Literal::makeU64(Shape{{2}}, {18446744073709551615ull, 0x100000005ull})};
+        for (int pass = 0; pass < 2; ++pass) {
+            HloModule mm;
+            if (pass == 0) mm = m;
+            else { const bool ok = deserialize(serialize(m), mm); assert(ok && "unsigned Converts must round-trip"); }
+            const std::vector<Literal> r = mm.evaluateMulti(in);
+            assert(r[0].exactIntegerType() == DType::U32 && r[0].exactIntegerAt(0) == 4294967295LL && r[0].exactIntegerAt(2) == 2147483648LL &&
+                   "I32 -> U32");
+            assert(r[1].exactIntegerType() == DType::U64 && r[1].exactIntegerAt(0) == -1 && r[1].exactIntegerAt(1) == 7 && "I32 -> U64 sign-extends");
+            assert(r[2].exactIntegerAt(0) == -1 && r[2].exactIntegerAt(2) == -2147483647 - 1 && "U32 -> I32 wraps");
+            assert(r[3].exactIntegerAt(0) == 4294967295LL && "U32 -> I64 is the value");
+            assert(r[4].exactIntegerAt(0) == 0 && r[4].exactIntegerAt(1) == 3 && r[4].exactIntegerAt(2) == 4294967295LL && "float -> U32 saturates");
+            assert((uint64_t)r[5].exactIntegerAt(2) == 5000000000ull && (uint64_t)r[5].exactIntegerAt(3) == 18446744073709551615ull &&
+                   "float -> U64 saturates");
+            assert(r[6].data[0] == 18446744073709551616.0f && r[6].data[1] == 4294967296.0f && "U64 -> F32 is the unsigned value");
+            assert(r[7].exactIntegerAt(0) == 4294967295LL && r[7].exactIntegerAt(1) == 5 && "U64 -> U32 truncates");
+        }
+        std::printf("[int] Convert across signed / unsigned types (round-tripped): ok\n");
+    }
+
+    // BitcastConvert: F32 <-> I32 / U32 bit patterns, exact through serialization (CVT1);
+    // a 64-bit operand is rejected
+    {
+        HloModule m;
+        const int f = m.parameter(0, Shape{{5}});
+        const int bi = m.bitcastConvert(f, DType::I32);
+        const int bu = m.bitcastConvert(f, DType::U32);
+        const int back = m.bitcastConvert(m.binary(HloOp::Or, bu, m.constant(Literal::makeU32(Shape{{5}}, std::vector<uint32_t>(5, 1u)))),
+                                          DType::F32);
+        m.tuple({bi, bu, back});
+        const std::vector<float> xs = {1.0f, -2.5f, 0.0f, -0.0f, 3.4e38f};
+        for (int pass = 0; pass < 2; ++pass) {
+            HloModule mm;
+            if (pass == 0) mm = m;
+            else { const bool ok = deserialize(serialize(m), mm); assert(ok && "BitcastConvert must round-trip"); }
+            const std::vector<Literal> r = mm.evaluateMulti({Literal::make(Shape{{5}}, xs)});
+            for (int k = 0; k < 5; ++k) {
+                uint32_t bits; std::memcpy(&bits, &xs[(size_t)k], 4);
+                assert(r[0].exactIntegerAt((size_t)k) == (int64_t)(int32_t)bits && "F32 -> I32 bits");
+                assert(r[1].exactIntegerAt((size_t)k) == (int64_t)bits && "F32 -> U32 bits");
+                uint32_t got; std::memcpy(&got, &r[2].data[(size_t)k], 4);
+                assert(got == (bits | 1u) && "U32 -> F32 bits");
+            }
+        }
+        HloModule bad;
+        bad.bitcastConvert(bad.parameter(0, Shape{{2}}, DType::I64), DType::F32);
+        std::string err;
+        assert(!bad.validate(err) && "a 64-bit BitcastConvert operand must be rejected");
+        std::printf("[int] BitcastConvert F32 <-> I32 / U32 (round-tripped; 64-bit rejected: %s): ok\n", err.c_str());
+    }
+
+    // unsigned Reduce: max / min compare unsigned, sum wraps at 2^32
+    {
+        HloModule m;
+        const int x = m.parameter(0, Shape{{4}}, DType::U32);
+        m.tuple({m.reduce(x, {0}, "max", 0.0f), m.reduce(x, {0}, "min", 4294967295.0f), m.reduce(x, {0}, "sum", 0.0f)});
+        const std::vector<Literal> r = m.evaluateMulti({Literal::makeU32(Shape{{4}}, {4294967295u, 1u, 2147483648u, 9u})});
+        assert(r[0].exactIntegerAt(0) == 4294967295LL && r[1].exactIntegerAt(0) == 1 && "unsigned max / min");
+        assert(r[2].exactIntegerAt(0) == (int64_t)(uint32_t)(4294967295u + 1u + 2147483648u + 9u) && "unsigned sum wraps");
+        std::printf("[int] U32 Reduce max / min / sum: ok\n");
+    }
+
+    // ErfInv: the inverse of erf to float precision; erfinv(+-1) = +-inf, |x| > 1 -> NaN
+    {
+        HloModule m;
+        m.unary(HloOp::ErfInv, m.parameter(0, Shape{{1}}));
+        double worst = 0.0;
+        for (int k = -999; k <= 999; ++k) {
+            const double y = k / 1000.0;
+            const float got = m.evaluate({Literal::make(Shape{{1}}, {(float)y})}).data[0];
+            const double err = std::fabs(std::erf((double)got) - (double)(float)y);
+            const double slope = 1.1283791670955126 * std::exp(-(double)got * got);   // d erf / dx at the result
+            worst = std::max(worst, err / slope / std::max(1.0, std::fabs((double)got)));
+        }
+        assert(worst < 1e-6 && "ErfInv inverts erf to float precision");
+        const Literal e = m.evaluate({Literal::make(Shape{{1}}, {1.0f})});
+        const Literal e2 = m.evaluate({Literal::make(Shape{{1}}, {-1.0f})});
+        const Literal e3 = m.evaluate({Literal::make(Shape{{1}}, {1.5f})});
+        assert(std::isinf(e.data[0]) && e.data[0] > 0 && std::isinf(e2.data[0]) && e2.data[0] < 0 && std::isnan(e3.data[0]) &&
+               "ErfInv edges");
+        std::printf("[int] ErfInv: worst relative error %.2e: ok\n", worst);
     }
     std::printf("HLO INTEGER ARITHMETIC PASS\n");
     return 0;

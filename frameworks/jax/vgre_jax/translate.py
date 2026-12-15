@@ -26,6 +26,8 @@ _BINARY = {
     "stablehlo.multiply": "Multiply", "stablehlo.divide": "Divide",
     "stablehlo.maximum": "Maximum", "stablehlo.minimum": "Minimum",
     "stablehlo.power": "Power", "stablehlo.remainder": "Remainder",
+    "stablehlo.shift_left": "ShiftLeft", "stablehlo.shift_right_arithmetic": "ShiftRightArithmetic",
+    "stablehlo.shift_right_logical": "ShiftRightLogical",
     "stablehlo.and": "And", "stablehlo.or": "Or", "stablehlo.xor": "Xor",
 }
 _UNARY = {
@@ -39,7 +41,7 @@ _UNARY = {
     "stablehlo.not": "Not", "stablehlo.is_finite": "IsFinite",
     "stablehlo.round_nearest_even": "RoundNearestEven",
     "stablehlo.round_nearest_afz": "RoundNearestAfz",
-    "chlo.erf": "Erf", "chlo.erfc": "Erfc",
+    "chlo.erf": "Erf", "chlo.erfc": "Erfc", "chlo.erf_inv": "ErfInv",
 }
 _REDUCE_KIND = {
     "stablehlo.add": "sum", "stablehlo.maximum": "max",
@@ -56,9 +58,10 @@ def _elem(value) -> str:
 
 
 def _int_kind(value):
-    """'i32' / 'i64' for a signed 32 / 64-bit integer tensor, else None (floats, i1)."""
+    """'i32' / 'i64' / 'u32' for a 32 / 64-bit signed or 32-bit unsigned integer tensor,
+    else None (floats, i1)."""
     t = _elem(value)
-    return t if t in ("i32", "i64") else None
+    return {"ui32": "u32", "ui64": "u64", "i32": "i32", "i64": "i64"}.get(t)
 
 
 def _const_ints(attr, numel: int):
@@ -347,12 +350,21 @@ class Translator:
             return rt.select(b, ref(0), ref(1), ref(2)), None
         if name == "stablehlo.reduce":
             return self._emit_reduce(rt, b, op, ref, const_scalar), None
+        if name == "stablehlo.bitcast_convert":
+            if not self._typed:
+                raise NotImplementedError("bitcast_convert needs exact integer tensors")
+            dkind = _int_kind(op.results[0])
+            if _elem(op.results[0]) == "f32" and _int_kind(op.operands[0]) in ("i32", "u32"):
+                return rt.bitcast_convert(b, ref(0), "f32"), None
+            if dkind in ("i32", "u32") and _elem(op.operands[0]) == "f32":
+                return rt.bitcast_convert(b, ref(0), dkind), None
+            raise NotImplementedError(f"bitcast_convert {_elem(op.operands[0])} -> {_elem(op.results[0])}")
         if name == "stablehlo.convert":
             src, dst = _elem(op.operands[0]), _elem(op.results[0])
             sc = const_scalar.get(op.operands[0])
             if self._typed:
                 dkind, skind = _int_kind(op.results[0]), _int_kind(op.operands[0])
-                if dst.startswith("ui") or src.startswith("ui"):
+                if (dst.startswith("ui") and dst not in ("ui32", "ui64")) or (src.startswith("ui") and src not in ("ui32", "ui64")):
                     raise NotImplementedError(f"unsigned integer convert {src} -> {dst}")
                 if dkind:                                   # to an exact integer
                     return rt.convert(b, ref(0), dkind), sc
@@ -507,7 +519,7 @@ class Executable:
         self.param_dtypes = param_dtypes or []
 
     def _inputs(self, inputs):
-        np_type = {"f32": np.float32, "i32": np.int32, "i64": np.int64}
+        np_type = {"f32": np.float32, "i32": np.int32, "i64": np.int64, "u32": np.uint32, "u64": np.uint64}
         return [np.asarray(x, dtype=np_type[self.param_dtypes[i]] if i < len(self.param_dtypes) else np.float32)
                 for i, x in enumerate(inputs)]
 

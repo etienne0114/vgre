@@ -32,6 +32,7 @@ OP = {
     "Sort": 45, "ReduceGeneral": 46, "And": 47, "Or": 48, "Xor": 49, "Not": 50,
     "Scatter": 51, "IsFinite": 52, "RoundNearestEven": 53, "RoundNearestAfz": 54,
     "Convert": 55, "Remainder": 56,
+    "ShiftLeft": 57, "ShiftRightArithmetic": 58, "ShiftRightLogical": 59, "BitcastConvert": 60, "ErfInv": 61,
 }
 
 _I64P = POINTER(c_int64)
@@ -116,6 +117,12 @@ class VgreHlo:
         L.vgre_xla_b_constant_i64.restype = c_int
         L.vgre_xla_b_convert.argtypes = [c_uint64, c_int, c_int]
         L.vgre_xla_b_convert.restype = c_int
+        L.vgre_xla_b_bitcast_convert.argtypes = [c_uint64, c_int, c_int]
+        L.vgre_xla_b_bitcast_convert.restype = c_int
+        L.vgre_xla_b_constant_u32.argtypes = [c_uint64, _I64P, c_int, POINTER(ctypes.c_uint32), c_int]
+        L.vgre_xla_b_constant_u32.restype = c_int
+        L.vgre_xla_b_constant_u64.argtypes = [c_uint64, _I64P, c_int, POINTER(ctypes.c_uint64), c_int]
+        L.vgre_xla_b_constant_u64.restype = c_int
         L.vgre_xla_execute_multi_exact.argtypes = [c_uint64, POINTER(c_void_p), _I64P, POINTER(c_int), c_int,
                                                    _F32P, _I64P, c_int64, POINTER(c_int), c_int]
         L.vgre_xla_execute_multi_exact.restype = c_int64
@@ -207,7 +214,7 @@ class VgreHlo:
         return _ck(self.lib.vgre_xla_b_constant(b, a, n, fa, len(flat)), "constant")
 
     # dtype names for the typed calls: "f32", "i32", "i64" (VGRE_XLA_F32 / _I32 / _I64)
-    DTYPE = {"f32": 0, "i32": 1, "i64": 2}
+    DTYPE = {"f32": 0, "i32": 1, "i64": 2, "u32": 3, "u64": 4}
 
     def parameter_typed(self, b, index, dims, dtype):
         a, n = _i64arr(dims)
@@ -219,12 +226,23 @@ class VgreHlo:
             flat = np.asarray(data, dtype=np.int32).ravel()
             arr = (ctypes.c_int32 * len(flat))(*flat.tolist())
             return _ck(self.lib.vgre_xla_b_constant_i32(b, a, n, arr, len(flat)), "constant_i32")
+        if dtype == "u64":
+            flat = np.asarray(data, dtype=np.uint64).ravel()
+            arr = (ctypes.c_uint64 * len(flat))(*flat.tolist())
+            return _ck(self.lib.vgre_xla_b_constant_u64(b, a, n, arr, len(flat)), "constant_u64")
+        if dtype == "u32":
+            flat = np.asarray(data, dtype=np.uint32).ravel()
+            arr = (ctypes.c_uint32 * len(flat))(*flat.tolist())
+            return _ck(self.lib.vgre_xla_b_constant_u32(b, a, n, arr, len(flat)), "constant_u32")
         flat = np.asarray(data, dtype=np.int64).ravel()
         arr = (c_int64 * len(flat))(*flat.tolist())
         return _ck(self.lib.vgre_xla_b_constant_i64(b, a, n, arr, len(flat)), "constant_i64")
 
     def convert(self, b, x, dtype):
         return _ck(self.lib.vgre_xla_b_convert(b, x, self.DTYPE[dtype]), "convert")
+
+    def bitcast_convert(self, b, x, dtype):
+        return _ck(self.lib.vgre_xla_b_bitcast_convert(b, x, self.DTYPE[dtype]), "bitcast_convert")
 
     def binary(self, b, op, lhs, rhs):
         return _ck(self.lib.vgre_xla_b_binary(b, OP[op], lhs, rhs), "binary")
@@ -425,7 +443,11 @@ class VgreHlo:
         keep, ptrs, numels, dtypes = [], [], [], []
         for x in inputs:
             a = np.asarray(x)
-            if a.dtype == np.int32:
+            if a.dtype == np.uint64:
+                buf, dt = np.ascontiguousarray(a.ravel()), 4
+            elif a.dtype == np.uint32:
+                buf, dt = np.ascontiguousarray(a.ravel()), 3
+            elif a.dtype == np.int32:
                 buf, dt = np.ascontiguousarray(a.ravel()), 1
             elif a.dtype == np.int64:
                 buf, dt = np.ascontiguousarray(a.ravel()), 2
@@ -453,6 +475,10 @@ class VgreHlo:
         for k, cnt in enumerate(out_numels):
             if out_dt[k] == 1:
                 res.append(flat_i[off:off + cnt].astype(np.int32))
+            elif out_dt[k] == 3:
+                res.append(flat_i[off:off + cnt].astype(np.uint32))
+            elif out_dt[k] == 4:
+                res.append(flat_i[off:off + cnt].view(np.uint64).copy())
             elif out_dt[k] == 2:
                 res.append(flat_i[off:off + cnt].copy())
             else:

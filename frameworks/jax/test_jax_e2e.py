@@ -44,9 +44,10 @@ def case(name, f, *args):
     FAIL += (not ok)
 
 
-def int_case(name, f, *args):
-    """Integer inputs as int32: the result must equal JAX's exactly (and an integer
-    output must come back as int32) — beyond 2^24, where float32 cannot hold them."""
+def int_case(name, f, *args, exact_float=False):
+    """Integer inputs as int32 / uint32: the result must equal JAX's exactly (and an integer
+    output must come back with JAX's integer dtype) — beyond 2^24, where float32 cannot
+    hold them. exact_float: float outputs must be bit-identical too."""
     global PASS, FAIL
     jit = jax.jit(f)
     refs = jax.tree_util.tree_leaves(jit(*args))
@@ -61,6 +62,8 @@ def int_case(name, f, *args):
         r = np.asarray(r).ravel()
         if np.issubdtype(r.dtype, np.integer):
             ok = ok and g.dtype == r.dtype and np.array_equal(g, r)
+        elif exact_float:
+            ok = ok and g.dtype == r.dtype and np.array_equal(g.view(np.uint32), r.view(np.uint32))
         else:
             ok = ok and np.allclose(g, r, rtol=1e-6, atol=1e-6)
     print(f"  {'PASS' if ok else 'FAIL'}  {name}"
@@ -357,6 +360,24 @@ def main():
              np.array([7, -7, 7, -7, 16777219, -16777219, 0, 5], np.int32),
              np.array([3, 3, -3, -3, 10, 10, 4, -2], np.int32))
 
+    # unsigned integers, shifts and bit reinterpretation: the threefry PRNG behind jax.random
+    u = np.array([0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678, 3000000000], dtype=np.uint32)
+    sh = np.array([0, 1, 31, 32, 4, 40], dtype=np.uint32)
+    int_case("uint32 << >> (logical, arithmetic on int32) incl. amounts >= 32",
+             lambda a, s: (a << s, a >> s, a.astype(jnp.int32) >> s.astype(jnp.int32), a + a * a), u, sh)
+    int_case("uint32 max / min / // / % / compare",
+             lambda a, s: (jnp.maximum(a, s), jnp.minimum(a, s), a // (s + 1), a % (s + 1), (a > s).astype(jnp.uint32)), u, sh)
+    int_case("float32 <-> uint32 bitcast", lambda x: (jax.lax.bitcast_convert_type(x, jnp.uint32),
+                                                      jax.lax.bitcast_convert_type(jax.lax.bitcast_convert_type(x, jnp.uint32) | 1,
+                                                                                   jnp.float32)),
+             np.array([1.0, -2.5, 0.0, 3.4e38], np.float32), exact_float=True)
+    key = jax.random.PRNGKey(1234)
+    int_case("jax.random.bits (threefry, exact)", lambda k: jax.random.bits(k, (64,)), key)
+    int_case("jax.random.randint (exact)", lambda k: jax.random.randint(k, (64,), -1000, 1000), key)
+    int_case("jax.random.uniform (bit-identical)", lambda k: jax.random.uniform(k, (64,)), key, exact_float=True)
+    int_case("jax.random.split + uniform (bit-identical)",
+             lambda k: jax.random.uniform(jax.random.split(k)[1], (16,)), key, exact_float=True)
+    int_case("jax.random.normal (erf_inv, within 1e-6)", lambda k: jax.random.normal(k, (64,)), key)
     print(f"\n{PASS} / {PASS + FAIL} passed")
     return 0 if FAIL == 0 else 1
 

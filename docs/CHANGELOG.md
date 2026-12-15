@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Unsigned integers, shifts, BitcastConvert, ErfInv: `jax.random` runs exactly
+
+- Exact integer tensors gain `U32` (value in the payload) and `U64` (bit pattern) types
+  (`Literal::makeU32` / `makeU64`, C ABI dtypes `VGRE_XLA_U32` / `VGRE_XLA_U64`,
+  `vgre_xla_b_constant_u32` / `_u64`). Every integer op is width- and signedness-aware:
+  unsigned divide / remainder / max / min / compare / Reduce, `Sign` 0 / 1, Convert between
+  all four types (wrap, sign extension) and saturating float → U32 / U64.
+- New ops `ShiftLeft`, `ShiftRightArithmetic`, `ShiftRightLogical` (amount read unsigned;
+  ≥ the width gives 0, or the sign for an arithmetic shift), `BitcastConvert` (32-bit
+  F32 ↔ I32 / U32; recorded in the `CVT1` serialization extension; 64-bit operands are
+  rejected by validation) and `ErfInv` (Giles' float polynomial; ±1 → ±inf).
+- The JAX translator maps `ui32` / `ui64`, `stablehlo.shift_*`, `stablehlo.bitcast_convert`
+  and `chlo.erf_inv`. `jax.random.bits`, `randint`, `uniform` and `split` now match JAX
+  bit for bit (threefry on exact uint32); `jax.random.normal` is within 2.4e-7.
+- Tests: `XlaHloIntArith` runs the exhaustive op matrix (12,696 exact results per type) over
+  I32, I64, U32 and U64, plus cross-type Convert, BitcastConvert (serialization
+  round-tripped), unsigned Reduce and ErfInv (worst 5.8e-7 relative to erf's inverse);
+  `JaxStableHloBackend` grows to 79 cases (shifts, unsigned ops, bitcast, five `jax.random`
+  cases). Mutations caught: 11 of 12; the survivor (dropping the 32-bit mask on a left
+  shift) is equivalent because the result is truncated to the type anyway. An ErfInv
+  coefficient mutant survived a 4e-6 bound at first; the bound is now 1e-6 and catches it.
+
 ## 2026-12-15 — Bitwise And / Or / Xor / Not on exact integers
 
 - And, Or, Xor and Not on exact I32 / I64 tensors are bitwise (StableHLO's meaning for
