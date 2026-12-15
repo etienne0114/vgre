@@ -33,6 +33,10 @@ static int64_t refOp(HloOp op, int64_t x, int64_t y) {
         case HloOp::Multiply: return (T)(U)((U)a * (U)b);
         case HloOp::Divide: return b == 0 ? -1 : (a == std::numeric_limits<T>::min() && b == -1) ? a : a / b;
         case HloOp::Remainder: return b == 0 ? a : (a == std::numeric_limits<T>::min() && b == -1) ? 0 : a % b;
+        case HloOp::And: return a & b;
+        case HloOp::Or: return a | b;
+        case HloOp::Xor: return a ^ b;
+        case HloOp::Not: return (T)~a;
         case HloOp::Maximum: return a > b ? a : b;
         case HloOp::Minimum: return a < b ? a : b;
         case HloOp::Negate: return (T)(U)((U)0 - (U)a);
@@ -56,7 +60,7 @@ static int run(DType dt) {
     };
     int checked = 0;
     const HloOp bin[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Remainder, HloOp::Maximum,
-                         HloOp::Minimum};
+                         HloOp::Minimum, HloOp::And, HloOp::Or, HloOp::Xor};
     for (HloOp op : bin) {
         HloModule m;
         const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
@@ -73,7 +77,7 @@ static int run(DType dt) {
             ++checked;
         }
     }
-    for (HloOp op : {HloOp::Negate, HloOp::Abs, HloOp::Sign}) {
+    for (HloOp op : {HloOp::Negate, HloOp::Abs, HloOp::Sign, HloOp::Not}) {
         HloModule m;
         const int a = m.parameter(0, sh, dt);
         m.unary(op, a);

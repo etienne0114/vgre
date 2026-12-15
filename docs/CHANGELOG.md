@@ -4,6 +4,14 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Bitwise And / Or / Xor / Not on exact integers
+
+- And, Or, Xor and Not on exact I32 / I64 tensors are bitwise (StableHLO's meaning for
+  integers); on 0 / 1 float predicates (JAX's `i1`) they stay boolean. `XlaHloIntArith`
+  covers them over the value pairs (4,116 exact results per type); `JaxStableHloBackend`
+  (71 cases) adds `(i & j) ^ (i | 255)` and `~i` on int32 values past 2^24; a mutation of
+  Xor is caught.
+
 ## 2026-12-15 — Exact integers through While; Remainder
 
 - A `While` may carry exact integer elements: each carried element's type must agree

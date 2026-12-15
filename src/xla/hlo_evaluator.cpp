@@ -727,6 +727,7 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
             // both operands exact integers of one type; mixing with float stays rejected.
             case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
             case HloOp::Remainder: case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
+            case HloOp::And: case HloOp::Or: case HloOp::Xor:   // bitwise on integers (boolean on 0 / 1 floats)
                 if (anyExactOperand()) {
                     DType t = DType::F32;
                     if (I.operands.size() != 2 || !sameExactType(I, {0, 1}, t) ||
@@ -738,7 +739,7 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                     if (I.op != HloOp::Compare) outputType = t;   // Compare gives a 0 / 1 predicate
                 }
                 break;
-            case HloOp::Negate: case HloOp::Abs: case HloOp::Sign:
+            case HloOp::Negate: case HloOp::Abs: case HloOp::Sign: case HloOp::Not:
                 if (I.operands.size() == 1 && isIndexIntegerType(inputType(0))) outputType = inputType(0);
                 break;
             case HloOp::Tuple:     // carries its elements' exact values (multi-output roots)
@@ -976,7 +977,7 @@ float evalFusedElement(const HloInstruction& I,
 // Integer arithmetic on exact integer operands, computed from the integer payload with
 // the width of the tensor's type (I32 / I64): + - * wrap (two's complement), / truncates
 // toward zero with x / 0 = -1 and MIN / -1 = MIN, % truncates with x % 0 = x and
-// MIN % -1 = 0 (XLA's CPU results), max / min / abs /
+// MIN % -1 = 0 (XLA's CPU results), And / Or / Xor / Not bitwise, max / min / abs /
 // sign / negate exact, Compare from the exact values (a 0 / 1 predicate). The float view
 // of an integer result is its (rounded) value. Returns false for other instructions.
 int64_t saturateToInteger(float f, DType to) {
@@ -1054,14 +1055,15 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
         case HloOp::Remainder: case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
-        case HloOp::Negate: case HloOp::Abs: case HloOp::Sign: break;
+        case HloOp::And: case HloOp::Or: case HloOp::Xor:
+        case HloOp::Negate: case HloOp::Abs: case HloOp::Sign: case HloOp::Not: break;
         default: return false;
     }
     if (I.operands.empty()) return false;
     const Literal& a = vals[(size_t)I.operands[0]];
     if (!a.hasExactIntegerPayload()) return false;
     const DType t = a.exactIntegerType();
-    const bool unary = I.op == HloOp::Negate || I.op == HloOp::Abs || I.op == HloOp::Sign;
+    const bool unary = I.op == HloOp::Negate || I.op == HloOp::Abs || I.op == HloOp::Sign || I.op == HloOp::Not;
     const Literal* b = nullptr;
     if (!unary) {
         if (I.operands.size() != 2) return false;
@@ -1087,6 +1089,10 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
             case HloOp::Negate: r[(size_t)i] = wrap(0 - (uint64_t)x); break;
             case HloOp::Abs: r[(size_t)i] = x < 0 ? wrap(0 - (uint64_t)x) : x; break;
             case HloOp::Sign: r[(size_t)i] = (x > 0) - (x < 0); break;
+            case HloOp::And: r[(size_t)i] = x & y; break;   // bitwise (the integers' two's-complement bits)
+            case HloOp::Or: r[(size_t)i] = x | y; break;
+            case HloOp::Xor: r[(size_t)i] = x ^ y; break;
+            case HloOp::Not: r[(size_t)i] = ~x; break;
             default: {   // Compare
                 const std::string& d = I.compare_dir;
                 const bool c = d == "GT" ? x > y : d == "GE" ? x >= y : d == "LT" ? x < y :

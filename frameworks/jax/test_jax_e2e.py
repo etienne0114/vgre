@@ -350,6 +350,7 @@ def main():
             x, c = s
             return jnp.where(x % 2 == 0, x // 2, 3 * x + 1), c + 1
         return jax.lax.while_loop(cond, body, (n, jnp.int32(0)))[1]
+    int_case("int32 bitwise & | ^ ~", lambda i, j: ((i & j) ^ (i | 255), ~i), big, small)
     for n in (27, 97, 871):
         int_case(f"while_loop collatz steps of {n} (int32)", collatz_steps, np.int32(n))
     int_case("int32 % and // (negative operands)", lambda i, j: (i % j, i // j),
