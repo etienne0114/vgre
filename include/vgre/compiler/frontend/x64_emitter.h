@@ -325,6 +325,8 @@ struct X64 {
         else { u8(0x66); u8(0x0F); u8(0x3A); }
         u8(0x08); u8((uint8_t)(0xC0 | (dst << 3) | src)); u8(imm);
     }
+    // cvtps2dq dst, src: float lanes → int32 under the MXCSR mode (round to nearest even)
+    void cvtps2dq(int dst, int src) { pfx66(0); u8(0x5B); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
     void leaSlot(int reg, int off) { u8(0x48); u8(0x8D); slot(reg, off); }          // lea r64, [slot]
     void movabsReg(int reg, uint64_t v) { u8(0x48); u8((uint8_t)(0xB8 | reg)); for (int i = 0; i < 8; ++i) u8((uint8_t)(v >> (8 * i))); }
     void storeR64Slot(int reg, int off) { u8(0x48); u8(0x89); slot(reg, off); }    // mov [slot], r64

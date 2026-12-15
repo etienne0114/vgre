@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — exp / tanh / log / logistic: in-tree, vectorized, the same on every host
+
+- The HLO evaluator's `Exp`, `Tanh`, `Log` and `Logistic` no longer call libm: VGRE's own
+  implementations (`detail::vexp` / `vtanh` / `vlog` in `hlo_evaluator.cpp`; Cephes-style
+  range reduction and minimax polynomials, branch-free) give the same bits on Linux, macOS,
+  Windows and AArch64, where the platform libms differ in the last bit. Checked over every
+  one of the 2^32 floats against a double-precision reference: exp ≤ 0.99 ulp (including
+  gradual underflow to subnormals and overflow to inf), tanh ≤ 1.33 ulp, log ≤ 0.83 ulp
+  (subnormal inputs included); NaN, ±0, ±inf and negative-log cases follow C.
+- The fused-region JIT emits each of them as packed SSE / AVX code, line for line the
+  scalar sequence (`emitExp` / `emitTanh` / `emitLog`), instead of a per-lane callback.
+  1024², best of 20, Alder Lake laptop, fused (parameters taken over): exp(x·broadcast(s·s))
+  1.19 → 0.75 ms (0.58); silu(x + bias) 1.19 → 0.72 ms (0.56); the 1-D six-op graph with
+  tanh and logistic 3.5 → 1.8 ms. Elementwise nodes under a layout op (transpose(tanh(…)))
+  still run in the block program; erf still calls libm.
+- The HLO evaluator and the JIT are built without floating-point contraction
+  (`-ffp-contract=off`, `/fp:precise`): a compiler fusing `a * b + c` into an FMA (AArch64,
+  `-march=native`) would otherwise give bits the JIT and other hosts do not.
+- `XlaFusionJit` adds the accuracy sweep (8.4 M floats: every 509th bit pattern plus the
+  neighbourhoods of the branch points) and the special values; unary ops now also run over
+  uniformly random bit patterns. Mutations caught: 21 of 22 (the survivor, an arithmetic
+  instead of logical shift for the exponent split, is equivalent: only the low nine bits
+  reach the result).
+
 ## 2026-12-15 — Parameters taken over instead of copied
 
 - `HloModule::evaluate` / `evaluateMulti` gain `std::vector<Literal>&&` overloads that take

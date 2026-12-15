@@ -28,6 +28,10 @@ namespace detail {
 // The evaluator's scalar elementwise semantics (defined in hlo_evaluator.cpp).
 float applyUnary(HloOp op, float a);
 float applyBinary(HloOp op, float a, float b);
+// VGRE's own exp / tanh / log (the same bits on every host; see hlo_evaluator.cpp).
+float vexp(float x);
+float vtanh(float x);
+float vlog(float x);
 }  // namespace detail
 
 namespace fusion_jit {

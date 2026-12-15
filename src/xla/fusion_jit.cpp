@@ -54,11 +54,13 @@ using compiler::frontend::x64::kWinFrame;
 // Frame slots, as offsets for X64::slot() with vshift = kWinFrame: the bytes at
 // [rsp + kWinFrame - off]. Scalars just below the pushed registers; vector slot k
 // at off 64 + 32k (32 bytes each), k = 0..5 the register spills, 6..7 the callback
-// buffer, 8.. the shared values. The lowest slot stays above the shadow space.
+// buffer, 8..12 the scratch of exp / tanh / log, 13.. the shared values. The lowest
+// slot stays above the shadow space.
 constexpr int kOffCtx = 8, kOffEnd = 16, kOffIdx = 24;
 constexpr int kRegs = 6;
 constexpr int kBufSlot = 7;
-constexpr int kFirstShared = 8, kMaxSlot = 32;
+constexpr int kSlotX = 8, kSlotN = 9, kSlotT = 10, kSlotU = 11, kSlotV = 12;   // math scratch
+constexpr int kFirstShared = 13, kMaxSlot = 32;
 inline int vslot(int k) { return 64 + 32 * k; }
 
 struct CallDesc {
@@ -134,6 +136,7 @@ struct Compiler {
             case HloOp::And: case HloOp::Or: case HloOp::Xor: case HloOp::Not:
             case HloOp::Negate: case HloOp::Abs: case HloOp::Sqrt: case HloOp::Rsqrt:
             case HloOp::Sign: case HloOp::IsFinite:
+            case HloOp::Exp: case HloOp::Tanh: case HloOp::Log: case HloOp::Logistic:
                 return false;
             case HloOp::Floor: case HloOp::Ceil: case HloOp::RoundNearestEven:
                 return t.lanes == 4 && !t.sse41;
@@ -145,7 +148,9 @@ struct Compiler {
     int opTemps(const Node& n) const {
         if (isCall(n)) return n.numOperands;
         switch (n.op) {
-            case HloOp::Select: case HloOp::Sign: return 4;
+            case HloOp::Select: case HloOp::Sign: case HloOp::Exp: case HloOp::Tanh:
+            case HloOp::Logistic: return 4;
+            case HloOp::Log: return 5;
             case HloOp::And: case HloOp::Or: case HloOp::Xor: return 3;
             case HloOp::Sqrt: case HloOp::Floor: case HloOp::Ceil: case HloOp::RoundNearestEven: return 1;
             default: return 2;
@@ -154,6 +159,104 @@ struct Compiler {
 
     void constant(int r, uint32_t bits) { a.movImmEax(bits); a.movdP(r); a.broadcastLane0(r); }
     void zero(int r) { a.arithPs(0x57, r, r); }   // xorps r, r
+    void cf(int r, float v) { uint32_t u; std::memcpy(&u, &v, 4); constant(r, u); }
+    void ld(int r, int k) { a.movupsLoadSlot(r, vslot(k)); }
+    void st(int r, int k) { a.movupsStoreSlot(r, vslot(k)); }
+    // dst = mask ? x : y  (mask, x, y in registers; mask and y are overwritten)
+    void blend(int dst, int mask, int x, int y) {
+        a.arithPs(0x54, x, mask);    // x & mask
+        a.arithPs(0x55, mask, y);    // ~mask & y
+        a.arithPs(0x56, mask, x);
+        if (dst != mask) a.movapsP(dst, mask);
+    }
+
+    // The packed forms of detail::vexp / vtanh / vlog (hlo_evaluator.cpp), line for line.
+    // A holds x on entry and the result on exit; B, C, D (and E for log) are scratch.
+    void emitExp(int A, int B, int C, int D) {
+        st(A, kSlotX);
+        cf(B, -104.0f); a.arithPs(0x5F, A, B);           // xc = x > -104 ? x : -104
+        cf(B, 88.8f);   a.arithPs(0x5D, A, B);           // xc < 88.8 ? xc : 88.8
+        cf(B, 1.44269504088896341f); a.arithPs(0x59, B, A);
+        a.cvtps2dq(B, B);                                // ni
+        st(B, kSlotN);
+        a.cvtdq2ps(B);                                   // n
+        cf(C, 0.693359375f); a.arithPs(0x59, C, B); a.arithPs(0x5C, A, C);
+        cf(C, -2.12194440e-4f); a.arithPs(0x59, C, B); a.arithPs(0x5C, A, C);   // A = r
+        static const float P[] = {1.3981999507e-3f, 8.3334519073e-3f, 4.1665795894e-2f,
+                                  1.6666665459e-1f, 5.0000001201e-1f};
+        cf(B, 1.9875691500e-4f);
+        for (float c : P) { a.arithPs(0x59, B, A); cf(C, c); a.arithPs(0x58, B, C); }
+        a.movapsP(C, A); a.arithPs(0x59, C, A);          // r * r
+        a.arithPs(0x59, B, C); a.arithPs(0x58, B, A);    // p * r² + r
+        cf(C, 1.0f); a.arithPs(0x58, B, C);              // y
+        ld(A, kSlotN);                                   // ni
+        a.movapsP(C, A); a.shiftImm(4, C, 1);            // n1 = ni >> 1
+        a.intOp(0xFA, A, C);                             // n2 = ni - n1
+        constant(D, 127u);
+        a.intOp(0xFE, C, D); a.shiftImm(6, C, 23); a.arithPs(0x59, B, C);   // y * 2^n1
+        a.intOp(0xFE, A, D); a.shiftImm(6, A, 23); a.arithPs(0x59, B, A);   // * 2^n2
+        ld(A, kSlotX);                                   // x != x ? x + x : y
+        a.movapsP(C, A); a.cmpps(C, A, 3);
+        a.movapsP(D, A); a.arithPs(0x58, D, A);
+        blend(A, C, D, B);
+    }
+    void emitTanh(int A, int B, int C, int D) {
+        st(A, kSlotT);
+        a.movapsP(B, A); a.arithPs(0x59, B, A);          // z
+        static const float P[] = {2.06390887954e-2f, -5.37397155531e-2f, 1.33314422036e-1f,
+                                  -3.33332819422e-1f};
+        cf(C, -5.70498872745e-3f);
+        for (float c : P) { a.arithPs(0x59, C, B); cf(D, c); a.arithPs(0x58, C, D); }
+        a.movapsP(D, A); a.arithPs(0x59, D, B); a.arithPs(0x59, D, C); a.arithPs(0x58, D, A);
+        st(D, kSlotU);                                   // small = x * z * p + x
+        constant(B, 0x7FFFFFFFu); a.arithPs(0x54, A, B); // ax
+        st(A, kSlotV);
+        a.arithPs(0x58, A, A);
+        emitExp(A, B, C, D);                             // e = exp(ax + ax)
+        cf(B, 1.0f); a.arithPs(0x58, A, B);              // e + 1
+        cf(C, 2.0f); a.arithPs(0x5E, C, A);              // 2 / (e + 1)
+        a.movapsP(A, B); a.arithPs(0x5C, A, C);          // big = 1 - ...
+        ld(B, kSlotV); cf(C, 0.625f); a.cmpps(B, C, 1);  // ax < 0.625
+        ld(C, kSlotU);
+        blend(A, B, C, A);
+        ld(B, kSlotT); constant(C, 0x80000000u); a.arithPs(0x54, B, C); a.arithPs(0x56, A, B);   // | sign(x)
+    }
+    void emitLog(int A, int B, int C, int D, int E) {
+        st(A, kSlotT);
+        a.movapsP(B, A); cf(C, 1.17549435e-38f); a.cmpps(B, C, 1);        // sub = x < FLT_MIN
+        cf(C, 8388608.0f); a.arithPs(0x59, C, A);
+        a.movapsP(D, B); a.arithPs(0x55, D, A);                            // ~sub & x
+        a.arithPs(0x54, C, B); a.arithPs(0x56, C, D);                      // xs
+        constant(D, 23u); a.arithPs(0x54, D, B); constant(B, 126u); a.intOp(0xFE, D, B);   // 126 or 149
+        a.movapsP(B, C); a.shiftImm(2, B, 23); a.intOp(0xFA, B, D);        // e
+        constant(D, 0x007FFFFFu); a.arithPs(0x54, C, D);
+        constant(D, 0x3F000000u); a.arithPs(0x56, C, D);                   // m
+        a.movapsP(A, C); cf(D, 0.707106781186547524f); a.cmpps(A, D, 1);   // lo
+        a.intOp(0xFE, B, A);                                               // e - 1 where lo
+        a.movapsP(D, C); a.arithPs(0x54, D, A); a.arithPs(0x58, C, D);     // m + (lo ? m : 0)
+        cf(D, 1.0f); a.arithPs(0x5C, C, D);                                // - 1
+        a.cvtdq2ps(B);                                                     // fe
+        a.movapsP(A, C); a.arithPs(0x59, A, C);                            // z
+        static const float P[] = {-1.1514610310e-1f, 1.1676998740e-1f, -1.2420140846e-1f,
+                                  1.4249322787e-1f, -1.6668057665e-1f, 2.0000714765e-1f,
+                                  -2.4999993993e-1f, 3.3333331174e-1f};
+        cf(D, 7.0376836292e-2f);
+        for (float c : P) { a.arithPs(0x59, D, C); cf(E, c); a.arithPs(0x58, D, E); }
+        a.arithPs(0x59, D, C); a.arithPs(0x59, D, A);                      // y * m * z
+        cf(E, -2.12194440e-4f); a.arithPs(0x59, E, B); a.arithPs(0x58, D, E);
+        cf(E, 0.5f); a.arithPs(0x59, E, A); a.arithPs(0x5C, D, E);
+        a.arithPs(0x58, C, D);                                             // r = m + y
+        cf(E, 0.693359375f); a.arithPs(0x59, E, B); a.arithPs(0x58, C, E);
+        // specials: !(x >= 0) → NaN, x == 0 → -inf, x == inf → inf
+        ld(A, kSlotT);
+        zero(B); a.cmpps(B, A, 6);                                         // !(0 <= x)
+        zero(D); a.cmpps(D, A, 0);                                         // 0 == x
+        constant(E, 0x7F800000u); a.cmpps(E, A, 0);                       // inf == x
+        a.movapsP(A, B); a.arithPs(0x56, A, D); a.arithPs(0x56, A, E); a.arithPs(0x55, A, C);
+        constant(C, 0x7FC00000u); a.arithPs(0x54, C, B); a.arithPs(0x56, A, C);
+        constant(C, 0xFF800000u); a.arithPs(0x54, C, D); a.arithPs(0x56, A, C);
+        constant(C, 0x7F800000u); a.arithPs(0x54, C, E); a.arithPs(0x56, A, C);
+    }
     void swap(int x, int y, int tmp) { a.movapsP(tmp, x); a.movapsP(x, y); a.movapsP(y, tmp); }
 
     // operands a → d, b → d+1 (the one needing more registers evaluated first)
@@ -312,6 +415,27 @@ struct Compiler {
                     constant(d + 1, 0x3F800000u);
                     a.arithPs(0x54, d, d + 1);
                     break;
+                case HloOp::Exp:
+                    ok = gen(x, d);
+                    if (ok) emitExp(d, d + 1, d + 2, d + 3);
+                    break;
+                case HloOp::Tanh:
+                    ok = gen(x, d);
+                    if (ok) emitTanh(d, d + 1, d + 2, d + 3);
+                    break;
+                case HloOp::Log:
+                    ok = gen(x, d);
+                    if (ok) emitLog(d, d + 1, d + 2, d + 3, d + 4);
+                    break;
+                case HloOp::Logistic:   // 1 / (1 + exp(-a))
+                    ok = gen(x, d);
+                    if (ok) {
+                        constant(d + 1, 0x80000000u); a.arithPs(0x57, d, d + 1);
+                        emitExp(d, d + 1, d + 2, d + 3);
+                        cf(d + 1, 1.0f); a.arithPs(0x58, d + 1, d);
+                        cf(d, 1.0f); a.arithPs(0x5E, d, d + 1);
+                    }
+                    break;
                 case HloOp::Floor: case HloOp::Ceil: case HloOp::RoundNearestEven:
                     ok = gen(x, d);
                     if (ok) a.roundPs(d, d, n.op == HloOp::Floor ? 9 : n.op == HloOp::Ceil ? 10 : 12);
@@ -440,6 +564,8 @@ bool encodingSelfTest(std::string& err) {
         {4, [](X64& a) { a.storeR32Slot(6, 24); }, "89B42490040000", "mov [rsp+1168], esi"},
         {4, [](X64& a) { a.loadR32Slot(6, 24); }, "8BB42490040000", "mov esi, [rsp+1168]"},
         {4, [](X64& a) { a.movArg32(0, 25); }, "488B87C8000000", "mov rax, [rdi+200]"},
+        {4, [](X64& a) { a.cvtps2dq(3, 5); }, "660F5BDD", "cvtps2dq xmm3, xmm5"},
+        {8, [](X64& a) { a.cvtps2dq(3, 5); }, "C5FD5BDD", "vcvtps2dq ymm3, ymm5"},
     };
     for (const Case& c : cases) {
         X64 a;

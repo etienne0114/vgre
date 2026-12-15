@@ -73,6 +73,84 @@ int64_t saturatingAdd(int64_t value, int64_t nonnegativeOffset) {
 // The scalar elementwise semantics. Shared with the fused-region JIT
 // (src/xla/fusion_jit.cpp), whose callbacks run exactly this code.
 namespace detail {
+
+// exp, tanh and log are VGRE's own, not libm's: the same IEEE operations on every host
+// (Linux, macOS, Windows, AArch64 — libms differ in the last bit), each a straight-line
+// sequence the fused-region JIT emits as packed instructions, lane for lane the same
+// bits (src/xla/fusion_jit.cpp emitExp / emitTanh / emitLog mirror these lines).
+// Cephes-style range reduction and minimax polynomials; checked over every float
+// against a double-precision reference: exp ≤ 0.99 ulp, tanh ≤ 1.33 ulp, log ≤ 0.83 ulp.
+namespace {
+inline float bitsToFloat(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
+inline uint32_t floatToBits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+}  // namespace
+
+float vexp(float x) {
+    float xc = x > -104.0f ? x : -104.0f;               // maxps / minps operand order
+    xc = xc < 88.8f ? xc : 88.8f;
+    const int32_t ni = (int32_t)std::nearbyint(1.44269504088896341f * xc);   // cvtps2dq
+    const float n = (float)ni;
+    float r = xc - 0.693359375f * n;                     // ln 2 in two parts (n * C1 is exact)
+    r = r - -2.12194440e-4f * n;
+    float p = 1.9875691500e-4f;
+    p = p * r + 1.3981999507e-3f;
+    p = p * r + 8.3334519073e-3f;
+    p = p * r + 4.1665795894e-2f;
+    p = p * r + 1.6666665459e-1f;
+    p = p * r + 5.0000001201e-1f;
+    float y = p * (r * r) + r + 1.0f;
+    // y * 2^n in two steps (n in [-150, 128]: each factor a normal power of two; a
+    // subnormal result is rounded once, an overflow becomes inf)
+    const int32_t n1 = ni >> 1, n2 = ni - n1;
+    y = y * bitsToFloat((uint32_t)(n1 + 127) << 23) * bitsToFloat((uint32_t)(n2 + 127) << 23);
+    return x != x ? x + x : y;
+}
+
+float vtanh(float x) {
+    const float z = x * x;                               // |x| < 0.625: odd polynomial
+    float p = -5.70498872745e-3f;
+    p = p * z + 2.06390887954e-2f;
+    p = p * z + -5.37397155531e-2f;
+    p = p * z + 1.33314422036e-1f;
+    p = p * z + -3.33332819422e-1f;
+    const float small = x * z * p + x;
+    const float ax = bitsToFloat(floatToBits(x) & 0x7FFFFFFFu);   // otherwise 1 - 2 / (e^2|x| + 1)
+    const float e = vexp(ax + ax);
+    const float big = 1.0f - 2.0f / (e + 1.0f);
+    // x's sign on either branch (the polynomial alone would turn -0 into +0)
+    return bitsToFloat(floatToBits(ax < 0.625f ? small : big) | (floatToBits(x) & 0x80000000u));
+}
+
+float vlog(float x) {
+    const bool sub = x < 1.17549435e-38f;                // subnormals scaled by 2^23 first
+    const float xs = sub ? 8388608.0f * x : x;
+    const uint32_t b = floatToBits(xs);
+    int32_t e = (int32_t)(b >> 23) - (sub ? 126 + 23 : 126);
+    float m = bitsToFloat((b & 0x007FFFFFu) | 0x3F000000u);   // mantissa in [0.5, 1)
+    const bool lo = m < 0.707106781186547524f;
+    e = lo ? e - 1 : e;
+    m = lo ? m + m - 1.0f : m + 0.0f - 1.0f;
+    const float z = m * m;
+    float y = 7.0376836292e-2f;
+    y = y * m + -1.1514610310e-1f;
+    y = y * m + 1.1676998740e-1f;
+    y = y * m + -1.2420140846e-1f;
+    y = y * m + 1.4249322787e-1f;
+    y = y * m + -1.6668057665e-1f;
+    y = y * m + 2.0000714765e-1f;
+    y = y * m + -2.4999993993e-1f;
+    y = y * m + 3.3333331174e-1f;
+    y = y * m * z;
+    const float fe = (float)e;
+    y = y + -2.12194440e-4f * fe;
+    y = y - 0.5f * z;
+    float r = m + y;
+    r = r + 0.693359375f * fe;
+    if (x != x || !(x >= 0.0f)) return bitsToFloat(0x7FC00000u);   // NaN, negative
+    if (x == 0.0f) return -std::numeric_limits<float>::infinity();
+    if (x == std::numeric_limits<float>::infinity()) return x;
+    return r;
+}
 float applyBinary(HloOp op, float a, float b) {
     switch (op) {
         case HloOp::Add: return a + b;
@@ -92,16 +170,16 @@ float applyBinary(HloOp op, float a, float b) {
 float applyUnary(HloOp op, float a) {
     switch (op) {
         case HloOp::Negate: return -a;
-        case HloOp::Exp: return std::exp(a);
-        case HloOp::Log: return std::log(a);
-        case HloOp::Tanh: return std::tanh(a);
+        case HloOp::Exp: return vexp(a);
+        case HloOp::Log: return vlog(a);
+        case HloOp::Tanh: return vtanh(a);
         case HloOp::Abs: return std::fabs(a);
         case HloOp::Rsqrt: return 1.0f / std::sqrt(a);
         case HloOp::Sqrt: return std::sqrt(a);
         case HloOp::Sign: return (a > 0.0f) - (a < 0.0f);
         case HloOp::Floor: return std::floor(a);
         case HloOp::Ceil: return std::ceil(a);
-        case HloOp::Logistic: return 1.0f / (1.0f + std::exp(-a));
+        case HloOp::Logistic: return 1.0f / (1.0f + vexp(-a));
         case HloOp::Not: return (a != 0.0f) ? 0.0f : 1.0f;
         case HloOp::IsFinite: return std::isfinite(a) ? 1.0f : 0.0f;
         case HloOp::RoundNearestEven: return std::nearbyint(a);   // ties to even (banker's)

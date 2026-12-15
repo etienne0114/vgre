@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <random>
 #include <string>
@@ -140,6 +141,37 @@ int checkAll(Expr& e, const std::vector<std::vector<float>>& in, const char* wha
 int main() {
     std::string err;
     assert(fj::encodingSelfTest(err) || (std::fprintf(stderr, "encoding: %s\n", err.c_str()), false));
+    {   // VGRE's own exp / tanh / log (every host, native or not): accuracy over a sweep of
+        // bit patterns (every 509th float plus neighbours of the branch points) against a
+        // double-precision reference, and the special values. Measured over all 2^32
+        // floats: exp 0.99, tanh 1.33, log 0.83 ulp.
+        auto ulps = [](float got, double ref) {
+            if (std::isnan(ref)) return std::isnan(got) ? 0.0 : 1e9;
+            const float rf = (float)ref;
+            if (std::isinf(rf)) return got == rf ? 0.0 : 1e9;
+            double ulp = std::ldexp(1.0, std::max(std::ilogb(rf) - 23, -149));
+            if (rf == 0.0f) ulp = std::ldexp(1.0, -149);
+            return std::fabs((double)got - ref) / ulp;
+        };
+        double me = 0, mt = 0, ml = 0;
+        std::vector<uint32_t> pats;
+        for (uint64_t u = 0; u < (1ull << 32); u += 509) pats.push_back((uint32_t)u);
+        for (float c : {-104.0f, 88.8f, 88.72283f, -103.28f, 0.625f, -0.625f, 0.70710678f, 1.17549435e-38f})
+            for (int k = -64; k <= 64; ++k) { uint32_t b; std::memcpy(&b, &c, 4); pats.push_back(b + (uint32_t)k); }
+        for (uint32_t b : pats) {
+            float x; std::memcpy(&x, &b, 4);
+            me = std::max(me, ulps(detail::vexp(x), std::exp((double)x)));
+            mt = std::max(mt, ulps(detail::vtanh(x), std::tanh((double)x)));
+            ml = std::max(ml, ulps(detail::vlog(x), std::log((double)x)));
+        }
+        assert(me <= 1.0 && mt <= 1.34 && ml <= 0.84);
+        assert(detail::vexp(-INFINITY) == 0.0f && std::isinf(detail::vexp(INFINITY)) && detail::vexp(0.0f) == 1.0f);
+        assert(detail::vexp(-100.0f) > 0.0f && detail::vexp(89.0f) == INFINITY && std::isnan(detail::vexp(NAN)));
+        assert(detail::vtanh(INFINITY) == 1.0f && detail::vtanh(-INFINITY) == -1.0f && std::signbit(detail::vtanh(-0.0f)));
+        assert(detail::vlog(0.0f) == -INFINITY && detail::vlog(-0.0f) == -INFINITY && detail::vlog(INFINITY) == INFINITY);
+        assert(std::isnan(detail::vlog(-1.0f)) && std::isnan(detail::vlog(NAN)) && detail::vlog(1.0f) == 0.0f);
+        std::printf("[fusion-jit] exp / tanh / log over %zu floats: max %.2f / %.2f / %.2f ulp\n", pats.size(), me, mt, ml);
+    }
     const fj::Target host = fj::hostTarget();
     if (host.lanes == 0) {
         std::printf("[fusion-jit] not an x86-64 host: compile() declines (the evaluator keeps its block program)\n");
@@ -155,7 +187,7 @@ int main() {
     // 1. every op over special and random values (all pairs for binary ops)
     const float specials[] = {NAN, -NAN, INFINITY, -INFINITY, 0.0f, -0.0f, 1e-40f, -1e-40f, 1.0f, -1.0f,
                               0.5f, -0.5f, 1.5f, 2.5f, -2.5f, 3.0f, 1e30f, -1e30f, 7.25f, -0.3f,
-                              8388609.0f, -8388609.5f, 0.49999997f, 2.0f, 3.4028235e38f, -3.4028235e38f};
+                              8388609.0f, -8388609.5f, 0.49999997f, 2.0f, 3.4028235e38f, -3.4028235e38f, 5e-39f, 88.75f, -103.5f, 0.6249f};
     const int NS = (int)(sizeof specials / sizeof specials[0]);
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.0f, 3.0f);
@@ -170,7 +202,13 @@ int main() {
     {
         const int64_t n = 1024;
         std::vector<float> a((size_t)n);
-        for (int64_t i = 0; i < n; ++i) a[(size_t)i] = i < NS ? specials[i] : (i % 3 ? nd(rng) : std::round(nd(rng) * 2) / 2);
+        // specials, then normal-distributed values, half-integers, and uniformly random bit
+        // patterns (every exponent: subnormals, huge values, NaN payloads)
+        for (int64_t i = 0; i < n; ++i) {
+            if (i < NS) { a[(size_t)i] = specials[i]; continue; }
+            if (i % 3 == 0) { const uint32_t u = (uint32_t)rng(); std::memcpy(&a[(size_t)i], &u, 4); continue; }
+            a[(size_t)i] = i % 3 == 1 ? nd(rng) : std::round(nd(rng) * 2) / 2;
+        }
         for (HloOp o : unOps) {
             Expr e; e.n = n;
             e.op(o, {e.input(false)});
