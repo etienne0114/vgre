@@ -1189,15 +1189,25 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     out.data[(size_t)element] = scratch.back();
                 }
             };
-            // Block evaluation: when every node is a plain elementwise op on the root's
-            // shape and every materialized input is that shape or a scalar, a node's
-            // value at element e reads its inputs at e (or index 0). Then 256 elements
-            // at a time run each node as one loop over contiguous memory — the same
-            // per-element operations, without the per-element dispatch.
-            bool blockable = fusion_identity[idx] != 0;
+            // Block evaluation: when every node has the root's shape, every elementwise
+            // node's materialized inputs are that shape or a scalar, and every layout node
+            // (Broadcast, Reshape, Transpose, Slice, Reverse) reads a materialized value,
+            // then no node's index is remapped — each is the output element — and a
+            // layout node reads its input at fusedOperandIndex(element), as the
+            // per-element path does. 256 elements at a time then run each node as one
+            // loop — the same per-element operations, without the per-element dispatch.
+            bool blockable = true;
             for (int id : program) {
                 const HloInstruction& node = instrs_[(size_t)id];
                 if (!blockable) break;
+                if (node.op == HloOp::Broadcast || node.op == HloOp::Reshape || node.op == HloOp::Transpose ||
+                    node.op == HloOp::Slice || node.op == HloOp::Reverse) {
+                    const int operand = node.operands.empty() ? -1 : node.operands[0];
+                    if (operand < 0 || fusion_owner[(size_t)operand] == (int)idx || node.shape.dims != I.shape.dims ||
+                        vals[(size_t)operand].data.empty())
+                        blockable = false;
+                    continue;
+                }
                 switch (node.op) {
                     case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
                     case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::And:
@@ -1227,6 +1237,40 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     for (size_t slot = 0; slot < program.size(); ++slot) {
                         const HloInstruction& node = instrs_[(size_t)program[slot]];
                         float* y = blk.data() + slot * (size_t)B;
+                        if (node.op == HloOp::Broadcast || node.op == HloOp::Reshape || node.op == HloOp::Transpose ||
+                            node.op == HloOp::Slice || node.op == HloOp::Reverse) {   // a materialized input, remapped
+                            const Literal& v = vals[(size_t)node.operands[0]];
+                            if (v.data.size() == 1) { std::fill(y, y + len, v.data[0]); continue; }
+                            if (node.op == HloOp::Broadcast) {
+                                // fusedOperandIndex's Broadcast map with its strides precomputed:
+                                // input index = Σ over mapped dims of (e / outStride % outSize) · inStride
+                                int64_t os[8], sz[8], is[8];
+                                int nd = 0;
+                                const int64_t outRank = node.shape.rank();
+                                bool small = v.shape.dims.size() <= 8;
+                                for (size_t d = 0; small && d < v.shape.dims.size(); ++d) {
+                                    if (v.shape.dims[d] == 1) continue;
+                                    const int64_t od = node.dimensions[d];
+                                    int64_t ost = 1;
+                                    for (int64_t t = od + 1; t < outRank; ++t) ost *= node.shape.dims[(size_t)t];
+                                    int64_t ist = 1;
+                                    for (size_t t = d + 1; t < v.shape.dims.size(); ++t) ist *= v.shape.dims[t];
+                                    os[nd] = ost; sz[nd] = node.shape.dims[(size_t)od]; is[nd] = ist; ++nd;
+                                }
+                                if (small) {
+                                    for (int64_t j = 0; j < len; ++j) {
+                                        const int64_t e = b0 + j;
+                                        int64_t ix = 0;
+                                        for (int t = 0; t < nd; ++t) ix += (e / os[t]) % sz[t] * is[t];
+                                        y[j] = v.data[(size_t)ix];
+                                    }
+                                    continue;
+                                }
+                            }
+                            for (int64_t j = 0; j < len; ++j)
+                                y[j] = v.data[(size_t)fusedOperandIndex(node, v.shape, b0 + j, vals, 0)];
+                            continue;
+                        }
                         const float* in[3] = {nullptr, nullptr, nullptr};
                         for (size_t k = 0; k < node.operands.size() && k < 3; ++k) {
                             const int operand = node.operands[k];

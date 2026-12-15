@@ -82,6 +82,58 @@ int main() {
             ++graphs;
         }
     std::printf("[fusion] %d random elementwise graphs: fused == materialized\n", graphs);
+
+    // 2-D regions whose layout nodes read materialized values: a bias row / column
+    // broadcast, a transposed, a sliced and a reversed parameter feeding elementwise chains.
+    int graphs2 = 0;
+    const int64_t rcs[][2] = {{1, 1}, {3, 5}, {17, 300}, {64, 64}, {129, 257}};
+    for (const auto& rc : rcs)
+        for (int trial = 0; trial < 20; ++trial) {
+            const int64_t R = rc[0], C = rc[1];
+            const Shape sh{{R, C}};
+            HloModule m;
+            std::vector<Literal> params;
+            auto param = [&](const Shape& s) {
+                std::vector<float> d((size_t)s.numel());
+                for (size_t i = 0; i < d.size(); ++i) d[i] = (i % 7 == 4) ? specials[i % 8] : nd(rng);
+                params.push_back(Literal::make(s, d));
+                return m.parameter((int)params.size() - 1, s);
+            };
+            const int x = param(sh);
+            const int row = param(Shape{{C}});
+            const int col = param(Shape{{R}});
+            const int tr = param(Shape{{C, R}});
+            const int big = param(Shape{{R + 2, C + 3}});
+            std::vector<int> pool = {x, m.broadcast(row, sh, {1}), m.broadcast(col, sh, {0}), m.transpose(tr, {1, 0}),
+                                     m.slice(big, {1, 2}, {R + 1, C + 2}, {1, 1}, sh)};
+            int last = pool[rng() % pool.size()];
+            const int nodes = 2 + (int)(rng() % 8);
+            for (int k = 0; k < nodes; ++k) {
+                const int b = pool[rng() % pool.size()];
+                switch (rng() % 4) {
+                    case 0: last = m.binary(binOps[rng() % 10], last, b); break;
+                    case 1: last = m.unary(unOps[rng() % 19], last); break;
+                    case 2: last = m.compare(last, b, dirs[rng() % 6]); break;
+                    default: last = m.select(m.compare(last, b, dirs[rng() % 6]), b, last); break;
+                }
+            }
+            std::string err;
+            if (!m.validate(err)) { std::printf("invalid graph: %s\n", err.c_str()); assert(false && "the generated graph must validate"); }
+            const Literal fused = m.evaluate(params);
+            const Literal mat = m.evaluateUnfused(params);
+            assert(fused.data.size() == mat.data.size());
+            for (size_t i = 0; i < fused.data.size(); ++i) {
+                const bool same = std::memcmp(&fused.data[i], &mat.data[i], 4) == 0 ||
+                                  (std::isnan(fused.data[i]) && std::isnan(mat.data[i]));
+                if (!same) {
+                    std::fprintf(stderr, "2-D %lldx%lld trial=%d i=%zu: fused %g materialized %g\n", (long long)R, (long long)C,
+                                 trial, i, fused.data[i], mat.data[i]);
+                    assert(false && "fused evaluation must equal materialized evaluation (layout inputs)");
+                }
+            }
+            ++graphs2;
+        }
+    std::printf("[fusion] %d 2-D graphs with broadcast / transposed / sliced inputs: fused == materialized\n", graphs2);
     std::printf("HLO ELEMENTWISE FUZZ PASS\n");
     return 0;
 }

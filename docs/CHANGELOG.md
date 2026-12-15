@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Block evaluation for fused regions with broadcast / transposed / sliced inputs
+
+- A fused region containing a layout node (Broadcast, Reshape, Transpose, Slice, Reverse)
+  ran on the per-element path, which recomputes the layout map's strides for every
+  element: a bias add + tanh + multiply over [1024, 4096] with the bias row broadcast took
+  227 ms fused against ~70 ms materialized. Layout nodes that read a materialized value
+  now take the block path too (every node then sits at the output element, and the layout
+  node reads its input at fusedOperandIndex(element), as before), and Broadcast's map has
+  its strides precomputed per block: the same region 227 → ~14 ms (best of 5, a noisy
+  laptop), the same bits as materialized evaluation.
+- `XlaHloElementwiseFuzz`: 100 more 2-D graphs over a row-broadcast bias, a column
+  broadcast, a transposed, a sliced and a plain parameter (sizes 1×1 to 129×257); a
+  mutation of the layout index is caught.
+
 ## 2026-12-15 — Fused elementwise regions in blocks; W8A8 strips; MXFP4 NEON table kernel reverted
 
 - Fused elementwise regions whose nodes are plain elementwise ops on the root's shape
@@ -22,11 +36,14 @@ Chronological record of notable changes. The current state of the project is in
   (NEON, NEON-sdot) independent accumulators: on the arm64 CI runner the 4-column NEON
   loops were slower than the compiler-vectorized scalar loop (35.5 / 39.0 vs 42.7 GOP/s),
   their single accumulator per group serialising the dot products. On the laptop AVX2
-  41 → 54 and AVX-VNNI 51 → 71 GOP/s; still bit-identical (exact integer sums).
+  41 → 54 and AVX-VNNI 51 → 71 GOP/s; on the arm64 CI runner NEON 35.5 → 79.2 and
+  NEON-sdot 39.0 → 123.6 GOP/s (61.8 GB/s of int8 weights, 2.9× the compiler-vectorized
+  scalar loop); still bit-identical (exact integer sums).
 - The MXFP4 NEON product-table kernel (cb9f0c96) is reverted: on the arm64 CI runner it
   measured 29 GFLOP/s, below the 38–43 GFLOP/s the previous kernel had measured there
-  (the four-register `tbl` lookups cost more than the loads they replace). Its
-  special-activation test stays.
+  (the four-register `tbl` lookups cost more than the loads they replace); with the
+  previous kernel back the next CI run measured 40.2 GFLOP/s. Its special-activation
+  test stays.
 
 ## 2026-12-15 — HLO Reduce without per-element allocation; Windows W8A8 build fix
 
