@@ -370,8 +370,8 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
       layout ops over computed values, and write in place into a dying input — so a GEMM's
       bias / activation epilogue runs in the GEMM output (2026-12-15). On x86-64 the
       aligned elementwise part of a region is native code (AVX / SSE, 2026-12-15).
-      Vectorized transcendentals, zero-copy parameters, NEON, per-panel GEMM epilogues and
-      Vulkan remain.
+      f32 parameters are taken over, not copied, on the C API / While paths. Vectorized
+      transcendentals, NEON, per-panel GEMM epilogues and Vulkan remain.
       `bench_hlo_fusion` measured 1.69× vs materialized execution at 1,048,576 elements on
       one local Alder Lake Release run; other CPUs and graph shapes remain to measure.
 - [ ] **NUMA affinity for the in-tree thread pool** (the memory manager already binds

@@ -178,13 +178,15 @@ endif()
 # MXFP4 and quantized GEMM updates use a multiply followed by an add in every
 # kernel (generic, AVX2 and NEON). Keep the compiler from contracting them into
 # FMA so paths stay bit-identical on every ISA and baseline (e.g. -march=native).
+# The HLO evaluator likewise: its scalar code must give the bits the fused-region
+# JIT computes with separate multiply and add (and the same bits on every host).
 if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")      # clang-cl
-    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp
+    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp hlo_evaluator.cpp fusion_jit.cpp
         PROPERTIES COMPILE_OPTIONS /clang:-ffp-contract=off)
 elseif(MSVC)                                              # cl: /fp:precise does not contract
-    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp
+    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp hlo_evaluator.cpp fusion_jit.cpp
         PROPERTIES COMPILE_OPTIONS /fp:precise)
 else()
-    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp
+    set_source_files_properties(gemm/mxfp4.cpp quant_gemm.cpp hlo_evaluator.cpp fusion_jit.cpp
         PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()

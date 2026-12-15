@@ -535,7 +535,7 @@ extern "C" int64_t vgre_xla_execute(uint64_t exe, const float* const* in_data,
     if (!bindParams(*mod, in_data, in_numel, n_in, params)) return -1;
     Literal res;
     try {
-        res = mod->evaluate(params);
+        res = mod->evaluate(std::move(params));
     } catch (const std::exception& e) {
         setError(std::string("evaluation failed: ") + e.what());
         return -1;
@@ -559,7 +559,7 @@ extern "C" int64_t vgre_xla_execute_typed(uint64_t exe, const void* const* in_da
     if (!bindTypedParams(*mod, in_data, in_numel, in_dtype, n_in, params)) return -1;
     Literal res;
     try {
-        res = mod->evaluate(params);
+        res = mod->evaluate(std::move(params));
     } catch (const std::exception& e) {
         setError(std::string("evaluation failed: ") + e.what()); return -1;
     } catch (...) {
@@ -585,7 +585,7 @@ extern "C" int64_t vgre_xla_execute_multi(uint64_t exe, const float* const* in_d
     if (!bindParams(*mod, in_data, in_numel, n_in, params)) return -1;
     std::vector<Literal> res;
     try {
-        res = mod->evaluateMulti(params);
+        res = mod->evaluateMulti(std::move(params));
     } catch (const std::exception& e) {
         setError(std::string("evaluation failed: ") + e.what());
         return -1;
@@ -617,7 +617,7 @@ extern "C" int64_t vgre_xla_execute_multi_typed(uint64_t exe,
     if (!bindTypedParams(*mod, in_data, in_numel, in_dtype, n_in, params)) return -1;
     std::vector<Literal> results;
     try {
-        results = mod->evaluateMulti(params);
+        results = mod->evaluateMulti(std::move(params));
     } catch (const std::exception& e) {
         setError(std::string("evaluation failed: ") + e.what()); return -1;
     } catch (...) {
@@ -648,7 +648,7 @@ extern "C" int64_t vgre_xla_execute_multi_exact(uint64_t exe, const void* const*
     if (!bindTypedParams(*mod, in_data, in_numel, in_dtype, n_in, params)) return -1;
     std::vector<Literal> results;
     try {
-        results = mod->evaluateMulti(params);
+        results = mod->evaluateMulti(std::move(params));
     } catch (const std::exception& e) {
         setError(std::string("evaluation failed: ") + e.what()); return -1;
     } catch (...) {

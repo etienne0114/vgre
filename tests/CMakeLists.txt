@@ -941,6 +941,11 @@ target_link_libraries(test_fusion_jit PRIVATE vgre)
 add_test(NAME XlaFusionJit COMMAND test_fusion_jit)
 set_tests_properties(XlaFusionJit PROPERTIES TIMEOUT 120)
 
+# evaluate(std::vector<Literal>&&): f32 parameters taken over instead of copied.
+add_executable(test_hlo_param_takeover xla/test_hlo_param_takeover.cpp)
+target_link_libraries(test_hlo_param_takeover PRIVATE vgre)
+add_test(NAME XlaHloParamTakeover COMMAND test_hlo_param_takeover)
+
 # XLA executable C ABI: serialize → compile → execute (PJRT lifecycle substrate).
 add_executable(test_xla_c_api xla/test_xla_c_api.cpp)
 target_link_libraries(test_xla_c_api PRIVATE vgre)

@@ -362,6 +362,11 @@ public:
     // Scalar materializing evaluator used for differential checks and debugging.
     // Production evaluation fuses safe single-use elementwise regions by default.
     Literal evaluateUnfused(const std::vector<Literal>& params) const;
+    // The same, taking the parameters over: an f32 parameter's buffer becomes the
+    // Parameter value instead of being copied (inputs that are large or many — model
+    // weights, activations, a While loop's carried state — then cost no copy per call).
+    Literal evaluate(std::vector<Literal>&& params) const;
+    std::vector<Literal> evaluateMulti(std::vector<Literal>&& params) const;
 
     // Structural validation: operands reference earlier instructions (the graph is
     // a topologically-ordered DAG), parameter/root indices are in range, and all
@@ -422,8 +427,10 @@ public:
     int scatter(int operand, int indices, int updates, std::shared_ptr<HloModule> combiner);
 
 private:
+    // owned: the caller's parameter vector (== &params) when it may be taken over
     std::vector<Literal> evaluateMultiImpl(const std::vector<Literal>& params,
-                                          bool enableElementwiseFusion) const;
+                                          bool enableElementwiseFusion,
+                                          std::vector<Literal>* owned = nullptr) const;
     std::vector<HloInstruction> instrs_;
     int root_ = -1;
 };

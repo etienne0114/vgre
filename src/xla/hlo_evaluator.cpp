@@ -1362,8 +1362,26 @@ Literal HloModule::evaluateUnfused(const std::vector<Literal>& params) const {
     return std::move(results[0]);
 }
 
+std::vector<Literal> HloModule::evaluateMulti(std::vector<Literal>&& params) const {
+    return evaluateMultiImpl(params, /*enableElementwiseFusion=*/true, &params);
+}
+
+Literal HloModule::evaluate(std::vector<Literal>&& params) const {
+    auto r = evaluateMultiImpl(params, /*enableElementwiseFusion=*/true, &params);
+    if (r.empty()) throw std::runtime_error("HloModule produced no result");
+    return std::move(r[0]);
+}
+
 std::vector<Literal> HloModule::evaluateMultiImpl(
-    const std::vector<Literal>& params, bool enableElementwiseFusion) const {
+    const std::vector<Literal>& params, bool enableElementwiseFusion,
+    std::vector<Literal>* owned) const {
+    // A taken-over parameter is moved into its Parameter value only when exactly one
+    // Parameter instruction reads that index (a second reader would find it moved).
+    std::vector<int> paramReaders(owned ? params.size() : 0, 0);
+    if (owned)
+        for (const HloInstruction& J : instrs_)
+            if (J.op == HloOp::Parameter && J.param_index >= 0 && J.param_index < (int)params.size())
+                ++paramReaders[(size_t)J.param_index];
     std::vector<Literal> vals(instrs_.size());              // primary (element-0) value
     std::vector<std::vector<Literal>> multi(instrs_.size()); // full tuple for Tuple/While
     std::vector<DType> exactIndexTypes;
@@ -2058,7 +2076,11 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 // `params`, and this f32 copy is freed after the value's last
                 // use by liveness-based buffer reuse (below) — so peak f32 RAM
                 // is the live set, not the whole model.
-                out = params[I.param_index].toF32();
+                if (owned && paramReaders[(size_t)I.param_index] == 1 &&
+                    params[I.param_index].dtype == DType::F32)
+                    out = std::move((*owned)[(size_t)I.param_index]);   // (toF32 would copy it)
+                else
+                    out = params[I.param_index].toF32();
                 break;
             }
             case HloOp::Constant: out = I.literal.isF32() ? I.literal : I.literal.toF32(); break;
@@ -2521,7 +2543,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 for (;;) {
                     Literal c = I.subs[0]->evaluate(carried);
                     if (c.data.empty() || c.data[0] == 0.0f) break;
-                    carried = I.subs[1]->evaluateMulti(carried);
+                    carried = I.subs[1]->evaluateMulti(std::move(carried));
                     if (++guard > 100000000) throw std::runtime_error("While exceeded iteration guard");
                 }
                 out = carried.empty() ? Literal{} : carried[0];

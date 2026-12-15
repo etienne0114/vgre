@@ -109,7 +109,22 @@ int main(int argc, char** argv) {
         }
         const double tf = bestSeconds(iterations, [&] { (void)m.evaluate(in); });
         const double tu = bestSeconds(iterations, [&] { (void)m.evaluateUnfused(in); });
-        std::printf("%-44s fused %8.3f ms  materialized %8.3f ms  %.2fx  bitwise exact\n", name, tf * 1e3, tu * 1e3, tu / tf);
+        // evaluate(std::move(params)): the parameters taken over, not copied (the copy
+        // made for each sample is outside the timed region)
+        double tt = 1e30;
+        for (int i = 0; i <= iterations; ++i) {
+            std::vector<Literal> owned = in;
+            const auto start = Clock::now();
+            const Literal r = m.evaluate(std::move(owned));
+            if (i > 0) tt = std::min(tt, std::chrono::duration<double>(Clock::now() - start).count());
+            if (r.data.size() != f.data.size() ||
+                (!r.data.empty() && std::memcmp(r.data.data(), f.data.data(), r.data.size() * sizeof(float)) != 0)) {
+                std::fprintf(stderr, "%s: taken-over parameters change the output\n", name);
+                return false;
+            }
+        }
+        std::printf("%-44s fused %8.3f ms (params taken over %8.3f ms)  materialized %8.3f ms  %.2fx  bitwise exact\n",
+                    name, tf * 1e3, tt * 1e3, tu * 1e3, tu / tf);
         return true;
     };
     bool ok = true;

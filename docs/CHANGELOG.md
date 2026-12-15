@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Parameters taken over instead of copied
+
+- `HloModule::evaluate` / `evaluateMulti` gain `std::vector<Literal>&&` overloads that take
+  the parameters over: an f32 parameter's buffer becomes its Parameter value instead of
+  being copied (`toF32()` copied every f32 input on every call). An index read by more than
+  one Parameter instruction, and bf16 / f16 / quantized / exact-integer inputs, are
+  converted exactly as before. The C API's execute entry points (the JAX / PJRT path) and
+  each `While` iteration's body (its carried state) use them, so inputs are copied once
+  (from the caller's memory) instead of twice, and a loop's carried tensors not at all. A
+  single-use input can now be the in-place output of the region that reads it — the result
+  is the caller's own buffer.
+- `bench_hlo_fusion` also times the taken-over form (1024², best of 15): the 13-op
+  arithmetic chain 4.3 → 1.6 ms; transpose(tanh(a·b+c))·d 8.8 → 5.0 ms; silu 1.2 → 1.0 ms.
+- `XlaHloParamTakeover` (new): bitwise equality with the copying form for a parameter
+  root, a lone in-place op (both returning the caller's buffer — checked by address), a
+  parameter read twice plus a second Parameter on the same index, a bf16 parameter, exact
+  I32 parameters and a While loop. Mutations caught: 3 of 3.
+
 ## 2026-12-15 — Native code for fused regions (x86-64 JIT)
 
 - The aligned elementwise part of every fused region — the nodes evaluated at the root's
