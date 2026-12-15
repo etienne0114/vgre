@@ -112,7 +112,10 @@ atomics and filtered textures are declined. All tiers are held bit-exact against
 other by differential fuzzers (`tests/compiler/test_cuda_fuzz*.cpp`, `test_cuda_native.cpp`,
 `test_ssa_*.cpp`).
 
-**Native x86-64 JIT.** A direct machine-code emitter with W^X memory. The body is written
+**Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and
+executable memory live in `vgre/compiler/frontend/x64_emitter.h`, shared with the HLO
+fused-region JIT `src/xla/fusion_jit.cpp`, which compiles a fused region's elementwise part
+into one AVX / SSE loop with the evaluator's exact scalar semantics). The body is written
 against one internal register convention; on Win64 a prologue saves `rdi`/`rsi`, moves the
 Win64 argument registers and reserves a fixed 168-byte frame (shadow space plus spill area), so
 no memory below `rsp` is used and libm calls are ABI-correct. Its unwind data is registered with

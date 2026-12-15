@@ -4,6 +4,41 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Native code for fused regions (x86-64 JIT)
+
+- The aligned elementwise part of every fused region — the nodes evaluated at the root's
+  own indices (elementwise ops, Reshapes of them, and the materialized values or broadcast
+  scalars they read there) — is compiled by a new LLVM-free x86-64 JIT
+  (`src/xla/fusion_jit.cpp`) into one vectorized loop: 8 lanes (AVX) on AVX2 hosts, 4 lanes
+  (SSE) otherwise, System V and Win64 calling conventions. Values stay in vector registers
+  (operand needing more registers first; a shared value is kept in a frame slot after its
+  first evaluation). Add / subtract / multiply / divide, max / min, compares, select, logic,
+  negate, abs, sign, is-finite, sqrt, rsqrt and floor / ceil / round-to-even are packed
+  instructions, each the lane-wise twin of the scalar code (bit-identical); ops whose scalar
+  form is a libm call (exp, log, tanh, logistic, erf, pow, ...) call the evaluator's own
+  scalar function once per vector (`detail::applyUnary` / `applyBinary`, shared by both).
+  A region made only of such nodes runs as one native loop per parallel chunk; otherwise
+  the block program computes the rest (layout maps, Pad, Concatenate, Gather and what lies
+  under them) and the native loop reads it. Compiled code is cached by expression
+  structure. Non-x86-64 hosts (AArch64) keep the block program.
+- The x86-64 byte emitter and W^X executable memory (with Win64 unwind registration) moved
+  from `native_kernel_x64.cpp` into the shared header `vgre/compiler/frontend/x64_emitter.h`,
+  used by both JITs; the new encoders (roundps, lea, movabs, 32/64-bit frame moves) are
+  checked byte for byte against the assembler (`fusion_jit::encodingSelfTest`).
+- Measured (1024², 12-thread Alder Lake laptop): a 13-op arithmetic region runs in 0.35 ms
+  instead of 1.1 ms with the block program (3×; `bench_hlo_fusion`'s new arithmetic-chain
+  graph, 4.3 ms fused vs 39 ms materialized end to end, most of the remaining time being
+  the copies `evaluate()` makes of its f32 parameters). Regions dominated by libm calls
+  (tanh, exp, erf graphs) are unchanged: those functions still run scalar.
+- `XlaFusionJit` (new): every op over special values (NaN, ±inf, ±0, subnormals, ties,
+  ±FLT_MAX) and all special pairs, at every code shape the host can execute — 4 lanes with
+  and without SSE4.1, 8 lanes, System V and Win64 (run on Linux through `ms_abi`) — against
+  the materialized evaluator; 300 random expression DAGs; an output aliasing an input; a
+  register-pressure decline that leaves the region exact; evaluator regions that report
+  running natively. Mutations caught: 26 of 29 (the rest: two equivalent — round imm 8 vs
+  12 under the default MXCSR, a benign buffer size — and scalar-input advancing, reachable
+  only past 2^30 elements).
+
 ## 2026-12-15 — Graph-level fusion: compiled block programs, DAG regions, in-place epilogues
 
 - Every fused region is compiled (per evaluation) into a block program: each node is

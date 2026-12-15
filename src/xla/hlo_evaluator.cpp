@@ -1,6 +1,7 @@
 // VGRE XLA backend — HLO interpreter (impl).  See include/vgre/xla/hlo.h.
 
 #include "vgre/xla/hlo.h"
+#include "vgre/xla/fusion_jit.h"
 #include "vgre/xla/thread_pool.h"
 #include "vgre/xla/blas_gemm.h"
 
@@ -10,6 +11,9 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <memory>
+#include <cstring>
+#include <unordered_map>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -64,6 +68,11 @@ int64_t saturatingAdd(int64_t value, int64_t nonnegativeOffset) {
     return value + nonnegativeOffset;
 }
 
+}  // namespace
+
+// The scalar elementwise semantics. Shared with the fused-region JIT
+// (src/xla/fusion_jit.cpp), whose callbacks run exactly this code.
+namespace detail {
 float applyBinary(HloOp op, float a, float b) {
     switch (op) {
         case HloOp::Add: return a + b;
@@ -121,6 +130,12 @@ float applyUnary(HloOp op, float a) {
         default: throw std::runtime_error("not a unary op");
     }
 }
+}  // namespace detail
+
+namespace {
+using detail::applyBinary;
+using detail::applyUnary;
+
 // Parallelize a 0..n loop over the shared work-stealing pool when the work is
 // large enough. The pool is sized by VGRE_XLA_THREADS (default: the CPUs the process may use; set 1
 // for deterministic serial execution) so a multi-tenant host can bound cores per
@@ -1546,7 +1561,8 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             const bool parallel = pool && pool->concurrency() > 1;
             const int64_t chunks = parallel
                 ? std::min<int64_t>(elements, (int64_t)pool->concurrency() * 4) : 1;
-            const int64_t grain = (elements + chunks - 1) / chunks;
+            // (whole blocks per chunk: only a chunk's last block can be partial)
+            const int64_t grain = ((elements + chunks - 1) / chunks + 255) / 256 * 256;
             // The region compiled to a block program. Every node is evaluated over the
             // index set its consumer needs: the root over a contiguous run of output
             // elements; an elementwise node's or a Reshape's fused operand over the same
@@ -1657,7 +1673,86 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 }
             };
             // Elements [b0, b0 + len) (len <= B) of the region; returns the root's values.
-            auto evalBlock = [&](int64_t b0, int64_t len, Scratch& sc) -> const float* {
+            // Native code for the region's aligned elementwise part (fusion_jit.h): the
+            // nodes evaluated at the root's own indices — elementwise nodes, Reshapes of
+            // them, and the materialized values or scalars they read there. They compile
+            // to one vectorized loop over the root's elements; whatever else the region
+            // holds (layout maps, Pad, Concatenate, Gather and the nodes under them) is
+            // computed by the block program first and read by that loop as inputs.
+            std::vector<uint8_t> jitSlot(S, 0);
+            std::shared_ptr<const fusion_jit::Kernel> jit;
+            struct JitArg { int kind; int ref; };   // 0: vals[ref] at the root's indices, 1: vals[ref][0], 2: slot ref's block values
+            std::vector<JitArg> jitArgs;
+            bool allJit = false;
+            if (elements >= 2048 && fusion_jit::hostTarget().lanes > 0) {
+                auto matData = [&](int operand) -> const std::vector<float>& { return vals[(size_t)operand].data; };
+                for (size_t slot = 0; slot < S; ++slot) {
+                    const HloInstruction& node = instrs_[(size_t)program[slot]];
+                    const SlotPlan& P = plan[slot];
+                    if (!fusion_aligned[(size_t)program[slot]]) continue;
+                    if (P.kind == Kind::Elementwise) {
+                        jitSlot[slot] = node.op != HloOp::Compare || node.compare_dir == "EQ" || node.compare_dir == "NE" ||
+                                        node.compare_dir == "LT" || node.compare_dir == "LE" ||
+                                        node.compare_dir == "GT" || node.compare_dir == "GE";
+                    } else if (P.kind == Kind::Identity || P.kind == Kind::Affine) {
+                        const int c = P.operandSlot[0];
+                        if (P.kind == Kind::Identity && c >= 0) jitSlot[slot] = 1;   // the fused operand's values
+                        else if (c < 0) {
+                            const size_t n = matData(node.operands[0]).size();
+                            jitSlot[slot] = n == 1 || (P.kind == Kind::Identity && (int64_t)n == elements);
+                        }
+                    }
+                }
+                if (jitSlot[S - 1]) {
+                    std::vector<fusion_jit::Node> nodes;
+                    std::vector<int> nodeOf(S, -1);
+                    std::unordered_map<int64_t, int> inputNode;   // (kind, ref) → its Input node
+                    auto input = [&](int kind, int ref) {
+                        const int64_t key = (int64_t)ref * 4 + kind;
+                        auto it = inputNode.find(key);
+                        if (it != inputNode.end()) return it->second;
+                        fusion_jit::Node n;
+                        n.isInput = true;
+                        n.input = (int)jitArgs.size();
+                        n.scalar = kind == 1;
+                        jitArgs.push_back({kind, ref});
+                        nodes.push_back(n);
+                        inputNode.emplace(key, (int)nodes.size() - 1);
+                        return (int)nodes.size() - 1;
+                    };
+                    auto materialized = [&](int operand) { return input(matData(operand).size() == 1 ? 1 : 0, operand); };
+                    for (size_t slot = 0; slot < S; ++slot) {
+                        if (!jitSlot[slot]) continue;
+                        const HloInstruction& node = instrs_[(size_t)program[slot]];
+                        const SlotPlan& P = plan[slot];
+                        auto operandNode = [&](int k) {
+                            const int c = P.operandSlot[k];
+                            if (c < 0) return materialized(node.operands[(size_t)k]);
+                            return jitSlot[(size_t)c] ? nodeOf[(size_t)c] : input(2, c);
+                        };
+                        if (P.kind != Kind::Elementwise) { nodeOf[slot] = operandNode(0); continue; }
+                        fusion_jit::Node n;
+                        n.op = node.op;
+                        n.numOperands = (int)node.operands.size();
+                        for (int k = 0; k < n.numOperands; ++k) n.operands[k] = operandNode(k);
+                        if (node.op == HloOp::Compare) {
+                            const std::string& d = node.compare_dir;
+                            n.dir = d == "EQ" ? fusion_jit::Cmp::EQ : d == "NE" ? fusion_jit::Cmp::NE
+                                  : d == "LT" ? fusion_jit::Cmp::LT : d == "LE" ? fusion_jit::Cmp::LE
+                                  : d == "GT" ? fusion_jit::Cmp::GT : fusion_jit::Cmp::GE;
+                        }
+                        nodes.push_back(n);
+                        nodeOf[slot] = (int)nodes.size() - 1;
+                    }
+                    // the result must be a computed node (a region whose root is a plain copy
+                    // of an input is left to the block program)
+                    if (!nodes.back().isInput && nodeOf[S - 1] == (int)nodes.size() - 1)
+                        jit = fusion_jit::compileCached(nodes, (int)jitArgs.size());
+                    allJit = true;
+                    for (size_t slot = 0; slot < S; ++slot) allJit = allJit && jitSlot[slot];
+                }
+            }
+            auto evalBlock = [&](int64_t b0, int64_t len, Scratch& sc, bool skipJit = false) -> const float* {
                 // top-down: index sets (the root is last; operands precede their consumers)
                 sc.ip[S - 1] = nullptr;
                 sc.base[S - 1] = b0;
@@ -1681,6 +1776,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 }
                 // bottom-up: values
                 for (size_t slot = 0; slot < S; ++slot) {
+                    if (skipJit && jitSlot[slot]) continue;   // computed by the native loop
                     const HloInstruction& node = instrs_[(size_t)program[slot]];
                     const SlotPlan& P = plan[slot];
                     const int64_t* ix = sc.ip[slot];
@@ -1792,16 +1888,46 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     }
                 }
             }
+            // The native loop's inputs for elements [b0, ...).
+            auto jitInputs = [&](int64_t b0, const Scratch* sc, std::vector<const float*>& in) {
+                in.resize(jitArgs.size());
+                for (size_t k = 0; k < jitArgs.size(); ++k) {
+                    const JitArg& g = jitArgs[k];
+                    in[k] = g.kind == 2 ? sc->vp[(size_t)g.ref]
+                          : vals[(size_t)g.ref].data.data() + (g.kind == 0 ? b0 : 0);
+                }
+            };
+            // Region values of elements [b0, b0 + len) (len <= B) into outp.
+            auto runBlock = [&](int64_t b0, int64_t len, Scratch& sc, float* outp, std::vector<const float*>& in) {
+                if (jit && len % jit->lanes() == 0) {
+                    evalBlock(b0, len, sc, true);
+                    jitInputs(b0, &sc, in);
+                    jit->run(in.data(), outp, len);
+                    return;
+                }
+                const float* r = evalBlock(b0, len, sc);
+                std::memmove(outp, r, (size_t)len * sizeof(float));   // (r may be outp itself)
+            };
+            if (jit) fusion_jit::noteRegionRun();
             float* dst = nullptr;
             auto processBlocks = [&](int64_t chunk) {
                 const int64_t begin = chunk * grain;
                 const int64_t end = std::min(elements, begin + grain);
-                Scratch sc(S);
-                for (int64_t b0 = begin; b0 < end; b0 += B) {
-                    const int64_t len = std::min(B, end - b0);
-                    const float* r = evalBlock(b0, len, sc);
-                    std::memmove(dst + b0, r, (size_t)len * sizeof(float));   // (r may be dst + b0 itself)
+                if (begin >= end) return;
+                std::vector<const float*> in;
+                int64_t b0 = begin;
+                if (jit && allJit) {   // the whole region is native: one loop over the chunk
+                    const int64_t body = (end - begin) / jit->lanes() * jit->lanes();
+                    if (body > 0) {
+                        jitInputs(begin, nullptr, in);
+                        jit->run(in.data(), dst + begin, body);
+                    }
+                    b0 += body;
+                    if (b0 >= end) return;
                 }
+                Scratch sc(S);
+                for (; b0 < end; b0 += B)
+                    runBlock(b0, std::min(B, end - b0), sc, dst + b0, in);
             };
             if (reduceOf[idx] >= 0 && elements > 0) {
                 // The consuming Reduce, over the region's values as they are produced:
@@ -1837,6 +1963,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 auto reduceRows = [&](int64_t row0, int64_t row1) {
                     Scratch sc(S);
                     std::vector<float> rowBuf((size_t)inner);
+                    std::vector<const float*> in;
                     // output offset and outer coordinates of row `row0`
                     std::vector<int64_t> c((size_t)std::max(rank - 1, 0), 0);
                     int64_t o = 0;
@@ -1849,8 +1976,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                         const int64_t base = row * inner;
                         for (int64_t j0 = 0; j0 < inner; j0 += B) {
                             const int64_t len = std::min(B, inner - j0);
-                            std::memcpy(rowBuf.data() + j0, evalBlock(base + j0, len, sc),
-                                        (size_t)len * sizeof(float));
+                            runBlock(base + j0, len, sc, rowBuf.data() + j0, in);
                         }
                         const float* x = rowBuf.data();
                         if (ios == 0) {

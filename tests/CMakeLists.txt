@@ -934,6 +934,13 @@ target_link_libraries(test_hlo_elementwise_fuzz PRIVATE vgre)
 add_test(NAME XlaHloElementwiseFuzz COMMAND test_hlo_elementwise_fuzz)
 set_tests_properties(XlaHloElementwiseFuzz PROPERTIES TIMEOUT 120)
 
+# Native code for fused HLO regions: every op at every executable code shape
+# (SSE / AVX lanes, System V / Win64) against the materialized evaluator.
+add_executable(test_fusion_jit xla/test_fusion_jit.cpp)
+target_link_libraries(test_fusion_jit PRIVATE vgre)
+add_test(NAME XlaFusionJit COMMAND test_fusion_jit)
+set_tests_properties(XlaFusionJit PROPERTIES TIMEOUT 120)
+
 # XLA executable C ABI: serialize → compile → execute (PJRT lifecycle substrate).
 add_executable(test_xla_c_api xla/test_xla_c_api.cpp)
 target_link_libraries(test_xla_c_api PRIVATE vgre)

@@ -1,6 +1,7 @@
 # §  vgre_xla — XLA/HLO execution engine (the compute core of a PJRT backend)
 add_library(vgre_xla OBJECT
     hlo_evaluator.cpp
+    fusion_jit.cpp
     xla_c_api.cpp
     thread_pool.cpp
     blas_gemm.cpp
@@ -131,6 +132,7 @@ if(VGRE_BUILD_NN_LIB)
         generation.cpp
         tokenizer.cpp
         hlo_evaluator.cpp
+        fusion_jit.cpp
         xla_c_api.cpp
         parallel.cpp
         gspmd.cpp

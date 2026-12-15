@@ -133,6 +133,19 @@ int main(int argc, char** argv) {
         m.binary(HloOp::Multiply, h, m.unary(HloOp::Logistic, h));
         ok &= report("silu(x + bias)  (shared h)", m, {filled(sq, 7), filled(Shape{{C}}, 8)});
     }
+    {   // an arithmetic chain (no libm calls): native code for the whole region
+        HloModule m;
+        const int a = m.parameter(0, sq), b = m.parameter(1, sq), c = m.parameter(2, sq);
+        auto k = [&](float v) { return m.broadcast(m.constant(Literal::scalar(v)), sq, {}); };
+        const int h = m.binary(HloOp::Add, m.binary(HloOp::Multiply, a, b), c);
+        const int t = m.binary(HloOp::Subtract, m.binary(HloOp::Multiply, h, a), b);
+        const int u = m.binary(HloOp::Divide, t, m.binary(HloOp::Add, m.unary(HloOp::Abs, c), k(1.0f)));
+        const int v = m.binary(HloOp::Maximum, u, k(0.0f));
+        const int w = m.binary(HloOp::Add, m.binary(HloOp::Multiply, v, v), h);
+        const int q = m.binary(HloOp::Subtract, w, m.binary(HloOp::Multiply, a, k(0.5f)));
+        m.binary(HloOp::Add, m.binary(HloOp::Multiply, q, b), t);
+        ok &= report("13-op arithmetic chain (shared h, t)", m, {filled(sq, 12), filled(sq, 13), filled(sq, 14)});
+    }
     {   // GEMM + bias + GELU epilogue (in place on the GEMM output)
         const int64_t K = quick ? 64 : 512;
         HloModule m;
