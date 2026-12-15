@@ -4,6 +4,22 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — MXFP4 NEON decode from a per-activation product table
+
+- The NEON MXFP4 decode GEMV (compute-bound on the arm64 CI runner, 24% of its memory
+  bound) now forms the 16 products x·decode(c) once per activation and keeps them as four
+  byte planes; 16 columns then take one 8-byte code load, a nibble split, four `tbl`
+  lookups and two rounds of `zip` (≈1.3 instructions per column instead of two pair-table
+  loads, a combine, a multiply and an add per 4 columns). Each product is the same single
+  x·w multiply, so the result stays bit-identical; executed under qemu, timed on the arm64
+  CI runner.
+- `XlaMxfp4`: a pass with ±inf, NaN, -0, subnormal and huge activations. It showed that a
+  NaN result of the decode GEMV can carry the other sign than the batched path's (inf·0
+  and inf − inf give the CPU's default NaN through different operations — on x86 too,
+  before this change); the comparison allows that, everything else is bitwise. Mutations
+  of the nibble order, the byte-plane indices and the zip lanes are caught.
+- The arm64 CI timing step also prints the W8A8 GEMV kernels (NEON, NEON-sdot).
+
 ## 2026-12-15 — W8A8: int8 activations on AVX-VNNI / AVX2 / NEON
 
 - `GPT::set_int8_activations` (C API `vgre_lm_set_int8_activations`, Python

@@ -361,11 +361,13 @@ jobs:
 
       - name: Lane and quantized-decode timing (printed, not asserted)
         # One thread per call vs the four NEON lanes (arm64) on saxpy and a naive matmul,
-        # and the ternary / MXFP4 decode GEMVs against the measured memory bandwidth.
+        # the ternary / MXFP4 decode GEMVs against the measured memory bandwidth, and the
+        # W8A8 (int8 x int8) GEMV kernels.
         working-directory: build_min
         run: |
           ./tests/test_ssa_vector | grep -E "lane\(s\) per call"
           ./tools/bench_roofline | grep -E "triad|ternary|MXFP4"
+          ./tests/test_w8a8_gemm | grep -E "kernel|GEMV"
 
       - name: Upload test logs on failure
         if: failure()

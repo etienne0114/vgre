@@ -95,6 +95,26 @@ int main() {
                "M=1 decode GEMV must equal row 0 of the batched path");
     }
     printf("[mxfp4] decode GEMV bit-identical to the batched path\n");
+    {   // special activations (±inf, NaN, -0, subnormals, huge): still the batched path's bits
+        const float sp[] = {INFINITY, -INFINITY, NAN, -0.0f, 0.0f, 1e-40f, -3e-39f, 3.0e38f, -3.0e38f, 1.0f};
+        for (const auto& sh : shapes) {
+            const int64_t KK = sh[0], NN = sh[1];
+            std::vector<float> WW(KK * NN), XX(2 * KK);
+            for (auto& v : WW) v = nd(rng);
+            for (int64_t k = 0; k < 2 * KK; ++k) XX[k] = (k % 3 == 0) ? sp[(k / 3) % 10] : nd(rng);
+            std::vector<uint8_t> cc(mxfp4::num_code_bytes(KK, NN)), ss(mxfp4::num_scales(KK, NN));
+            mxfp4::quantize(KK, NN, WW.data(), cc.data(), ss.data());
+            std::vector<float> one(NN), two(2 * NN);
+            mxfp4::gemm(1, NN, KK, XX.data(), cc.data(), ss.data(), one.data());
+            mxfp4::gemm(2, NN, KK, XX.data(), cc.data(), ss.data(), two.data());
+            for (int64_t n = 0; n < NN; ++n) {   // bitwise, except that a NaN may carry either sign
+                const bool same = std::memcmp(&one[n], &two[n], 4) == 0 || (std::isnan(one[n]) && std::isnan(two[n]));
+                if (!same) fprintf(stderr, "  K=%lld N=%lld n=%lld: decode %g batched %g\n", (long long)KK, (long long)NN, (long long)n, one[n], two[n]);
+                assert(same && "special activations: M=1 decode GEMV must equal row 0 of the batched path");
+            }
+        }
+        printf("[mxfp4] special activations: decode GEMV == batched path\n");
+    }
 
     printf("MXFP4 GEMM PASS\n");
     return 0;

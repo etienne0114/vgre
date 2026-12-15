@@ -120,12 +120,23 @@ constexpr int64_t kStrip = 64;
 
 #if defined(VGRE_MXFP4_NEON)
 // NEON decode strips: the same structure as the AVX2 kernel below, 4 columns per
-// vector (16 accumulators per 64-column strip).
+// vector (16 accumulators per 64-column strip); products come from a per-k table.
 void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
                     const uint8_t* scales, float* C, int64_t c0, int64_t c1) {
-    const PairLut& L = pairLut();
     const int64_t nblk = (K + kBlock - 1) / kBlock;
     const uint32x4_t sub0 = vdupq_n_u32(0x00200000u);
+    float32x4_t dec[4];   // decode(c) for c = 0..15
+    for (int q = 0; q < 4; ++q) {
+        float d4[4];
+        for (int i = 0; i < 4; ++i) d4[i] = decode((uint8_t)(4 * q + i));
+        dec[q] = vld1q_f32(d4);
+    }
+    uint8x16_t planeIdx[4];   // plane r gathers byte r of products 0..15
+    for (int r = 0; r < 4; ++r) {
+        uint8_t ix[16];
+        for (int c = 0; c < 16; ++c) ix[c] = (uint8_t)(4 * c + r);
+        planeIdx[r] = vld1q_u8(ix);
+    }
     for (int64_t s0 = c0; s0 < c1; s0 += kStrip) {
         float out[kStrip] = {};
         for (int64_t b = 0; b < nblk; ++b) {
@@ -133,11 +144,28 @@ void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
             float32x4_t acc[16];
             for (int j = 0; j < 16; ++j) acc[j] = vdupq_n_f32(0.0f);
             for (int64_t k = k0; k < k1; ++k) {
+                // The 16 products x·decode(c), as four byte planes (plane r: byte r of
+                // each product): a column's product is then four tbl lookups by its
+                // code and two zips — the same x·w multiply as before, so the sums
+                // are bit-identical.
                 const float32x4_t xv = vdupq_n_f32(x[k]);
+                uint8x16x4_t prod;
+                for (int q = 0; q < 4; ++q) prod.val[q] = vreinterpretq_u8_f32(vmulq_f32(xv, dec[q]));
+                uint8x16_t plane[4];
+                for (int r = 0; r < 4; ++r) plane[r] = vqtbl4q_u8(prod, planeIdx[r]);
                 const uint8_t* p = codes + ((k * N + s0) >> 1);
-                for (int j = 0; j < 16; ++j) {
-                    const float32x4_t w = vcombine_f32(vld1_f32(L.v[p[2 * j]]), vld1_f32(L.v[p[2 * j + 1]]));
-                    acc[j] = vaddq_f32(acc[j], vmulq_f32(xv, w));
+                for (int g = 0; g < 4; ++g) {   // 16 columns from 8 code bytes
+                    const uint8x8_t cb = vld1_u8(p + 8 * g);
+                    const uint8x8x2_t z = vzip_u8(vand_u8(cb, vdup_n_u8(0x0F)), vshr_n_u8(cb, 4));   // low nibble first
+                    const uint8x16_t nib = vcombine_u8(z.val[0], z.val[1]);
+                    const uint8x16x2_t z01 = vzipq_u8(vqtbl1q_u8(plane[0], nib), vqtbl1q_u8(plane[1], nib));
+                    const uint8x16x2_t z23 = vzipq_u8(vqtbl1q_u8(plane[2], nib), vqtbl1q_u8(plane[3], nib));
+                    const uint16x8x2_t lo = vzipq_u16(vreinterpretq_u16_u8(z01.val[0]), vreinterpretq_u16_u8(z23.val[0]));
+                    const uint16x8x2_t hi = vzipq_u16(vreinterpretq_u16_u8(z01.val[1]), vreinterpretq_u16_u8(z23.val[1]));
+                    acc[4 * g + 0] = vaddq_f32(acc[4 * g + 0], vreinterpretq_f32_u16(lo.val[0]));
+                    acc[4 * g + 1] = vaddq_f32(acc[4 * g + 1], vreinterpretq_f32_u16(lo.val[1]));
+                    acc[4 * g + 2] = vaddq_f32(acc[4 * g + 2], vreinterpretq_f32_u16(hi.val[0]));
+                    acc[4 * g + 3] = vaddq_f32(acc[4 * g + 3], vreinterpretq_f32_u16(hi.val[1]));
                 }
             }
             const uint8_t* sb = scales + b * N + s0;
@@ -161,7 +189,8 @@ void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
 // each block's E8M0 scales are rebuilt as exponent bits (exactly ldexp(1, e-127),
 // including the e = 0 subnormal). Per column the operations are those of the
 // generic path — block sum += x·w (multiply, then add), out += sum·scale — so the
-// result is bit-identical to it.
+// result is bit-identical to it (a NaN result may carry the other sign: inf·0 and
+// inf − inf give the CPU's default NaN, reached through different operations).
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((target("avx2")))
 #endif
