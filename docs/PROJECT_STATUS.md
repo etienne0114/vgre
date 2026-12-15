@@ -56,7 +56,9 @@ region. Nine related XLA and fusion-smoke CTests pass in the full Debug build;
 the interpreter and benchmark smoke pass in the LLVM-free Release build. This worktree has not yet been
 verified by cross-platform CI. `bench_hlo_fusion --iters 10` measured bitwise-equal outputs
 and a 1.69× speedup at 1,048,576 elements on one local Alder Lake host run; this is not a
-cross-platform performance result.
+cross-platform performance result. Since 2026-12-15 regions are DAGs compiled into block
+programs with affine index maps and in-place outputs (see the CHANGELOG for the four new
+`bench_hlo_fusion` graphs, all bitwise equal to materialized execution).
 The latest LLVM-free Release build passed all 48 XLA CTests. The full 437-test local Release
 suite also passed after rerunning the tests whose first attempts were blocked by sandbox socket,
 service-startup, or external-cache permissions; the PyTorch extension cache was redirected to

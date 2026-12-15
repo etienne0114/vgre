@@ -90,5 +90,58 @@ int main(int argc, char** argv) {
     std::printf("  fused:        %.3f ms\n", fusedTime * 1e3);
     std::printf("  materialized: %.3f ms\n", materializedTime * 1e3);
     std::printf("  speedup:      %.2fx\n", materializedTime / fusedTime);
-    return 0;
+
+    // Graph shapes that need layout maps over computed values, shared (multi-use) values,
+    // or a GEMM epilogue: each checked bitwise against the materialized path.
+    const int64_t R = quick ? 128 : 1024, C = quick ? 128 : 1024;
+    const Shape sq{{R, C}};
+    auto filled = [](const Shape& s, int salt) {
+        std::vector<float> v((size_t)s.numel());
+        for (size_t i = 0; i < v.size(); ++i) v[i] = (float)((int64_t)((i * 37 + (size_t)salt * 11) % 211) - 105) * 0.0095f;
+        return Literal::make(s, std::move(v));
+    };
+    auto report = [&](const char* name, const HloModule& m, const std::vector<Literal>& in) {
+        const Literal f = m.evaluate(in), u = m.evaluateUnfused(in);
+        if (f.data.size() != u.data.size() ||
+            (!f.data.empty() && std::memcmp(f.data.data(), u.data.data(), f.data.size() * sizeof(float)) != 0)) {
+            std::fprintf(stderr, "%s: fused output differs from the materialized path\n", name);
+            return false;
+        }
+        const double tf = bestSeconds(iterations, [&] { (void)m.evaluate(in); });
+        const double tu = bestSeconds(iterations, [&] { (void)m.evaluateUnfused(in); });
+        std::printf("%-44s fused %8.3f ms  materialized %8.3f ms  %.2fx  bitwise exact\n", name, tf * 1e3, tu * 1e3, tu / tf);
+        return true;
+    };
+    bool ok = true;
+    {   // a Transpose of a computed value
+        HloModule m;
+        const int a = m.parameter(0, sq), b = m.parameter(1, sq), c = m.parameter(2, sq), d = m.parameter(3, sq);
+        const int t = m.transpose(m.unary(HloOp::Tanh, m.binary(HloOp::Add, m.binary(HloOp::Multiply, a, b), c)), {1, 0});
+        m.binary(HloOp::Multiply, t, d);
+        ok &= report("transpose(tanh(a*b+c)) * d", m, {filled(sq, 1), filled(sq, 2), filled(sq, 3), filled(sq, 4)});
+    }
+    {   // a Broadcast of a computed row
+        HloModule m;
+        const int x = m.parameter(0, sq), s = m.parameter(1, Shape{{C}});
+        m.unary(HloOp::Exp, m.binary(HloOp::Multiply, x, m.broadcast(m.binary(HloOp::Multiply, s, s), sq, {1})));
+        ok &= report("exp(x * broadcast(s*s))", m, {filled(sq, 5), filled(Shape{{C}}, 6)});
+    }
+    {   // a shared value: SiLU, h * sigmoid(h) with h = x + bias
+        HloModule m;
+        const int x = m.parameter(0, sq), bias = m.parameter(1, Shape{{C}});
+        const int h = m.binary(HloOp::Add, x, m.broadcast(bias, sq, {1}));
+        m.binary(HloOp::Multiply, h, m.unary(HloOp::Logistic, h));
+        ok &= report("silu(x + bias)  (shared h)", m, {filled(sq, 7), filled(Shape{{C}}, 8)});
+    }
+    {   // GEMM + bias + GELU epilogue (in place on the GEMM output)
+        const int64_t K = quick ? 64 : 512;
+        HloModule m;
+        const int x = m.parameter(0, Shape{{R, K}}), w = m.parameter(1, Shape{{K, C}}), bias = m.parameter(2, Shape{{C}});
+        const int h = m.binary(HloOp::Add, m.dot(x, w), m.broadcast(bias, sq, {1}));
+        auto k = [&](float v) { return m.broadcast(m.constant(Literal::scalar(v)), sq, {}); };
+        m.binary(HloOp::Multiply, m.binary(HloOp::Multiply, k(0.5f), h),
+                 m.binary(HloOp::Add, k(1.0f), m.unary(HloOp::Erf, m.binary(HloOp::Multiply, h, k(0.70710678f)))));
+        ok &= report("gelu(x W + bias)  (GEMM epilogue)", m, {filled(Shape{{R, K}}, 9), filled(Shape{{K, C}}, 10), filled(Shape{{C}}, 11)});
+    }
+    return ok ? 0 : 1;
 }

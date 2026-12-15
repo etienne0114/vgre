@@ -4,6 +4,37 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Graph-level fusion: compiled block programs, DAG regions, in-place epilogues
+
+- Every fused region is compiled (per evaluation) into a block program: each node is
+  evaluated over the index set its consumer needs — a contiguous run, or an explicit index
+  list produced by the precomputed affine coordinate map of a Broadcast / Transpose / Slice /
+  Reverse / DynamicSlice (Reshape keeps the index) — then values are computed child-first,
+  256 elements at a time, with the same per-element operations. Regions with layout ops over
+  computed values no longer fall back to the per-element interpreter, which is removed
+  (`evalFusedElement`); a Reduce consuming any region is fused with it.
+- Regions are DAGs: a value with several uses joins its consumers' region when all of them
+  are elementwise nodes of its shape evaluated at the root's indices; it is computed once
+  per block and shared (`h * sigmoid(h)`, `gelu(h)`, `h * h`). Regions are assigned
+  consumers-first, which also covers the single-use tree rules.
+- In-place outputs: a region writes into the buffer of a single-use, same-size input it
+  reads at its own indices (each block reads its range before writing it) — a GEMM's
+  bias / activation epilogue runs in the GEMM's output, with no second buffer, zero fill or
+  page faults. A lone large elementwise op (≥ 65,536 elements) takes the same parallel,
+  in-place block path instead of a serial pass into a fresh buffer.
+- `bench_hlo_fusion` adds four graphs, each checked bitwise against materialized execution
+  (1024², best of 15, 12-thread Alder Lake laptop, before → after, fused):
+  transpose(tanh(a·b+c))·d 28.5 → 8.7 ms (it was slower than materialized, 24 ms);
+  exp(x·broadcast(s·s)) 10.5 → 1.2 ms; silu(x + bias) 2.0 → 1.1 ms; GEMM 1024×512×1024 +
+  bias + GELU 6.6 → 6.0 ms (the GEMM dominates). Timings on this laptop vary up to ~8×
+  with background load; the bitwise checks do not.
+- `XlaHloElementwiseFuzz` adds 240 graphs with layout ops over computed values (nested
+  maps, strided slices, degenerate broadcasts, clamped float DynamicSlice starts, Pad and
+  Concatenate inside regions, with and without a consuming Reduce) and 200 DAG graphs on
+  square shapes where a reused value is also read through a Transpose / Reverse. Mutations
+  caught: 17 of 17 (two needed the generator to produce degenerate broadcasts and float
+  DynamicSlice starts).
+
 ## 2026-12-15 — Exact 8 / 16-bit integers; BitcastConvert between same-width integers
 
 - New exact integer types `I8`, `U8`, `I16`, `U16` (appended to `DType`, so older blobs keep

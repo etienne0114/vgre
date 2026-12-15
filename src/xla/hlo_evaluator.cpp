@@ -1007,60 +1007,8 @@ std::pair<int, int64_t> concatenateSourceIndex(const HloInstruction& I,
     throw std::runtime_error("concatenate index is outside its operands");
 }
 
-float evalFusedElement(const HloInstruction& I,
-                       const std::vector<float>& local,
-                       const std::vector<int>& localSlot,
-                       const std::vector<int>& localOwner, int root,
-                       const std::vector<Literal>& vals,
-                       int64_t element) {
-    auto operand = [&](size_t index) {
-        const int id = I.operands[index];
-        const int slot = localOwner[(size_t)id] == root
-            ? localSlot[(size_t)id] : -1;
-        if (slot >= 0) return local[(size_t)slot];
-        const std::vector<float>& data = vals[(size_t)id].data;
-        const int64_t inputIndex = fusedOperandIndex(I, vals[(size_t)id].shape, element,
-                                                     vals, index);
-        return data[data.size() == 1 ? 0 : (size_t)inputIndex];
-    };
-
-    switch (I.op) {
-        case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
-        case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
-        case HloOp::Power: case HloOp::Remainder: case HloOp::And: case HloOp::Or: case HloOp::Xor:
-            return applyBinary(I.op, operand(0), operand(1));
-        case HloOp::Compare:
-            return cmp(I.compare_dir, operand(0), operand(1)) ? 1.0f : 0.0f;
-        case HloOp::Select:
-            return operand(0) != 0.0f ? operand(1) : operand(2);
-        case HloOp::Pad: {
-            int64_t inputIndex = 0;
-            if (padInputIndex(I, vals[(size_t)I.operands[0]].shape, element, inputIndex)) {
-                const int input = I.operands[0];
-                if (localOwner[(size_t)input] == root)
-                    return local[(size_t)localSlot[(size_t)input]];
-                return vals[(size_t)input].data[(size_t)inputIndex];
-            }
-            return I.operands.size() > 1 ? operand(1) : I.pad_value;
-        }
-        case HloOp::Concatenate: {
-            const auto source = concatenateSourceIndex(I, vals, element);
-            return vals[(size_t)source.first].data[(size_t)source.second];
-        }
-        case HloOp::Gather: {
-            const int64_t inputIndex = gatherOperandIndex(I, vals, element);
-            return vals[(size_t)I.operands[0]].data[(size_t)inputIndex];
-        }
-        case HloOp::Broadcast: case HloOp::Reshape: case HloOp::Transpose:
-        case HloOp::Slice: case HloOp::Reverse: case HloOp::DynamicSlice:
-            return operand(0);
-        default:
-            return applyUnary(I.op, operand(0));
-    }
-}
-
-// Exact integer types: I32 / U32 are 32 bits wide, I64 / U64 64; I32 / I64 signed. A
-// payload entry holds the value (U64: its bit pattern). canon() maps a bit pattern to the
+// Exact integer types: I8 / U8, I16 / U16, I32 / U32 and I64 / U64 are 8 to 64 bits wide;
+// the I types are signed. A payload entry holds the value (U64: its bit pattern). canon() maps a bit pattern to the
 // payload value of type t (wrapping to its width); comparisons are signed or unsigned by
 // type; the float view of a value is the (rounded) number it stands for.
 // Element i of `a` as a scalar literal; an exact integer element keeps its exact value
@@ -1438,9 +1386,6 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
     std::vector<std::vector<int>> fusion_programs(instrs_.size());
     std::vector<int> fusion_owner(instrs_.size(), -1);
     std::vector<int> fusion_slot(instrs_.size(), -1);
-    std::vector<uint8_t> fusion_identity(instrs_.size(), 1);
-    std::vector<int> visit_stamp(instrs_.size(), -1);
-    int next_stamp = 0;
     // A node reading an exact integer value computes on the integer payload, not in a
     // fused float program.
     auto exactOperand = [&](size_t id) {
@@ -1448,57 +1393,78 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             if (op >= 0 && isIndexIntegerType(exactIndexTypes[(size_t)op])) return true;
         return false;
     };
+    // Fusion regions are assigned consumers-first (reverse order): a node joins the region
+    // of its consumers when they all belong to one region and
+    //  - it has one use, through an edge that accepts its shape (fusionOperandAcceptsShape),
+    //    which keeps a region a tree through layout maps; or
+    //  - it has several uses, all by elementwise nodes of its shape that are themselves
+    //    evaluated at the region root's indices — then every use asks for the same
+    //    elements, and the node is computed once per block and shared (a DAG region:
+    //    gelu(h), x * sigmoid(x), h * h).
+    // Otherwise it roots a region of its own. fusion_aligned[id]: evaluated at its root's
+    // indices (every edge to the root keeps the index).
+    std::vector<uint8_t> fusion_aligned(instrs_.size(), 0);
     if (enableElementwiseFusion) {
-        for (size_t candidate = 0; candidate < instrs_.size(); ++candidate) {
-            const HloInstruction& root = instrs_[candidate];
-            if (isIndexIntegerType(exactIndexTypes[candidate]) || exactOperand(candidate)) continue;
-            if (!hasFusionCompatibleOperands(root, instrs_)) continue;
-            bool hasUniqueConsumer = false;
-            if (consumers[candidate].size() == 1) {
-                const HloInstruction& consumer = instrs_[(size_t)consumers[candidate][0]];
-                const auto operand = std::find(consumer.operands.begin(), consumer.operands.end(),
-                                               (int)candidate);
-                const size_t operandIndex = (size_t)(operand - consumer.operands.begin());
-                hasUniqueConsumer = hasFusionCompatibleOperands(consumer, instrs_) &&
-                    operand != consumer.operands.end() &&
-                    fusionOperandAcceptsShape(consumer, root.shape, operandIndex);
+        auto keepsIndex = [&](const HloInstruction& consumer, const Shape& operandShape) {
+            switch (consumer.op) {
+                case HloOp::Reshape: return true;
+                case HloOp::Broadcast: case HloOp::Transpose: case HloOp::Slice: case HloOp::Reverse:
+                case HloOp::DynamicSlice: case HloOp::Pad: case HloOp::Concatenate: case HloOp::Gather:
+                    return false;
+                default: return operandShape.dims == consumer.shape.dims;   // elementwise, same shape
             }
-            if (hasUniqueConsumer) continue;
-
-            std::vector<int> program;
-            const int stamp = next_stamp++;
-            std::vector<int> pending{(int)candidate};
-            while (!pending.empty()) {
-                const int id = pending.back();
-                pending.pop_back();
-                if (visit_stamp[(size_t)id] == stamp) continue;
-                visit_stamp[(size_t)id] = stamp;
-                program.push_back(id);
-                const HloInstruction& node = instrs_[(size_t)id];
-                for (size_t operandIndex = 0; operandIndex < node.operands.size(); ++operandIndex) {
-                    const int operand = node.operands[operandIndex];
-                    const HloInstruction& child = instrs_[(size_t)operand];
-                    if (use_count[(size_t)operand] == 1 &&
-                        !isIndexIntegerType(exactIndexTypes[(size_t)operand]) && !exactOperand((size_t)operand) &&
-                        hasFusionCompatibleOperands(child, instrs_) &&
-                        fusionOperandAcceptsShape(node, child.shape, operandIndex) &&
-                        !(child.shape.numel() == 1 && root.shape.numel() != 1 &&
-                          node.op == HloOp::Select))
-                        pending.push_back(operand);
+        };
+        std::vector<int> owner(instrs_.size(), -1);
+        for (size_t x = instrs_.size(); x-- > 0;) {
+            const HloInstruction& X = instrs_[x];
+            if (isIndexIntegerType(exactIndexTypes[x]) || exactOperand(x) ||
+                !hasFusionCompatibleOperands(X, instrs_))
+                continue;   // never fused
+            int region = -1;
+            bool joins = !consumers[x].empty() && (int)x != root_;
+            for (int c : consumers[x]) {
+                if (!joins) break;
+                if (owner[(size_t)c] < 0) joins = false;
+                else if (region < 0) region = owner[(size_t)c];
+                else if (region != owner[(size_t)c]) joins = false;
+            }
+            bool aligned = false;
+            if (joins && use_count[x] == 1) {
+                const int c = consumers[x][0];
+                const HloInstruction& C = instrs_[(size_t)c];
+                const size_t operandIndex = (size_t)(std::find(C.operands.begin(), C.operands.end(), (int)x) -
+                                                     C.operands.begin());
+                joins = fusionOperandAcceptsShape(C, X.shape, operandIndex) &&
+                        !(X.shape.numel() == 1 && instrs_[(size_t)region].shape.numel() != 1 && C.op == HloOp::Select);
+                aligned = fusion_aligned[(size_t)c] && keepsIndex(C, X.shape);
+            } else if (joins) {
+                for (int c : consumers[x]) {
+                    const HloInstruction& C = instrs_[(size_t)c];
+                    joins = joins && fusion_aligned[(size_t)c] && isElementwiseFusionOp(C) &&
+                            keepsIndex(C, X.shape) && C.op != HloOp::Reshape;
                 }
+                aligned = joins;
             }
-            if (program.size() < 2) continue;
-            std::sort(program.begin(), program.end());
-            fusion_programs[candidate] = std::move(program);
-            for (size_t slot = 0; slot < fusion_programs[candidate].size(); ++slot) {
-                const int id = fusion_programs[candidate][slot];
-                fusion_owner[(size_t)id] = (int)candidate;
-                fusion_slot[(size_t)id] = (int)slot;
-                const HloOp op = instrs_[(size_t)id].op;
-                if (!(instrs_[(size_t)id].shape == root.shape) ||
-                    op == HloOp::Broadcast || op == HloOp::Transpose ||
-                    op == HloOp::Slice || op == HloOp::Reverse)
-                    fusion_identity[candidate] = 0;
+            owner[x] = joins ? region : (int)x;
+            fusion_aligned[x] = joins ? (uint8_t)aligned : (uint8_t)1;   // a root is at its own indices
+        }
+        for (size_t id = 0; id < instrs_.size(); ++id)
+            if (owner[id] >= 0) fusion_programs[(size_t)owner[id]].push_back((int)id);   // ascending
+        for (size_t root = 0; root < instrs_.size(); ++root) {
+            std::vector<int>& program = fusion_programs[root];
+            // (a lone node is worth the block path only when large: parallel blocks and
+            // an in-place output instead of a serial pass into a fresh buffer)
+            const HloOp rootOp = instrs_[root].op;
+            const bool loneMath = rootOp != HloOp::Broadcast && rootOp != HloOp::Reshape && rootOp != HloOp::Transpose &&
+                                  rootOp != HloOp::Slice && rootOp != HloOp::Reverse && rootOp != HloOp::DynamicSlice &&
+                                  rootOp != HloOp::Pad && rootOp != HloOp::Concatenate && rootOp != HloOp::Gather;
+            if (program.empty() || (program.size() == 1 && (!loneMath || instrs_[root].shape.numel() < 65536))) {
+                program.clear();
+                continue;
+            }
+            for (size_t slot = 0; slot < program.size(); ++slot) {
+                fusion_owner[(size_t)program[slot]] = (int)root;
+                fusion_slot[(size_t)program[slot]] = (int)slot;
             }
         }
 
@@ -1581,168 +1547,263 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             const int64_t chunks = parallel
                 ? std::min<int64_t>(elements, (int64_t)pool->concurrency() * 4) : 1;
             const int64_t grain = (elements + chunks - 1) / chunks;
-            auto processChunk = [&](int64_t chunk) {
-                const int64_t begin = chunk * grain;
-                const int64_t end = std::min(elements, begin + grain);
-                std::vector<float> scratch(program.size());
-                std::vector<int64_t> nodeIndices;
-                if (!fusion_identity[idx]) nodeIndices.resize(program.size());
-                for (int64_t element = begin; element < end; ++element) {
-                    if (!fusion_identity[idx]) {
-                        nodeIndices.back() = element;
-                        for (size_t reverse = program.size(); reverse-- > 0;) {
-                            const int id = program[reverse];
-                            const HloInstruction& node = instrs_[(size_t)id];
-                            for (size_t operandIndex = 0; operandIndex < node.operands.size();
-                                 ++operandIndex) {
-                                const int operand = node.operands[operandIndex];
-                                if (fusion_owner[(size_t)operand] == (int)idx) {
-                                    const int childSlot = fusion_slot[(size_t)operand];
-                                    nodeIndices[(size_t)childSlot] = fusedOperandIndex(
-                                        node, instrs_[(size_t)operand].shape,
-                                        nodeIndices[reverse], vals, operandIndex);
-                                }
-                            }
-                        }
-                    }
-                    for (size_t slot = 0; slot < program.size(); ++slot) {
-                        const int id = program[slot];
-                        scratch[slot] = evalFusedElement(instrs_[(size_t)id], scratch,
-                            fusion_slot, fusion_owner, (int)idx, vals,
-                            fusion_identity[idx] ? element : nodeIndices[slot]);
-                    }
-                    out.data[(size_t)element] = scratch.back();
-                }
+            // The region compiled to a block program. Every node is evaluated over the
+            // index set its consumer needs: the root over a contiguous run of output
+            // elements; an elementwise node's or a Reshape's fused operand over the same
+            // set; a Broadcast / Transpose / Slice / Reverse / DynamicSlice operand over
+            // that set mapped by the op's affine coordinate map (input index =
+            // offset + Σ output coordinate · coefficient — fusedOperandIndex's map,
+            // precomputed). A set is a contiguous range (base) or an explicit index list.
+            // Pad, Concatenate and Gather read only materialized values (their operands
+            // never fuse) and map each element as the per-element evaluator does. Values
+            // are then computed child-first, B elements at a time, with the same
+            // per-element operations — bit-identical to evaluating element by element.
+            constexpr int64_t B = 256;
+            const size_t S = program.size();
+            enum class Kind : uint8_t { Elementwise, Identity, Affine, Pad, Concat, Gather };
+            struct SlotPlan {
+                Kind kind = Kind::Elementwise;
+                int operandSlot[3] = {-1, -1, -1};   // fused operand k's slot, or -1
+                std::vector<int64_t> dims, coef;     // Affine: the node's dims, input coefficients
+                int64_t offset = 0;
             };
-            // Block evaluation: when every node has the root's shape, every elementwise
-            // node's materialized inputs are that shape or a scalar, and every layout node
-            // (Broadcast, Reshape, Transpose, Slice, Reverse) reads a materialized value,
-            // then no node's index is remapped — each is the output element — and a
-            // layout node reads its input at fusedOperandIndex(element), as the
-            // per-element path does. 256 elements at a time then run each node as one
-            // loop — the same per-element operations, without the per-element dispatch.
-            bool blockable = true;
-            for (int id : program) {
-                const HloInstruction& node = instrs_[(size_t)id];
-                if (!blockable) break;
-                if (node.op == HloOp::Broadcast || node.op == HloOp::Reshape || node.op == HloOp::Transpose ||
-                    node.op == HloOp::Slice || node.op == HloOp::Reverse) {
-                    const int operand = node.operands.empty() ? -1 : node.operands[0];
-                    if (operand < 0 || fusion_owner[(size_t)operand] == (int)idx || node.shape.dims != I.shape.dims ||
-                        vals[(size_t)operand].data.empty())
-                        blockable = false;
-                    continue;
-                }
+            std::vector<SlotPlan> plan(S);
+            for (size_t slot = 0; slot < S; ++slot) {
+                const HloInstruction& node = instrs_[(size_t)program[slot]];
+                SlotPlan& P = plan[slot];
+                for (size_t k = 0; k < node.operands.size() && k < 3; ++k)
+                    if (fusion_owner[(size_t)node.operands[k]] == (int)idx)
+                        P.operandSlot[k] = fusion_slot[(size_t)node.operands[k]];
                 switch (node.op) {
-                    case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
-                    case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder: case HloOp::And:
-                    case HloOp::Or: case HloOp::Xor: case HloOp::Compare: case HloOp::Select:
-                    case HloOp::Negate: case HloOp::Exp: case HloOp::Log: case HloOp::Tanh:
-                    case HloOp::Abs: case HloOp::Rsqrt: case HloOp::Sqrt: case HloOp::Sign:
-                    case HloOp::Floor: case HloOp::Ceil: case HloOp::Logistic: case HloOp::Not:
-                    case HloOp::IsFinite: case HloOp::RoundNearestEven: case HloOp::RoundNearestAfz:
-                    case HloOp::Erf: case HloOp::Erfc: case HloOp::ErfInv: case HloOp::Cos: case HloOp::Sin:
-                        break;
-                    default: blockable = false; continue;
+                    case HloOp::Reshape: P.kind = Kind::Identity; continue;
+                    case HloOp::Pad: P.kind = Kind::Pad; continue;
+                    case HloOp::Concatenate: P.kind = Kind::Concat; continue;
+                    case HloOp::Gather: P.kind = Kind::Gather; continue;
+                    case HloOp::Broadcast: case HloOp::Transpose: case HloOp::Slice:
+                    case HloOp::Reverse: case HloOp::DynamicSlice: break;
+                    default: continue;   // elementwise
                 }
-                if (node.shape.dims != I.shape.dims) { blockable = false; break; }
-                for (int operand : node.operands) {
-                    if (fusion_owner[(size_t)operand] == (int)idx) continue;   // a node of this region
-                    const Literal& v = vals[(size_t)operand];
-                    if (v.data.empty() || !(v.data.size() == 1 || v.shape.dims == I.shape.dims)) { blockable = false; break; }
+                P.kind = Kind::Affine;
+                const Shape& in = instrs_[(size_t)node.operands[0]].shape;
+                const auto inSt = rowMajorStrides(in);
+                const int64_t rank = node.shape.rank();
+                P.dims = node.shape.dims;
+                P.coef.assign((size_t)rank, 0);
+                if (node.op == HloOp::Transpose) {
+                    for (int64_t d = 0; d < rank; ++d) P.coef[(size_t)d] = inSt[(size_t)node.dimensions[(size_t)d]];
+                } else if (node.op == HloOp::Broadcast) {
+                    for (size_t d = 0; d < in.dims.size(); ++d)
+                        if (in.dims[d] != 1) P.coef[(size_t)node.dimensions[d]] = inSt[d];
+                } else if (node.op == HloOp::Slice) {
+                    for (int64_t d = 0; d < rank; ++d) {
+                        P.coef[(size_t)d] = node.slice_strides[(size_t)d] * inSt[(size_t)d];
+                        P.offset += node.slice_starts[(size_t)d] * inSt[(size_t)d];
+                    }
+                } else if (node.op == HloOp::Reverse) {
+                    for (int64_t d = 0; d < rank; ++d) P.coef[(size_t)d] = inSt[(size_t)d];
+                    for (int64_t d : node.dimensions) {
+                        P.coef[(size_t)d] = -inSt[(size_t)d];
+                        P.offset += (in.dims[(size_t)d] - 1) * inSt[(size_t)d];
+                    }
+                } else {   // DynamicSlice: starts read from their (materialized) scalars, clamped
+                    for (int64_t d = 0; d < rank; ++d) {
+                        P.coef[(size_t)d] = inSt[(size_t)d];
+                        const int64_t maxStart = in.dims[(size_t)d] - node.dyn_slice_sizes[(size_t)d];
+                        const int64_t start = std::max<int64_t>(0, std::min(
+                            requestedIndexValue(vals[(size_t)node.operands[(size_t)d + 1]], 0), maxStart));
+                        P.offset += start * inSt[(size_t)d];
+                    }
                 }
             }
-            constexpr int64_t B = 256;
-            // Elements [b0, b0 + len) (len <= B) of the region into `blk` (program.size()·B
-            // floats; the root's block is the last); `bcast` is 3·B floats of scratch.
-            auto evalBlock = [&](int64_t b0, int64_t len, float* blk, float* bcastBuf) -> const float* {
-                    for (size_t slot = 0; slot < program.size(); ++slot) {
-                        const HloInstruction& node = instrs_[(size_t)program[slot]];
-                        float* y = blk + slot * (size_t)B;
-                        if (node.op == HloOp::Broadcast || node.op == HloOp::Reshape || node.op == HloOp::Transpose ||
-                            node.op == HloOp::Slice || node.op == HloOp::Reverse) {   // a materialized input, remapped
-                            const Literal& v = vals[(size_t)node.operands[0]];
-                            if (v.data.size() == 1) { std::fill(y, y + len, v.data[0]); continue; }
-                            if (node.op == HloOp::Broadcast) {
-                                // fusedOperandIndex's Broadcast map with its strides precomputed:
-                                // input index = Σ over mapped dims of (e / outStride % outSize) · inStride
-                                int64_t os[8], sz[8], is[8];
-                                int nd = 0;
-                                const int64_t outRank = node.shape.rank();
-                                bool small = v.shape.dims.size() <= 8;
-                                for (size_t d = 0; small && d < v.shape.dims.size(); ++d) {
-                                    if (v.shape.dims[d] == 1) continue;
-                                    const int64_t od = node.dimensions[d];
-                                    int64_t ost = 1;
-                                    for (int64_t t = od + 1; t < outRank; ++t) ost *= node.shape.dims[(size_t)t];
-                                    int64_t ist = 1;
-                                    for (size_t t = d + 1; t < v.shape.dims.size(); ++t) ist *= v.shape.dims[t];
-                                    os[nd] = ost; sz[nd] = node.shape.dims[(size_t)od]; is[nd] = ist; ++nd;
-                                }
-                                if (small) {
-                                    for (int64_t j = 0; j < len; ++j) {
-                                        const int64_t e = b0 + j;
-                                        int64_t ix = 0;
-                                        for (int t = 0; t < nd; ++t) ix += (e / os[t]) % sz[t] * is[t];
-                                        y[j] = v.data[(size_t)ix];
-                                    }
-                                    continue;
-                                }
-                            }
-                            for (int64_t j = 0; j < len; ++j)
-                                y[j] = v.data[(size_t)fusedOperandIndex(node, v.shape, b0 + j, vals, 0)];
-                            continue;
-                        }
-                        const float* in[3] = {nullptr, nullptr, nullptr};
-                        for (size_t k = 0; k < node.operands.size() && k < 3; ++k) {
-                            const int operand = node.operands[k];
-                            if (fusion_owner[(size_t)operand] == (int)idx) {
-                                in[k] = blk + (size_t)fusion_slot[(size_t)operand] * (size_t)B;
-                            } else {
-                                const std::vector<float>& d = vals[(size_t)operand].data;
-                                if (d.size() == 1) {
-                                    float* t = bcastBuf + k * (size_t)B;
-                                    std::fill(t, t + len, d[0]);
-                                    in[k] = t;
-                                } else in[k] = d.data() + b0;
-                            }
-                        }
-                        const float* a = in[0];
-                        const float* b = in[1];
-                        switch (node.op) {
-                            case HloOp::Add:      for (int64_t j = 0; j < len; ++j) y[j] = a[j] + b[j]; break;
-                            case HloOp::Subtract: for (int64_t j = 0; j < len; ++j) y[j] = a[j] - b[j]; break;
-                            case HloOp::Multiply: for (int64_t j = 0; j < len; ++j) y[j] = a[j] * b[j]; break;
-                            case HloOp::Divide:   for (int64_t j = 0; j < len; ++j) y[j] = a[j] / b[j]; break;
-                            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder:
-                            case HloOp::And: case HloOp::Or: case HloOp::Xor:
-                                for (int64_t j = 0; j < len; ++j) y[j] = applyBinary(node.op, a[j], b[j]);
-                                break;
-                            case HloOp::Compare:
-                                for (int64_t j = 0; j < len; ++j) y[j] = cmp(node.compare_dir, a[j], b[j]) ? 1.0f : 0.0f;
-                                break;
-                            case HloOp::Select: {
-                                const float* c = in[2];
-                                for (int64_t j = 0; j < len; ++j) y[j] = a[j] != 0.0f ? b[j] : c[j];
-                                break;
-                            }
-                            case HloOp::Negate: for (int64_t j = 0; j < len; ++j) y[j] = -a[j]; break;
-                            default: for (int64_t j = 0; j < len; ++j) y[j] = applyUnary(node.op, a[j]); break;
+            struct Scratch {
+                std::vector<float> val, leaf;      // S·B node values; 3·B leaf operands
+                std::vector<int64_t> index, map;   // S·B explicit index sets; B mapped indices
+                std::vector<const float*> vp;      // each slot's values
+                std::vector<const int64_t*> ip;    // each slot's index list (null: contiguous)
+                std::vector<int64_t> base;         // each slot's contiguous base
+                Scratch(size_t slots)
+                    : val(slots * (size_t)B), leaf(3 * (size_t)B), index(slots * (size_t)B), map((size_t)B),
+                      vp(slots), ip(slots), base(slots) {}
+            };
+            // Apply an affine map to an index set (contiguous from `base`, or the list `ix`).
+            auto applyAffine = [](const SlotPlan& P, int64_t base, const int64_t* ix, int64_t len, int64_t* outIx) {
+                const int rank = (int)P.dims.size();
+                if (rank == 0) { std::fill(outIx, outIx + len, P.offset); return; }
+                int64_t c[16];
+                if (!ix && rank <= 16) {   // consecutive elements: an odometer
+                    int64_t rem = base, cur = P.offset;
+                    for (int d = rank - 1; d >= 0; --d) {
+                        c[d] = rem % P.dims[(size_t)d]; rem /= P.dims[(size_t)d];
+                        cur += c[d] * P.coef[(size_t)d];
+                    }
+                    for (int64_t j = 0; j < len; ++j) {
+                        outIx[j] = cur;
+                        for (int d = rank - 1; d >= 0; --d) {
+                            cur += P.coef[(size_t)d];
+                            if (++c[d] < P.dims[(size_t)d]) break;
+                            cur -= P.coef[(size_t)d] * P.dims[(size_t)d];
+                            c[d] = 0;
                         }
                     }
-                    return blk + (program.size() - 1) * (size_t)B;
+                    return;
+                }
+                for (int64_t j = 0; j < len; ++j) {
+                    int64_t rem = ix ? ix[j] : base + j, cur = P.offset;
+                    for (int d = rank - 1; d >= 0; --d) {
+                        cur += (rem % P.dims[(size_t)d]) * P.coef[(size_t)d];
+                        rem /= P.dims[(size_t)d];
+                    }
+                    outIx[j] = cur;
+                }
             };
+            // Elements [b0, b0 + len) (len <= B) of the region; returns the root's values.
+            auto evalBlock = [&](int64_t b0, int64_t len, Scratch& sc) -> const float* {
+                // top-down: index sets (the root is last; operands precede their consumers)
+                sc.ip[S - 1] = nullptr;
+                sc.base[S - 1] = b0;
+                for (size_t slot = S; slot-- > 0;) {
+                    const SlotPlan& P = plan[slot];
+                    for (int k = 0; k < 3; ++k) {
+                        const int c = P.operandSlot[k];
+                        if (c < 0) continue;
+                        if (P.kind == Kind::Affine) {
+                            int64_t* outIx = sc.index.data() + (size_t)c * (size_t)B;
+                            applyAffine(P, sc.base[slot], sc.ip[slot], len, outIx);
+                            bool run = true;   // a contiguous result stays on the fast path
+                            for (int64_t j = 1; run && j < len; ++j) run = outIx[j] == outIx[0] + j;
+                            sc.ip[(size_t)c] = run ? nullptr : outIx;
+                            sc.base[(size_t)c] = outIx[0];
+                        } else {   // elementwise (same shape) and Reshape: the same set
+                            sc.ip[(size_t)c] = sc.ip[slot];
+                            sc.base[(size_t)c] = sc.base[slot];
+                        }
+                    }
+                }
+                // bottom-up: values
+                for (size_t slot = 0; slot < S; ++slot) {
+                    const HloInstruction& node = instrs_[(size_t)program[slot]];
+                    const SlotPlan& P = plan[slot];
+                    const int64_t* ix = sc.ip[slot];
+                    const int64_t base = sc.base[slot];
+                    float* y = sc.val.data() + slot * (size_t)B;
+                    auto at = [&](int64_t j) { return ix ? ix[j] : base + j; };
+                    if (P.kind == Kind::Affine || P.kind == Kind::Identity) {
+                        if (P.operandSlot[0] >= 0) { sc.vp[slot] = sc.vp[(size_t)P.operandSlot[0]]; continue; }
+                        const std::vector<float>& d = vals[(size_t)node.operands[0]].data;
+                        if (d.size() == 1) { std::fill(y, y + len, d[0]); sc.vp[slot] = y; continue; }
+                        if (P.kind == Kind::Identity && !ix) { sc.vp[slot] = d.data() + base; continue; }
+                        if (P.kind == Kind::Identity) {
+                            for (int64_t j = 0; j < len; ++j) y[j] = d[(size_t)ix[j]];
+                        } else {
+                            applyAffine(P, base, ix, len, sc.map.data());
+                            for (int64_t j = 0; j < len; ++j) y[j] = d[(size_t)sc.map[(size_t)j]];
+                        }
+                        sc.vp[slot] = y;
+                        continue;
+                    }
+                    if (P.kind == Kind::Pad) {
+                        const Literal& in = vals[(size_t)node.operands[0]];
+                        for (int64_t j = 0; j < len; ++j) {
+                            int64_t inputIndex = 0;
+                            if (padInputIndex(node, in.shape, at(j), inputIndex)) y[j] = in.data[(size_t)inputIndex];
+                            else if (node.operands.size() > 1) {
+                                const Literal& f = vals[(size_t)node.operands[1]];
+                                y[j] = f.data[f.data.size() == 1 ? 0
+                                       : (size_t)fusedOperandIndex(node, f.shape, at(j), vals, 1)];
+                            } else y[j] = node.pad_value;
+                        }
+                        sc.vp[slot] = y;
+                        continue;
+                    }
+                    if (P.kind == Kind::Concat) {
+                        for (int64_t j = 0; j < len; ++j) {
+                            const auto source = concatenateSourceIndex(node, vals, at(j));
+                            y[j] = vals[(size_t)source.first].data[(size_t)source.second];
+                        }
+                        sc.vp[slot] = y;
+                        continue;
+                    }
+                    if (P.kind == Kind::Gather) {
+                        const std::vector<float>& d = vals[(size_t)node.operands[0]].data;
+                        for (int64_t j = 0; j < len; ++j) y[j] = d[(size_t)gatherOperandIndex(node, vals, at(j))];
+                        sc.vp[slot] = y;
+                        continue;
+                    }
+                    // elementwise: fused operands' values, or materialized operands read at
+                    // this node's index set (a one-element operand everywhere)
+                    const float* in[3] = {nullptr, nullptr, nullptr};
+                    for (size_t k = 0; k < node.operands.size() && k < 3; ++k) {
+                        if (P.operandSlot[k] >= 0) { in[k] = sc.vp[(size_t)P.operandSlot[k]]; continue; }
+                        const std::vector<float>& d = vals[(size_t)node.operands[k]].data;
+                        float* t = sc.leaf.data() + k * (size_t)B;
+                        if (d.size() == 1) { std::fill(t, t + len, d[0]); in[k] = t; }
+                        else if (!ix) in[k] = d.data() + base;
+                        else { for (int64_t j = 0; j < len; ++j) t[j] = d[(size_t)ix[j]]; in[k] = t; }
+                    }
+                    const float* a = in[0];
+                    const float* b = in[1];
+                    switch (node.op) {
+                        case HloOp::Add:      for (int64_t j = 0; j < len; ++j) y[j] = a[j] + b[j]; break;
+                        case HloOp::Subtract: for (int64_t j = 0; j < len; ++j) y[j] = a[j] - b[j]; break;
+                        case HloOp::Multiply: for (int64_t j = 0; j < len; ++j) y[j] = a[j] * b[j]; break;
+                        case HloOp::Divide:   for (int64_t j = 0; j < len; ++j) y[j] = a[j] / b[j]; break;
+                        case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder:
+                        case HloOp::And: case HloOp::Or: case HloOp::Xor:
+                            for (int64_t j = 0; j < len; ++j) y[j] = applyBinary(node.op, a[j], b[j]);
+                            break;
+                        case HloOp::Compare:
+                            for (int64_t j = 0; j < len; ++j) y[j] = cmp(node.compare_dir, a[j], b[j]) ? 1.0f : 0.0f;
+                            break;
+                        case HloOp::Select: {
+                            const float* c = in[2];
+                            for (int64_t j = 0; j < len; ++j) y[j] = a[j] != 0.0f ? b[j] : c[j];
+                            break;
+                        }
+                        case HloOp::Negate: for (int64_t j = 0; j < len; ++j) y[j] = -a[j]; break;
+                        default: for (int64_t j = 0; j < len; ++j) y[j] = applyUnary(node.op, a[j]); break;
+                    }
+                    sc.vp[slot] = y;
+                }
+                return sc.vp[S - 1];
+            };
+            // In-place output: a materialized input that dies here (one use in the whole
+            // graph, not the module result), has the output's element count, and is read
+            // only at the output's own indices — by an elementwise node or Reshape whose
+            // index set is the root's — donates its buffer. Each block reads its input
+            // range into scratch before the same range is written, so the values are
+            // unchanged; the output skips a fresh allocation (zero fill and page faults).
+            // This is what fuses a GEMM's epilogue (bias, activation) into its output.
+            int donor = -1;
+            {
+                for (size_t slot = 0; slot < S && donor < 0; ++slot) {
+                    const HloInstruction& node = instrs_[(size_t)program[slot]];
+                    const SlotPlan& P = plan[slot];
+                    const bool readsAtRoot = fusion_aligned[(size_t)program[slot]] &&
+                        (P.kind == Kind::Identity || (P.kind == Kind::Elementwise && node.shape.numel() == elements));
+                    for (size_t k = 0; k < node.operands.size() && k < 3 && readsAtRoot; ++k) {
+                        const int operand = node.operands[k];
+                        if (P.operandSlot[k] >= 0 || use_count[(size_t)operand] != 1 || operand == root_) continue;
+                        const Literal& v = vals[(size_t)operand];
+                        if ((int64_t)v.data.size() == elements && elements > 1 && v.integer32Data.empty() &&
+                            v.integerData.empty() && multi[(size_t)operand].empty()) {
+                            donor = operand;
+                            break;
+                        }
+                    }
+                }
+            }
+            float* dst = nullptr;
             auto processBlocks = [&](int64_t chunk) {
                 const int64_t begin = chunk * grain;
                 const int64_t end = std::min(elements, begin + grain);
-                std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B);
+                Scratch sc(S);
                 for (int64_t b0 = begin; b0 < end; b0 += B) {
                     const int64_t len = std::min(B, end - b0);
-                    const float* r = evalBlock(b0, len, blk.data(), bcast.data());
-                    std::memcpy(out.data.data() + b0, r, (size_t)len * sizeof(float));
+                    const float* r = evalBlock(b0, len, sc);
+                    std::memmove(dst + b0, r, (size_t)len * sizeof(float));   // (r may be dst + b0 itself)
                 }
             };
-            if (blockable && reduceOf[idx] >= 0 && elements > 0) {
+            if (reduceOf[idx] >= 0 && elements > 0) {
                 // The consuming Reduce, over the region's values as they are produced:
                 // the input walked row-major (rows of the innermost dimension, each filled
                 // block by block), the output offset kept incrementally — the Reduce
@@ -1774,7 +1835,8 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 const bool splitOuter = rank >= 2 && !isRed[0] && dims[0] > 1;
                 float* op = red.data.data();
                 auto reduceRows = [&](int64_t row0, int64_t row1) {
-                    std::vector<float> blk(program.size() * (size_t)B), bcast(3 * (size_t)B), rowBuf((size_t)inner);
+                    Scratch sc(S);
+                    std::vector<float> rowBuf((size_t)inner);
                     // output offset and outer coordinates of row `row0`
                     std::vector<int64_t> c((size_t)std::max(rank - 1, 0), 0);
                     int64_t o = 0;
@@ -1787,7 +1849,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                         const int64_t base = row * inner;
                         for (int64_t j0 = 0; j0 < inner; j0 += B) {
                             const int64_t len = std::min(B, inner - j0);
-                            std::memcpy(rowBuf.data() + j0, evalBlock(base + j0, len, blk.data(), bcast.data()),
+                            std::memcpy(rowBuf.data() + j0, evalBlock(base + j0, len, sc),
                                         (size_t)len * sizeof(float));
                         }
                         const float* x = rowBuf.data();
@@ -1833,12 +1895,11 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 releaseValues(idx);
                 continue;
             }
-            out.data.resize((size_t)elements);
-            if (blockable) {
-                if (parallel) pool->parallelFor(chunks, 1, processBlocks);
-                else processBlocks(0);
-            } else if (parallel) pool->parallelFor(chunks, 1, processChunk);
-            else processChunk(0);
+            if (donor < 0) out.data.resize((size_t)elements);
+            dst = donor >= 0 ? vals[(size_t)donor].data.data() : out.data.data();
+            if (parallel) pool->parallelFor(chunks, 1, processBlocks);
+            else processBlocks(0);
+            if (donor >= 0) out.data = std::move(vals[(size_t)donor].data);
             if (isIndexIntegerType(exactIndexTypes[idx]))
                 attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
             vals[idx] = std::move(out);
