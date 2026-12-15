@@ -764,7 +764,8 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
             case HloOp::GetTupleElement:   // of a Tuple or a While: that element's type
                 if (I.operands.size() == 1) {
                     const HloInstruction& T = instructions[(size_t)I.operands[0]];
-                    if ((T.op == HloOp::Tuple || T.op == HloOp::While) && I.gte_index >= 0 &&
+                    if ((T.op == HloOp::Tuple || T.op == HloOp::While || T.op == HloOp::Sort ||
+                         T.op == HloOp::ReduceGeneral) && I.gte_index >= 0 &&
                         I.gte_index < (int64_t)T.operands.size())
                         outputType = exactTypes[(size_t)T.operands[(size_t)I.gte_index]];
                 }
@@ -803,6 +804,50 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                     }
                 }
                 outputType = I.operands.empty() ? DType::F32 : inputType(0);
+                break;
+            }
+            case HloOp::Sort: case HloOp::ReduceGeneral: {
+                // Sort: operand k's comparator parameters 2k, 2k+1 are its type and the
+                // comparator yields a float predicate. ReduceGeneral (n inputs, then n
+                // inits): init k matches input k; reducer parameters k and n + k are input
+                // k's type and its k-th result is too. Results k are typed as input k
+                // (GetTupleElement reads operand k's type).
+                if (I.subs.empty() || !I.subs[0]) break;
+                const HloModule& sub = *I.subs[0];
+                std::vector<DType> subTypes;
+                std::string subErr;
+                if (!sub.exactTypes(subTypes, subErr)) {
+                    error = "instruction " + std::to_string(index) + ": " + subErr;
+                    return false;
+                }
+                auto paramType = [&](size_t k) {
+                    for (size_t j = 0; j < sub.size(); ++j) {
+                        const HloInstruction& P = sub.instr((int)j);
+                        if (P.op == HloOp::Parameter && P.param_index == (int64_t)k) return P.param_dtype;
+                    }
+                    return DType::F32;
+                };
+                const bool sort = I.op == HloOp::Sort;
+                const size_t n = sort ? I.operands.size() : I.operands.size() / 2;
+                const int root = sub.root();
+                bool ok = root >= 0;
+                for (size_t k = 0; ok && k < n; ++k) {
+                    const DType t = inputType(k);
+                    if (sort) ok = paramType(2 * k) == t && paramType(2 * k + 1) == t;
+                    else {
+                        const HloInstruction& R = sub.instr(root);
+                        const DType yielded = R.op == HloOp::Tuple ? (k < R.operands.size() ? subTypes[(size_t)R.operands[k]] : DType::F32)
+                                                                   : (k == 0 ? subTypes[(size_t)root] : DType::F32);
+                        ok = inputType(n + k) == t && paramType(k) == t && paramType(n + k) == t && yielded == t;
+                    }
+                }
+                if (ok && sort) ok = !isIndexIntegerType(subTypes[(size_t)root]);
+                if (!ok) {
+                    error = std::string(sort ? "Sort" : "variadic Reduce") + " at instruction " + std::to_string(index) +
+                            " declares an operand's exact integer type inconsistently in its " +
+                            (sort ? "comparator" : "inits or reducer");
+                    return false;
+                }
                 break;
             }
             case HloOp::ShiftLeft: case HloOp::ShiftRightArithmetic: case HloOp::ShiftRightLogical: {
@@ -1016,6 +1061,14 @@ float evalFusedElement(const HloInstruction& I,
 // payload entry holds the value (U64: its bit pattern). canon() maps a bit pattern to the
 // payload value of type t (wrapping to its width); comparisons are signed or unsigned by
 // type; the float view of a value is the (rounded) number it stands for.
+// Element i of `a` as a scalar literal; an exact integer element keeps its exact value
+// and type (comparator / reducer parameters of Sort and variadic Reduce).
+Literal elementScalar(const Literal& a, size_t i) {
+    Literal s = Literal::scalar(a.data[i]);
+    if (a.hasExactIntegerPayload()) s.setExactIntegerValues(a.exactIntegerType(), {a.exactIntegerAt(i)});
+    return s;
+}
+
 struct IntType {
     DType t;
     unsigned width() const { return t == DType::I64 || t == DType::U64 ? 64 : 32; }
@@ -1787,10 +1840,11 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     throw std::runtime_error("parameter shape mismatch");
                 // (an integer value computed in the caller — a While's carried element — is
                 // stored as F32 with its exact integer payload)
-                if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
-                    params[I.param_index].exactIntegerType() != I.param_dtype)
+                if (isIndexIntegerType(I.param_dtype) &&
+                    (params[I.param_index].exactIntegerType() != I.param_dtype ||
+                     !params[I.param_index].hasExactIntegerPayload()))
                     throw std::runtime_error("integer parameter dtype mismatch");
-                if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
+                if (isIndexIntegerType(I.param_dtype) &&
                     params[I.param_index].numel() != I.shape.numel())
                     throw std::runtime_error("integer parameter element count mismatch");
                 // Weights may be supplied bf16/f16 (native checkpoint width);
@@ -2311,7 +2365,11 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 int64_t L = shp.dims[sd];
                 auto st = rowMajorStrides(shp);
                 std::vector<Literal> outs(n);
-                for (int k = 0; k < n; ++k) outs[k] = *ins[k];
+                std::vector<std::vector<int64_t>> exactOut((size_t)n);   // permuted exact payloads
+                for (int k = 0; k < n; ++k) {
+                    outs[k] = *ins[k];
+                    if (ins[k]->hasExactIntegerPayload()) exactOut[(size_t)k].assign((size_t)shp.numel(), 0);
+                }
                 // iterate over every slice along `sd` (all other coords fixed)
                 int64_t outer = shp.numel() / (L == 0 ? 1 : L);
                 std::vector<int64_t> base(rank);
@@ -2330,18 +2388,26 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     for (int64_t i = 0; i < L; ++i) perm[i] = i;
                     auto precedes = [&](int64_t ia, int64_t ib) {
                         // comparator params are grouped per operand: (a_k, b_k) for each k
+                        // (exact integer operands compare as their exact values)
                         std::vector<Literal> p;
                         for (int k = 0; k < n; ++k) {
-                            p.push_back(Literal::scalar(ins[k]->data[pos[ia]]));
-                            p.push_back(Literal::scalar(ins[k]->data[pos[ib]]));
+                            p.push_back(elementScalar(*ins[k], (size_t)pos[ia]));
+                            p.push_back(elementScalar(*ins[k], (size_t)pos[ib]));
                         }
                         return I.subs[0]->evaluate(p).data[0] != 0.0f;
                     };
                     std::stable_sort(perm.begin(), perm.end(), precedes);
-                    for (int k = 0; k < n; ++k)
+                    for (int k = 0; k < n; ++k) {
                         for (int64_t i = 0; i < L; ++i)
                             outs[k].data[pos[i]] = ins[k]->data[pos[perm[i]]];
+                        if (!exactOut[k].empty())
+                            for (int64_t i = 0; i < L; ++i)
+                                exactOut[k][(size_t)pos[i]] = ins[k]->exactIntegerAt((size_t)pos[perm[i]]);
+                    }
                 }
+                for (int k = 0; k < n; ++k)
+                    if (ins[k]->hasExactIntegerPayload())
+                        outs[k].setExactIntegerValues(ins[k]->exactIntegerType(), std::move(exactOut[k]));
                 out = outs.empty() ? Literal{} : outs[0];
                 multi[idx] = std::move(outs);
                 break;
@@ -2359,10 +2425,15 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 std::vector<int> keep;
                 for (int d = 0; d < (int)ishape.rank(); ++d) if (!isRed[d]) keep.push_back(d);
                 // n accumulators, each I.shape-sized, seeded with the init scalars
+                // (an exact integer input k accumulates exactly: its accumulator, init and
+                // the reducer's k-th parameters and result are integers of its type)
                 std::vector<Literal> acc(n);
                 for (int k = 0; k < n; ++k) {
                     acc[k].shape = I.shape;
                     acc[k].data.assign(I.shape.numel(), inits[k]->data[0]);
+                    if (ins[k]->hasExactIntegerPayload())
+                        acc[k].setExactIntegerValues(ins[k]->exactIntegerType(),
+                            std::vector<int64_t>((size_t)I.shape.numel(), inits[k]->exactIntegerAt(0)));
                 }
                 std::vector<int64_t> ic(ishape.rank()), oc(keep.size());
                 for (int64_t i = 0; i < ishape.numel(); ++i) {
@@ -2370,10 +2441,17 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     for (size_t k = 0; k < keep.size(); ++k) oc[k] = ic[keep[k]];
                     int64_t o = encode(oc, outSt);
                     std::vector<Literal> params;
-                    for (int k = 0; k < n; ++k) params.push_back(Literal::scalar(acc[k].data[o]));
-                    for (int k = 0; k < n; ++k) params.push_back(Literal::scalar(ins[k]->data[i]));
+                    for (int k = 0; k < n; ++k) params.push_back(elementScalar(acc[k], (size_t)o));
+                    for (int k = 0; k < n; ++k) params.push_back(elementScalar(*ins[k], (size_t)i));
                     std::vector<Literal> res = I.subs[0]->evaluateMulti(params);
-                    for (int k = 0; k < n; ++k) acc[k].data[o] = res[k].data[0];
+                    for (int k = 0; k < n; ++k) {
+                        acc[k].data[o] = res[k].data[0];
+                        if (!acc[k].integerData.empty() || !acc[k].integer32Data.empty()) {
+                            const int64_t v = res[k].exactIntegerAt(0);
+                            if (acc[k].exactIntegerType() == DType::I32) acc[k].integer32Data[(size_t)o] = (int32_t)v;
+                            else acc[k].integerData[(size_t)o] = v;
+                        }
+                    }
                 }
                 out = acc.empty() ? Literal{} : acc[0];
                 multi[idx] = std::move(acc);

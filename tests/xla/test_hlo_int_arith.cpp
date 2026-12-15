@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <cstring>
 #include <string>
@@ -352,6 +353,70 @@ int main() {
                "ErfInv edges");
         std::printf("[int] ErfInv: worst relative error %.2e: ok\n", worst);
     }
+
+    // Sort with an exact integer key and an I32 payload (values past 2^24 stay distinct and
+    // keep their order); variadic Reduce computing argmax as (I32 value, I32 index) pairs;
+    // a comparator declaring an integer operand as float is rejected
+    for (int bad = 0; bad < 2; ++bad) {
+        const std::vector<int32_t> keys = {16777217, 16777216, -16777219, 2147483647, -2147483647 - 1, 16777218, 7, 16777217};
+        const Shape s8{{8}}, sc{{}};
+        auto cmp = std::make_shared<HloModule>();
+        {
+            const int a = cmp->parameter(0, sc, bad ? DType::F32 : DType::I32);
+            const int b = cmp->parameter(1, sc, bad ? DType::F32 : DType::I32);
+            cmp->parameter(2, sc, DType::I32);
+            cmp->parameter(3, sc, DType::I32);
+            cmp->compare(a, b, "LT");
+        }
+        HloModule m;
+        const int k = m.parameter(0, s8, DType::I32);
+        const int pos = m.convert(m.iota(s8, 0), DType::I32);
+        const int srt = m.sort({k, pos}, 0, cmp);
+        const int sk = m.getTupleElement(srt, 0, s8), sp = m.getTupleElement(srt, 1, s8);
+        auto red = std::make_shared<HloModule>();   // (av, ai), (bv, bi) -> the larger, lower index on ties
+        {
+            const int av = red->parameter(0, sc, DType::I32), ai = red->parameter(1, sc, DType::I32);
+            const int bv = red->parameter(2, sc, DType::I32), bi = red->parameter(3, sc, DType::I32);
+            const int takeB = red->binary(HloOp::Or, red->compare(bv, av, "GT"),
+                                          red->binary(HloOp::And, red->compare(bv, av, "EQ"), red->compare(bi, ai, "LT")));
+            red->tuple({red->select(takeB, bv, av), red->select(takeB, bi, ai)});
+        }
+        const int am = m.reduceGeneral({k, pos, m.constant(Literal::makeI32(sc, {-2147483647 - 1})), m.constant(Literal::makeI32(sc, {0}))},
+                                       {0}, red, sc);
+        // the inits take part: an init (INT_MAX, -1) ties the largest key and wins on its lower index
+        const int am2 = m.reduceGeneral({k, pos, m.constant(Literal::makeI32(sc, {2147483647})), m.constant(Literal::makeI32(sc, {-1}))},
+                                        {0}, red, sc);
+        m.tuple({sk, sp, m.getTupleElement(am, 0, sc), m.getTupleElement(am, 1, sc), m.getTupleElement(am2, 1, sc)});
+        std::string err;
+        if (bad) {
+            assert(!m.validate(err) && err.find("Sort") != std::string::npos && "an integer key compared as float must be rejected");
+            std::printf("[int] Sort with a float-declared integer key rejected: %s\n", err.c_str());
+            continue;
+        }
+        assert(m.validate(err) && "integer Sort / variadic Reduce must validate");
+        const std::vector<Literal> r = m.evaluateMulti({Literal::makeI32(s8, keys)});
+        std::vector<int> order = {0, 1, 2, 3, 4, 5, 6, 7};
+        std::stable_sort(order.begin(), order.end(), [&](int x, int y) { return keys[(size_t)x] < keys[(size_t)y]; });
+        assert(r[0].hasExactIntegerPayload() && r[1].hasExactIntegerPayload() && "Sort keeps exact payloads");
+        for (int i = 0; i < 8; ++i) {
+            assert(r[0].exactIntegerAt((size_t)i) == keys[(size_t)order[(size_t)i]] && "integer Sort orders exact keys");
+            assert(r[1].exactIntegerAt((size_t)i) == order[(size_t)i] && "integer Sort carries its payload (stable)");
+        }
+        assert(r[2].exactIntegerAt(0) == 2147483647 && r[3].exactIntegerAt(0) == 3 && "argmax as an integer variadic Reduce");
+        assert(r[4].exactIntegerAt(0) == -1 && "the variadic Reduce inits take part exactly");
+        std::printf("[int] Sort with an exact integer key + payload, argmax variadic Reduce: ok\n");
+    }
+
+    // a U32 / U64 parameter must be given an exact payload of that type, not float values
+    for (DType dt : {DType::U32, DType::U64}) {
+        HloModule m;
+        m.unary(HloOp::Not, m.parameter(0, Shape{{2}}, dt));
+        bool threw = false;
+        try { m.evaluate({Literal::make(Shape{{2}}, {1.0f, 2.0f})}); }
+        catch (const std::exception& e) { threw = std::string(e.what()).find("parameter dtype") != std::string::npos; }
+        assert(threw && "an unsigned parameter given float values must be rejected at the parameter");
+    }
+    std::printf("[int] unsigned parameters given float values rejected: ok\n");
     std::printf("HLO INTEGER ARITHMETIC PASS\n");
     return 0;
 }

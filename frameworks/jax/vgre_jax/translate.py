@@ -218,7 +218,7 @@ class Translator:
         dim = int(op.attributes["dimension"])
         cblk = op.regions[0].blocks[0]
         cb = rt.new_builder()
-        cargs = [rt.parameter(cb, i, _shape(a)) for i, a in enumerate(cblk.arguments)]
+        cargs = [self._param(cb, i, a) for i, a in enumerate(cblk.arguments)]   # exact for integer keys
         cids, _ = self._emit_block(cb, cblk, cargs)
         rt.set_root(cb, cids[0])
         s = rt.sort(b, operands, dim, cb)  # consumes cb
@@ -232,7 +232,7 @@ class Translator:
         dims = _i64_list(op.attributes["dimensions"])
         bblk = op.regions[0].blocks[0]
         bb = rt.new_builder()
-        bargs = [rt.parameter(bb, i, _shape(a)) for i, a in enumerate(bblk.arguments)]
+        bargs = [self._param(bb, i, a) for i, a in enumerate(bblk.arguments)]   # exact for integer operands
         bids, _ = self._emit_block(bb, bblk, bargs)
         rt.set_root(bb, rt.tuple(bb, bids))
         r = rt.reduce_general(b, operands, dims, bb, _shape(op.results[0]))
@@ -247,13 +247,22 @@ class Translator:
         out_shape = _shape(op.results[0])
         last = len(in_shape) - 1
         k = out_shape[last]
+        # exact integer values / indices when typed (the comparator's parameters match)
+        vkind = _int_kind(op.operands[0]) if self._typed else None
+        ikind = _int_kind(op.results[1]) if self._typed else None
         idx = rt.iota(b, in_shape, last)
+        if ikind:
+            idx = rt.convert(b, idx, ikind)
+
+        def cparam(i, kind):
+            return rt.parameter_typed(cb, i, [], kind) if kind else rt.parameter(cb, i, [])
+
         # descending comparator: a precedes b iff a_value > b_value
         cb = rt.new_builder()
-        a0 = rt.parameter(cb, 0, [])
-        b0 = rt.parameter(cb, 1, [])
-        rt.parameter(cb, 2, [])
-        rt.parameter(cb, 3, [])
+        a0 = cparam(0, vkind)
+        b0 = cparam(1, vkind)
+        cparam(2, ikind)
+        cparam(3, ikind)
         rt.set_root(cb, rt.compare(cb, a0, b0, "GT"))
         s = rt.sort(b, [operand, idx], last, cb)
         sv = rt.get_tuple_element(b, s, 0, in_shape)

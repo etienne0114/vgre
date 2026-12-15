@@ -378,6 +378,16 @@ def main():
     int_case("jax.random.split + uniform (bit-identical)",
              lambda k: jax.random.uniform(jax.random.split(k)[1], (16,)), key, exact_float=True)
     int_case("jax.random.normal (erf_inv, within 1e-6)", lambda k: jax.random.normal(k, (64,)), key)
+    # exact integers through Sort and variadic Reduce (argmax / argmin index pairs)
+    keys = np.array([16777217, 16777216, -16777219, 2147483647, -2147483648, 16777218, 7, 16777217], np.int32)
+    vals = np.array([0.5, 3.0, -1.0, 3.0, 2.0, 0.1, 9.0, -4.0], np.float32)
+    int_case("int32 sort / argsort past 2^24", lambda i: (jnp.sort(i), jnp.argsort(i)), keys)
+    int_case("int32 argmax / argmin (variadic reduce)", lambda i: (jnp.argmax(i), jnp.argmin(i),
+                                                                  jnp.argmax(i.reshape(2, 4), axis=1)), keys)
+    int_case("float argmax -> int32 index", lambda x: jnp.argmax(x), vals)
+    int_case("sort float keys carrying an int32 payload", lambda x, i: jax.lax.sort((x, i), num_keys=1), vals, keys)
+    int_case("int32 top_k", lambda i: jax.lax.top_k(i, 3), keys)
+    int_case("uint32 sort", lambda a: jnp.sort(a), u)
     print(f"\n{PASS} / {PASS + FAIL} passed")
     return 0 if FAIL == 0 else 1
 

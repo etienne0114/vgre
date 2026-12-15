@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Exact integers through Sort and variadic Reduce (argmax, argsort, top_k)
+
+- `Sort` passes exact integer operands to its comparator as exact scalars and permutes their
+  integer payloads with the float values; `ReduceGeneral` (variadic reduce) keeps an exact
+  accumulator per integer input, seeded from its exact init. Validation requires each
+  comparator / reducer parameter, init and reducer result to carry its operand's type, and
+  `GetTupleElement` of a Sort / ReduceGeneral is typed as that operand.
+- A `U32` / `U64` parameter given non-integer values is now rejected at the parameter (the
+  check covered only I32 / I64).
+- The JAX translator types the comparator / reducer parameters and `top_k`'s index iota, so
+  `jnp.sort` / `argsort` / `argmax` / `argmin` / `lax.top_k` on int32 / uint32 values past
+  2^24 and float argmax's int32 index match JAX exactly (`JaxStableHloBackend`: 85 cases).
+- `XlaHloIntArith` adds Sort with an exact key and payload, an argmax variadic Reduce whose
+  init takes part, a rejected float-declared comparator key, and the unsigned-parameter
+  rejection; all 7 mutations (comparator scalars, payload permutation, accumulator, init,
+  GetTupleElement typing, comparator type check, parameter check) are caught.
+
 ## 2026-12-15 — Unsigned integers, shifts, BitcastConvert, ErfInv: `jax.random` runs exactly
 
 - Exact integer tensors gain `U32` (value in the payload) and `U64` (bit pattern) types
