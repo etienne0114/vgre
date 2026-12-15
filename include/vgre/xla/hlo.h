@@ -225,6 +225,7 @@ enum class HloOp {
     Sort, ReduceGeneral, And, Or, Xor, Not,  // sort/argmax + boolean ops
     Scatter, IsFinite, RoundNearestEven, RoundNearestAfz,
     Convert,   // element type conversion: target in param_dtype (F32 / I32 / I64)
+    Remainder, // x - trunc(x / y) * y: fmod for floats (the dividend's sign), C % for integers
 };
 
 struct HloInstruction {
@@ -300,6 +301,9 @@ public:
     // a topologically-ordered DAG), parameter/root indices are in range, and all
     // sub-computations validate. Returns false with a message on the first problem.
     bool validate(std::string& err) const;
+    // The exact integer type (I32 / I64, or F32 for none) of every instruction's value,
+    // as validation infers it; false with a message on an inconsistent module.
+    bool exactTypes(std::vector<DType>& types, std::string& err) const;
 
     // ── builder conveniences (return the new instruction index) ──
     int parameter(int index, Shape shape, DType dtype = DType::F32);

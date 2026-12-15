@@ -26,7 +26,7 @@ int main() {
     std::mt19937 rng(4242);
     std::normal_distribution<float> nd(0.0f, 2.0f);
     const HloOp binOps[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Maximum,
-                            HloOp::Minimum, HloOp::Power, HloOp::And, HloOp::Or, HloOp::Xor};
+                            HloOp::Minimum, HloOp::Power, HloOp::And, HloOp::Or, HloOp::Xor, HloOp::Remainder};
     const HloOp unOps[] = {HloOp::Negate, HloOp::Exp, HloOp::Log, HloOp::Tanh, HloOp::Abs, HloOp::Rsqrt,
                            HloOp::Sqrt, HloOp::Sign, HloOp::Floor, HloOp::Ceil, HloOp::Logistic, HloOp::Not,
                            HloOp::IsFinite, HloOp::RoundNearestEven, HloOp::RoundNearestAfz, HloOp::Erf,
@@ -58,7 +58,7 @@ int main() {
                 const int a = (rng() % 4 != 0) ? last : pool[rng() % pool.size()];
                 const int b = (rng() % 4 == 0) ? scalarConst() : pool[rng() % pool.size()];
                 switch (rng() % 4) {
-                    case 0: last = m.binary(binOps[rng() % 10], a, b); break;
+                    case 0: last = m.binary(binOps[rng() % 11], a, b); break;
                     case 1: last = m.unary(unOps[rng() % 19], a); break;
                     case 2: last = m.compare(a, b, dirs[rng() % 6]); break;
                     default: last = m.select(m.compare(a, b, dirs[rng() % 6]), pool[rng() % pool.size()], a); break;
@@ -111,7 +111,7 @@ int main() {
             for (int k = 0; k < nodes; ++k) {
                 const int b = pool[rng() % pool.size()];
                 switch (rng() % 4) {
-                    case 0: last = m.binary(binOps[rng() % 10], last, b); break;
+                    case 0: last = m.binary(binOps[rng() % 11], last, b); break;
                     case 1: last = m.unary(unOps[rng() % 19], last); break;
                     case 2: last = m.compare(last, b, dirs[rng() % 6]); break;
                     default: last = m.select(m.compare(last, b, dirs[rng() % 6]), b, last); break;

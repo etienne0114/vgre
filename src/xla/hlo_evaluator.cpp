@@ -73,6 +73,7 @@ float applyBinary(HloOp op, float a, float b) {
         case HloOp::Maximum: return a > b ? a : b;
         case HloOp::Minimum: return a < b ? a : b;
         case HloOp::Power: return std::pow(a, b);
+        case HloOp::Remainder: return std::fmod(a, b);
         case HloOp::And: return (a != 0.0f && b != 0.0f) ? 1.0f : 0.0f;
         case HloOp::Or: return (a != 0.0f || b != 0.0f) ? 1.0f : 0.0f;
         case HloOp::Xor: return ((a != 0.0f) != (b != 0.0f)) ? 1.0f : 0.0f;
@@ -139,7 +140,7 @@ bool isElementwiseFusionOp(const HloInstruction& I) {
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
         case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
-        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+        case HloOp::Power: case HloOp::Remainder: case HloOp::And: case HloOp::Or: case HloOp::Xor:
             return I.operands.size() == 2;
         case HloOp::Negate: case HloOp::Exp: case HloOp::Log: case HloOp::Tanh:
         case HloOp::Abs: case HloOp::Rsqrt: case HloOp::Sqrt: case HloOp::Sign:
@@ -503,7 +504,7 @@ bool hasFusionCompatibleOperands(const HloInstruction& I,
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
         case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
-        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+        case HloOp::Power: case HloOp::Remainder: case HloOp::And: case HloOp::Or: case HloOp::Xor:
         case HloOp::Compare:
             return shapeOf(0) == I.shape && shapeOf(1) == I.shape;
         case HloOp::Select:
@@ -725,7 +726,7 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
             // Integer arithmetic with explicit integer semantics (exactIntegerArithmetic):
             // both operands exact integers of one type; mixing with float stays rejected.
             case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
-            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
+            case HloOp::Remainder: case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
                 if (anyExactOperand()) {
                     DType t = DType::F32;
                     if (I.operands.size() != 2 || !sameExactType(I, {0, 1}, t) ||
@@ -742,13 +743,50 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 break;
             case HloOp::Tuple:     // carries its elements' exact values (multi-output roots)
                 break;
-            case HloOp::GetTupleElement:   // of a direct Tuple: that element's type
+            case HloOp::GetTupleElement:   // of a Tuple or a While: that element's type
                 if (I.operands.size() == 1) {
                     const HloInstruction& T = instructions[(size_t)I.operands[0]];
-                    if (T.op == HloOp::Tuple && I.gte_index >= 0 && I.gte_index < (int64_t)T.operands.size())
+                    if ((T.op == HloOp::Tuple || T.op == HloOp::While) && I.gte_index >= 0 &&
+                        I.gte_index < (int64_t)T.operands.size())
                         outputType = exactTypes[(size_t)T.operands[(size_t)I.gte_index]];
                 }
                 break;
+            case HloOp::While: {
+                // A carried element may be an exact integer when the condition's and the
+                // body's parameter for it are declared that type and the body yields it
+                // with that type (a float element stays float everywhere).
+                if (I.subs.size() < 2 || !I.subs[0] || !I.subs[1]) break;
+                const HloModule& cond = *I.subs[0];
+                const HloModule& body = *I.subs[1];
+                std::vector<DType> bodyTypes, condTypes;
+                std::string subErr;
+                if (!body.exactTypes(bodyTypes, subErr) || !cond.exactTypes(condTypes, subErr)) {
+                    error = "While at instruction " + std::to_string(index) + ": " + subErr;
+                    return false;
+                }
+                auto paramType = [](const HloModule& m, size_t k) {
+                    for (size_t j = 0; j < m.size(); ++j) {
+                        const HloInstruction& P = m.instr((int)j);
+                        if (P.op == HloOp::Parameter && P.param_index == (int64_t)k) return P.param_dtype;
+                    }
+                    return DType::F32;
+                };
+                const int root = body.root();
+                const HloInstruction& R = body.instr(root);
+                for (size_t k = 0; k < I.operands.size(); ++k) {
+                    const DType carried = inputType(k);
+                    DType yielded = DType::F32;
+                    if (R.op == HloOp::Tuple) { if (k < R.operands.size()) yielded = bodyTypes[(size_t)R.operands[k]]; }
+                    else if (k == 0) yielded = bodyTypes[(size_t)root];
+                    if (paramType(body, k) != carried || paramType(cond, k) != carried || yielded != carried) {
+                        error = "While at instruction " + std::to_string(index) + ": carried element " + std::to_string(k) +
+                                " changes between exact integer and float across the loop";
+                        return false;
+                    }
+                }
+                outputType = I.operands.empty() ? DType::F32 : inputType(0);
+                break;
+            }
             case HloOp::Convert:   // from anything; integer exactly when the target is
                 if (isIndexIntegerType(I.param_dtype)) outputType = I.param_dtype;
                 break;
@@ -903,7 +941,7 @@ float evalFusedElement(const HloInstruction& I,
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply:
         case HloOp::Divide: case HloOp::Maximum: case HloOp::Minimum:
-        case HloOp::Power: case HloOp::And: case HloOp::Or: case HloOp::Xor:
+        case HloOp::Power: case HloOp::Remainder: case HloOp::And: case HloOp::Or: case HloOp::Xor:
             return applyBinary(I.op, operand(0), operand(1));
         case HloOp::Compare:
             return cmp(I.compare_dir, operand(0), operand(1)) ? 1.0f : 0.0f;
@@ -937,7 +975,8 @@ float evalFusedElement(const HloInstruction& I,
 
 // Integer arithmetic on exact integer operands, computed from the integer payload with
 // the width of the tensor's type (I32 / I64): + - * wrap (two's complement), / truncates
-// toward zero with x / 0 = -1 and MIN / -1 = MIN (XLA's CPU results), max / min / abs /
+// toward zero with x / 0 = -1 and MIN / -1 = MIN, % truncates with x % 0 = x and
+// MIN % -1 = 0 (XLA's CPU results), max / min / abs /
 // sign / negate exact, Compare from the exact values (a 0 / 1 predicate). The float view
 // of an integer result is its (rounded) value. Returns false for other instructions.
 int64_t saturateToInteger(float f, DType to) {
@@ -1014,7 +1053,7 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
     }
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
-        case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
+        case HloOp::Remainder: case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
         case HloOp::Negate: case HloOp::Abs: case HloOp::Sign: break;
         default: return false;
     }
@@ -1042,6 +1081,7 @@ bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>&
             case HloOp::Subtract: r[(size_t)i] = wrap((uint64_t)x - (uint64_t)y); break;
             case HloOp::Multiply: r[(size_t)i] = wrap((uint64_t)x * (uint64_t)y); break;
             case HloOp::Divide: r[(size_t)i] = y == 0 ? -1 : (x == minV && y == -1) ? minV : x / y; break;
+            case HloOp::Remainder: r[(size_t)i] = y == 0 ? x : (x == minV && y == -1) ? 0 : x % y; break;
             case HloOp::Maximum: r[(size_t)i] = x > y ? x : y; break;
             case HloOp::Minimum: r[(size_t)i] = x < y ? x : y; break;
             case HloOp::Negate: r[(size_t)i] = wrap(0 - (uint64_t)x); break;
@@ -1399,7 +1439,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 }
                 switch (node.op) {
                     case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
-                    case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::And:
+                    case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder: case HloOp::And:
                     case HloOp::Or: case HloOp::Xor: case HloOp::Compare: case HloOp::Select:
                     case HloOp::Negate: case HloOp::Exp: case HloOp::Log: case HloOp::Tanh:
                     case HloOp::Abs: case HloOp::Rsqrt: case HloOp::Sqrt: case HloOp::Sign:
@@ -1478,7 +1518,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                             case HloOp::Subtract: for (int64_t j = 0; j < len; ++j) y[j] = a[j] - b[j]; break;
                             case HloOp::Multiply: for (int64_t j = 0; j < len; ++j) y[j] = a[j] * b[j]; break;
                             case HloOp::Divide:   for (int64_t j = 0; j < len; ++j) y[j] = a[j] / b[j]; break;
-                            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power:
+                            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder:
                             case HloOp::And: case HloOp::Or: case HloOp::Xor:
                                 for (int64_t j = 0; j < len; ++j) y[j] = applyBinary(node.op, a[j], b[j]);
                                 break;
@@ -1621,8 +1661,10 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     throw std::runtime_error("missing parameter");
                 if (!(params[I.param_index].shape == I.shape))
                     throw std::runtime_error("parameter shape mismatch");
+                // (an integer value computed in the caller — a While's carried element — is
+                // stored as F32 with its exact integer payload)
                 if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
-                    params[I.param_index].dtype != I.param_dtype)
+                    params[I.param_index].exactIntegerType() != I.param_dtype)
                     throw std::runtime_error("integer parameter dtype mismatch");
                 if ((I.param_dtype == DType::I32 || I.param_dtype == DType::I64) &&
                     params[I.param_index].numel() != I.shape.numel())
@@ -1646,7 +1688,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 break;
             }
             case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
-            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power:
+            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Power: case HloOp::Remainder:
             case HloOp::And: case HloOp::Or: case HloOp::Xor: {
                 const Literal& a = vals[I.operands[0]];
                 const Literal& b = vals[I.operands[1]];
@@ -2298,6 +2340,10 @@ Literal HloModule::evaluate(const std::vector<Literal>& params) const {
     auto r = evaluateMulti(params);
     if (r.empty()) throw std::runtime_error("HloModule produced no result");
     return std::move(r[0]);
+}
+
+bool HloModule::exactTypes(std::vector<DType>& types, std::string& err) const {
+    return inferExactIntegerTypes(instrs_, types, err);
 }
 
 bool HloModule::validate(std::string& err) const {

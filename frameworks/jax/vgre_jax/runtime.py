@@ -31,6 +31,7 @@ OP = {
     "DynamicSlice": 42, "DynamicUpdateSlice": 43, "Reverse": 44,
     "Sort": 45, "ReduceGeneral": 46, "And": 47, "Or": 48, "Xor": 49, "Not": 50,
     "Scatter": 51, "IsFinite": 52, "RoundNearestEven": 53, "RoundNearestAfz": 54,
+    "Convert": 55, "Remainder": 56,
 }
 
 _I64P = POINTER(c_int64)

@@ -310,6 +310,7 @@ def main():
     qw = rng.standard_normal((8, 4)).astype(np.float32)
     qb = rng.standard_normal((4,)).astype(np.float32)
     case("round_nearest_even", lambda a: jnp.round(a * 4) / 4, qx)
+    case("float % (remainder)", lambda a, w: jnp.fmod(a * 7.0, w[:2, :3] + 3.0), x, W)
     case("quantized matmul (fake-quant int8)",
          lambda x, w: (_q(x, 0.05) @ _q(w, 0.05)) * (0.05 * 0.05), qx, qw)
 
@@ -335,6 +336,25 @@ def main():
     int_case("int32 -> float32 and back (truncation)", lambda i, x: ((x * 10.0).astype(jnp.int32), i.astype(jnp.float32) * 0.5),
              small, np.array([0.55, -0.55, 1.99, -1.99, 1e10, -1e10, 0.0, 2.5], np.float32))
     int_case("bool -> int32 count", lambda i, j: jnp.sum((i > j).astype(jnp.int32)), big, small)
+
+    def int_loop(i):   # an int32 loop counter and an int32 accumulator carried through a While
+        def body(k, acc):
+            return acc * 3 + i * k
+        return jax.lax.fori_loop(0, 5, body, i)
+    int_case("fori_loop with int32 counter and accumulator", int_loop, big)
+
+    def collatz_steps(n):   # a data-dependent while_loop on int32 values (% and // too)
+        def cond(s):
+            return s[0] != 1
+        def body(s):
+            x, c = s
+            return jnp.where(x % 2 == 0, x // 2, 3 * x + 1), c + 1
+        return jax.lax.while_loop(cond, body, (n, jnp.int32(0)))[1]
+    for n in (27, 97, 871):
+        int_case(f"while_loop collatz steps of {n} (int32)", collatz_steps, np.int32(n))
+    int_case("int32 % and // (negative operands)", lambda i, j: (i % j, i // j),
+             np.array([7, -7, 7, -7, 16777219, -16777219, 0, 5], np.int32),
+             np.array([3, 3, -3, -3, 10, 10, 4, -2], np.int32))
 
     print(f"\n{PASS} / {PASS + FAIL} passed")
     return 0 if FAIL == 0 else 1

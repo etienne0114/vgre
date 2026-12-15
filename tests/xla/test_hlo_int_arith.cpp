@@ -32,6 +32,7 @@ static int64_t refOp(HloOp op, int64_t x, int64_t y) {
         case HloOp::Subtract: return (T)(U)((U)a - (U)b);
         case HloOp::Multiply: return (T)(U)((U)a * (U)b);
         case HloOp::Divide: return b == 0 ? -1 : (a == std::numeric_limits<T>::min() && b == -1) ? a : a / b;
+        case HloOp::Remainder: return b == 0 ? a : (a == std::numeric_limits<T>::min() && b == -1) ? 0 : a % b;
         case HloOp::Maximum: return a > b ? a : b;
         case HloOp::Minimum: return a < b ? a : b;
         case HloOp::Negate: return (T)(U)((U)0 - (U)a);
@@ -54,7 +55,8 @@ static int run(DType dt) {
         return Literal::makeI64(sh, v);
     };
     int checked = 0;
-    const HloOp bin[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Maximum, HloOp::Minimum};
+    const HloOp bin[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Remainder, HloOp::Maximum,
+                         HloOp::Minimum};
     for (HloOp op : bin) {
         HloModule m;
         const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
@@ -174,6 +176,45 @@ int main() {
                "integer max");
         assert(r[2].exactIntegerAt(0) == -5 && "integer min");
         std::printf("[int] Reduce sum / max / min exact: ok\n");
+    }
+
+    // While carrying an I32 counter and an I32 accumulator: acc = acc * 3 + k for k < 20
+    // (wraps past 2^31), exact; a body that declares the carried integer as float is rejected
+    for (int bad = 0; bad < 2; ++bad) {
+        const Shape sc{{}};
+        auto cond = std::make_shared<HloModule>();
+        {
+            const int k = cond->parameter(0, sc, DType::I32);
+            cond->parameter(1, sc, DType::I32);
+            cond->compare(k, cond->constant(Literal::makeI32(sc, {20})), "LT");
+        }
+        auto body = std::make_shared<HloModule>();
+        {
+            const int k = body->parameter(0, sc, DType::I32);
+            const int acc = body->parameter(1, sc, bad ? DType::F32 : DType::I32);
+            const int one = body->constant(Literal::makeI32(sc, {1}));
+            const int three = body->constant(Literal::makeI32(sc, {3}));
+            const int next = bad ? body->binary(HloOp::Add, acc, acc)
+                                 : body->binary(HloOp::Add, body->binary(HloOp::Multiply, acc, three), k);
+            body->tuple({body->binary(HloOp::Add, k, one), next});
+        }
+        HloModule m;
+        const int k0 = m.parameter(0, sc, DType::I32), a0 = m.parameter(1, sc, DType::I32);
+        const int w = m.whileOp({k0, a0}, cond, body, sc);
+        m.getTupleElement(w, 1, sc);
+        std::string err;
+        if (bad) {
+            assert(!m.validate(err) && err.find("changes between exact integer and float") != std::string::npos &&
+                   "a carried integer declared float in the body must be rejected");
+            std::printf("[int] While with an inconsistent carried type rejected: %s\n", err.c_str());
+            continue;
+        }
+        assert(m.validate(err) && "an integer-carrying While must validate");
+        const Literal r = m.evaluate({Literal::makeI32(sc, {0}), Literal::makeI32(sc, {16777217})});
+        uint32_t acc = 16777217u;
+        for (uint32_t k = 0; k < 20; ++k) acc = acc * 3u + k;
+        assert(r.hasExactIntegerPayload() && r.exactIntegerAt(0) == (int64_t)(int32_t)acc && "While carries exact integers");
+        std::printf("[int] While with an I32 counter and accumulator: exact (%d)\n", (int)(int32_t)acc);
     }
 
     // integer + float is still rejected (no silent float rounding of an integer)

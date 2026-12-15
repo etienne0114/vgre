@@ -4,6 +4,25 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Exact integers through While; Remainder
+
+- A `While` may carry exact integer elements: each carried element's type must agree
+  between the initial value, the condition's and the body's parameter, and the body's
+  result (validation rejects a loop that turns an integer into float or back), and
+  `GetTupleElement` of the loop has that element's type. A typed parameter accepts a
+  computed integer value (stored as F32 with its exact payload). The JAX translator types
+  the loop regions' parameters, so `fori_loop` / `while_loop` integer counters and
+  accumulators stay exact (`HloModule::exactTypes` exposes the inferred types).
+- New `Remainder` op (`stablehlo.remainder`, which JAX emits for `%` and `//`): `fmod`
+  for floats (the dividend's sign), truncating `%` for integers with x % 0 = x and
+  MIN % −1 = 0 (XLA's CPU results); fused and block-evaluated like the other binary ops.
+- `JaxStableHloBackend` (70 cases): a `fori_loop` with an int32 counter and wrapping
+  accumulator, three Collatz `while_loop`s, int32 `%` / `//` with negative operands and
+  float `fmod` — exact int32 results. `XlaHloIntArith`: an I32 While past 2^31 (wraps),
+  the inconsistent-type rejection, integer Remainder; `XlaHloElementwiseFuzz` includes
+  Remainder. Mutations of the loop type check and of the typed-parameter acceptance are
+  caught.
+
 ## 2026-12-15 — Exact integers from JAX: Convert, integer Reduce, typed translation
 
 - HLO `Convert` (target F32 / I32 / I64; builder `convert`, C ABI `vgre_xla_b_convert`,

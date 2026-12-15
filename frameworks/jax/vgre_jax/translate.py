@@ -25,7 +25,7 @@ _BINARY = {
     "stablehlo.add": "Add", "stablehlo.subtract": "Subtract",
     "stablehlo.multiply": "Multiply", "stablehlo.divide": "Divide",
     "stablehlo.maximum": "Maximum", "stablehlo.minimum": "Minimum",
-    "stablehlo.power": "Power",
+    "stablehlo.power": "Power", "stablehlo.remainder": "Remainder",
     "stablehlo.and": "And", "stablehlo.or": "Or", "stablehlo.xor": "Xor",
 }
 _UNARY = {
@@ -171,6 +171,11 @@ class Translator:
                     val2id[res] = rids[k]
         return [], []
 
+    def _param(self, b, i, value):
+        """A loop region's parameter: an exact integer when the carried value is one."""
+        kind = _int_kind(value) if self._typed else None
+        return self.rt.parameter_typed(b, i, _shape(value), kind) if kind else self.rt.parameter(b, i, _shape(value))
+
     def _emit_call(self, b, op, val2id, const_scalar):
         callee_name = str(op.attributes["callee"]).strip('"@')
         callee = self._funcs.get(callee_name)
@@ -188,13 +193,13 @@ class Translator:
 
         cb = rt.new_builder()
         cblk = cond_region.blocks[0]
-        cargs = [rt.parameter(cb, i, _shape(a)) for i, a in enumerate(cblk.arguments)]
+        cargs = [self._param(cb, i, a) for i, a in enumerate(cblk.arguments)]
         cids, _ = self._emit_block(cb, cblk, cargs)
         rt.set_root(cb, cids[0])
 
         bb = rt.new_builder()
         bblk = body_region.blocks[0]
-        bargs = [rt.parameter(bb, i, _shape(a)) for i, a in enumerate(bblk.arguments)]
+        bargs = [self._param(bb, i, a) for i, a in enumerate(bblk.arguments)]
         bids, _ = self._emit_block(bb, bblk, bargs)
         rt.set_root(bb, rt.tuple(bb, bids))  # body yields the carried tuple
 
