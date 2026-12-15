@@ -1200,7 +1200,8 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
 
         Literal out;
         out.shape = I.shape;
-        out.data.assign(I.shape.numel(), 0.0f);
+        // (Parameter and Constant replace `out` wholesale: no zero-filled buffer for them)
+        if (I.op != HloOp::Parameter && I.op != HloOp::Constant) out.data.assign(I.shape.numel(), 0.0f);
 
         switch (I.op) {
             case HloOp::Parameter: {
@@ -1312,28 +1313,60 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 break;
             }
             case HloOp::Reduce: {
+                // Each output accumulates its inputs in row-major input order from
+                // init_value. The input is walked row-major with the output offset kept
+                // incrementally (a reduced dimension adds 0), the innermost dimension as
+                // a tight loop — in a register when that dimension is reduced. No
+                // per-element allocation; the same operations in the same order.
                 const Literal& a = vals[I.operands[0]];
-                auto inSt = rowMajorStrides(a.shape);
-                auto outSt = rowMajorStrides(I.shape);
-                // which input dims are reduced
-                std::vector<bool> isRed(a.shape.dims.size(), false);
-                for (int64_t d : I.dimensions) isRed[d] = true;
-                std::vector<int> keep;
-                for (int d = 0; d < (int)a.shape.dims.size(); ++d) if (!isRed[d]) keep.push_back(d);
-
+                const int r = (int)a.shape.dims.size();
+                const std::vector<int64_t>& dims = a.shape.dims;
+                std::vector<bool> isRed((size_t)r, false);
+                for (int64_t d : I.dimensions) isRed[(size_t)d] = true;
+                std::vector<int64_t> ostr((size_t)r, 0);   // output stride of each input dim
+                for (int64_t d = r - 1, st = 1; d >= 0; --d)
+                    if (!isRed[(size_t)d]) { ostr[(size_t)d] = st; st *= dims[(size_t)d]; }
+                enum { Sum, Prod, Max, Min } kind;
+                if (I.reduce_kind == "sum") kind = Sum;
+                else if (I.reduce_kind == "prod") kind = Prod;
+                else if (I.reduce_kind == "max") kind = Max;
+                else if (I.reduce_kind == "min") kind = Min;
+                else throw std::runtime_error("bad reduce kind: " + I.reduce_kind);
                 for (auto& v : out.data) v = I.init_value; // init, then accumulate
-                for (int64_t i = 0; i < a.shape.numel(); ++i) {
-                    std::vector<int64_t> ic(a.shape.dims.size());
-                    decode(i, inSt, ic);
-                    std::vector<int64_t> oc(keep.size());
-                    for (size_t k = 0; k < keep.size(); ++k) oc[k] = ic[keep[k]];
-                    int64_t o = encode(oc, outSt);
-                    float x = a.data[i], &acc = out.data[o];
-                    if (I.reduce_kind == "sum") acc += x;
-                    else if (I.reduce_kind == "prod") acc *= x;
-                    else if (I.reduce_kind == "max") acc = acc > x ? acc : x;
-                    else if (I.reduce_kind == "min") acc = acc < x ? acc : x;
-                    else throw std::runtime_error("bad reduce kind: " + I.reduce_kind);
+                const int64_t n = a.shape.numel();
+                if (n == 0) break;
+                const int64_t inner = r ? dims[(size_t)r - 1] : 1;
+                const int64_t ios = r ? ostr[(size_t)r - 1] : 0;
+                float* op = out.data.data();
+                const float* xp = a.data.data();
+                std::vector<int64_t> c((size_t)std::max(r - 1, 0), 0);
+                int64_t o = 0;
+                for (int64_t base = 0; base < n; base += inner) {
+                    const float* x = xp + base;
+                    if (ios == 0) {   // the innermost dimension is reduced: one output
+                        float acc = op[o];
+                        switch (kind) {
+                            case Sum:  for (int64_t j = 0; j < inner; ++j) acc += x[j]; break;
+                            case Prod: for (int64_t j = 0; j < inner; ++j) acc *= x[j]; break;
+                            case Max:  for (int64_t j = 0; j < inner; ++j) acc = acc > x[j] ? acc : x[j]; break;
+                            case Min:  for (int64_t j = 0; j < inner; ++j) acc = acc < x[j] ? acc : x[j]; break;
+                        }
+                        op[o] = acc;
+                    } else {          // kept innermost dimension: consecutive outputs
+                        float* y = op + o;
+                        switch (kind) {
+                            case Sum:  for (int64_t j = 0; j < inner; ++j) y[j] += x[j]; break;
+                            case Prod: for (int64_t j = 0; j < inner; ++j) y[j] *= x[j]; break;
+                            case Max:  for (int64_t j = 0; j < inner; ++j) y[j] = y[j] > x[j] ? y[j] : x[j]; break;
+                            case Min:  for (int64_t j = 0; j < inner; ++j) y[j] = y[j] < x[j] ? y[j] : x[j]; break;
+                        }
+                    }
+                    for (int d = r - 2; d >= 0; --d) {   // next row: advance the outer coordinates
+                        o += ostr[(size_t)d];
+                        if (++c[(size_t)d] < dims[(size_t)d]) break;
+                        o -= ostr[(size_t)d] * dims[(size_t)d];
+                        c[(size_t)d] = 0;
+                    }
                 }
                 break;
             }
@@ -1818,8 +1851,10 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
     }
 
     if (root_ < 0 || root_ >= (int)vals.size()) throw std::runtime_error("HloModule has no root");
-    if (!multi[root_].empty()) return multi[root_];
-    return {vals[root_]};
+    if (!multi[root_].empty()) return std::move(multi[root_]);
+    std::vector<Literal> result;   // (moved out: an initializer list would copy it)
+    result.push_back(std::move(vals[root_]));
+    return result;
 }
 
 Literal HloModule::evaluate(const std::vector<Literal>& params) const {

@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — HLO Reduce without per-element allocation; Windows W8A8 build fix
+
+- HLO `Reduce` walked its input with two `std::vector` allocations and a coordinate
+  decode/encode per element. It now walks the input row-major with the output offset kept
+  incrementally (reduced dimensions add 0) and the innermost dimension as a tight loop — in
+  a register when it is reduced. Same operations in the same order, so the same results:
+  sum of a [1024, 4096] tensor over either axis 120 → 20 ms end to end on the laptop (the
+  reduction itself ≈ 3–4 ms; the rest is copying the 16 MB parameter in and out).
+- The evaluator no longer zero-fills an output buffer for `Parameter` / `Constant` (which
+  replace it) and moves the result out instead of copying it (`return {vals[root]}` copied
+  through an initializer list): a module returning a 16 MB parameter 26 → 18 ms.
+- `XlaHloReduce`: every rank 1–4 shape, every subset of reduced dimensions and all four
+  kinds (1,248 cases) against an independent row-major loop, bitwise with NaN / ±inf / -0
+  inputs (a NaN result may carry either sign).
+- Fixed: the W8A8 kernel did not build with clang-cl (Windows CI) — clang-cl's
+  `immintrin.h` declares the AVX-VNNI intrinsics only for an AVX-VNNI baseline; they are
+  now included directly, and the x86 kernels need `__AVX2__` there, as the ternary GEMM.
+
 ## 2026-12-15 — MXFP4 NEON decode from a per-activation product table
 
 - The NEON MXFP4 decode GEMV (compute-bound on the arm64 CI runner, 24% of its memory

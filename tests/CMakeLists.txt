@@ -915,6 +915,12 @@ add_executable(test_hlo xla/test_hlo.cpp)
 target_link_libraries(test_hlo PRIVATE vgre)
 add_test(NAME XlaHloInterpreter COMMAND test_hlo)
 set_tests_properties(XlaHloInterpreter PROPERTIES TIMEOUT 30)
+# HLO Reduce: every rank 1-4 shape / reduced-dimension subset / kind, bit for bit
+# against a row-major reference (NaN, inf, -0 included); timing printed.
+add_executable(test_hlo_reduce xla/test_hlo_reduce.cpp)
+target_link_libraries(test_hlo_reduce PRIVATE vgre)
+add_test(NAME XlaHloReduce COMMAND test_hlo_reduce)
+set_tests_properties(XlaHloReduce PROPERTIES TIMEOUT 120)
 
 # XLA executable C ABI: serialize → compile → execute (PJRT lifecycle substrate).
 add_executable(test_xla_c_api xla/test_xla_c_api.cpp)

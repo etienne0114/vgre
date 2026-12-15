@@ -10,8 +10,13 @@
 #include <cstring>
 
 #if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__)) && \
-    (!defined(_MSC_VER) || defined(__clang__))
+    (!defined(_MSC_VER) || (defined(__clang__) && defined(__AVX2__)))
 #  include <immintrin.h>
+// clang-cl's immintrin.h includes the AVX-VNNI intrinsics only for an AVX-VNNI baseline
+// (__AVXVNNI__); they carry their own target attribute, so include them directly.
+#  if defined(_MSC_VER) && !defined(__AVXVNNI__)
+#    include <avxvnniintrin.h>
+#  endif
 #  define VGRE_W8A8_X86 1
 #endif
 #if defined(__aarch64__) || defined(_M_ARM64)
