@@ -11,6 +11,8 @@ collective. Every expert is seeded by its GLOBAL index, so a 2-rank sharded run
 must reproduce a single-process (world=1) run exactly.
 
 Checks (world=2 sharded vs world=1 full, real TCP):
+  0. A rank whose peers never connect fails loudly (the collective raises) instead
+     of continuing with its local partial as if it were the cluster-wide sum.
   1. Forward: each rank's all_reduced output equals the single-process output.
   2. Router gradient: Wg is replicated, so each rank holds only a partial
      gradient; their SUM (what all_reduce_gradients would produce) must equal the
@@ -88,8 +90,9 @@ def _free_port():
     return port
 
 
-def _spawn(lib, pypath, out, world, rank=0, port=None):
+def _spawn(lib, pypath, out, world, rank=0, port=None, extra_env=None, capture=False):
     env = os.environ.copy()
+    env.update(extra_env or {})
     env["PYTHONPATH"] = pypath
     env["VGRE_LIB_PATH"] = lib
     env["VGRE_NN_WORLD_SIZE"] = str(world)
@@ -98,7 +101,8 @@ def _spawn(lib, pypath, out, world, rank=0, port=None):
         env["VGRE_NN_MASTER_HOST"] = "127.0.0.1"
         env["VGRE_NN_MASTER_PORT"] = str(port)
     return subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__), "--worker", out], env=env)
+        [sys.executable, os.path.abspath(__file__), "--worker", out], env=env,
+        stderr=subprocess.PIPE if capture else None, text=capture)
 
 
 def _run_launcher():
@@ -113,6 +117,18 @@ def _run_launcher():
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     bindings = os.path.join(root, "bindings", "python")
     pypath = os.pathsep.join(p for p in (bindings, os.environ.get("PYTHONPATH", "")) if p)
+
+    # 0. A lone worker (rank 1 of 2) whose master never starts must fail, not return
+    #    its local partial: 1 s connect deadline, nothing listening on the port.
+    lone = _spawn(lib, pypath, os.path.join(tmp, "lone.npz"), world=2, rank=1, port=_free_port(),
+                  extra_env={"VGRE_NN_CONNECT_TIMEOUT_S": "1"}, capture=True)
+    _, lone_err = lone.communicate(timeout=120)
+    lone_loud = lone.returncode != 0 and "cluster all-reduce failed" in lone_err
+    print(f"[dist-ep] unconnected worker fails loudly: {lone_loud} (exit {lone.returncode})")
+    if not lone_loud:
+        print(lone_err[-2000:])
+        print("FAIL")
+        sys.exit(1)
 
     port = _free_port()
     procs = [_spawn(lib, pypath, outs[r], world=2, rank=r, port=port) for r in (0, 1)]

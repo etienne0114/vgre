@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Cluster all-reduce failures are reported, not hidden
+
+- The autograd all-reduce hook, `all_reduce_gradients` and the LM trainer's gradient sync
+  ignored `vgre_cluster_all_reduce`'s return code: a rank whose TCP setup failed (a worker
+  that gave up connecting after its fixed 10 s, or a master that could not bind) carried
+  on with its local partial as if it were the cluster sum. That is what the macOS-arm64 CI
+  run of a7e37d16 caught in `PythonNnExpertParallel` (the two ranks' "reduced" outputs
+  differed). A failed collective now raises (`cluster all-reduce failed …`); the void C
+  entry points clear and set the error so Python raises too.
+- `libvgre_nn`'s TCP collective retries its bind (rank 0) and connect (workers) until a
+  deadline, `VGRE_NN_CONNECT_TIMEOUT_S` (default 120 s), instead of 200 × 50 ms.
+- The full `libvgre`'s `vgre_cluster_all_reduce` returned an error when no cluster was
+  started (its comment promised a single-node no-op); it now returns success with the
+  data unchanged when the cluster is not enabled, and reports failures when it is.
+- `PythonNnExpertParallel` adds a lone worker with a 1 s deadline that must fail loudly;
+  restoring the old hook makes it fail.
+
 ## 2026-12-15 — Exact integers through Sort and variadic Reduce (argmax, argsort, top_k)
 
 - `Sort` passes exact integer operands to its comparator as exact scalars and permutes their

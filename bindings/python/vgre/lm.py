@@ -1573,6 +1573,10 @@ class LanguageModel:
                 raise RuntimeError("accumulate failed")
             total += l
         _lib.vgre_lm_optim_step(self._h, ctypes.c_float(lr), ctypes.c_float(clip))
+        if hasattr(_lib, "vgre_ag_last_error"):
+            err = _lib.vgre_ag_last_error()
+            if err:
+                raise RuntimeError(f"optimizer step failed: {err.decode()}")
         return total * inv
 
     def loss(self, ids: List[int], targets: List[int]) -> float:

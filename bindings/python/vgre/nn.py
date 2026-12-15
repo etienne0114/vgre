@@ -229,6 +229,9 @@ def all_reduce_gradients(params: List["Tensor"]) -> None:
     _require()
     arr = (ctypes.c_void_p * len(params))(*[t._h for t in params])
     _lib.vgre_ag_all_reduce_grads(arr, len(params))
+    err = _last_error()
+    if err:
+        raise RuntimeError(f"all_reduce_gradients failed: {err}")
 
 
 def checkpoint(fn, inputs: List["Tensor"]) -> "Tensor":

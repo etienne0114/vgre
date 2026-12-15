@@ -20,6 +20,7 @@ using namespace vgre::xla;
 // record exceptions instead of silently swallowing them, so a failed train step
 // is queryable via vgre_ag_last_error() rather than corrupting the model unseen.
 extern "C" void vgre_ag__set_error(const char* msg);
+extern "C" void vgre_ag_clear_error(void);
 #define LM_CATCH(...)                                                         \
     catch (const std::exception& ex) { vgre_ag__set_error(ex.what()); __VA_ARGS__; } \
     catch (...) { vgre_ag__set_error("unknown error"); __VA_ARGS__; }
@@ -54,7 +55,9 @@ static void all_reduce_lm_grads(model::GPT& g) {
     const float inv = 1.0f / (float)world;
     for (auto& p : g.parameters()) {
         if (p->grad.empty()) continue;
-        vgre_cluster_all_reduce(p->grad.data(), p->grad.size(), 3 /*FLOAT32*/);
+        const int rc = vgre_cluster_all_reduce(p->grad.data(), p->grad.size(), 3 /*FLOAT32*/);
+        if (rc != 0)   // never step on a local-only gradient as if it were the cluster average
+            throw std::runtime_error("cluster gradient all-reduce failed (error " + std::to_string(rc) + ")");
         for (float& gr : p->grad) gr *= inv;
     }
 }
@@ -384,6 +387,7 @@ float vgre_lm_accumulate(vgre_lm* m, const int* ids, const int* tgt, int T, floa
 
 void vgre_lm_optim_step(vgre_lm* m, float lr, float clip) {
     if (!m) return;
+    vgre_ag_clear_error();   // so callers can detect failure of this void call
     try {
         m->opt->set_lr(lr);
         all_reduce_lm_grads(*m->gpt);                 // cluster grad sync (no-op single-node)

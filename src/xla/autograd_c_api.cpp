@@ -6,6 +6,7 @@
 
 #include <algorithm>   // std::copy
 #include <exception>
+#include <stdexcept>
 #include <string>
 #include <utility>     // std::move
 #include <vector>
@@ -105,8 +106,17 @@ vgre_ag vgre_ag_mean(vgre_ag x)               { try { return wrap(mean(ref(x)));
 // Tensor-parallel collective: forward sums across cluster ranks (the hook calls
 // the cluster all-reduce; single-node no-op), backward identity. The first call
 // installs the cluster transport as the autograd all-reduce hook.
+// A failed collective throws (the op then fails with this message): a rank must never
+// continue with only its local partial as if it were the cluster-wide sum.
+static void cluster_all_reduce_or_throw(float* data, size_t count) {
+    const int rc = vgre_cluster_all_reduce(data, count, 3 /*FLOAT32*/);
+    if (rc != 0)
+        throw std::runtime_error("cluster all-reduce failed (error " + std::to_string(rc) +
+                                 "): ranks could not connect or a transfer broke; check VGRE_NN_WORLD_SIZE / "
+                                 "VGRE_NN_RANK / VGRE_NN_MASTER_HOST / VGRE_NN_MASTER_PORT");
+}
 static void cluster_all_reduce_hook(float* data, int64_t count) {
-    if (data && count > 0) vgre_cluster_all_reduce(data, (size_t)count, 3 /*FLOAT32*/);
+    if (data && count > 0) cluster_all_reduce_or_throw(data, (size_t)count);
 }
 vgre_ag vgre_ag_all_reduce(vgre_ag x) {
     set_all_reduce_hook(&cluster_all_reduce_hook);   // idempotent
@@ -166,13 +176,14 @@ void vgre_ag_backward(vgre_ag loss) {
 }
 
 void vgre_ag_all_reduce_grads(vgre_ag* params, int n) {
+    agLastError().clear();   // so callers can detect failure of this void call
     try {
         const int world = vgre_cluster_world_size();   // >= 1
         for (int i = 0; i < n; ++i) {
             Var& p = ref(params[i]);
             if (p->grad.empty()) continue;
             // VGRE_ARG_FLOAT32 == 3. Sum across nodes in place (no-op single-node).
-            vgre_cluster_all_reduce(p->grad.data(), p->grad.size(), 3);
+            cluster_all_reduce_or_throw(p->grad.data(), p->grad.size());
             if (world > 1) {
                 const float inv = 1.0f / (float)world;
                 for (float& g : p->grad) g *= inv;

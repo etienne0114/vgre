@@ -546,12 +546,14 @@ int vgre_cluster_set_security(int enabled) {
 
 // Sum-reduce `count` elements of `datatype` across all cluster nodes, in place
 // (the result is identical on every node). Over the TCP/RDMA transport. With no
-// peers connected this is a single-node no-op (sum over one). Previously the
-// header declared this but it had no definition — wiring it to the implemented
-// CollectiveOpsManager::allReduce.
+// cluster started this node is the whole cluster: the sum over one node is the
+// buffer itself (VGRE_SUCCESS, data unchanged). In a started cluster a failure is
+// returned, never hidden. Wired to the implemented CollectiveOpsManager::allReduce.
 int vgre_cluster_all_reduce(void* ptr, size_t count, int datatype) {
   if (!ptr || count == 0) return VGRE_ERROR_INVALID_VALUE;
-  return to_status_tel(vgre::advanced::TCPClusterManager::instance().allReduce(
+  auto& cluster = vgre::advanced::TCPClusterManager::instance();
+  if (!cluster.isEnabled()) return VGRE_SUCCESS;
+  return to_status_tel(cluster.allReduce(
       ptr, count, datatype, vgre::advanced::ReductionOp::Sum));
 }
 

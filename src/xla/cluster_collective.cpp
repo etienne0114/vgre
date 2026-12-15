@@ -17,7 +17,13 @@
 //   VGRE_NN_RANK        (0..world-1; rank 0 is the reducer)
 //   VGRE_NN_MASTER_HOST (default 127.0.0.1)
 //   VGRE_NN_MASTER_PORT (default 29500)
+//   VGRE_NN_CONNECT_TIMEOUT_S (default 120: how long rank 0 retries its bind and a
+//                       worker retries its connect — ranks start at different
+//                       times on a loaded machine)
+// A failed setup or transfer is reported (a nonzero return), never a silent
+// local-only "reduction".
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -116,16 +122,31 @@ struct ClusterState {
         const std::string host = std::getenv("VGRE_NN_MASTER_HOST")
                                      ? std::getenv("VGRE_NN_MASTER_HOST") : "127.0.0.1";
         const int port = env_int("VGRE_NN_MASTER_PORT", 29500);
+        const auto deadline = std::chrono::steady_clock::now() +
+                              std::chrono::seconds(env_int("VGRE_NN_CONNECT_TIMEOUT_S", 120));
+        auto pause = [] {
+#if defined(_WIN32)
+            Sleep(50);
+#else
+            usleep(50000);
+#endif
+        };
 
         if (rank == 0) {
-            sock_t srv = ::socket(AF_INET, SOCK_STREAM, 0);
-            if (srv == kBadSock) return;
-            int yes = 1;
-            ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
-            sockaddr_in addr{}; addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = INADDR_ANY; addr.sin_port = htons((uint16_t)port);
-            if (::bind(srv, (sockaddr*)&addr, sizeof(addr)) != 0 || ::listen(srv, world) != 0) {
-                close_sock(srv); return;
+            // bind + listen, retried until the deadline (the port may still be held
+            // briefly by a previous user)
+            sock_t srv = kBadSock;
+            for (;;) {
+                srv = ::socket(AF_INET, SOCK_STREAM, 0);
+                if (srv == kBadSock) return;
+                int yes = 1;
+                ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, (const char*)&yes, sizeof(yes));
+                sockaddr_in addr{}; addr.sin_family = AF_INET;
+                addr.sin_addr.s_addr = INADDR_ANY; addr.sin_port = htons((uint16_t)port);
+                if (::bind(srv, (sockaddr*)&addr, sizeof(addr)) == 0 && ::listen(srv, world) == 0) break;
+                close_sock(srv); srv = kBadSock;
+                if (std::chrono::steady_clock::now() >= deadline) return;
+                pause();
             }
             workers.assign(world - 1, kBadSock);
             for (int i = 0; i < world - 1; ++i) {
@@ -142,18 +163,16 @@ struct ClusterState {
             close_sock(srv);
             ok = true;
         } else {
-            // Worker: connect to rank 0 (retry briefly — the master may start late).
+            // Worker: connect to rank 0, retried until the deadline (rank 0 sets up its
+            // listener only at its first collective, which may come much later).
             sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons((uint16_t)port);
             ::inet_pton(AF_INET, host.c_str(), &addr.sin_addr);
-            for (int attempt = 0; attempt < 200; ++attempt) {
+            for (;;) {
                 master = ::socket(AF_INET, SOCK_STREAM, 0);
                 if (master != kBadSock && ::connect(master, (sockaddr*)&addr, sizeof(addr)) == 0) break;
                 close_sock(master); master = kBadSock;
-#if defined(_WIN32)
-                Sleep(50);
-#else
-                usleep(50000);
-#endif
+                if (std::chrono::steady_clock::now() >= deadline) break;
+                pause();
             }
             if (master == kBadSock) return;
             int one = 1; ::setsockopt(master, IPPROTO_TCP, TCP_NODELAY, (const char*)&one, sizeof(one));
