@@ -79,7 +79,8 @@ namespace detail {
 // sequence the fused-region JIT emits as packed instructions, lane for lane the same
 // bits (src/xla/fusion_jit.cpp emitExp / emitTanh / emitLog mirror these lines).
 // Cephes-style range reduction and minimax polynomials; checked over every float
-// against a double-precision reference: exp ≤ 0.99 ulp, tanh ≤ 1.33 ulp, log ≤ 0.83 ulp.
+// against a double-precision reference: exp ≤ 0.99 ulp, tanh ≤ 1.33 ulp, log ≤ 0.83 ulp,
+// erf ≤ 1.15 ulp.
 namespace {
 inline float bitsToFloat(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
 inline uint32_t floatToBits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
@@ -119,6 +120,54 @@ float vtanh(float x) {
     const float big = 1.0f - 2.0f / (e + 1.0f);
     // x's sign on either branch (the polynomial alone would turn -0 into +0)
     return bitsToFloat(floatToBits(ax < 0.625f ? small : big) | (floatToBits(x) & 0x80000000u));
+}
+
+// erf: three pieces, all computed and one selected (branch-free). |x| < 0.75:
+// x + x·s(x²) (the leading 1 of erf(x)/x kept out of the polynomial, so the last
+// rounding is that of the sum); 0.75 ≤ |x| < 2: a polynomial in |x| − 1.375 (least
+// squares fit, no cancellation near 1 where erfc's form loses a bit); |x| ≥ 2:
+// 1 − e^(−x²)/x · R(1/x²) (Cephes' erfc tail, |x| clamped to [2, 4]: erf(4) rounds to 1).
+float verf(float x) {
+    const float t = x * x;
+    float s = 7.853861353153693e-5f;
+    s = s * t + -8.010193625184903e-4f;
+    s = s * t + 5.188327685732524e-3f;
+    s = s * t + -2.685381193529856e-2f;
+    s = s * t + 1.128358514861418e-1f;
+    s = s * t + -3.761262582423300e-1f;
+    s = s * t + 1.283791657267100e-1f;
+    const float small = s * x + x;
+    const float ax = bitsToFloat(floatToBits(x) & 0x7FFFFFFFu);
+    const float u = ax - 1.375f;
+    float m = -2.894669306e-04f;
+    m = m * u + 3.477964201e-04f;
+    m = m * u + 1.554397400e-03f;
+    m = m * u + -4.270379432e-03f;
+    m = m * u + -1.413675956e-03f;
+    m = m * u + 2.216300555e-02f;
+    m = m * u + -3.060657717e-02f;
+    m = m * u + -3.050076589e-02f;
+    m = m * u + 1.579377353e-01f;
+    m = m * u + -2.342446893e-01f;
+    m = m * u + 1.703597754e-01f;
+    m = m * u + 9.481700659e-01f;
+    float c = 4.0f < ax ? 4.0f : ax;                     // minps / maxps operand order
+    c = 2.0f > c ? 2.0f : c;
+    const float q = 1.0f / c;
+    const float z = vexp(-(c * c));
+    const float y = q * q;
+    float r = -1.047766399936249e1f;
+    r = r * y + 1.297719955372516e1f;
+    r = r * y + -7.495518717768503e0f;
+    r = r * y + 2.921019019210786e0f;
+    r = r * y + -1.015265279202700e0f;
+    r = r * y + 4.218463358204948e-1f;
+    r = r * y + -2.820767439740514e-1f;
+    r = r * y + 5.641895067754075e-1f;
+    const float big = 1.0f - z * q * r;
+    const float v = ax < 2.0f ? m : big;
+    const float w = bitsToFloat(floatToBits(ax < 0.75f ? small : v) | (floatToBits(x) & 0x80000000u));
+    return x != x ? x + x : w;
 }
 
 float vlog(float x) {
@@ -184,7 +233,7 @@ float applyUnary(HloOp op, float a) {
         case HloOp::IsFinite: return std::isfinite(a) ? 1.0f : 0.0f;
         case HloOp::RoundNearestEven: return std::nearbyint(a);   // ties to even (banker's)
         case HloOp::RoundNearestAfz: return std::round(a);        // ties away from zero
-        case HloOp::Erf: return std::erf(a);
+        case HloOp::Erf: return verf(a);
         case HloOp::Erfc: return std::erfc(a);
         case HloOp::ErfInv: {   // M. Giles, "Approximating the erfinv function" (the f32 form XLA uses)
             float w = -std::log1p(-a * a), p;

@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — erf: in-tree, vectorized, the same on every host
+
+- `Erf` no longer calls libm's `erff`: `detail::verf` (`hlo_evaluator.cpp`) computes three
+  pieces and selects one, branch-free — |x| < 0.75: x + x·s(x²) (the leading 1 kept out of the
+  polynomial); 0.75 ≤ |x| < 2: a least-squares polynomial in |x| − 1.375 (erfc's
+  e^(−x²)/x·P form lost 1.5 ulp just above 1); |x| ≥ 2: Cephes' 1 − e^(−x²)/x·R(1/x²) with
+  VGRE's own exp, |x| clamped to [2, 4]. Max error over all 2^32 floats: 1.148 ulp against
+  a double-precision reference (glibc erff: 0.90); the same bits on every host. A Cephes
+  erff with the usual threshold at 1 measured 2.58 ulp and was not used.
+- The fused-region JIT emits it as packed SSE / AVX code (`emitErf`, mirroring `verf` line
+  for line; one more scratch slot, so a region keeps 19 shared values instead of 20).
+  GELU (erf form) as a GEMM epilogue, parameters taken over: 5.6 → 4.3 ms.
+- `XlaFusionJit`'s accuracy sweep covers erf (≤ 1.15 ulp) and its special values; the op
+  sweep gained the branch points (0.75, 2, 4) as inputs. Mutations: 11 of 15 caught; the 4
+  survivors are equivalent (the 0.75 comparison's equality case — both pieces give the same
+  bits there —, a min operand order that differs only for NaN, copysign vs OR of the sign,
+  the NaN return that the arithmetic already propagates).
+
 ## 2026-12-16 — 2-D tiles for regions that transpose their innermost dimension
 
 - A fused region containing a Transpose that moves the innermost dimension is evaluated in

@@ -54,13 +54,13 @@ using compiler::frontend::x64::kWinFrame;
 // Frame slots, as offsets for X64::slot() with vshift = kWinFrame: the bytes at
 // [rsp + kWinFrame - off]. Scalars just below the pushed registers; vector slot k
 // at off 64 + 32k (32 bytes each), k = 0..5 the register spills, 6..7 the callback
-// buffer, 8..12 the scratch of exp / tanh / log, 13.. the shared values. The lowest
+// buffer, 8..13 the scratch of exp / tanh / log / erf, 14.. the shared values. The lowest
 // slot stays above the shadow space.
 constexpr int kOffCtx = 8, kOffEnd = 16, kOffIdx = 24;
 constexpr int kRegs = 6;
 constexpr int kBufSlot = 7;
-constexpr int kSlotX = 8, kSlotN = 9, kSlotT = 10, kSlotU = 11, kSlotV = 12;   // math scratch
-constexpr int kFirstShared = 13, kMaxSlot = 32;
+constexpr int kSlotX = 8, kSlotN = 9, kSlotT = 10, kSlotU = 11, kSlotV = 12, kSlotW = 13;   // math scratch
+constexpr int kFirstShared = 14, kMaxSlot = 32;
 inline int vslot(int k) { return 64 + 32 * k; }
 
 struct CallDesc {
@@ -136,7 +136,7 @@ struct Compiler {
             case HloOp::And: case HloOp::Or: case HloOp::Xor: case HloOp::Not:
             case HloOp::Negate: case HloOp::Abs: case HloOp::Sqrt: case HloOp::Rsqrt:
             case HloOp::Sign: case HloOp::IsFinite:
-            case HloOp::Exp: case HloOp::Tanh: case HloOp::Log: case HloOp::Logistic:
+            case HloOp::Exp: case HloOp::Tanh: case HloOp::Log: case HloOp::Logistic: case HloOp::Erf:
                 return false;
             case HloOp::Floor: case HloOp::Ceil: case HloOp::RoundNearestEven:
                 return t.lanes == 4 && !t.sse41;
@@ -149,7 +149,7 @@ struct Compiler {
         if (isCall(n)) return n.numOperands;
         switch (n.op) {
             case HloOp::Select: case HloOp::Sign: case HloOp::Exp: case HloOp::Tanh:
-            case HloOp::Logistic: return 4;
+            case HloOp::Logistic: case HloOp::Erf: return 4;
             case HloOp::Log: return 5;
             case HloOp::And: case HloOp::Or: case HloOp::Xor: return 3;
             case HloOp::Sqrt: case HloOp::Floor: case HloOp::Ceil: case HloOp::RoundNearestEven: return 1;
@@ -256,6 +256,51 @@ struct Compiler {
         constant(C, 0x7FC00000u); a.arithPs(0x54, C, B); a.arithPs(0x56, A, C);
         constant(C, 0xFF800000u); a.arithPs(0x54, C, D); a.arithPs(0x56, A, C);
         constant(C, 0x7F800000u); a.arithPs(0x54, C, E); a.arithPs(0x56, A, C);
+    }
+    void emitErf(int A, int B, int C, int D) {
+        st(A, kSlotT);                                   // x
+        a.movapsP(B, A); a.arithPs(0x59, B, A);          // t
+        static const float S[] = {-8.010193625184903e-4f, 5.188327685732524e-3f, -2.685381193529856e-2f,
+                                  1.128358514861418e-1f, -3.761262582423300e-1f, 1.283791657267100e-1f};
+        cf(C, 7.853861353153693e-5f);
+        for (float c : S) { a.arithPs(0x59, C, B); cf(D, c); a.arithPs(0x58, C, D); }
+        a.arithPs(0x59, C, A); a.arithPs(0x58, C, A);    // small = s * x + x
+        st(C, kSlotU);
+        constant(B, 0x7FFFFFFFu); a.arithPs(0x54, A, B); // ax
+        cf(C, 1.375f); a.movapsP(B, A); a.arithPs(0x5C, B, C);   // u
+        static const float M[] = {3.477964201e-04f, 1.554397400e-03f, -4.270379432e-03f, -1.413675956e-03f,
+                                  2.216300555e-02f, -3.060657717e-02f, -3.050076589e-02f, 1.579377353e-01f,
+                                  -2.342446893e-01f, 1.703597754e-01f, 9.481700659e-01f};
+        cf(C, -2.894669306e-04f);
+        for (float c : M) { a.arithPs(0x59, C, B); cf(D, c); a.arithPs(0x58, C, D); }
+        st(C, kSlotW);                                   // m
+        cf(C, 4.0f); a.arithPs(0x5D, C, A);              // 4 < ax ? 4 : ax
+        cf(D, 2.0f); a.arithPs(0x5F, D, C);              // c = 2 > . ? 2 : .
+        cf(B, 1.0f); a.arithPs(0x5E, B, D);              // q
+        st(B, kSlotV);
+        a.movapsP(A, D); a.arithPs(0x59, A, D);
+        constant(B, 0x80000000u); a.arithPs(0x57, A, B); // -(c * c)
+        emitExp(A, B, C, D);                             // z
+        ld(B, kSlotV); a.arithPs(0x59, A, B);            // z * q
+        a.movapsP(C, B); a.arithPs(0x59, C, B);          // y
+        static const float R[] = {1.297719955372516e1f, -7.495518717768503e0f, 2.921019019210786e0f,
+                                  -1.015265279202700e0f, 4.218463358204948e-1f, -2.820767439740514e-1f,
+                                  5.641895067754075e-1f};
+        cf(D, -1.047766399936249e1f);
+        for (float c : R) { a.arithPs(0x59, D, C); cf(B, c); a.arithPs(0x58, D, B); }
+        a.arithPs(0x59, A, D);
+        cf(B, 1.0f); a.arithPs(0x5C, B, A);              // big = 1 - z * q * r
+        ld(A, kSlotT); constant(C, 0x7FFFFFFFu); a.arithPs(0x54, A, C);   // ax
+        a.movapsP(C, A); cf(D, 2.0f); a.cmpps(C, D, 1);  // ax < 2
+        ld(D, kSlotW);
+        blend(B, C, D, B);                               // v
+        a.movapsP(C, A); cf(D, 0.75f); a.cmpps(C, D, 1); // ax < 0.75
+        ld(D, kSlotU);
+        blend(B, C, D, B);
+        ld(A, kSlotT); constant(C, 0x80000000u); a.arithPs(0x54, C, A); a.arithPs(0x56, B, C);   // | sign(x)
+        a.movapsP(C, A); a.cmpps(C, A, 3);               // x != x ? x + x : w
+        a.movapsP(D, A); a.arithPs(0x58, D, A);
+        blend(A, C, D, B);
     }
     void swap(int x, int y, int tmp) { a.movapsP(tmp, x); a.movapsP(x, y); a.movapsP(y, tmp); }
 
@@ -426,6 +471,10 @@ struct Compiler {
                 case HloOp::Log:
                     ok = gen(x, d);
                     if (ok) emitLog(d, d + 1, d + 2, d + 3, d + 4);
+                    break;
+                case HloOp::Erf:
+                    ok = gen(x, d);
+                    if (ok) emitErf(d, d + 1, d + 2, d + 3);
                     break;
                 case HloOp::Logistic:   // 1 / (1 + exp(-a))
                     ok = gen(x, d);

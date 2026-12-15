@@ -60,7 +60,7 @@ cross-platform performance result. Since 2026-12-15 regions are DAGs compiled in
 programs with affine index maps and in-place outputs (see the CHANGELOG for the four new
 `bench_hlo_fusion` graphs, all bitwise equal to materialized execution). The aligned elementwise part of each
 region now runs as x86-64 native code (`src/xla/fusion_jit.cpp`, `XlaFusionJit`). Exp / tanh /
-log / logistic are VGRE's own vectorizable implementations (identical bits on every host).
+log / logistic / erf are VGRE's own vectorizable implementations (identical bits on every host).
 Every elementwise group of a region is native, including subtrees under layout maps, and
 regions that transpose their innermost dimension run in 2-D output tiles (2026-12-16).
 The latest LLVM-free Release build passed all 48 XLA CTests. The full 437-test local Release

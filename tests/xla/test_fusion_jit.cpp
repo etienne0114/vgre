@@ -141,10 +141,10 @@ int checkAll(Expr& e, const std::vector<std::vector<float>>& in, const char* wha
 int main() {
     std::string err;
     assert(fj::encodingSelfTest(err) || (std::fprintf(stderr, "encoding: %s\n", err.c_str()), false));
-    {   // VGRE's own exp / tanh / log (every host, native or not): accuracy over a sweep of
+    {   // VGRE's own exp / tanh / log / erf (every host, native or not): accuracy over a sweep of
         // bit patterns (every 509th float plus neighbours of the branch points) against a
         // double-precision reference, and the special values. Measured over all 2^32
-        // floats: exp 0.99, tanh 1.33, log 0.83 ulp.
+        // floats: exp 0.99, tanh 1.33, log 0.83, erf 1.15 ulp.
         auto ulps = [](float got, double ref) {
             if (std::isnan(ref)) return std::isnan(got) ? 0.0 : 1e9;
             const float rf = (float)ref;
@@ -153,24 +153,30 @@ int main() {
             if (rf == 0.0f) ulp = std::ldexp(1.0, -149);
             return std::fabs((double)got - ref) / ulp;
         };
-        double me = 0, mt = 0, ml = 0;
+        double me = 0, mt = 0, ml = 0, mf = 0;
         std::vector<uint32_t> pats;
         for (uint64_t u = 0; u < (1ull << 32); u += 509) pats.push_back((uint32_t)u);
-        for (float c : {-104.0f, 88.8f, 88.72283f, -103.28f, 0.625f, -0.625f, 0.70710678f, 1.17549435e-38f})
+        for (float c : {-104.0f, 88.8f, 88.72283f, -103.28f, 0.625f, -0.625f, 0.70710678f, 1.17549435e-38f,
+                        0.75f, -0.75f, 2.0f, -2.0f, 4.0f})
             for (int k = -64; k <= 64; ++k) { uint32_t b; std::memcpy(&b, &c, 4); pats.push_back(b + (uint32_t)k); }
         for (uint32_t b : pats) {
             float x; std::memcpy(&x, &b, 4);
             me = std::max(me, ulps(detail::vexp(x), std::exp((double)x)));
             mt = std::max(mt, ulps(detail::vtanh(x), std::tanh((double)x)));
             ml = std::max(ml, ulps(detail::vlog(x), std::log((double)x)));
+            mf = std::max(mf, ulps(detail::verf(x), std::erf((double)x)));
         }
-        assert(me <= 1.0 && mt <= 1.34 && ml <= 0.84);
+        assert(me <= 1.0 && mt <= 1.34 && ml <= 0.84 && mf <= 1.15);
+        assert(detail::verf(INFINITY) == 1.0f && detail::verf(-INFINITY) == -1.0f && std::signbit(detail::verf(-0.0f)));
+        assert(detail::verf(0.0f) == 0.0f && !std::signbit(detail::verf(0.0f)) && std::isnan(detail::verf(NAN)));
+        assert(detail::verf(4.0f) == 1.0f && detail::verf(-1e-40f) < 0.0f);
         assert(detail::vexp(-INFINITY) == 0.0f && std::isinf(detail::vexp(INFINITY)) && detail::vexp(0.0f) == 1.0f);
         assert(detail::vexp(-100.0f) > 0.0f && detail::vexp(89.0f) == INFINITY && std::isnan(detail::vexp(NAN)));
         assert(detail::vtanh(INFINITY) == 1.0f && detail::vtanh(-INFINITY) == -1.0f && std::signbit(detail::vtanh(-0.0f)));
         assert(detail::vlog(0.0f) == -INFINITY && detail::vlog(-0.0f) == -INFINITY && detail::vlog(INFINITY) == INFINITY);
         assert(std::isnan(detail::vlog(-1.0f)) && std::isnan(detail::vlog(NAN)) && detail::vlog(1.0f) == 0.0f);
-        std::printf("[fusion-jit] exp / tanh / log over %zu floats: max %.2f / %.2f / %.2f ulp\n", pats.size(), me, mt, ml);
+        std::printf("[fusion-jit] exp / tanh / log / erf over %zu floats: max %.2f / %.2f / %.2f / %.2f ulp\n",
+                    pats.size(), me, mt, ml, mf);
     }
     const fj::Target host = fj::hostTarget();
     if (host.lanes == 0) {
@@ -187,7 +193,8 @@ int main() {
     // 1. every op over special and random values (all pairs for binary ops)
     const float specials[] = {NAN, -NAN, INFINITY, -INFINITY, 0.0f, -0.0f, 1e-40f, -1e-40f, 1.0f, -1.0f,
                               0.5f, -0.5f, 1.5f, 2.5f, -2.5f, 3.0f, 1e30f, -1e30f, 7.25f, -0.3f,
-                              8388609.0f, -8388609.5f, 0.49999997f, 2.0f, 3.4028235e38f, -3.4028235e38f, 5e-39f, 88.75f, -103.5f, 0.6249f};
+                              8388609.0f, -8388609.5f, 0.49999997f, 2.0f, 3.4028235e38f, -3.4028235e38f, 5e-39f, 88.75f, -103.5f, 0.6249f,
+                              0.7499999f, 0.75f, -0.75f, -1.9999999f, 4.0f, 3.9999998f};
     const int NS = (int)(sizeof specials / sizeof specials[0]);
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.0f, 3.0f);
