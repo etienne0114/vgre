@@ -722,6 +722,24 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
                 if (I.operands.size() == 2 && isIndexIntegerType(inputType(0)))
                     outputType = inputType(0);
                 break;
+            // Integer arithmetic with explicit integer semantics (exactIntegerArithmetic):
+            // both operands exact integers of one type; mixing with float stays rejected.
+            case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
+            case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
+                if (anyExactOperand()) {
+                    DType t = DType::F32;
+                    if (I.operands.size() != 2 || !sameExactType(I, {0, 1}, t) ||
+                        !(instructions[(size_t)I.operands[0]].shape == instructions[(size_t)I.operands[1]].shape)) {
+                        error = "integer arithmetic at instruction " + std::to_string(index) +
+                                " needs two integer operands of one type and shape";
+                        return false;
+                    }
+                    if (I.op != HloOp::Compare) outputType = t;   // Compare gives a 0 / 1 predicate
+                }
+                break;
+            case HloOp::Negate: case HloOp::Abs: case HloOp::Sign:
+                if (I.operands.size() == 1 && isIndexIntegerType(inputType(0))) outputType = inputType(0);
+                break;
             case HloOp::Scatter:
                 for (size_t operand = 0; operand < I.operands.size(); ++operand)
                     if (isIndexIntegerType(inputType(operand)) && operand != 1)
@@ -902,6 +920,61 @@ float evalFusedElement(const HloInstruction& I,
     }
 }
 
+// Integer arithmetic on exact integer operands, computed from the integer payload with
+// the width of the tensor's type (I32 / I64): + - * wrap (two's complement), / truncates
+// toward zero with x / 0 = -1 and MIN / -1 = MIN (XLA's CPU results), max / min / abs /
+// sign / negate exact, Compare from the exact values (a 0 / 1 predicate). The float view
+// of an integer result is its (rounded) value. Returns false for other instructions.
+bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>& vals, Literal& out) {
+    switch (I.op) {
+        case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
+        case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
+        case HloOp::Negate: case HloOp::Abs: case HloOp::Sign: break;
+        default: return false;
+    }
+    if (I.operands.empty()) return false;
+    const Literal& a = vals[(size_t)I.operands[0]];
+    if (!a.hasExactIntegerPayload()) return false;
+    const DType t = a.exactIntegerType();
+    const bool unary = I.op == HloOp::Negate || I.op == HloOp::Abs || I.op == HloOp::Sign;
+    const Literal* b = nullptr;
+    if (!unary) {
+        if (I.operands.size() != 2) return false;
+        b = &vals[(size_t)I.operands[1]];
+        if (!b->hasExactIntegerPayload() || b->exactIntegerType() != t) return false;
+    }
+    const bool i32 = t == DType::I32;
+    const int64_t minV = i32 ? (int64_t)std::numeric_limits<int32_t>::min() : std::numeric_limits<int64_t>::min();
+    auto wrap = [&](uint64_t u) -> int64_t { return i32 ? (int64_t)(int32_t)(uint32_t)u : (int64_t)u; };
+    const int64_t n = out.shape.numel();
+    std::vector<int64_t> r((size_t)n);
+    for (int64_t i = 0; i < n; ++i) {
+        const int64_t x = a.exactIntegerAt((size_t)i);
+        const int64_t y = b ? b->exactIntegerAt((size_t)i) : 0;
+        switch (I.op) {
+            case HloOp::Add: r[(size_t)i] = wrap((uint64_t)x + (uint64_t)y); break;
+            case HloOp::Subtract: r[(size_t)i] = wrap((uint64_t)x - (uint64_t)y); break;
+            case HloOp::Multiply: r[(size_t)i] = wrap((uint64_t)x * (uint64_t)y); break;
+            case HloOp::Divide: r[(size_t)i] = y == 0 ? -1 : (x == minV && y == -1) ? minV : x / y; break;
+            case HloOp::Maximum: r[(size_t)i] = x > y ? x : y; break;
+            case HloOp::Minimum: r[(size_t)i] = x < y ? x : y; break;
+            case HloOp::Negate: r[(size_t)i] = wrap(0 - (uint64_t)x); break;
+            case HloOp::Abs: r[(size_t)i] = x < 0 ? wrap(0 - (uint64_t)x) : x; break;
+            case HloOp::Sign: r[(size_t)i] = (x > 0) - (x < 0); break;
+            default: {   // Compare
+                const std::string& d = I.compare_dir;
+                const bool c = d == "GT" ? x > y : d == "GE" ? x >= y : d == "LT" ? x < y :
+                               d == "LE" ? x <= y : d == "EQ" ? x == y : x != y;
+                out.data[(size_t)i] = c ? 1.0f : 0.0f;
+                continue;
+            }
+        }
+        out.data[(size_t)i] = (float)r[(size_t)i];
+    }
+    if (I.op != HloOp::Compare) out.setExactIntegerValues(t, std::move(r));
+    return true;
+}
+
 void attachExactIntegerPayload(const HloInstruction& I,
                                const std::vector<Literal>& values,
                                Literal& output, DType sourceType) {
@@ -1046,10 +1119,17 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
     std::vector<uint8_t> fusion_identity(instrs_.size(), 1);
     std::vector<int> visit_stamp(instrs_.size(), -1);
     int next_stamp = 0;
+    // A node reading an exact integer value computes on the integer payload, not in a
+    // fused float program.
+    auto exactOperand = [&](size_t id) {
+        for (int op : instrs_[id].operands)
+            if (op >= 0 && isIndexIntegerType(exactIndexTypes[(size_t)op])) return true;
+        return false;
+    };
     if (enableElementwiseFusion) {
         for (size_t candidate = 0; candidate < instrs_.size(); ++candidate) {
             const HloInstruction& root = instrs_[candidate];
-            if (isIndexIntegerType(exactIndexTypes[candidate])) continue;
+            if (isIndexIntegerType(exactIndexTypes[candidate]) || exactOperand(candidate)) continue;
             if (!hasFusionCompatibleOperands(root, instrs_)) continue;
             bool hasUniqueConsumer = false;
             if (consumers[candidate].size() == 1) {
@@ -1077,7 +1157,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     const int operand = node.operands[operandIndex];
                     const HloInstruction& child = instrs_[(size_t)operand];
                     if (use_count[(size_t)operand] == 1 &&
-                        !isIndexIntegerType(exactIndexTypes[(size_t)operand]) &&
+                        !isIndexIntegerType(exactIndexTypes[(size_t)operand]) && !exactOperand((size_t)operand) &&
                         hasFusionCompatibleOperands(child, instrs_) &&
                         fusionOperandAcceptsShape(node, child.shape, operandIndex) &&
                         !(child.shape.numel() == 1 && root.shape.numel() != 1 &&
@@ -2110,6 +2190,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 break;
             }
         }
+        exactIntegerArithmetic(I, vals, out);
         if (isIndexIntegerType(exactIndexTypes[idx]))
             attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
         vals[idx] = std::move(out);

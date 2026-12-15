@@ -438,8 +438,16 @@ int main() {
         const int zero = m.constant(Literal::r1({0, 0}));
         m.binary(HloOp::Add, indices, zero);
         std::string error;
-        check("unsupported integer arithmetic is rejected before float32 precision loss",
-              !m.validate(error) && error.find("unsupported HLO operand") != std::string::npos);
+        check("integer + float arithmetic is rejected before float32 precision loss",
+              !m.validate(error) && error.find("two integer operands of one type") != std::string::npos);
+    }
+    {
+        HloModule m;   // integer + integer: exact integer arithmetic (test_hlo_int_arith)
+        const int a = m.parameter(0, Shape{{2}}, DType::I64);
+        const int b = m.parameter(1, Shape{{2}}, DType::I64);
+        m.binary(HloOp::Add, a, b);
+        std::string error;
+        check("integer + integer arithmetic validates", m.validate(error));
     }
 
     {

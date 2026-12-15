@@ -4,6 +4,22 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — HLO integer arithmetic with explicit integer semantics
+
+- Add, Subtract, Multiply, Divide, Maximum, Minimum, Negate, Abs, Sign and Compare on exact
+  I32 / I64 tensors (both operands one integer type and shape) are computed from the
+  integer payload: + − × wrap in two's complement at the type's width, / truncates toward
+  zero with x / 0 = −1 and MIN / −1 = MIN (XLA's CPU results), Compare compares the exact
+  values (a 0 / 1 predicate). Results keep an exact payload, so they feed integer
+  consumers (DynamicSlice / Gather / Scatter starts, Select branches, further arithmetic)
+  exactly — above 2^24 too. Validation used to reject all of these; integer-with-float
+  arithmetic is still rejected, and nodes reading an exact integer stay out of fused
+  float regions.
+- `XlaHloIntArith`: 6,272 exact results over I32 and I64 (limits, ±2^24 + 1, 0, −1, every
+  pair), a chain with a select, a DynamicSlice at an integer sum, the int + float
+  rejection; `XlaHloInterpreter` checks int + int validates. Mutations (x / 0, a compare
+  direction, float multiplication, skipping the integer path) are caught.
+
 ## 2026-12-15 — Reduce fused with its input region; parallel Reduce
 
 - A fused elementwise region whose only consumer is a `Reduce` is reduced as it is

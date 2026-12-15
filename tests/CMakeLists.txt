@@ -921,6 +921,12 @@ add_executable(test_hlo_reduce xla/test_hlo_reduce.cpp)
 target_link_libraries(test_hlo_reduce PRIVATE vgre)
 add_test(NAME XlaHloReduce COMMAND test_hlo_reduce)
 set_tests_properties(XlaHloReduce PROPERTIES TIMEOUT 120)
+# HLO integer arithmetic on exact I32 / I64 tensors (wrap, truncating division, exact
+# compares) instead of rejecting it; integer + float still rejected.
+add_executable(test_hlo_int_arith xla/test_hlo_int_arith.cpp)
+target_link_libraries(test_hlo_int_arith PRIVATE vgre)
+add_test(NAME XlaHloIntArith COMMAND test_hlo_int_arith)
+set_tests_properties(XlaHloIntArith PROPERTIES TIMEOUT 60)
 # Fused elementwise regions (incl. block evaluation) == materialized evaluation over
 # random DAGs of every elementwise op, scalar operands, special values, block/chunk edges.
 add_executable(test_hlo_elementwise_fuzz xla/test_hlo_elementwise_fuzz.cpp)

@@ -1,0 +1,149 @@
+// HLO integer arithmetic with explicit integer semantics: Add / Subtract / Multiply /
+// Divide / Maximum / Minimum / Negate / Abs / Sign / Compare on exact I32 and I64
+// tensors are computed from the integer payload — two's-complement wrap at the type's
+// width, truncating division with x / 0 = -1 and MIN / -1 = MIN — not through float32
+// (which would round values above 2^24). Results feed integer consumers exactly (a
+// DynamicSlice start computed by integer arithmetic), and mixing integer and float
+// operands is still rejected.
+//
+// Tests build in Release (-DNDEBUG); asserts must stay real.
+#undef NDEBUG
+
+#include "vgre/xla/hlo.h"
+
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace vgre::xla;
+
+template <typename T>
+static int64_t refOp(HloOp op, int64_t x, int64_t y) {
+    using U = typename std::make_unsigned<T>::type;
+    const T a = (T)x, b = (T)y;
+    switch (op) {
+        case HloOp::Add: return (T)(U)((U)a + (U)b);
+        case HloOp::Subtract: return (T)(U)((U)a - (U)b);
+        case HloOp::Multiply: return (T)(U)((U)a * (U)b);
+        case HloOp::Divide: return b == 0 ? -1 : (a == std::numeric_limits<T>::min() && b == -1) ? a : a / b;
+        case HloOp::Maximum: return a > b ? a : b;
+        case HloOp::Minimum: return a < b ? a : b;
+        case HloOp::Negate: return (T)(U)((U)0 - (U)a);
+        case HloOp::Abs: return a < 0 ? (T)(U)((U)0 - (U)a) : a;
+        default: return (a > 0) - (a < 0);   // Sign
+    }
+}
+
+template <typename T>
+static int run(DType dt) {
+    const std::vector<int64_t> vals = {0, 1, -1, 2, -7, 16777217, -16777217, 1000003, 46341, -46341,
+                                       (int64_t)std::numeric_limits<T>::max(), (int64_t)std::numeric_limits<T>::min(),
+                                       (int64_t)std::numeric_limits<T>::max() - 1, (int64_t)std::numeric_limits<T>::min() + 1};
+    std::vector<int64_t> xs, ys;
+    for (int64_t x : vals) for (int64_t y : vals) { xs.push_back(x); ys.push_back(y); }
+    const int64_t n = (int64_t)xs.size();
+    const Shape sh{{n}};
+    auto lit = [&](const std::vector<int64_t>& v) {
+        if (dt == DType::I32) { std::vector<int32_t> d(v.begin(), v.end()); return Literal::makeI32(sh, d); }
+        return Literal::makeI64(sh, v);
+    };
+    int checked = 0;
+    const HloOp bin[] = {HloOp::Add, HloOp::Subtract, HloOp::Multiply, HloOp::Divide, HloOp::Maximum, HloOp::Minimum};
+    for (HloOp op : bin) {
+        HloModule m;
+        const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
+        m.binary(op, a, b);
+        const Literal out = m.evaluate({lit(xs), lit(ys)});
+        assert(out.hasExactIntegerPayload() && out.exactIntegerType() == dt && "integer arithmetic keeps an exact payload");
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t want = refOp<T>(op, xs[(size_t)i], ys[(size_t)i]);
+            if (out.exactIntegerAt((size_t)i) != want) {
+                std::printf("op %d: %lld, %lld -> %lld, want %lld\n", (int)op, (long long)xs[(size_t)i], (long long)ys[(size_t)i],
+                            (long long)out.exactIntegerAt((size_t)i), (long long)want);
+                assert(false && "integer arithmetic must follow its integer semantics");
+            }
+            ++checked;
+        }
+    }
+    for (HloOp op : {HloOp::Negate, HloOp::Abs, HloOp::Sign}) {
+        HloModule m;
+        const int a = m.parameter(0, sh, dt);
+        m.unary(op, a);
+        const Literal out = m.evaluate({lit(xs)});
+        for (int64_t i = 0; i < n; ++i) {
+            assert(out.exactIntegerAt((size_t)i) == refOp<T>(op, xs[(size_t)i], 0) && "integer unary op");
+            ++checked;
+        }
+    }
+    for (const char* dir : {"GT", "GE", "LT", "LE", "EQ", "NE"}) {
+        HloModule m;
+        const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
+        m.compare(a, b, dir);
+        const Literal out = m.evaluate({lit(xs), lit(ys)});
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t x = xs[(size_t)i], y = ys[(size_t)i];
+            const std::string d = dir;
+            const bool c = d == "GT" ? x > y : d == "GE" ? x >= y : d == "LT" ? x < y : d == "LE" ? x <= y : d == "EQ" ? x == y : x != y;
+            assert(out.data[(size_t)i] == (c ? 1.0f : 0.0f) && "integer Compare is exact");
+            ++checked;
+        }
+    }
+    // a chain: (x + y) * 3 - y, then compared with a select between the integer branches
+    {
+        HloModule m;
+        const int a = m.parameter(0, sh, dt), b = m.parameter(1, sh, dt);
+        const int three = m.constant(dt == DType::I32 ? Literal::makeI32(sh, std::vector<int32_t>((size_t)n, 3))
+                                                      : Literal::makeI64(sh, std::vector<int64_t>((size_t)n, 3)));
+        const int s = m.binary(HloOp::Subtract, m.binary(HloOp::Multiply, m.binary(HloOp::Add, a, b), three), b);
+        m.select(m.compare(s, a, "GT"), s, a);
+        const Literal out = m.evaluate({lit(xs), lit(ys)});
+        for (int64_t i = 0; i < n; ++i) {
+            const int64_t x = xs[(size_t)i], y = ys[(size_t)i];
+            const int64_t v = refOp<T>(HloOp::Subtract, refOp<T>(HloOp::Multiply, refOp<T>(HloOp::Add, x, y), 3), y);
+            assert(out.exactIntegerAt((size_t)i) == (v > x ? v : x) && "integer chain");
+            ++checked;
+        }
+    }
+    std::printf("[int] %s: %d exact results\n", dt == DType::I32 ? "I32" : "I64", checked);
+    return checked;
+}
+
+int main() {
+    run<int32_t>(DType::I32);
+    run<int64_t>(DType::I64);
+
+    // an integer result as an index: table[i + j] through DynamicSlice
+    {
+        HloModule m;
+        const int table = m.parameter(0, Shape{{100}});
+        const int i = m.parameter(1, Shape{{}}, DType::I32), j = m.parameter(2, Shape{{}}, DType::I32);
+        const int start = m.binary(HloOp::Add, i, j);
+        m.dynamicSlice(table, {start}, {3}, Shape{{3}});
+        std::vector<float> t(100);
+        for (int k = 0; k < 100; ++k) t[(size_t)k] = (float)(k * 10);
+        const Literal out = m.evaluate({Literal::make(Shape{{100}}, t), Literal::makeI32(Shape{{}}, {40}),
+                                        Literal::makeI32(Shape{{}}, {17})});
+        assert(out.data.size() == 3 && out.data[0] == 570.0f && out.data[2] == 590.0f && "an integer sum indexes exactly");
+        std::printf("[int] DynamicSlice at an integer sum: ok\n");
+    }
+
+    // integer + float is still rejected (no silent float rounding of an integer)
+    {
+        HloModule m;
+        const int a = m.parameter(0, Shape{{4}}, DType::I32), b = m.parameter(1, Shape{{4}});
+        m.binary(HloOp::Add, a, b);
+        std::string err;
+        bool threw = false;
+        try {
+            m.evaluate({Literal::makeI32(Shape{{4}}, {1, 2, 3, 4}), Literal::make(Shape{{4}}, {1, 2, 3, 4})});
+        } catch (const std::exception& e) { threw = true; err = e.what(); }
+        assert(threw && "integer + float must be rejected");
+        std::printf("[int] integer + float rejected: %s\n", err.c_str());
+    }
+    std::printf("HLO INTEGER ARITHMETIC PASS\n");
+    return 0;
+}
