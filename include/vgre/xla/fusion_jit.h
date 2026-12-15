@@ -86,6 +86,10 @@ std::shared_ptr<const Kernel> compileCached(const std::vector<Node>& nodes, int 
 // region evaluated again counts again): how tests see that the native path ran.
 uint64_t regionsRun();
 void noteRegionRun();
+// Fused regions evaluated in 2-D tiles (regions that transpose their innermost
+// dimension; every host, native code or not).
+uint64_t tiledRegionsRun();
+void noteTiledRegionRun();
 
 // Byte-exact check of the encoders only this JIT uses (roundps, lea, movabs, ...)
 // against llvm-mc's encodings. True on non-x86-64 hosts.

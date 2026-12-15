@@ -1740,18 +1740,33 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                       vp(slots), ip(slots), base(slots) {}
             };
             // Apply an affine map to an index set (contiguous from `base`, or the list `ix`).
+            // Runs of consecutive indices (all of a contiguous set; each row of a tile)
+            // advance an odometer; only the first index of a run is decomposed.
             auto applyAffine = [](const SlotPlan& P, int64_t base, const int64_t* ix, int64_t len, int64_t* outIx) {
                 const int rank = (int)P.dims.size();
                 if (rank == 0) { std::fill(outIx, outIx + len, P.offset); return; }
-                int64_t c[16];
-                if (!ix && rank <= 16) {   // consecutive elements: an odometer
-                    int64_t rem = base, cur = P.offset;
-                    for (int d = rank - 1; d >= 0; --d) {
-                        c[d] = rem % P.dims[(size_t)d]; rem /= P.dims[(size_t)d];
-                        cur += c[d] * P.coef[(size_t)d];
-                    }
+                if (rank > 16) {
                     for (int64_t j = 0; j < len; ++j) {
+                        int64_t rem = ix ? ix[j] : base + j, cur = P.offset;
+                        for (int d = rank - 1; d >= 0; --d) {
+                            cur += (rem % P.dims[(size_t)d]) * P.coef[(size_t)d];
+                            rem /= P.dims[(size_t)d];
+                        }
                         outIx[j] = cur;
+                    }
+                    return;
+                }
+                int64_t c[16], cur = 0, prev = 0;
+                for (int64_t j = 0; j < len; ++j) {
+                    const int64_t e = ix ? ix[j] : base + j;
+                    if (j == 0 || e != prev + 1) {
+                        int64_t rem = e;
+                        cur = P.offset;
+                        for (int d = rank - 1; d >= 0; --d) {
+                            c[d] = rem % P.dims[(size_t)d]; rem /= P.dims[(size_t)d];
+                            cur += c[d] * P.coef[(size_t)d];
+                        }
+                    } else {
                         for (int d = rank - 1; d >= 0; --d) {
                             cur += P.coef[(size_t)d];
                             if (++c[d] < P.dims[(size_t)d]) break;
@@ -1759,15 +1774,8 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                             c[d] = 0;
                         }
                     }
-                    return;
-                }
-                for (int64_t j = 0; j < len; ++j) {
-                    int64_t rem = ix ? ix[j] : base + j, cur = P.offset;
-                    for (int d = rank - 1; d >= 0; --d) {
-                        cur += (rem % P.dims[(size_t)d]) * P.coef[(size_t)d];
-                        rem /= P.dims[(size_t)d];
-                    }
                     outIx[j] = cur;
+                    prev = e;
                 }
             };
             // Elements [b0, b0 + len) (len <= B) of the region; returns the root's values.
@@ -1895,11 +1903,12 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             };
             // jit: native groups run (len a multiple of the lanes); rootByCaller: the root's
             // group is left to the caller, which writes it straight into the output
+            // rootIx: the root's index set as a list (a 2-D tile) instead of [b0, b0 + len)
             auto evalBlock = [&](int64_t b0, int64_t len, Scratch& sc, bool jit = false,
-                                 bool rootByCaller = false) -> const float* {
+                                 bool rootByCaller = false, const int64_t* rootIx = nullptr) -> const float* {
                 // top-down: index sets (the root is last; operands precede their consumers)
-                sc.ip[S - 1] = nullptr;
-                sc.base[S - 1] = b0;
+                sc.ip[S - 1] = rootIx;
+                sc.base[S - 1] = rootIx ? rootIx[0] : b0;
                 for (size_t slot = S; slot-- > 0;) {
                     const SlotPlan& P = plan[slot];
                     for (int k = 0; k < 3; ++k) {
@@ -2058,6 +2067,53 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 std::memmove(outp, r, (size_t)len * sizeof(float));   // (r may be outp itself)
             };
             auto newScratch = [&]() { Scratch sc(S); sc.gather.resize((size_t)gathers * (size_t)B); return sc; };
+            // 2-D tiles. A region that transposes its innermost dimension reads one
+            // element per source row for every output row: a run of B output elements
+            // touches B cache lines per transposed input, each used once before the next
+            // output row comes back for its neighbour. Such a region is evaluated in
+            // tiles of TR rows × TC columns of its output (viewed as [rows, last dim]),
+            // column stripe by column stripe, so the lines a tile reads are reused by the
+            // tile below it while still in L1. The order of the elements changes, not the
+            // operations on each one: the same bits.
+            constexpr int64_t TR = 8, TC = 32;   // TR · TC == B
+            const int64_t tileC = I.shape.rank() >= 2 ? I.shape.dims.back() : 0;
+            const int64_t tileRows = tileC > 0 ? elements / tileC : 0;
+            bool tiled = false;
+            if (reduceOf[idx] < 0 && tileC >= 2 * TC && tileRows >= 2 * TR)
+                for (size_t slot = 0; slot < S && !tiled; ++slot) {
+                    const HloInstruction& node = instrs_[(size_t)program[slot]];
+                    tiled = node.op == HloOp::Transpose && !node.dimensions.empty() &&
+                            node.dimensions.back() != (int64_t)node.dimensions.size() - 1;
+                }
+            // The tile at rows [i0, i0 + h), columns [j0, j0 + w) into the output.
+            auto runTile = [&](int64_t i0, int64_t j0, int64_t h, int64_t w, Scratch& sc, int64_t* tix, float* outp) {
+                const int64_t len = h * w;
+                for (int64_t r = 0; r < h; ++r)
+                    for (int64_t q = 0; q < w; ++q) tix[r * w + q] = (i0 + r) * tileC + j0 + q;
+                const float* res;
+                if (anyJit && w % lanes == 0) {
+                    if (rootGroup >= 0) {   // the root's group row by row, straight into the output
+                        evalBlock(tix[0], len, sc, true, true, tix);
+                        const JitGroup& G = groups[(size_t)rootGroup];
+                        sc.in.resize(G.args.size());
+                        for (int64_t r = 0; r < h; ++r) {
+                            const int64_t row = (i0 + r) * tileC + j0;
+                            for (size_t k = 0; k < G.args.size(); ++k) {
+                                const JitArg& g = G.args[k];
+                                if (g.kind == 2) sc.in[k] = sc.vp[(size_t)g.ref] + r * w;
+                                else sc.in[k] = vals[(size_t)g.ref].data.data() + (g.kind == 0 ? row : 0);
+                            }
+                            G.kernel->run(sc.in.data(), outp + row, w);
+                        }
+                        return;
+                    }
+                    res = evalBlock(tix[0], len, sc, true, false, tix);
+                } else {
+                    res = evalBlock(tix[0], len, sc, false, false, tix);
+                }
+                for (int64_t r = 0; r < h; ++r)
+                    std::memmove(outp + (i0 + r) * tileC + j0, res + r * w, (size_t)w * sizeof(float));
+            };
             if (anyJit) fusion_jit::noteRegionRun();
             float* dst = nullptr;
             auto processBlocks = [&](int64_t chunk) {
@@ -2173,7 +2229,25 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             }
             if (donor < 0) out.data.resize((size_t)elements);
             dst = donor >= 0 ? vals[(size_t)donor].data.data() : out.data.data();
-            if (parallel) pool->parallelFor(chunks, 1, processBlocks);
+            if (tiled) {
+                fusion_jit::noteTiledRegionRun();
+                const int64_t bands = (tileRows + TR - 1) / TR;
+                const int64_t tasks = parallel ? std::min<int64_t>(bands, (int64_t)pool->concurrency() * 4) : 1;
+                const int64_t per = (bands + tasks - 1) / tasks;
+                auto processBands = [&](int64_t t) {
+                    const int64_t a = std::min(bands, t * per), b = std::min(bands, t * per + per);
+                    if (a >= b) return;
+                    Scratch sc = newScratch();
+                    std::vector<int64_t> tix((size_t)B);
+                    for (int64_t j0 = 0; j0 < tileC; j0 += TC)
+                        for (int64_t band = a; band < b; ++band) {
+                            const int64_t i0 = band * TR;
+                            runTile(i0, j0, std::min(TR, tileRows - i0), std::min(TC, tileC - j0), sc, tix.data(), dst);
+                        }
+                };
+                if (tasks > 1) pool->parallelFor(tasks, 1, processBands);
+                else processBands(0);
+            } else if (parallel) pool->parallelFor(chunks, 1, processBlocks);
             else processBlocks(0);
             if (donor >= 0) out.data = std::move(vals[(size_t)donor].data);
             if (isIndexIntegerType(exactIndexTypes[idx]))

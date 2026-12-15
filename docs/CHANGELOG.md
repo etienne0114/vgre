@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — 2-D tiles for regions that transpose their innermost dimension
+
+- A fused region containing a Transpose that moves the innermost dimension is evaluated in
+  tiles of 8 rows × 32 columns of its output (viewed as [rows, last dimension]), column
+  stripe by column stripe, instead of in runs of 256 contiguous output elements. A run read
+  one element per cache line of each transposed input and left the line before the next
+  output row came back for its neighbour; in a tile, the lines read by one tile are reused by
+  the tile below while still in L1. The root's native group runs row by row straight into the
+  output; other groups and the block program run over the tile's index list. Parallel work is
+  split into bands of tile rows. The per-element operations are unchanged, so results are the
+  same bits (`XlaHloElementwiseFuzz`'s 2-D and DAG graphs and seven new `XlaFusionJit` graphs
+  — edge tiles off the tile and lane multiples, rank 3 with bands across batches, a root
+  that is the transpose itself, a donated GEMM output — compare fused against materialized).
+- Affine index maps over an index list now advance an odometer through runs of consecutive
+  indices and decompose only the first index of each run (each row of a tile).
+- transpose(tanh(a·b+c))·d at 1024², parameters taken over: 4.2 → 1.4 ms (8×32, 16×16 and
+  4×64 tiles measured within noise of each other). Mutations: 8 of 8 caught.
+
 ## 2026-12-16 — Native code under layout maps: every elementwise group of a region
 
 - A fused region's elementwise nodes are partitioned into groups that share one index set:

@@ -402,6 +402,54 @@ int main() {
         assert(fj::regionsRun() >= before + (uint64_t)checked);
         std::printf("[fusion-jit] %d evaluator graphs with native regions: fused == materialized\n", checked);
     }
+
+    // 6. regions that transpose their innermost dimension run in 2-D tiles: edge tiles
+    //    (rows and columns off the tile and lane multiples), tiles across a batch
+    //    boundary (rank 3), a root that is itself the transpose (no root group), and
+    //    a GEMM output donated as the tiled region's output
+    {
+        const uint64_t before = fj::tiledRegionsRun();
+        int checked = 0;
+        auto fill = [&](const Shape& s) { std::vector<float> v((size_t)s.numel()); for (auto& f : v) f = nd(rng); return Literal::make(s, v); };
+        auto same = [&](HloModule& m, const std::vector<Literal>& p) {
+            const Literal f = m.evaluate(p), u = m.evaluateUnfused(p);
+            assert(f.data.size() == u.data.size());
+            for (size_t i = 0; i < f.data.size(); ++i) assert(sameBits(f.data[i], u.data[i]));
+            ++checked;
+        };
+        for (const auto& rc : std::vector<std::pair<int64_t, int64_t>>{{37, 100}, {64, 64}, {129, 260}, {1024, 70}}) {
+            const int64_t R = rc.first, C = rc.second;
+            HloModule m;
+            const Shape tq{{C, R}}, sq{{R, C}};
+            const int a = m.parameter(0, tq), b = m.parameter(1, tq), d = m.parameter(2, sq);
+            const int t = m.transpose(m.unary(HloOp::Tanh, m.binary(HloOp::Add, m.binary(HloOp::Multiply, a, b), a)), {1, 0});
+            m.binary(HloOp::Multiply, m.binary(HloOp::Add, t, m.transpose(b, {1, 0})), m.unary(HloOp::Exp, d));
+            same(m, {fill(tq), fill(tq), fill(sq)});
+        }
+        {   // rank 3: [3, 70, 37] -> [3, 37, 70]; 111 rows, bands straddle the batches
+            HloModule m;
+            const Shape in{{3, 70, 37}}, out{{3, 37, 70}};
+            const int a = m.parameter(0, in), d = m.parameter(1, out);
+            m.binary(HloOp::Subtract, m.transpose(m.unary(HloOp::Logistic, a), {0, 2, 1}), d);
+            same(m, {fill(in), fill(out)});
+        }
+        {   // the root is the transpose of a computed value
+            HloModule m;
+            const Shape in{{90, 75}};
+            const int a = m.parameter(0, in), b = m.parameter(1, in);
+            m.transpose(m.unary(HloOp::Log, m.binary(HloOp::Add, m.unary(HloOp::Abs, a), b)), {1, 0});
+            same(m, {fill(in), fill(in)});
+        }
+        {   // GEMM output (dies here) donated: dot(x, w) + transpose(tanh(a))
+            const int64_t R = 72, K = 24, C = 96;
+            HloModule m;
+            const int x = m.parameter(0, Shape{{R, K}}), w = m.parameter(1, Shape{{K, C}}), a = m.parameter(2, Shape{{C, R}});
+            m.binary(HloOp::Add, m.dot(x, w), m.transpose(m.unary(HloOp::Tanh, a), {1, 0}));
+            same(m, {fill(Shape{{R, K}}), fill(Shape{{K, C}}), fill(Shape{{C, R}})});
+        }
+        assert(fj::tiledRegionsRun() >= before + (uint64_t)checked);
+        std::printf("[fusion-jit] %d transposing regions evaluated in 2-D tiles: fused == materialized\n", checked);
+    }
     std::printf("FUSION JIT PASS\n");
     return 0;
 }

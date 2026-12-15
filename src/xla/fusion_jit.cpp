@@ -595,10 +595,12 @@ bool encodingSelfTest(std::string&) { return true; }
 #endif
 
 namespace {
-std::atomic<uint64_t> gRegionsRun{0};
+std::atomic<uint64_t> gRegionsRun{0}, gTiledRegionsRun{0};
 }
 uint64_t regionsRun() { return gRegionsRun.load(std::memory_order_relaxed); }
 void noteRegionRun() { gRegionsRun.fetch_add(1, std::memory_order_relaxed); }
+uint64_t tiledRegionsRun() { return gTiledRegionsRun.load(std::memory_order_relaxed); }
+void noteTiledRegionRun() { gTiledRegionsRun.fetch_add(1, std::memory_order_relaxed); }
 
 std::shared_ptr<const Kernel> compileCached(const std::vector<Node>& nodes, int numInputs) {
     const Target t = hostTarget();
