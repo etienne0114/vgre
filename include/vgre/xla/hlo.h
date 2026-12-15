@@ -224,6 +224,7 @@ enum class HloOp {
     Reverse,
     Sort, ReduceGeneral, And, Or, Xor, Not,  // sort/argmax + boolean ops
     Scatter, IsFinite, RoundNearestEven, RoundNearestAfz,
+    Convert,   // element type conversion: target in param_dtype (F32 / I32 / I64)
 };
 
 struct HloInstruction {
@@ -333,6 +334,10 @@ public:
                      std::vector<int64_t> sizes, Shape out);
     int dynamicUpdateSlice(int operand, int update, const std::vector<int>& starts, Shape out);
     int reverse(int x, std::vector<int64_t> dims);
+    // Convert to `to` (F32, I32, I64): integer → float is the value; integer → integer
+    // wraps / sign-extends to the target width; float → integer truncates toward zero
+    // and saturates at the target's range, NaN → 0 (XLA's saturating conversion).
+    int convert(int x, DType to);
     int iota(Shape out, int64_t dim);
     // Sort `operands` together along `dim` using comparator `cmp` (2*n scalar
     // params -> bool "a precedes b"). Produces n sorted arrays (a tuple).

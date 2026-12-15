@@ -10,8 +10,10 @@
 #undef NDEBUG
 
 #include "vgre/xla/hlo.h"
+#include "vgre/xla/hlo_serialize.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -129,6 +131,49 @@ int main() {
                                         Literal::makeI32(Shape{{}}, {17})});
         assert(out.data.size() == 3 && out.data[0] == 570.0f && out.data[2] == 590.0f && "an integer sum indexes exactly");
         std::printf("[int] DynamicSlice at an integer sum: ok\n");
+    }
+
+    // Convert: float -> I32 truncates toward zero and saturates (NaN -> 0); I64 -> I32 wraps;
+    // I32 -> float is the value; and the module survives serialization (CVT1 extension)
+    {
+        HloModule m;
+        const int x = m.parameter(0, Shape{{8}});
+        const int w = m.parameter(1, Shape{{2}}, DType::I64);
+        const int c32 = m.convert(x, DType::I32);
+        const int back = m.convert(c32, DType::F32);
+        const int wrapped = m.convert(w, DType::I32);
+        m.tuple({c32, back, wrapped});
+        const std::vector<Literal> in = {Literal::make(Shape{{8}}, {0.55f, -0.55f, 1.99f, -1.99f, 1e10f, -1e10f, NAN, 16777216.0f}),
+                                         Literal::makeI64(Shape{{2}}, {(int64_t)1 << 33 | 5, -((int64_t)1 << 40) - 3})};
+        for (int pass = 0; pass < 2; ++pass) {
+            HloModule mm;
+            if (pass == 0) mm = m;
+            else { const bool ok = deserialize(serialize(m), mm); assert(ok && "a module with Convert must round-trip"); }
+            const std::vector<Literal> r = mm.evaluateMulti(in);
+            const int64_t want32[] = {0, 0, 1, -1, 2147483647, -2147483648LL, 0, 16777216};
+            for (int i = 0; i < 8; ++i) assert(r[0].exactIntegerAt((size_t)i) == want32[i] && "float -> I32 convert");
+            assert(r[1].data[1] == 0.0f && r[1].data[2] == 1.0f && r[1].data[4] == 2147483648.0f && "I32 -> float convert");
+            assert(r[2].exactIntegerAt(0) == 5 && r[2].exactIntegerAt(1) == (int64_t)(int32_t)(uint32_t)(uint64_t)(-((int64_t)1 << 40) - 3) &&
+                   "I64 -> I32 convert wraps");
+        }
+        std::printf("[int] Convert (saturating, wrapping, round-tripped through serialization): ok\n");
+    }
+
+    // integer Reduce: sum wraps, max / min exact, inits clamped to the type
+    {
+        HloModule m;
+        const int x = m.parameter(0, Shape{{2, 3}}, DType::I32);
+        const int s = m.reduce(x, {1}, "sum", 0.0f);
+        const int mx = m.reduce(x, {0}, "max", -2147483648.0f);
+        const int mn = m.reduce(x, {0, 1}, "min", 2147483647.0f);   // the float init rounds to 2^31: clamped
+        m.tuple({s, mx, mn});
+        const std::vector<Literal> r = m.evaluateMulti({Literal::makeI32(Shape{{2, 3}}, {2147483647, 1, 16777217, -5, 16777219, 7})});
+        assert(r[0].exactIntegerAt(0) == (int64_t)(int32_t)(uint32_t)(2147483647u + 1u + 16777217u) && r[0].exactIntegerAt(1) == 16777221 &&
+               "integer sum wraps");
+        assert(r[1].exactIntegerAt(0) == 2147483647 && r[1].exactIntegerAt(1) == 16777219 && r[1].exactIntegerAt(2) == 16777217 &&
+               "integer max");
+        assert(r[2].exactIntegerAt(0) == -5 && "integer min");
+        std::printf("[int] Reduce sum / max / min exact: ok\n");
     }
 
     // integer + float is still rejected (no silent float rounding of an integer)

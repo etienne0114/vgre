@@ -44,6 +44,31 @@ def case(name, f, *args):
     FAIL += (not ok)
 
 
+def int_case(name, f, *args):
+    """Integer inputs as int32: the result must equal JAX's exactly (and an integer
+    output must come back as int32) — beyond 2^24, where float32 cannot hold them."""
+    global PASS, FAIL
+    jit = jax.jit(f)
+    refs = jax.tree_util.tree_leaves(jit(*args))
+    try:
+        got = vgre_jax.run_exact(jit, *args)
+    except Exception as e:
+        print(f"  FAIL  {name}: {type(e).__name__}: {e}")
+        FAIL += 1
+        return
+    ok = len(got) == len(refs)
+    for g, r in zip(got, refs):
+        r = np.asarray(r).ravel()
+        if np.issubdtype(r.dtype, np.integer):
+            ok = ok and g.dtype == r.dtype and np.array_equal(g, r)
+        else:
+            ok = ok and np.allclose(g, r, rtol=1e-6, atol=1e-6)
+    print(f"  {'PASS' if ok else 'FAIL'}  {name}"
+          + ("" if ok else f"\n        vgre={got}\n        ref ={[np.asarray(r).ravel() for r in refs]}"))
+    PASS += ok
+    FAIL += (not ok)
+
+
 def main():
     global PASS, FAIL
     print("=== JAX → StableHLO → VGRE HLO (end-to-end vs jax CPU) ===")
@@ -298,6 +323,18 @@ def main():
     case("quantized MLP layer + relu",
          lambda x, w, b: jnp.maximum((_q(x, 0.04) @ _q(w, 0.03)) * (0.04 * 0.03) + b, 0.0),
          qx, qw, qb)
+
+    # ── exact integer programs (int32 values past 2^24) ─────────────────────────
+    big = np.array([16777217, -16777219, 2147483647, -2147483648, 123456789, -7, 0, 99999999], np.int32)
+    small = np.array([3, -5, 1, -1, 7, 2, 0, 11], np.int32)
+    int_case("int32 add / sub / mul (wrap)", lambda i, j: (i + j) * 3 - j, big, small)
+    int_case("int32 max / min / abs / where", lambda i, j: jnp.where(i > j, jnp.maximum(i, j), jnp.abs(jnp.minimum(i, j))),
+             big, small)
+    int_case("int32 sum / max reduction", lambda i: (jnp.sum(i), jnp.max(i)), big)
+    int_case("position ids: arange + offset", lambda i: jnp.arange(8, dtype=jnp.int32) * 16777216 + i, small)
+    int_case("int32 -> float32 and back (truncation)", lambda i, x: ((x * 10.0).astype(jnp.int32), i.astype(jnp.float32) * 0.5),
+             small, np.array([0.55, -0.55, 1.99, -1.99, 1e10, -1e10, 0.0, 2.5], np.float32))
+    int_case("bool -> int32 count", lambda i, j: jnp.sum((i > j).astype(jnp.int32)), big, small)
 
     print(f"\n{PASS} / {PASS + FAIL} passed")
     return 0 if FAIL == 0 else 1

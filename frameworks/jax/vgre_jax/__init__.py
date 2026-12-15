@@ -18,7 +18,7 @@ import numpy as np
 
 from .translate import Executable, Translator
 
-__all__ = ["Translator", "Executable", "compile_jit", "run", "run_multi"]
+__all__ = ["Translator", "Executable", "compile_jit", "run", "run_multi", "run_exact"]
 
 
 def compile_jit(jitted, *args, lib_path: str | None = None) -> Executable:
@@ -55,5 +55,17 @@ def run_multi(jitted, *args, lib_path: str | None = None) -> list:
     try:
         leaves = jax.tree_util.tree_leaves(args)
         return exe.call_multi(*leaves)
+    finally:
+        exe.close()
+
+
+def run_exact(jitted, *args, lib_path: str | None = None) -> list:
+    """Compile + execute; one flat ndarray per output leaf, with integer outputs as
+    exact int32 / int64 arrays (integer arithmetic follows integer semantics)."""
+    import jax
+    exe = compile_jit(jitted, *args, lib_path=lib_path)
+    try:
+        leaves = jax.tree_util.tree_leaves(args)
+        return exe.call_exact(*leaves)
     finally:
         exe.close()

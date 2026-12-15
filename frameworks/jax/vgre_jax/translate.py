@@ -5,8 +5,12 @@ Walks the module JAX actually lowers a jitted function to (`jax.jit(f).lower(...
 C ABI, then compiles it to an executable. This is the front half of an XLA/PJRT
 backend: consume what the framework emits and run it on the VGRE engine.
 
-Only float32 dense tensors are handled (VGRE HLO's domain). Unsupported ops raise
-— nothing is silently approximated.
+Float tensors run as float32. Integer (i32 / i64) parameters, constants, iota and
+convert are translated as exact integer tensors, so integer arithmetic, compares and
+reductions follow integer semantics (VGRE HLO's exact I32 / I64 values). A module the
+engine cannot run with exact integers (an integer value reaching a While, Sort or other
+op without integer semantics) is translated again with integers carried as float32, as
+before. Unsupported ops raise — nothing is silently approximated.
 """
 from __future__ import annotations
 
@@ -47,6 +51,23 @@ def _shape(value) -> list[int]:
     return list(ShapedType(value.type).shape)
 
 
+def _elem(value) -> str:
+    return str(ShapedType(value.type).element_type)
+
+
+def _int_kind(value):
+    """'i32' / 'i64' for a signed 32 / 64-bit integer tensor, else None (floats, i1)."""
+    t = _elem(value)
+    return t if t in ("i32", "i64") else None
+
+
+def _const_ints(attr, numel: int):
+    data = np.asarray(attr, dtype=np.int64).ravel()
+    if data.size == 1 and numel > 1:
+        data = np.full(numel, data[0], dtype=np.int64)
+    return data
+
+
 def _i64_list(attr) -> list[int]:
     return [int(x) for x in attr]
 
@@ -65,10 +86,23 @@ def _const_floats(attr):
 
 
 class Translator:
-    def __init__(self, lib_path: str | None = None):
+    def __init__(self, lib_path: str | None = None, typed: bool = True):
         self.rt = VgreHlo(lib_path)
+        self.typed = typed
 
     def compile_module(self, module) -> "Executable":
+        """Translate with exact integer tensors; if the engine rejects that module (an
+        integer value where only float is supported), translate again with integers
+        carried as float32."""
+        if self.typed:
+            try:
+                return self._compile(module, typed=True)
+            except (NotImplementedError, RuntimeError):
+                pass
+        return self._compile(module, typed=False)
+
+    def _compile(self, module, typed: bool) -> "Executable":
+        self._typed = typed
         rt = self.rt
         b = rt.new_builder()
         # index every func by its symbol name so func.call can be inlined
@@ -79,7 +113,9 @@ class Translator:
         try:
             fn = self._main_func(module)
             block = fn.body.blocks[0]
-            arg_ids = [rt.parameter(b, i, _shape(a)) for i, a in enumerate(block.arguments)]
+            param_dtypes = [(_int_kind(a) if typed else None) or "f32" for a in block.arguments]
+            arg_ids = [rt.parameter_typed(b, i, _shape(a), param_dtypes[i]) if param_dtypes[i] != "f32"
+                       else rt.parameter(b, i, _shape(a)) for i, a in enumerate(block.arguments)]
             ids, _ = self._emit_block(b, block, arg_ids)
             if not ids:
                 raise NotImplementedError("function has no return")
@@ -91,7 +127,7 @@ class Translator:
             rt.set_root(b, root)
             exe = rt.compile(b)
             b = 0  # consumed
-            return Executable(rt, exe, out_shapes)
+            return Executable(rt, exe, out_shapes, param_dtypes)
         finally:
             if b:
                 rt.free_builder(b)
@@ -233,8 +269,13 @@ class Translator:
         if name == "chlo.square":
             return rt.binary(b, "Multiply", ref(0), ref(0)), None
         if name == "stablehlo.constant":
-            data = _const_floats(op.attributes["value"])
             shp = _shape(op.results[0])
+            kind = _int_kind(op.results[0]) if self._typed else None
+            if kind:
+                data = _const_ints(op.attributes["value"], int(np.prod(shp)) if shp else 1)
+                sc = float(data[0]) if data.size == 1 else None
+                return rt.constant_int(b, shp, data, kind), sc
+            data = _const_floats(op.attributes["value"])
             sc = float(data[0]) if data.size == 1 else None
             return rt.constant(b, shp, data), sc
         if name == "stablehlo.dot":
@@ -291,7 +332,9 @@ class Translator:
             return rt.reverse(b, ref(0), dims), None
         if name == "stablehlo.iota":
             dim = int(op.attributes["iota_dimension"])
-            return rt.iota(b, _shape(op.results[0]), dim), None
+            i = rt.iota(b, _shape(op.results[0]), dim)
+            kind = _int_kind(op.results[0]) if self._typed else None
+            return (rt.convert(b, i, kind) if kind else i), None
         if name == "stablehlo.compare":
             d = self._compare_dir(op)
             return rt.compare(b, ref(0), ref(1), d), None
@@ -300,10 +343,25 @@ class Translator:
         if name == "stablehlo.reduce":
             return self._emit_reduce(rt, b, op, ref, const_scalar), None
         if name == "stablehlo.convert":
-            # Single-dtype float32 engine: convert is dtype plumbing (f32<->bf16,
-            # integer index params carried as float). Identity — and propagate a
-            # known scalar so a converted constant can still seed a reduce init.
-            return ref(0), const_scalar.get(op.operands[0])
+            src, dst = _elem(op.operands[0]), _elem(op.results[0])
+            sc = const_scalar.get(op.operands[0])
+            if self._typed:
+                dkind, skind = _int_kind(op.results[0]), _int_kind(op.operands[0])
+                if dst.startswith("ui") or src.startswith("ui"):
+                    raise NotImplementedError(f"unsigned integer convert {src} -> {dst}")
+                if dkind:                                   # to an exact integer
+                    return rt.convert(b, ref(0), dkind), sc
+                if dst == "i1":                             # to bool: x != 0 (a 0 / 1 predicate)
+                    x = rt.convert(b, ref(0), "f32") if skind else ref(0)
+                    shp = _shape(op.results[0])
+                    zero = rt.constant(b, shp, np.zeros(int(np.prod(shp)) if shp else 1, np.float32))
+                    return rt.compare(b, x, zero, "NE"), sc
+                if skind:                                   # integer -> float: its value
+                    return rt.convert(b, ref(0), "f32"), sc
+            # float -> float (f32 / bf16 / f16 plumbing), bool -> float, or untyped mode:
+            # identity, propagating a known scalar so a converted constant can still seed
+            # a reduce init.
+            return ref(0), sc
         raise NotImplementedError(f"unsupported StableHLO op: {name}")
 
     def _emit_reduce(self, rt, b, op, ref, const_scalar):
@@ -437,17 +495,34 @@ class Translator:
 
 
 class Executable:
-    def __init__(self, rt: VgreHlo, exe: int, out_shapes=None):
+    def __init__(self, rt: VgreHlo, exe: int, out_shapes=None, param_dtypes=None):
         self.rt = rt
         self.exe = exe
         self.out_shapes = out_shapes or []
+        self.param_dtypes = param_dtypes or []
+
+    def _inputs(self, inputs):
+        np_type = {"f32": np.float32, "i32": np.int32, "i64": np.int64}
+        return [np.asarray(x, dtype=np_type[self.param_dtypes[i]] if i < len(self.param_dtypes) else np.float32)
+                for i, x in enumerate(inputs)]
+
+    def call_exact(self, *inputs) -> list:
+        """Execute; one flat ndarray per output leaf — int32 / int64 for an exact integer
+        output, float32 otherwise."""
+        numels = [int(np.prod(s)) if s else 1 for s in self.out_shapes]
+        return self.rt.execute_multi_exact(self.exe, self._inputs(inputs), numels)
 
     def __call__(self, *inputs) -> np.ndarray:
+        if any(d != "f32" for d in self.param_dtypes):
+            out = self.call_exact(*inputs)
+            return np.concatenate([np.asarray(o, dtype=np.float32) for o in out]) if out else np.zeros(0, np.float32)
         arrs = [np.asarray(x, dtype=np.float32) for x in inputs]
         return self.rt.execute(self.exe, arrs)
 
     def call_multi(self, *inputs) -> list:
-        """Execute and return one flat ndarray per output leaf (in order)."""
+        """Execute and return one flat float32 ndarray per output leaf (in order)."""
+        if any(d != "f32" for d in self.param_dtypes):
+            return [np.asarray(o, dtype=np.float32) for o in self.call_exact(*inputs)]
         arrs = [np.asarray(x, dtype=np.float32) for x in inputs]
         numels = [int(np.prod(s)) if s else 1 for s in self.out_shapes]
         return self.rt.execute_multi(self.exe, arrs, numels)

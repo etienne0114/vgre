@@ -740,6 +740,21 @@ bool inferExactIntegerTypes(const std::vector<HloInstruction>& instructions,
             case HloOp::Negate: case HloOp::Abs: case HloOp::Sign:
                 if (I.operands.size() == 1 && isIndexIntegerType(inputType(0))) outputType = inputType(0);
                 break;
+            case HloOp::Tuple:     // carries its elements' exact values (multi-output roots)
+                break;
+            case HloOp::GetTupleElement:   // of a direct Tuple: that element's type
+                if (I.operands.size() == 1) {
+                    const HloInstruction& T = instructions[(size_t)I.operands[0]];
+                    if (T.op == HloOp::Tuple && I.gte_index >= 0 && I.gte_index < (int64_t)T.operands.size())
+                        outputType = exactTypes[(size_t)T.operands[(size_t)I.gte_index]];
+                }
+                break;
+            case HloOp::Convert:   // from anything; integer exactly when the target is
+                if (isIndexIntegerType(I.param_dtype)) outputType = I.param_dtype;
+                break;
+            case HloOp::Reduce:    // integer sum / prod / max / min with integer semantics
+                if (I.operands.size() == 1 && isIndexIntegerType(inputType(0))) outputType = inputType(0);
+                break;
             case HloOp::Scatter:
                 for (size_t operand = 0; operand < I.operands.size(); ++operand)
                     if (isIndexIntegerType(inputType(operand)) && operand != 1)
@@ -925,7 +940,78 @@ float evalFusedElement(const HloInstruction& I,
 // toward zero with x / 0 = -1 and MIN / -1 = MIN (XLA's CPU results), max / min / abs /
 // sign / negate exact, Compare from the exact values (a 0 / 1 predicate). The float view
 // of an integer result is its (rounded) value. Returns false for other instructions.
+int64_t saturateToInteger(float f, DType to) {
+    if (std::isnan(f)) return 0;
+    if (to == DType::I32) {
+        if (f >= 2147483648.0f) return std::numeric_limits<int32_t>::max();
+        if (f <= -2147483648.0f) return std::numeric_limits<int32_t>::min();
+        return (int64_t)std::trunc(f);
+    }
+    if (f >= 9223372036854775808.0f) return std::numeric_limits<int64_t>::max();
+    if (f <= -9223372036854775808.0f) return std::numeric_limits<int64_t>::min();
+    return (int64_t)std::trunc(f);
+}
+
 bool exactIntegerArithmetic(const HloInstruction& I, const std::vector<Literal>& vals, Literal& out) {
+    if (I.op == HloOp::Convert) {
+        const Literal& a = vals[(size_t)I.operands[0]];
+        const bool srcExact = a.hasExactIntegerPayload();
+        const int64_t n = out.shape.numel();
+        if (!isIndexIntegerType(I.param_dtype)) {
+            for (int64_t i = 0; i < n; ++i) out.data[(size_t)i] = srcExact ? (float)a.exactIntegerAt((size_t)i) : a.data[(size_t)i];
+            return true;
+        }
+        std::vector<int64_t> r((size_t)n);
+        for (int64_t i = 0; i < n; ++i) {
+            int64_t v = srcExact ? a.exactIntegerAt((size_t)i) : saturateToInteger(a.data[(size_t)i], I.param_dtype);
+            if (I.param_dtype == DType::I32) v = (int64_t)(int32_t)(uint32_t)(uint64_t)v;   // wrap I64 → I32
+            r[(size_t)i] = v;
+            out.data[(size_t)i] = (float)v;
+        }
+        out.setExactIntegerValues(I.param_dtype, std::move(r));
+        return true;
+    }
+    if (I.op == HloOp::Reduce) {
+        const Literal& a = vals[(size_t)I.operands[0]];
+        if (!a.hasExactIntegerPayload()) return false;
+        const DType t = a.exactIntegerType();
+        const bool i32 = t == DType::I32;
+        const int64_t lo = i32 ? (int64_t)std::numeric_limits<int32_t>::min() : std::numeric_limits<int64_t>::min();
+        const int64_t hi = i32 ? (int64_t)std::numeric_limits<int32_t>::max() : std::numeric_limits<int64_t>::max();
+        // the float init value, clamped to the type (INT_MAX inits round up in float)
+        const double iv = (double)I.init_value;
+        const int64_t init = std::isnan(iv) ? 0 : iv >= (double)hi ? hi : iv <= (double)lo ? lo : (int64_t)iv;
+        auto wrap = [&](uint64_t u) -> int64_t { return i32 ? (int64_t)(int32_t)(uint32_t)u : (int64_t)u; };
+        const std::vector<int64_t>& dims = a.shape.dims;
+        const int r = (int)dims.size();
+        std::vector<bool> isRed((size_t)r, false);
+        for (int64_t d : I.dimensions) isRed[(size_t)d] = true;
+        std::vector<int64_t> ostr((size_t)r, 0);
+        for (int64_t d = r - 1, st = 1; d >= 0; --d)
+            if (!isRed[(size_t)d]) { ostr[(size_t)d] = st; st *= dims[(size_t)d]; }
+        std::vector<int64_t> acc((size_t)out.shape.numel(), init), c((size_t)r, 0);
+        const std::string& k = I.reduce_kind;
+        const int64_t n = a.shape.numel();
+        int64_t o = 0;
+        for (int64_t i = 0; i < n; ++i) {   // row-major input, output offset kept incrementally
+            const int64_t x = a.exactIntegerAt((size_t)i);
+            int64_t& y = acc[(size_t)o];
+            if (k == "sum") y = wrap((uint64_t)y + (uint64_t)x);
+            else if (k == "prod") y = wrap((uint64_t)y * (uint64_t)x);
+            else if (k == "max") y = y > x ? y : x;
+            else if (k == "min") y = y < x ? y : x;
+            else throw std::runtime_error("bad reduce kind: " + k);
+            for (int d = r - 1; d >= 0; --d) {
+                o += ostr[(size_t)d];
+                if (++c[(size_t)d] < dims[(size_t)d]) break;
+                o -= ostr[(size_t)d] * dims[(size_t)d];
+                c[(size_t)d] = 0;
+            }
+        }
+        for (size_t q = 0; q < acc.size(); ++q) out.data[q] = (float)acc[q];
+        out.setExactIntegerValues(t, std::move(acc));
+        return true;
+    }
     switch (I.op) {
         case HloOp::Add: case HloOp::Subtract: case HloOp::Multiply: case HloOp::Divide:
         case HloOp::Maximum: case HloOp::Minimum: case HloOp::Compare:
@@ -1583,6 +1669,7 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 for (size_t i = 0; i < a.data.size(); ++i) out.data[i] = cmp(I.compare_dir, a.data[i], b.data[i]) ? 1.0f : 0.0f;
                 break;
             }
+            case HloOp::Convert: break;   // computed below (exactIntegerArithmetic)
             case HloOp::Select: {
                 const Literal& p = vals[I.operands[0]];
                 const Literal& t = vals[I.operands[1]];
@@ -2234,6 +2321,11 @@ bool HloModule::validate(std::string& err) const {
                   " has an unsupported declared parameter dtype";
             return false;
         }
+        if (I.op == HloOp::Convert && (I.operands.size() != 1 || (I.param_dtype != DType::F32 &&
+                                       I.param_dtype != DType::I32 && I.param_dtype != DType::I64))) {
+            err = "instruction " + std::to_string(i) + " is a Convert without one operand and an F32 / I32 / I64 target";
+            return false;
+        }
         if (I.op == HloOp::Gather && !hasValidGatherMap(I, instrs_)) {
             err = "instruction " + std::to_string(i) +
                   " has invalid gather dimension metadata";
@@ -2379,6 +2471,10 @@ int HloModule::dynamicUpdateSlice(int operand, int update, const std::vector<int
 int HloModule::reverse(int x, std::vector<int64_t> dims) {
     HloInstruction i; i.op = HloOp::Reverse; i.operands = {x}; i.shape = instrs_[x].shape;
     i.dimensions = std::move(dims);
+    return add(std::move(i));
+}
+int HloModule::convert(int x, DType to) {
+    HloInstruction i; i.op = HloOp::Convert; i.operands = {x}; i.shape = instrs_[x].shape; i.param_dtype = to;
     return add(std::move(i));
 }
 int HloModule::iota(Shape out, int64_t dim) {

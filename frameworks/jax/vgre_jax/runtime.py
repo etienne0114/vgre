@@ -105,6 +105,19 @@ class VgreHlo:
         L.vgre_xla_b_parameter.restype = c_int
         L.vgre_xla_b_constant.argtypes = [c_uint64, _I64P, c_int, _F32P, c_int]
         L.vgre_xla_b_constant.restype = c_int
+        # exact integer tensors (I32 / I64): typed parameters / constants, Convert, and an
+        # execute that returns integer outputs exactly
+        L.vgre_xla_b_parameter_typed.argtypes = [c_uint64, c_int, _I64P, c_int, c_int]
+        L.vgre_xla_b_parameter_typed.restype = c_int
+        L.vgre_xla_b_constant_i32.argtypes = [c_uint64, _I64P, c_int, POINTER(ctypes.c_int32), c_int]
+        L.vgre_xla_b_constant_i32.restype = c_int
+        L.vgre_xla_b_constant_i64.argtypes = [c_uint64, _I64P, c_int, _I64P, c_int]
+        L.vgre_xla_b_constant_i64.restype = c_int
+        L.vgre_xla_b_convert.argtypes = [c_uint64, c_int, c_int]
+        L.vgre_xla_b_convert.restype = c_int
+        L.vgre_xla_execute_multi_exact.argtypes = [c_uint64, POINTER(c_void_p), _I64P, POINTER(c_int), c_int,
+                                                   _F32P, _I64P, c_int64, POINTER(c_int), c_int]
+        L.vgre_xla_execute_multi_exact.restype = c_int64
         L.vgre_xla_b_binary.argtypes = [c_uint64, c_int, c_int, c_int]
         L.vgre_xla_b_binary.restype = c_int
         L.vgre_xla_b_unary.argtypes = [c_uint64, c_int, c_int]
@@ -191,6 +204,26 @@ class VgreHlo:
         flat = np.asarray(data, dtype=np.float32).ravel()
         fa = (c_float * len(flat))(*flat.tolist())
         return _ck(self.lib.vgre_xla_b_constant(b, a, n, fa, len(flat)), "constant")
+
+    # dtype names for the typed calls: "f32", "i32", "i64" (VGRE_XLA_F32 / _I32 / _I64)
+    DTYPE = {"f32": 0, "i32": 1, "i64": 2}
+
+    def parameter_typed(self, b, index, dims, dtype):
+        a, n = _i64arr(dims)
+        return _ck(self.lib.vgre_xla_b_parameter_typed(b, index, a, n, self.DTYPE[dtype]), "parameter_typed")
+
+    def constant_int(self, b, dims, data, dtype):
+        a, n = _i64arr(dims)
+        if dtype == "i32":
+            flat = np.asarray(data, dtype=np.int32).ravel()
+            arr = (ctypes.c_int32 * len(flat))(*flat.tolist())
+            return _ck(self.lib.vgre_xla_b_constant_i32(b, a, n, arr, len(flat)), "constant_i32")
+        flat = np.asarray(data, dtype=np.int64).ravel()
+        arr = (c_int64 * len(flat))(*flat.tolist())
+        return _ck(self.lib.vgre_xla_b_constant_i64(b, a, n, arr, len(flat)), "constant_i64")
+
+    def convert(self, b, x, dtype):
+        return _ck(self.lib.vgre_xla_b_convert(b, x, self.DTYPE[dtype]), "convert")
 
     def binary(self, b, op, lhs, rhs):
         return _ck(self.lib.vgre_xla_b_binary(b, OP[op], lhs, rhs), "binary")
@@ -383,6 +416,47 @@ class VgreHlo:
         res, off = [], 0
         for k in out_numels:
             res.append(flat[off:off + k]); off += k
+        return res
+
+    def execute_multi_exact(self, exe, inputs, out_numels) -> list:
+        """Execute with inputs in their own dtypes (float32 / int32 / int64) and return
+        one ndarray per output: int32 / int64 for exact integer outputs, else float32."""
+        keep, ptrs, numels, dtypes = [], [], [], []
+        for x in inputs:
+            a = np.asarray(x)
+            if a.dtype == np.int32:
+                buf, dt = np.ascontiguousarray(a.ravel()), 1
+            elif a.dtype == np.int64:
+                buf, dt = np.ascontiguousarray(a.ravel()), 2
+            else:
+                buf, dt = np.ascontiguousarray(a.ravel(), dtype=np.float32), 0
+            keep.append(buf)
+            ptrs.append(buf.ctypes.data_as(c_void_p))
+            numels.append(buf.size)
+            dtypes.append(dt)
+        n_in = len(keep)
+        ptr_arr = (c_void_p * n_in)(*[p.value for p in ptrs])
+        numel_arr = (c_int64 * n_in)(*numels)
+        dtype_arr = (c_int * n_in)(*dtypes)
+        total = int(sum(out_numels))
+        out = (c_float * max(total, 1))()
+        exact = (c_int64 * max(total, 1))()
+        out_dt = (c_int * max(len(out_numels), 1))()
+        n = self.lib.vgre_xla_execute_multi_exact(exe, ptr_arr, numel_arr, dtype_arr, n_in, out, exact,
+                                                  max(total, 1), out_dt, max(len(out_numels), 1))
+        if n < 0:
+            raise RuntimeError(f"vgre_xla_execute_multi_exact failed: {self._last_error()}")
+        flat = np.array(out[:n], dtype=np.float32)
+        flat_i = np.array(exact[:n], dtype=np.int64)
+        res, off = [], 0
+        for k, cnt in enumerate(out_numels):
+            if out_dt[k] == 1:
+                res.append(flat_i[off:off + cnt].astype(np.int32))
+            elif out_dt[k] == 2:
+                res.append(flat_i[off:off + cnt].copy())
+            else:
+                res.append(flat[off:off + cnt])
+            off += cnt
         return res
 
     def _last_error(self) -> str:

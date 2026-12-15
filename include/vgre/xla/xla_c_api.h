@@ -57,6 +57,15 @@ int64_t vgre_xla_execute_multi_typed(uint64_t exe, const void* const* in_data,
                                      const int64_t* in_numel, const int* in_dtype,
                                      int n_in, float* out_data, int64_t out_capacity);
 
+// Multi-output execute that also returns exact integer results: every output's float
+// values go to out_data as in execute_multi; an output with an exact integer value
+// (an I32 / I64 tensor) also has its exact values in out_exact at the same offsets, and
+// out_dtype[k] (max_outputs entries) gives each output's type (VGRE_XLA_F32 / _I32 / _I64).
+int64_t vgre_xla_execute_multi_exact(uint64_t exe, const void* const* in_data,
+                                     const int64_t* in_numel, const int* in_dtype, int n_in,
+                                     float* out_data, int64_t* out_exact, int64_t out_capacity,
+                                     int* out_dtype, int max_outputs);
+
 void vgre_xla_free(uint64_t exe);
 
 // ── builder C ABI ────────────────────────────────────────────────────────────
@@ -72,6 +81,8 @@ int vgre_xla_b_parameter_typed(uint64_t b, int index, const int64_t* dims, int n
 int vgre_xla_b_constant(uint64_t b, const int64_t* dims, int ndim, const float* data, int n);
 int vgre_xla_b_constant_i32(uint64_t b, const int64_t* dims, int ndim, const int32_t* data, int n);
 int vgre_xla_b_constant_i64(uint64_t b, const int64_t* dims, int ndim, const int64_t* data, int n);
+// Convert x to dtype (VGRE_XLA_F32 / _I32 / _I64): see HloModule::convert.
+int vgre_xla_b_convert(uint64_t b, int x, int dtype);
 int vgre_xla_b_binary(uint64_t b, int op, int lhs, int rhs);
 int vgre_xla_b_unary(uint64_t b, int op, int x);
 int vgre_xla_b_broadcast(uint64_t b, int x, const int64_t* out_dims, int n_out,

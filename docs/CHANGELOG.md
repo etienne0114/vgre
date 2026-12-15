@@ -4,6 +4,30 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-15 — Exact integers from JAX: Convert, integer Reduce, typed translation
+
+- HLO `Convert` (target F32 / I32 / I64; builder `convert`, C ABI `vgre_xla_b_convert`,
+  serialized in a `CVT1` trailing extension — older blobs still load): integer → float is
+  the value, integer → integer wraps / sign-extends, float → integer truncates toward zero
+  and saturates with NaN → 0 (XLA's saturating conversion). `Reduce` (sum / prod / max /
+  min) on exact integers wraps and compares exactly, with float inits clamped to the type
+  (an INT32_MAX init rounds up in float). `Tuple` and `GetTupleElement` of a tuple carry
+  exact integer elements, so multi-output roots return them.
+- `vgre_xla_execute_multi_exact`: typed inputs, and every output's exact integer values
+  with its type (VGRE_XLA_F32 / _I32 / _I64).
+- The JAX translator (`frameworks/jax/vgre_jax`) now translates i32 / i64 parameters,
+  constants and `iota` as exact integer tensors and `stablehlo.convert` as `Convert` (to
+  bool as `x != 0`); `vgre_jax.run_exact` returns integer outputs as int32 / int64 arrays.
+  A module the engine cannot run with exact integers (an integer value reaching `While`,
+  `Sort` or another op without integer semantics, or unsigned types) is translated again
+  with integers carried as float32, as before — every existing JAX case still passes.
+- `JaxStableHloBackend`: six integer programs on int32 values past 2^24 (arithmetic with
+  wrap, max / min / abs / where, sum / max reductions, `arange` position ids, float ↔ int
+  casts with truncation and saturation, a bool count) equal JAX's results exactly and come
+  back as int32; with the old float translation all six fail. `XlaHloIntArith`: Convert
+  (saturating, wrapping, round-tripped through serialization) and integer Reduce;
+  mutations of the CVT1 extension and the saturation are caught.
+
 ## 2026-12-15 — HLO integer arithmetic with explicit integer semantics
 
 - Add, Subtract, Multiply, Divide, Maximum, Minimum, Negate, Abs, Sign and Compare on exact
