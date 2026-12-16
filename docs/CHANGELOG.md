@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — MXFP4 decode on Arm: no register spills in the NEON strip
+
+- The NEON MXFP4 decode GEMV kept 16 accumulators for a 64-column strip. With their
+  decoded weights that needed more than the 32 vector registers, so clang spilled,
+  reloaded and rotated registers inside the k loop (seen in the generated code; CI builds
+  with the same clang 18).
+- The strip now runs as two 32-column halves of 8 accumulators each, and reads its code
+  bytes as two 64-bit words per half with the table indices extracted from them: 18 loads
+  per 32 columns instead of about 35, and no spills. Every column's operations and their
+  order are unchanged, so results stay bit-identical. `test_mxfp4` checks this, and all six
+  index and offset mutations make it fail.
+- `bench_roofline` on the arm64 CI runner: 43.4 → 52.6 GFLOP/s (34% → 41.5% of the bound;
+  same runner class, two samples, ternary unchanged at 79).
+
 ## 2026-12-16 — Exact-math GPU kernels keep the sign of zero on Mesa
 
 - Mesa's shader compiler (Intel ANV and lavapipe here) rewrites a float select between
