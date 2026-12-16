@@ -34,6 +34,11 @@ Chronological record of notable changes. The current state of the project is in
   - the CPU fallbacks;
   - the measured choice (first evaluation on the CPU, second on the GPU).
 
+  In CI, the Linux jobs run it on lavapipe. On macOS (MoltenVK on the Apple GPU) and
+  Windows (lavapipe from mesa-dist-win) the device flushes float subnormals: exact-math
+  kernels are declined there, the test reports it (a CI step prints its output), and
+  regions stay on the CPU.
+
   Mutations: 18 of 21 were killed; the other three are equivalent (exp's `>> 1` vs `/ 2`
   split, erf's clamp to [2, 4], one block fewer in the grid-stride grid). The mutations
   also found a lock taken twice when a region fails to lower to SPIR-V; it was fixed
