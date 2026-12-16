@@ -4,6 +4,20 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Exact-math GPU kernels keep the sign of zero on Mesa
+
+- Mesa's shader compiler (Intel ANV and lavapipe here) rewrites a float select between
+  −1.0 and ±0.0 (or 1.0 and −0.0) into ±(float)c, by value. As a result,
+  `x < 0.0f ? -1.0f : 0.0f` returned −0 where the CPU tiers return +0. That broke the
+  bit-identity that default-on GPU selection (§3.3) relies on, on Linux machines with
+  Intel or AMD GPUs.
+- The rewrite ignores the signed-zero-preserving execution mode, and constants reach the
+  select through `?:`, `if`/`else` and variables. So exact-math kernels now read zero float
+  literals, and integer zeros used as floats, from a launch-header push-constant word that
+  is always 0 (`kSpirvPcZeroOffset`; user parameters start at byte 28).
+- `test_vulkan_backend` checks eight forms over 262,144 inputs bitwise on Iris Xe and
+  lavapipe. Removing either half of the change fails it.
+
 ## 2026-12-16 — Fused HLO regions on the Vulkan tier
 
 - A fused region whose elementwise nodes share the root's indices now also runs as a
@@ -59,8 +73,8 @@ Chronological record of notable changes. The current state of the project is in
   - Mesa's shader compiler (ANV, lavapipe) matches a float select between −1.0 and ±0.0
     (or 1.0 and −0.0) by value and rewrites it to ±(float)c, which gives −0 where +0 is
     due, signed-zero-preserving execution mode or not. The region kernels never select
-    between such constants: sign is built from integer masks. CUDA kernels on the GPU
-    tier can still meet it (see `supportedCudaSubset.md`).
+    between such constants: sign is built from integer masks. (CUDA kernels were fixed
+    next: see the entry above.)
 
 ## 2026-12-16 — MXFP4 NEON register decode: measured, reverted
 

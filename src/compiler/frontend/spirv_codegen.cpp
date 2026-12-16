@@ -462,8 +462,8 @@ public:
 
         // Parameters: buffers (descriptor bindings) and push-constant scalars.
         out.params.resize(k.params.size());
-        std::vector<uint32_t> pcMembers = {tInt_, tInt_, tInt_, tInt_, tInt_, tInt_};
-        std::vector<uint32_t> pcOffsets = {0, 4, 8, 12, 16, 20};
+        std::vector<uint32_t> pcMembers = {tInt_, tInt_, tInt_, tInt_, tInt_, tInt_, tInt_};
+        std::vector<uint32_t> pcOffsets = {0, 4, 8, 12, 16, 20, kSpirvPcZeroOffset};
         uint32_t pcBytes = kSpirvPcUserOffset;
         struct PendingPush { std::string name; int param; uint32_t member; VK k; Type t; };
         std::vector<PendingPush> pushes;
@@ -1151,6 +1151,9 @@ private:
             if (is64(to)) return un(isSigned(v.k) ? OpSConvert : OpUConvert, to, v.id);   // widen by the source's sign
             return un(OpUConvert, to, v.id);                     // narrow: keep the low 32 bits
         }
+        if (target_.exactMath && isInt(v.k) && (to == VK::F32 || to == VK::F64) &&
+            v.id == (is64(v.k) ? constBits(i64Type(), 0, true) : constU(0)))
+            return opaqueZero(to);   // an integer 0 used as a float (`c ? -1.0f : 0`, `float z = 0`)
         if (isInt(v.k) && is64(v.k)) return int64ToFloat(v, to);
         if (isInt(v.k)) return un(isSigned(v.k) ? OpConvertSToF : OpConvertUToF, to, v.id);
         if (isInt(to) && is64(to) && target_.int64Emulated) return floatTo64(v, to);
@@ -1160,6 +1163,20 @@ private:
         return un(OpFConvert, to, v.id);                          // F32 <-> F64
     }
     Val truth(Val v) { return conv(v, VK::Bool); }
+    // Exact math: +0.0 read from the launch header's zero word, not a constant. Mesa's
+    // shader compiler (Intel ANV, lavapipe) matches a float select between -1.0 and ±0.0
+    // (or 1.0 and -0.0) by value and rewrites it to ±(float)c, which is -0 where +0 is due
+    // (and +0 where -0 is), signed-zero-preserving execution mode or not; the constants
+    // reach the select through ?:, if / else and variables alike. A zero the driver
+    // cannot see is never part of such a select.
+    Val opaqueZero(VK k) {
+        const uint32_t p = newId();
+        body(OpAccessChain, {pointer(SC_PushConstant, tInt_), p, pcVar_, constU(kSpirvPcZeroOffset / 4)});
+        const uint32_t w = newId();
+        body(OpLoad, {tInt_, w, p});
+        const Val z = un(OpBitcast, VK::F32, w);
+        return k == VK::F64 ? un(OpFConvert, VK::F64, z.id) : z;
+    }
     // A 64-bit integer to float or double, rounded to nearest even as C (and the CPU
     // tiers) do. Drivers may lower OpConvert[SU]ToF on 64-bit integers by converting
     // the two halves and adding them, which rounds twice (Mesa does); here the
@@ -1985,6 +2002,10 @@ private:
                 if (e.wide) return {constBits(i64Type(), (uint64_t)e.ival, true), e.u64 ? VK::U64 : VK::I64};
                 return {constU((uint32_t)e.ival), VK::I32};
             case Expr::FloatLit:
+                if (target_.exactMath && e.fval == 0.0) {   // ±0: not a constant the driver sees
+                    const Val z = opaqueZero(e.wide ? VK::F64 : VK::F32);
+                    return std::signbit(e.fval) ? un(OpFNegate, z.k, z.id) : z;
+                }
                 if (e.wide) return {constD(e.fval), VK::F64};
                 return {constF((float)e.fval), VK::F32};
             case Expr::Ident: {

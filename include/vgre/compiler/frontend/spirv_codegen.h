@@ -36,10 +36,13 @@ namespace vgre {
 namespace compiler {
 namespace frontend {
 
-// Push-constant launch header (bytes): gridDim.xyz at 0, blockIdx base at 12.
+// Push-constant launch header (bytes): gridDim.xyz at 0, blockIdx base at 12, and a word
+// that is always 0 at 24 (the launch zero-fills the block): exact-math kernels read their
+// float zero literals from it, so a driver cannot see them as constants (see emitSpirv).
 constexpr uint32_t kSpirvPcGridOffset = 0;
 constexpr uint32_t kSpirvPcBaseOffset = 12;
-constexpr uint32_t kSpirvPcUserOffset = 24;
+constexpr uint32_t kSpirvPcZeroOffset = 24;
+constexpr uint32_t kSpirvPcUserOffset = 28;
 
 struct SpirvTarget {
     Extent block;            // the launch's block shape → LocalSize

@@ -2412,6 +2412,36 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             CHECK(false, "exact-math +, -, * compile: " + err);
         }
         err.clear();
+        // Selects between float constants and zero keep the zero's sign: Mesa (ANV,
+        // lavapipe) rewrote c ? -1.0f : 0.0f to -(float)c, -0 where +0 is due, through ?:,
+        // if / else, variables and integer zeros used as floats alike, until zero literals
+        // became opaque reads
+        const char* zsrc = "extern \"C\" __global__ void exz(float* o, const float* a, const float* b, int n) {"
+                           " int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return; float x = a[i];"
+                           " o[i] = x < 0.0f ? -1.0f : 0.0f; o[n + i] = x > 0.0f ? 0.0f : -1.0f;"
+                           " float y; if (x < 0.0f) y = -1.0f; else y = 0.0f; o[2 * n + i] = y;"
+                           " o[3 * n + i] = x < 0.0f ? -1 : 0; o[4 * n + i] = x < 0.0f ? 1.0f : -0.0f;"
+                           " o[5 * n + i] = x > 0.0f ? 1.0f : (x < 0.0f ? -1.0f : 0.0f);"
+                           " float z = 0; o[6 * n + i] = x < 0.0f ? -1.0f : 0; o[7 * n + i] = x < 0.0f ? -1.0f : z; }";
+        if (exactFloat) {
+            const bool zok = runExact(zsrc, "exz", 8, out, err);
+            CHECK(zok, "exact-math signed-zero selects compile: " + err);
+            bad = 0;
+            for (int i = 0; zok && i < n; ++i) {
+                const float x = a[i];
+                float y;
+                if (x < 0.0f) y = -1.0f; else y = 0.0f;
+                const float want[8] = {x < 0.0f ? -1.0f : 0.0f, x > 0.0f ? 0.0f : -1.0f, y, (float)(x < 0.0f ? -1 : 0),
+                                       x < 0.0f ? 1.0f : -0.0f, x > 0.0f ? 1.0f : (x < 0.0f ? -1.0f : 0.0f),
+                                       x < 0.0f ? -1.0f : 0.0f, x < 0.0f ? -1.0f : 0.0f};
+                for (int k = 0; k < 8; ++k)
+                    if (std::memcmp(&out[(size_t)k * n + i], &want[k], 4) != 0 && bad++ < 3)
+                        std::printf("  exz case %d: x %a: gpu %a cpu %a\n", k, x, out[(size_t)k * n + i], want[k]);
+            }
+            std::printf("exact        signed-zero selects: %d inputs x 8 forms, %zu mismatches\n", n, bad);
+            CHECK(bad == 0, "exact-math selects between constants and zero keep the zero's sign");
+        }
+        err.clear();
         // correctly rounded in integer arithmetic: needs neither double precision nor kept
         // subnormals, so every device runs it
         const bool exactDiv = runExact(dsrc, "exd", 2, out, err);
