@@ -90,6 +90,24 @@ int main() {
         " if (i < n) y[i] = a * y[i]; }");
     CHECK(r2.ok, "second kernel parses");
 
+    // A float literal is rounded to float once from its text. 1 + 2^-24 + a hair lies just
+    // above the midpoint between 1 and the next float: the float is 1 + 2^-23. Rounding
+    // to double first lands exactly on the midpoint, and then to float gives 1.
+    {
+        ParseResult lit = parse("__global__ void k(float* y){ y[0] = 1.0000000596046447753906251f;"
+                                " y[1] = 1.0000000596046447753906251; }");
+        CHECK(lit.ok, "literal kernel parses");
+        if (lit.ok) {
+            const auto& body = lit.module->kernels[0]->body;
+            const Expr& f = *body[0]->expr->args[1];
+            const Expr& d = *body[1]->expr->args[1];
+            CHECK(f.kind == Expr::FloatLit && !f.wide && (float)f.fval == 1.00000012f,
+                  "f-suffixed literal rounds once to float (1 + 2^-23)");
+            CHECK(d.kind == Expr::FloatLit && d.wide && d.fval == 1.0 + 0x1p-24,
+                  "double literal keeps its double value");
+        }
+    }
+
     // Malformed: missing ')' -> a located error, not a crash.
     ParseResult bad = parse("__global__ void k(int a { }");
     CHECK(!bad.ok && !bad.error.empty(), "malformed kernel reports an error");

@@ -640,9 +640,11 @@ struct Parser {
             case TokenKind::FloatLiteral: {
                 auto e = mkExpr(Expr::FloatLit);
                 const std::string txt = advance().text;
-                e->fval = std::strtod(txt.c_str(), nullptr);
-                // `double` unless it has an f/F suffix (C default is double).
+                // `double` unless it has an f/F suffix (C default is double). A float
+                // literal is rounded to float once, from its decimal text (strtod then a
+                // cast to float would round twice and can differ in the last bit).
                 e->wide = txt.find_first_of("fF") == std::string::npos;
+                e->fval = e->wide ? std::strtod(txt.c_str(), nullptr) : (double)std::strtof(txt.c_str(), nullptr);
                 return e;
             }
             case TokenKind::CharLiteral: {
