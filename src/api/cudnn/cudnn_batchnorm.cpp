@@ -16,7 +16,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardInference(
     const void* scale, const void* bias,
     const void* mean, const void* var, double eps)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, mean, var);
     auto* t=(TensorDesc*)xDesc;
     int N=t->n, C=t->c, HW=t->h*t->w;
     float a=*(const float*)alpha, b=*(const float*)beta;
@@ -50,7 +50,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardTraining(
     double epsilon,
     void* resultSaveMean, void* resultSaveInvVariance)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
     if (!xDesc || !yDesc || !x || !y || !alpha || !beta || !scale || !bias)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -183,7 +183,7 @@ cudnnStatus_t cudnnBatchNormalizationBackward(
     double /*epsilon*/,
     const void* savedMean, const void* savedInvVariance)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult, savedMean, savedInvVariance);
     if (!xDesc || !dyDesc || !dxDesc || !x || !dy || !dx || !bnScale ||
         !savedMean || !savedInvVariance)
         return CUDNN_STATUS_INVALID_VALUE;
@@ -312,7 +312,7 @@ cudnnStatus_t cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize(
     cudnnActivationDescriptor_t /*activationDesc*/,
     size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(sizeInBytes);
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -332,7 +332,7 @@ cudnnStatus_t cudnnGetBatchNormalizationBackwardExWorkspaceSize(
     cudnnActivationDescriptor_t /*activationDesc*/,
     size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(sizeInBytes);
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -347,7 +347,7 @@ cudnnStatus_t cudnnGetBatchNormalizationTrainingExReserveSpaceSize(
     cudnnTensorDescriptor_t /*xDesc*/,
     size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(sizeInBytes);
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;

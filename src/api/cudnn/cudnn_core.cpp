@@ -14,12 +14,12 @@ cudnnStatus_t cudnnCreate(cudnnHandle_t* handle) {
 }
 cudnnStatus_t cudnnDestroy(cudnnHandle_t h) { VGRE_HOST_ACCESS(); delete (HandleCtx*)h; return CUDNN_STATUS_SUCCESS; }
 cudnnStatus_t cudnnGetVersion(unsigned long long* v) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(v);
     if (v) *v = 8904;
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnSetStream(cudnnHandle_t handle, void* stream) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(stream);
     if (!handle) return CUDNN_STATUS_NOT_INITIALIZED;
     ((HandleCtx*)handle)->stream = stream;
     return CUDNN_STATUS_SUCCESS;
@@ -96,7 +96,7 @@ cudnnStatus_t cudnnGetConvolution2dForwardOutputDim(
     cudnnTensorDescriptor_t td, cudnnFilterDescriptor_t fd,
     int* n,int* c,int* h,int* w)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(n, c, h, w);
     auto* t=(TensorDesc*)td; auto* f=(FilterDesc*)fd; auto* cv=(ConvDesc*)cd;
     if(n)*n=t->n; if(c)*c=f->k;
     if(h)*h=(t->h+2*cv->pad_h-cv->dil_h*(f->r-1)-1)/cv->str_h+1;
@@ -138,7 +138,7 @@ cudnnStatus_t cudnnGetPooling2dForwardOutputDim(
     cudnnPoolingDescriptor_t pd, cudnnTensorDescriptor_t xDesc,
     int* n, int* c, int* h, int* w)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(n, c, h, w);
     auto* p=(PoolDesc*)pd; auto* t=(TensorDesc*)xDesc;
     if(n)*n=t->n; if(c)*c=t->c;
     if(h)*h=(t->h+2*p->pad_h-p->win_h)/p->str_h+1;
@@ -431,7 +431,7 @@ cudnnStatus_t cudnnSetConvolutionGroupCount(
 cudnnStatus_t cudnnGetConvolutionGroupCount(
     cudnnConvolutionDescriptor_t d, int *groupCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(groupCount);
     if (!d || !groupCount) return CUDNN_STATUS_INVALID_VALUE;
     *groupCount = ((ConvDesc*)d)->groupCount;
     return CUDNN_STATUS_SUCCESS;
@@ -449,7 +449,7 @@ cudnnStatus_t cudnnSetConvolutionMathType(
 cudnnStatus_t cudnnGetConvolutionMathType(
     cudnnConvolutionDescriptor_t d, int *mathType)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(mathType);
     if (!d || !mathType) return CUDNN_STATUS_INVALID_VALUE;
     *mathType = ((ConvDesc*)d)->mathType;
     return CUDNN_STATUS_SUCCESS;

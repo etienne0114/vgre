@@ -65,7 +65,7 @@ cudnnStatus_t cudnnSpatialTfGridGeneratorForward(
     const void* theta,
     void* grid)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(theta, grid);
     if (!stDesc || !theta || !grid) return CUDNN_STATUS_INVALID_VALUE;
 
     const int N    = stDesc->dimA[0];
@@ -113,7 +113,7 @@ cudnnStatus_t cudnnSpatialTfSamplerForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha_ptr, x, grid, beta_ptr, y);
     if (!stDesc || !xDesc || !yDesc || !x || !y || !grid) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* xd = static_cast<TensorDesc*>(xDesc);
@@ -179,7 +179,7 @@ cudnnStatus_t cudnnSpatialTfSamplerBackward(
     void* dgrid,
     cudnnTensorDescriptor_t dyDesc, const void* dy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha_ptr, x, beta_ptr, dx, alphaDgrid_ptr, grid, betaDgrid_ptr, dgrid, dy);
     if (!stDesc || !xDesc || !dxDesc || !dyDesc || !x || !dx || !dy) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* xd  = static_cast<TensorDesc*>(xDesc);

@@ -19,7 +19,7 @@ cudnnStatus_t cudnnSoftmaxForward(cudnnHandle_t,
     const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
     const void* beta,  cudnnTensorDescriptor_t yDesc, void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, beta, y);
     if (!xDesc || !yDesc || !x || !y || !alpha || !beta) return CUDNN_STATUS_INVALID_VALUE;
     auto* t=(TensorDesc*)xDesc; auto* ty=(TensorDesc*)yDesc;
     if (t->n*t->c*t->h*t->w != ty->n*ty->c*ty->h*ty->w) return CUDNN_STATUS_INVALID_VALUE;
@@ -85,7 +85,7 @@ cudnnStatus_t cudnnSoftmaxBackward(cudnnHandle_t,
     const void* beta,
     cudnnTensorDescriptor_t dxDesc, void* dx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, y, dy, beta, dx);
     if (!yDesc || !dyDesc || !dxDesc || !y || !dy || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

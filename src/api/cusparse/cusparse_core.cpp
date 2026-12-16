@@ -290,7 +290,7 @@ cusparseStatus_t cusparseDestroy(cusparseHandle_t handle) {
     return CUSPARSE_STATUS_SUCCESS;
 }
 cusparseStatus_t cusparseGetVersion(cusparseHandle_t /*h*/, int *version) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(version);
     if (!version) return CUSPARSE_STATUS_INVALID_VALUE;
     *version = 11801;
     return CUSPARSE_STATUS_SUCCESS;
@@ -702,7 +702,7 @@ cusparseStatus_t cusparseSpMM(cusparseHandle_t /*h*/, cusparseOperation_t opA,
 cusparseStatus_t cusparseSaxpyi(cusparseHandle_t /*h*/, int nnz, const float *alpha,
                                 const float *xVal, const int *xInd, float *y,
                                 cusparseIndexBase_t idxBase) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, xVal, xInd, y);
     if (!alpha || !xVal || !xInd || !y || nnz < 0) return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;
     for (int i = 0; i < nnz; ++i) y[xInd[i] - base] += (*alpha) * xVal[i];
@@ -711,7 +711,7 @@ cusparseStatus_t cusparseSaxpyi(cusparseHandle_t /*h*/, int nnz, const float *al
 cusparseStatus_t cusparseDaxpyi(cusparseHandle_t /*h*/, int nnz, const double *alpha,
                                 const double *xVal, const int *xInd, double *y,
                                 cusparseIndexBase_t idxBase) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, xVal, xInd, y);
     if (!alpha || !xVal || !xInd || !y || nnz < 0) return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;
     for (int i = 0; i < nnz; ++i) y[xInd[i] - base] += (*alpha) * xVal[i];
@@ -870,7 +870,7 @@ cusparseStatus_t cusparseScsrmv(cusparseHandle_t /*handle*/, cusparseOperation_t
                                  const float *csrValA, const int *csrRowPtrA,
                                  const int *csrColIndA, const float *x,
                                  const float *beta, float *y) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, csrValA, csrRowPtrA, csrColIndA, x, beta, y);
     if (!alpha || !csrValA || !csrRowPtrA || !csrColIndA || !x || !beta || !y)
         return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (descrA && descrA->idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;
@@ -904,7 +904,7 @@ cusparseStatus_t cusparseDcsrmv(cusparseHandle_t /*handle*/, cusparseOperation_t
                                  const double *csrValA, const int *csrRowPtrA,
                                  const int *csrColIndA, const double *x,
                                  const double *beta, double *y) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, csrValA, csrRowPtrA, csrColIndA, x, beta, y);
     if (!alpha || !csrValA || !csrRowPtrA || !csrColIndA || !x || !beta || !y)
         return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (descrA && descrA->idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;
@@ -940,7 +940,7 @@ cusparseStatus_t cusparseScsrmm(cusparseHandle_t /*handle*/, cusparseOperation_t
                                  const float *csrValA, const int *csrRowPtrA,
                                  const int *csrColIndA, const float *B, int ldb,
                                  const float *beta, float *C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, csrValA, csrRowPtrA, csrColIndA, B, beta, C);
     if (!alpha || !csrValA || !csrRowPtrA || !csrColIndA || !B || !beta || !C)
         return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (descrA && descrA->idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;
@@ -982,7 +982,7 @@ cusparseStatus_t cusparseDcsrmm(cusparseHandle_t /*handle*/, cusparseOperation_t
                                  const double *csrValA, const int *csrRowPtrA,
                                  const int *csrColIndA, const double *B, int ldb,
                                  const double *beta, double *C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, csrValA, csrRowPtrA, csrColIndA, B, beta, C);
     if (!alpha || !csrValA || !csrRowPtrA || !csrColIndA || !B || !beta || !C)
         return CUSPARSE_STATUS_INVALID_VALUE;
     int base = (descrA && descrA->idxBase == CUSPARSE_INDEX_BASE_ONE) ? 1 : 0;

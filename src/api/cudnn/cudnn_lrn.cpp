@@ -54,7 +54,7 @@ cudnnStatus_t cudnnGetLRNDescriptor(cudnnLRNDescriptor_t desc,
                                     double* lrnAlpha,
                                     double* lrnBeta,
                                     double* lrnK) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(lrnN, lrnAlpha, lrnBeta, lrnK);
     if (!desc || !lrnN || !lrnAlpha || !lrnBeta || !lrnK)
         return CUDNN_STATUS_INVALID_VALUE;
     auto* d = static_cast<LRNDesc*>(desc);
@@ -79,7 +79,7 @@ cudnnStatus_t cudnnLRNCrossChannelForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, beta, y);
     if (!desc || !alpha || !beta || !xDesc || !yDesc || !x || !y)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -148,7 +148,7 @@ cudnnStatus_t cudnnLRNCrossChannelBackward(
     void* dx,
     const void* beta)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, dy, dx, beta);
     if (!desc || !alpha || !beta || !xDesc || !dyDesc || !dxDesc || !x || !dy || !dx)
         return CUDNN_STATUS_INVALID_VALUE;
 

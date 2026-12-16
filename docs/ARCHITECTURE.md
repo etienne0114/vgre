@@ -112,12 +112,16 @@ allocation and free drop the GPU copy, graph launches sync per node when each ru
 stream (memcpy nodes through those copies, memset and fused copy nodes their range, GPU kernel
 nodes through the engine, JIT CPU kernel nodes everything), and CPU-tier launches and every other
 API entry point (`VGRE_HOST_ACCESS()`, checked over the sources by `ApiHostAccessHooks`)
-bring GPU-written data back and mark the rest for re-upload. cuBLAS calls whose operands are
-all pointer arguments (201 entry points: every level-1/2/3, strided-batched and `*Ex` call;
-the pointer-array batched calls keep the full hook) start with `VGRE_HOST_ARGS(...)` instead,
-naming each pointer parameter: only the allocations they point into are synced, a pointer to
-const only read. `ApiHostAccessHooks` checks every pointer parameter is named, and a pointer
-to a pointer does not compile there. Managed memory never stays
+bring GPU-written data back and mark the rest for re-upload. Library calls whose operands are
+all pointer arguments (309 entry points: cuBLAS level 1/2/3, strided-batched and `*Ex` calls,
+and cuDNN, cuSOLVER, cuFFT, cuRAND and legacy-cuSPARSE calls of that shape) start with
+`VGRE_HOST_ARGS(...)` instead, naming each pointer parameter: only the allocations they point
+into are synced, a pointer to const only read. `ApiHostAccessHooks` enforces where that is
+allowed: every pointer parameter named and pointing to plain values (numbers, complex, half;
+`void` for data), no handle that holds device pointers (cuSPARSE generic-API descriptors,
+cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt, NCCL, cufftXt), and
+none in the files whose calls reach memory through handles; a pointer to a pointer does not
+compile there. Managed memory never stays
 resident; `VGRE_VULKAN_RESIDENT=0` turns residency off. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
 through two in-tree expert kernels in the active weight format, with routing and the gated

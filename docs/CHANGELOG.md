@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Every library's pointer-operand calls sync only their operands
+
+- `VGRE_HOST_ARGS` now covers 309 entry points: the 201 cuBLAS calls and 108 cuDNN (activation,
+  convolution, batch normalization, pooling, softmax, LRN, CTC loss, spatial transformer,
+  tensor ops), cuSOLVER (factorizations and solvers), cuFFT (`cufftExec*`),
+  cuRAND (`curandGenerate*`) and legacy cuSPARSE (`csrmv`, `csrmm`, `axpyi`) calls. Entry
+  points with unnamed pointer parameters keep the full hook.
+- `ApiHostAccessHooks` enforces the rule for `VGRE_HOST_ARGS`: every pointer parameter named and
+  pointing to plain values, no handle that holds device pointers (cuSPARSE generic-API
+  descriptors; cuDNN dropout, RNN, attention, multi-head-attention, backend and fused-op
+  descriptors; cublasLt; NCCL communicators; cufftXt descriptors), and none in cuDNN's backend,
+  graph, RNN, attention and dropout files or cufftXt, whose handles are passed as `void*`.
+- `test_vulkan_residency` / `test_metal_residency`: `cudnnScaleTensor` on `y` while `z` holds
+  GPU results scales `y` correctly and leaves `z` on the GPU. Mutations caught: the cuDNN call
+  back to the full hook; `VGRE_HOST_ARGS` in `cudnnDropoutForward` and in `cusparseSpMV`
+  (rejected by the source check).
+
 ## 2026-12-16 — Graph launches sync per node
 
 - A graph launch no longer brings every GPU-resident allocation back when it is enqueued (the

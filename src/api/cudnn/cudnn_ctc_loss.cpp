@@ -129,20 +129,20 @@ cudnnStatus_t cudnnCreateCTCLossDescriptor(void** ctcDesc) {
 }
 
 cudnnStatus_t cudnnDestroyCTCLossDescriptor(void* ctcDesc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc);
     delete static_cast<CTCLossDesc*>(ctcDesc);
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, int blankLabel) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc);
     if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, int* blankLabel) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc, blankLabel);
     if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
     *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
     return CUDNN_STATUS_SUCCESS;
@@ -151,7 +151,7 @@ cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, int* blankLabel) {
 // Extended descriptor (gradMode)
 cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int blankLabel,
                                           int /*gradMode*/, int /*paddingMode*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc);
     if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
     return CUDNN_STATUS_SUCCESS;

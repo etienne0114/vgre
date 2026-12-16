@@ -63,9 +63,27 @@ static std::vector<std::string> splitParams(std::string p) {
     return out;
 }
 
-// VGRE_HOST_ARGS(...) at src[j]: "" when it names every pointer parameter of `params` and
-// none of them is an array of pointers, else the reason.
-static std::string checkHostArgs(const std::string& src, size_t j, const std::string& params) {
+// Where VGRE_HOST_ARGS is allowed. A call's operands must all be its pointer arguments:
+//  - files whose calls reach device memory through handles (cuDNN's backend, graph, RNN,
+//    attention and dropout APIs, cufftXt) keep VGRE_HOST_ACCESS();
+//  - so do calls taking a handle that holds device pointers (cuSPARSE's generic-API
+//    descriptors, cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
+//    descriptors, NCCL communicators, cufftXt descriptors);
+//  - and every pointer parameter must point to plain values (numbers, complex, half; void
+//    for data) — a pointer to a struct or a handle may lead to more device memory.
+static const std::regex kArgsExcludedFile(
+    R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cudnn_dropout|cudnn_rnn|cufft_xt)\.cpp$)");
+static const std::regex kHoldsPointers(
+    R"(\b(cusparse(?!MatDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt\w*|ncclComm_t)\b)");
+static const std::regex kValuePointee(
+    R"(^(void|bool|char|short|int|long|long long|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal)$)");
+
+// VGRE_HOST_ARGS(...) at src[j]: "" when it names every pointer parameter of `params`, all
+// of them point to plain values and no parameter is a handle holding device pointers, else
+// the reason.
+static std::string checkHostArgs(const std::string& rel, const std::string& src, size_t j,
+                                 const std::string& params) {
+    if (std::regex_match(rel, kArgsExcludedFile)) return "this file's calls reach device memory through handles";
     const size_t open = j + std::strlen("VGRE_HOST_ARGS(");
     const size_t close = src.find(')', open);
     if (close == std::string::npos) return "an unterminated VGRE_HOST_ARGS";
@@ -78,6 +96,7 @@ static std::string checkHostArgs(const std::string& src, size_t j, const std::st
         std::string p = raw;
         if (p.find_first_not_of(" \t\r\n") == std::string::npos || std::regex_match(p, std::regex(R"(\s*void\s*)")))
             continue;
+        if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;
         if (std::count(p.begin(), p.end(), '*') > 1 || p.find('[') != std::string::npos)
@@ -87,6 +106,16 @@ static std::string checkHostArgs(const std::string& src, size_t j, const std::st
         for (auto it = std::sregex_iterator(p.begin(), p.end(), kIdent);
              it != std::sregex_iterator(); ++it)
             last = it->str();
+        std::string pointee = p.substr(0, p.rfind('*'));
+        pointee = std::regex_replace(pointee, std::regex(R"(\b(const|volatile|struct|signed|unsigned)\b)"), " ");
+        {
+            std::istringstream words(pointee);
+            std::string w, joined;
+            while (words >> w) joined += (joined.empty() ? "" : " ") + w;
+            pointee = joined.empty() ? "int" : joined;
+        }
+        if (!std::regex_match(pointee, kValuePointee))
+            return "pointer parameter '" + last + "' points to " + pointee + ", not plain values";
         if (std::find(named.begin(), named.end(), last) == named.end())
             return "pointer parameter '" + last + "' is not named in VGRE_HOST_ARGS";
     }
@@ -159,7 +188,7 @@ int main(int argc, char** argv) {
                         const size_t open = lineStart + (size_t)m.position(0) + (size_t)m.length(0);
                         if (src.compare(j, 15, "VGRE_HOST_ARGS(") == 0) {
                             ++precise;
-                            const std::string why = checkHostArgs(src, j, src.substr(open, i - open));
+                            const std::string why = checkHostArgs(relS, src, j, src.substr(open, i - open));
                             if (!why.empty()) {
                                 std::printf("FAIL: %s: %s: %s\n", rel, name.c_str(), why.c_str());
                                 ++missing;

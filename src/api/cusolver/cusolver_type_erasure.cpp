@@ -122,7 +122,7 @@ cusolverStatus_t cusolverDnXpotrf_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, workspaceInBytesOnDevice, workspaceInBytesOnHost);
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     char uplo = fillModeToChar(fillMode);
     int lwork = 0;

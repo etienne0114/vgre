@@ -15,7 +15,7 @@ cudnnStatus_t cudnnPoolingForward(
     const void* beta,
     cudnnTensorDescriptor_t /*yDesc*/, void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, beta, y);
     if (!pd || !xDesc || !x || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
     auto* p=(PoolDesc*)pd; auto* xt=(TensorDesc*)xDesc;
@@ -88,7 +88,7 @@ cudnnStatus_t cudnnPoolingBackward(
     const void* beta,
     cudnnTensorDescriptor_t dxDesc, void* dx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     if (!pd || !yDesc || !dyDesc || !xDesc || !dxDesc || !y || !dy || !x || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

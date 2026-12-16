@@ -67,7 +67,7 @@ cudnnStatus_t cudnnGetConvolutionForwardWorkspaceSize(
     cudnnConvolutionDescriptor_t convDesc,
     cudnnTensorDescriptor_t yDesc, int algo, size_t* size)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(size);
     if (!size) return CUDNN_STATUS_INVALID_VALUE;
     // Workspace is only needed for im2col-based algorithms.
     // im2col buffer: (N × outH × outW) rows × (C × KH × KW) cols of float.
@@ -281,7 +281,7 @@ cudnnStatus_t cudnnGetConvolutionBackwardDataWorkspaceSize(
     cudnnConvolutionDescriptor_t, cudnnTensorDescriptor_t,
     cudnnConvolutionBwdDataAlgo_t, size_t* size)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(size);
     if (size) *size = 0;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -368,7 +368,7 @@ cudnnStatus_t cudnnGetConvolutionBackwardFilterWorkspaceSize(
     cudnnConvolutionDescriptor_t, cudnnFilterDescriptor_t,
     cudnnConvolutionBwdFilterAlgo_t, size_t* size)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(size);
     if (size) *size = 0;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -463,7 +463,7 @@ cudnnStatus_t cudnnConvolutionBiasActivationForward(
     cudnnActivationDescriptor_t activationDesc,
     cudnnTensorDescriptor_t yDesc,    void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha1, x, w, workspace, alpha2, z, bias, y);
     if (!xDesc || !wDesc || !convDesc || !yDesc || !x || !w || !y || !alpha1 || !alpha2)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -540,7 +540,7 @@ cudnnStatus_t cudnnConvolutionBackwardBias(
     const void* beta,
     cudnnTensorDescriptor_t dbDesc, void* db)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, dy, beta, db);
     if (!dyDesc || !dbDesc || !dy || !db || !alpha || !beta)
         return CUDNN_STATUS_BAD_PARAM;
 

@@ -26,6 +26,14 @@ typedef void* cublasHandle_t;
 int cublasCreate_v2(cublasHandle_t* handle);
 int cublasDestroy_v2(cublasHandle_t handle);
 int cublasSscal_v2(cublasHandle_t handle, int n, const float* alpha, float* x, int incx);
+typedef void* cudnnHandle_t;
+typedef void* cudnnTensorDescriptor_t;
+int cudnnCreate(cudnnHandle_t* handle);
+int cudnnDestroy(cudnnHandle_t handle);
+int cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
+int cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
+int cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int format, int dataType, int n, int c, int h, int w);
+int cudnnScaleTensor(cudnnHandle_t handle, cudnnTensorDescriptor_t yDesc, void* y, const void* alpha);
 }
 
 namespace fe = vgre::compiler::frontend;
@@ -206,6 +214,30 @@ int main() {
     CHECK(same(d2h(dy), want, "cuBLAS operand"), "cuBLAS operand");
     CHECK(same(d2h(dz), wantZ, "untouched z"), "z not an operand");
     cublasDestroy_v2(h);
+
+    // 6e. Another library (cuDNN) also syncs only its operand: z, GPU-written, stays.
+    {
+        cudnnHandle_t dnn = nullptr;
+        cudnnTensorDescriptor_t desc = nullptr;
+        CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateTensorDescriptor(&desc) == 0, "cuDNN handle and descriptor");
+        CHECK(cudnnSetTensor4dDescriptor(desc, 0 /* NCHW */, 0 /* FLOAT */, 1, 1, 1, N) == 0, "descriptor");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, dy), "launch on y"); step(1.0f);
+        const float s3 = 3.0f;
+        CHECK(cudnnScaleTensor(dnn, desc, dy, &s3) == 0, "cudnnScaleTensor on y");
+        for (float& v : want) v *= s3;
+        CHECK(saxpy(2.0f, dx, dy), "launch after cuDNN"); step(2.0f);
+        CHECK(same(d2h(dy), want, "after cuDNN"), "cuDNN result reaches the GPU");
+        uint64_t upR0, downR0, heldR0;
+        stats(upR0, downR0, heldR0);
+        CHECK(same(d2h(dz), wantZ, "z after cuDNN"), "z after cuDNN");
+        uint64_t upR1, downR1, heldR1;
+        stats(upR1, downR1, heldR1);
+        CHECK(downR1 - downR0 == 1, "z was still on the GPU after the cuDNN call");
+        cudnnDestroyTensorDescriptor(desc);
+        cudnnDestroy(dnn);
+    }
 
     // 6c. A graph — kernel, memset, kernel, D2H copy — replayed: each node syncs what it
     //     touches when it runs on the stream; z, GPU-written and not in the graph, stays

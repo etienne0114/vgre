@@ -646,7 +646,7 @@ static cufftResult_t dct3_1d(const T* in, T* out, int N) {
 extern "C" {
 
 cufftResult_t cufftExecC2C(cufftHandle plan, void *idata, void *odata, int direction) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_C2C) return CUFFT_INVALID_TYPE;
@@ -654,7 +654,7 @@ cufftResult_t cufftExecC2C(cufftHandle plan, void *idata, void *odata, int direc
 }
 
 cufftResult_t cufftExecZ2Z(cufftHandle plan, void *idata, void *odata, int direction) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_Z2Z) return CUFFT_INVALID_TYPE;
@@ -662,7 +662,7 @@ cufftResult_t cufftExecZ2Z(cufftHandle plan, void *idata, void *odata, int direc
 }
 
 cufftResult_t cufftExecR2C(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_R2C) return CUFFT_INVALID_TYPE;
@@ -670,7 +670,7 @@ cufftResult_t cufftExecR2C(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecC2R(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_C2R) return CUFFT_INVALID_TYPE;
@@ -678,7 +678,7 @@ cufftResult_t cufftExecC2R(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecD2Z(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_D2Z) return CUFFT_INVALID_TYPE;
@@ -686,7 +686,7 @@ cufftResult_t cufftExecD2Z(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecZ2D(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_Z2D) return CUFFT_INVALID_TYPE;
@@ -694,7 +694,7 @@ cufftResult_t cufftExecZ2D(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecR16C(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_R16C) return CUFFT_INVALID_TYPE;
@@ -702,7 +702,7 @@ cufftResult_t cufftExecR16C(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecC16R(cufftHandle plan, void *idata, void *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_C16R) return CUFFT_INVALID_TYPE;
@@ -710,7 +710,7 @@ cufftResult_t cufftExecC16R(cufftHandle plan, void *idata, void *odata) {
 }
 
 cufftResult_t cufftExecC16C(cufftHandle plan, void *idata, void *odata, int direction) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_C16C) return CUFFT_INVALID_TYPE;
@@ -718,7 +718,7 @@ cufftResult_t cufftExecC16C(cufftHandle plan, void *idata, void *odata, int dire
 }
 
 cufftResult_t cufftExecC16BFC(cufftHandle plan, void *idata, void *odata, int direction) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_C16BFC) return CUFFT_INVALID_TYPE;
@@ -762,7 +762,7 @@ cufftResult_t cufftExecC16BFC(cufftHandle plan, void *idata, void *odata, int di
 }
 
 cufftResult_t cufftExecDCT2(cufftHandle plan, float *idata, float *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_DCT2) return CUFFT_INVALID_TYPE;
@@ -776,7 +776,7 @@ cufftResult_t cufftExecDCT2(cufftHandle plan, float *idata, float *odata) {
 }
 
 cufftResult_t cufftExecDCT3(cufftHandle plan, float *idata, float *odata) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     if (p.type != CUFFT_DCT3) return CUFFT_INVALID_TYPE;
