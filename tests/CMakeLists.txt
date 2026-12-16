@@ -3002,6 +3002,12 @@ target_link_libraries(test_vulkan_residency PRIVATE vgre Threads::Threads)
 add_test(NAME VulkanResidency COMMAND test_vulkan_residency)
 set_tests_properties(VulkanResidency PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
 
+# The same rule for the Metal tier's resident buffers (Apple; skips elsewhere).
+add_executable(test_metal_residency api/test_metal_residency.cpp)
+target_link_libraries(test_metal_residency PRIVATE vgre Threads::Threads)
+add_test(NAME MetalResidency COMMAND test_metal_residency)
+set_tests_properties(MetalResidency PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+
 # Automatic GPU selection's tier choice under drifting timings.
 add_executable(test_tier_chooser unit/test_tier_chooser.cpp)
 target_include_directories(test_tier_chooser PRIVATE ${CMAKE_SOURCE_DIR}/include)

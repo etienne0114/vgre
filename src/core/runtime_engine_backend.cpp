@@ -348,6 +348,18 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         std::lock_guard<std::mutex> lock(bk->autoMu);
         tryGpu = bk->autoStats[bucket].choose() == vgre::core::TierChooser::Gpu;
     }
+    // CUDA's rule lets cudaMalloc memory stay in GPU memory (Vulkan) or Metal buffers between
+    // launches; managed memory must stay readable by the host after a synchronize, so it never does.
+    auto residentOk = [this](const void *base) {
+        for (const auto &mm : deviceMemManagers_) {
+            size_t n = 0;
+            bool managed = false;
+            DeviceId dev = 0;
+            unsigned int flags = 0;
+            if (mm && mm->getPointerAttributes(const_cast<void *>(base), n, managed, dev, flags)) return !managed;
+        }
+        return false;
+    };
     if (tryGpu) {
         const auto g0 = std::chrono::steady_clock::now();
         // Pointer arguments must be VGRE allocations (on any device's manager).
@@ -362,18 +374,6 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
         fe::Extent b{blockDim.x, blockDim.y, blockDim.z};
         std::string why;
-        // CUDA's rule lets cudaMalloc memory stay in GPU memory between launches; managed
-        // memory must stay readable by the host after a synchronize, so it never does.
-        auto residentOk = [this](const void *base) {
-            for (const auto &mm : deviceMemManagers_) {
-                size_t n = 0;
-                bool managed = false;
-                DeviceId dev = 0;
-                unsigned int flags = 0;
-                if (mm && mm->getPointerAttributes(const_cast<void *>(base), n, managed, dev, flags)) return !managed;
-            }
-            return false;
-        };
         ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why, residentOk);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
         else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
@@ -385,8 +385,6 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         }
     }
     if (!ranOnGpu && bk->metal) {
-        // The Metal tier copies allocations in and out: host memory must be current.
-        VGRE_HOST_ACCESS();
         auto resolve = [this](const void *p, const void *&base, size_t &bytes) {
             for (const auto &mm : deviceMemManagers_) {
                 void *b = nullptr;
@@ -398,7 +396,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         std::string why;
         ranOnGpu = bk->metal->launch(fe::Extent{gridDim.x, gridDim.y, gridDim.z},
                                      fe::Extent{blockDim.x, blockDim.y, blockDim.z}, args, bk->numArgs,
-                                     sharedMem, resolve, &why);
+                                     sharedMem, resolve, &why, residentOk);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
         else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
     }

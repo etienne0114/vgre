@@ -5,10 +5,15 @@
 
 #include "vgre/compiler/frontend/msl_codegen.h"
 #include "vgre/compiler/frontend/parser.h"
+#include "vgre/core/device_residency.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <vector>
 
 #if defined(__APPLE__)
@@ -22,6 +27,7 @@ namespace frontend {
 namespace {
 
 std::atomic<uint64_t> g_buffers{0}, g_launches{0};
+std::atomic<uint64_t> g_resUploads{0}, g_resDownloads{0};
 
 bool translateModule(const Module& m, const std::string& name, MslKernel& mk, std::string& err) {
     const Kernel* k = nullptr;
@@ -113,6 +119,127 @@ const Rt& rt() {
     static const Rt r = initRt();
     return r;
 }
+
+// Resident allocations (CUDA's memcpy rule, vgre/core/device_residency.h): a runtime
+// allocation keeps a shared-storage Metal buffer between launches. A launch copies the
+// host bytes in only when the host changed them (HostNewer), and what the kernel writes
+// stays in the buffer (GpuNewer) until a host operation needs it. The store's mutex
+// orders launches and hooks.
+enum class ResState { Clean, GpuNewer, HostNewer };
+struct Resident {
+    size_t bytes = 0;
+    id buffer = nullptr;
+    ResState state = ResState::HostNewer;
+    uint64_t used = 0;   // the launch that last bound it (eviction order)
+};
+struct ResidentStore {
+    std::mutex mu;
+    std::map<uintptr_t, Resident> byBase;
+    uint64_t launches = 0;
+};
+ResidentStore& store() {
+    static ResidentStore* s = new ResidentStore();   // never destroyed, like the device
+    return *s;
+}
+std::atomic<bool> g_anyResident{false};
+
+bool residencyEnabled() {
+    static const bool off = [] {
+        const char* e = std::getenv("VGRE_METAL_RESIDENT");
+        return e && !std::strcmp(e, "0");
+    }();
+    return rt().ok && !off;
+}
+
+void* contentsOf(const Resident& r) { return rt().msg<void*>(r.buffer, "contents"); }
+
+// Bring a GPU-written allocation back to the host.
+void syncDown(uintptr_t base, Resident& r) {
+    if (r.state != ResState::GpuNewer) return;
+    std::memcpy(reinterpret_cast<void*>(base), contentsOf(r), r.bytes);
+    ++g_resDownloads;
+    r.state = ResState::Clean;
+}
+
+void dropLocked(std::map<uintptr_t, Resident>::iterator it, bool keepData) {
+    ResidentStore& st = store();
+    if (keepData) syncDown(it->first, it->second);
+    rt().release(it->second.buffer);
+    st.byBase.erase(it);
+    if (st.byBase.empty()) g_anyResident.store(false);
+}
+
+template <typename F>
+void forOverlapping(uintptr_t p, size_t n, F&& f) {
+    auto& m = store().byBase;
+    const uintptr_t end = p + std::max<size_t>(n, 1);
+    std::vector<std::map<uintptr_t, Resident>::iterator> hits;
+    for (auto it = m.lower_bound(end); it != m.begin();) {
+        --it;
+        if (it->first + std::max<size_t>(it->second.bytes, 1) <= p) break;
+        hits.push_back(it);
+    }
+    for (auto& h : hits) f(h);
+}
+
+void hookAll() {
+    if (!g_anyResident.load()) return;
+    std::lock_guard<std::mutex> lock(store().mu);
+    for (auto& [base, r] : store().byBase) {
+        syncDown(base, r);
+        r.state = ResState::HostNewer;
+    }
+}
+void hookRange(const void* p, size_t n, bool write) {
+    if (!g_anyResident.load()) return;
+    std::lock_guard<std::mutex> lock(store().mu);
+    forOverlapping((uintptr_t)p, n, [&](std::map<uintptr_t, Resident>::iterator it) {
+        syncDown(it->first, it->second);
+        if (write) it->second.state = ResState::HostNewer;
+    });
+}
+void hookRelease(const void* p, size_t n) {
+    if (!g_anyResident.load()) return;
+    std::lock_guard<std::mutex> lock(store().mu);
+    std::vector<uintptr_t> gone;
+    forOverlapping((uintptr_t)p, n, [&](std::map<uintptr_t, Resident>::iterator it) { gone.push_back(it->first); });
+    for (uintptr_t b : gone) dropLocked(store().byBase.find(b), false);
+}
+const core::residency::Hooks kHooks{hookAll, hookRange, hookRelease};
+
+// The resident buffer of allocation [base, base + bytes), made on first use and filled
+// when the host changed it; nullptr when no buffer can be made even after evicting the
+// allocations this launch does not use. Called with the store's mutex held.
+Resident* residentFor(uintptr_t base, size_t bytes, uint64_t launch) {
+    ResidentStore& st = store();
+    auto it = st.byBase.find(base);
+    if (it != st.byBase.end() && it->second.bytes != bytes) { dropLocked(it, false); it = st.byBase.end(); }
+    if (it == st.byBase.end()) {
+        core::residency::install(&kHooks);
+        Resident r;
+        r.bytes = bytes;
+        for (int attempt = 0; attempt < 2 && !r.buffer; ++attempt) {
+            if (attempt) {
+                std::vector<uintptr_t> victims;
+                for (auto& [b, v] : st.byBase) if (v.used != launch) victims.push_back(b);
+                if (victims.empty()) break;
+                for (uintptr_t b : victims) dropLocked(st.byBase.find(b), true);
+            }
+            r.buffer = rt().msg<id>(rt().device, "newBufferWithLength:options:", (NSUInteger)bytes, (NSUInteger)0);
+        }
+        if (!r.buffer) return nullptr;
+        it = st.byBase.emplace(base, r).first;
+        g_anyResident.store(true);
+    }
+    Resident& r = it->second;
+    if (r.state == ResState::HostNewer) {
+        std::memcpy(contentsOf(r), reinterpret_cast<const void*>(base), bytes);
+        ++g_resUploads;
+        r.state = ResState::Clean;
+    }
+    r.used = launch;
+    return &r;
+}
 #endif  // __APPLE__
 
 }  // namespace
@@ -193,8 +320,18 @@ std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string& sourc
     return std::unique_ptr<MetalKernel>(new MetalKernel(std::move(impl)));
 }
 
+bool MetalKernel::residencyActive() { return residencyEnabled(); }
+
+void MetalKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident) {
+    uploads = g_resUploads.load();
+    downloads = g_resDownloads.load();
+    std::lock_guard<std::mutex> lock(store().mu);
+    resident = store().byBase.size();
+}
+
 bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
-                         size_t sharedBytes, const RangeResolver& resolve, std::string* why) {
+                         size_t sharedBytes, const RangeResolver& resolve, std::string* why,
+                         const ResidentFilter& residentOk) {
     auto decline = [&](const std::string& m) { if (why) *why = m; return false; };
     const Rt& r = rt();
     const MslKernel& mk = impl_->mk;
@@ -209,14 +346,14 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         return decline("threadgroup memory beyond the device's " + std::to_string(r.maxThreadgroupMemory) + " bytes");
 
     // Each distinct allocation once; pointers into it carry their byte offsets.
-    struct Alloc { const void* base; size_t bytes; bool write; };
+    struct Alloc { const void* base; size_t bytes; bool write; bool wantResident; Resident* res; };
     std::vector<Alloc> allocs;
     std::vector<int> bufOf(mk.params.size(), -1);
-    std::vector<uint8_t> block_(mk.argBytes, 0);
+    std::vector<uint8_t> argBlock(mk.argBytes, 0);
     for (size_t i = 0; i < mk.params.size(); ++i) {
         const MslParam& p = mk.params[i];
         if (!args[i]) return decline("a missing argument");
-        if (!p.pointer) { std::memcpy(block_.data() + p.offset, args[i], p.bytes); continue; }
+        if (!p.pointer) { std::memcpy(argBlock.data() + p.offset, args[i], p.bytes); continue; }
         const void* ptr = *static_cast<void* const*>(args[i]);
         if (!ptr) continue;   // a null pointer: an unused placeholder buffer
         const void* base = nullptr;
@@ -224,25 +361,43 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         if (!resolve || !resolve(ptr, base, bytes) || bytes == 0) return decline("a pointer outside every known allocation");
         int a = -1;
         for (size_t j = 0; j < allocs.size(); ++j) if (allocs[j].base == base) { a = (int)j; break; }
-        if (a < 0) { a = (int)allocs.size(); allocs.push_back({base, bytes, false}); }
+        if (a < 0) { a = (int)allocs.size(); allocs.push_back({base, bytes, false, false, nullptr}); }
         allocs[a].write |= p.writable;
         bufOf[i] = a;
         const uint64_t off = (uint64_t)((const uint8_t*)ptr - (const uint8_t*)base);
-        std::memcpy(block_.data() + p.offset, &off, 8);
+        std::memcpy(argBlock.data() + p.offset, &off, 8);
+    }
+    const bool residentMode = residentOk && residencyEnabled();
+    for (Alloc& a : allocs) {
+        a.wantResident = residentMode && residentOk(a.base);
+        // what another GPU tier holds of this allocation comes back to the host first
+        core::residency::othersRange(&kHooks, a.base, a.bytes, a.write);
+        // and so does this tier's own resident copy, for a launch that copies it instead
+        if (!a.wantResident) hookRange(a.base, a.bytes, a.write);
     }
 
+    std::unique_lock<std::mutex> resLock(store().mu, std::defer_lock);
+    if (residentMode) resLock.lock();
+    const uint64_t launchId = residentMode ? ++store().launches : 0;
     Pool pool(r);
-    std::vector<id> bufs;
-    auto releaseAll = [&]() { for (id b : bufs) r.release(b); };
-    for (const Alloc& a : allocs) {
+    std::vector<id> owned;   // the per-launch buffers (non-resident allocations)
+    std::vector<id> bufs(allocs.size(), nullptr);
+    auto releaseOwned = [&]() { for (id b : owned) r.release(b); };
+    for (size_t j = 0; j < allocs.size(); ++j) {
+        Alloc& a = allocs[j];
+        if (a.wantResident && (a.res = residentFor((uintptr_t)a.base, a.bytes, launchId))) {
+            bufs[j] = a.res->buffer;
+            continue;
+        }
         id b = r.msg<id>(r.device, "newBufferWithBytes:length:options:", a.base, (NSUInteger)a.bytes, (NSUInteger)0);
-        if (!b) { releaseAll(); return decline("no Metal buffer for a " + std::to_string(a.bytes) + "-byte allocation"); }
-        bufs.push_back(b);
+        if (!b) { releaseOwned(); return decline("no Metal buffer for a " + std::to_string(a.bytes) + "-byte allocation"); }
+        owned.push_back(b);
+        bufs[j] = b;
     }
     id placeholder = nullptr;
     id cb = r.msg<id>(r.queue, "commandBuffer");
     id enc = cb ? r.msg<id>(cb, "computeCommandEncoder") : nullptr;
-    if (!enc) { releaseAll(); return decline("no Metal command encoder"); }
+    if (!enc) { releaseOwned(); return decline("no Metal command encoder"); }
     r.msg<void>(enc, "setComputePipelineState:", impl_->pipeline);
     for (size_t i = 0; i < mk.params.size(); ++i) {
         if (!mk.params[i].pointer) continue;
@@ -254,7 +409,7 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         }
         r.msg<void>(enc, "setBuffer:offset:atIndex:", b, (NSUInteger)0, (NSUInteger)mk.params[i].buffer);
     }
-    r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)block_.data(), (NSUInteger)block_.size(),
+    r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)argBlock.data(), (NSUInteger)argBlock.size(),
                 (NSUInteger)mk.argBuffer);
     if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
     const MTLSize g{grid.x, grid.y, grid.z}, t{block.x, block.y, block.z};
@@ -263,18 +418,26 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
     r.msg<void>(cb, "commit");
     r.msg<void>(cb, "waitUntilCompleted");
     const NSInteger status = r.msg<NSInteger>(cb, "status");
-    if (status != 4) {   // MTLCommandBufferStatusCompleted
+    const bool ok = status == 4;   // MTLCommandBufferStatusCompleted
+    // Resident allocations the kernel may have written: the buffer is newer (on a GPU
+    // error the host bytes are still what the kernel was given, and the buffer may be
+    // partly written: it is refreshed from the host before its next use).
+    for (Alloc& a : allocs)
+        if (a.res && a.write)
+            a.res->state = ok ? ResState::GpuNewer
+                              : (a.res->state == ResState::GpuNewer ? ResState::GpuNewer : ResState::HostNewer);
+    if (!ok) {
         const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
-        releaseAll();
+        releaseOwned();
         r.release(placeholder);
         return decline(m);
     }
     for (size_t j = 0; j < allocs.size(); ++j)
-        if (allocs[j].write)
+        if (allocs[j].write && !allocs[j].res)
             std::memcpy(const_cast<void*>(allocs[j].base), r.msg<void*>(bufs[j], "contents"), allocs[j].bytes);
-    g_buffers += allocs.size();
+    g_buffers += owned.size();
     ++g_launches;
-    releaseAll();
+    releaseOwned();
     r.release(placeholder);
     return true;
 }
@@ -291,8 +454,14 @@ std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string&, cons
     return nullptr;
 }
 
+bool MetalKernel::residencyActive() { return false; }
+
+void MetalKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident) {
+    uploads = downloads = resident = 0;
+}
+
 bool MetalKernel::launch(const Extent&, const Extent&, void* const*, int, size_t, const RangeResolver&,
-                         std::string* why) {
+                         std::string* why, const ResidentFilter&) {
     if (why) *why = "no Metal device";
     return false;
 }

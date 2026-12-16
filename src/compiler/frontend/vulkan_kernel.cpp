@@ -1331,6 +1331,10 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         bindingBuf[(size_t)sk.lockBinding] = bufs.size();
         bufs.push_back(lb);
     }
+    // What another GPU tier (Metal's resident buffers) holds of these allocations comes
+    // back to the host first, and what this kernel writes there is stale afterwards.
+    for (const Buf& b : bufs)
+        if (b.alloc) core::residency::othersRange(&kResidencyHooks, b.host, b.bytes, b.written);
 
     std::lock_guard<std::mutex> lock(d.mu);
     VkDescriptorPool dpool = 0;

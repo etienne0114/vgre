@@ -1,0 +1,266 @@
+// Device memory resident in Metal buffers between launches (CUDA's memcpy rule) on the
+// Metal tier (VGRE_EXEC_BACKEND=metal): vgre_malloc allocations keep a shared-storage
+// Metal buffer, a launch uploads only what the host changed and leaves what it wrote in
+// the buffer. Every way the host reaches device memory must see the GPU's results and
+// every host change must reach the GPU:
+//   - a chain of launches uploads each input once and downloads only at the D2H copy
+//   - a partial H2D copy, a memset and a D2D copy into GPU-written allocations
+//   - a CPU-tier kernel, a cuBLAS call between Metal launches
+//   - a Vulkan-tier kernel (MoltenVK, when present) between Metal launches, both ways
+//   - an allocation freed while GPU-written, then a new one (possibly at its address)
+//   - managed memory, which stays readable by the host after a synchronize
+// Exits 77 (skipped) without a Metal device (every platform but Apple's).
+#undef NDEBUG
+#include "vgre/api/vgre_c_api.h"
+#include "vgre/compiler/frontend/metal_kernel.h"
+#include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/core/runtime_engine.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+extern "C" {
+typedef void* cublasHandle_t;
+int cublasCreate_v2(cublasHandle_t* handle);
+int cublasDestroy_v2(cublasHandle_t handle);
+int cublasSscal_v2(cublasHandle_t handle, int n, const float* alpha, float* x, int incx);
+}
+
+namespace fe = vgre::compiler::frontend;
+
+static int g_fail = 0;
+#define CHECK(c, m) do { if (!(c)) { std::printf("FAIL: %s (line %d)\n", m, __LINE__); ++g_fail; } } while (0)
+
+static void setEnv(const char* k, const char* v) {
+#if defined(_WIN32)
+    _putenv_s(k, v);
+#else
+    setenv(k, v, 1);
+#endif
+}
+
+static const char* kSaxpy = R"(
+extern "C" __global__ void mres_saxpy(float a, const float* x, float* y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = a * x[i] + y[i];
+})";
+static const char* kAddOne = R"(
+extern "C" __global__ void mres_addone_cpu(float* y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = y[i] + 1.0f;
+})";
+static const char* kTwiceVk = R"(
+extern "C" __global__ void mres_twice_vk(float* y, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) y[i] = y[i] * 2.0f;
+})";
+
+static const int N = 1000;
+static const size_t kBytes = N * sizeof(float);
+
+static uint64_t g_saxpy = 0, g_addOneCpu = 0, g_twiceVk = 0;
+
+static bool saxpy(float a, void* x, void* y) {
+    int n = N;
+    void* args[] = {&a, &x, &y, &n};
+    uint32_t grid[3] = {(N + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
+    return vgre_launch_kernel(g_saxpy, grid, block, args, 4, 0, 0) == VGRE_SUCCESS;
+}
+static bool unary(uint64_t kid, void* y) {
+    int n = N;
+    void* args[] = {&y, &n};
+    uint32_t grid[3] = {(N + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
+    return vgre_launch_kernel(kid, grid, block, args, 2, 0, 0) == VGRE_SUCCESS;
+}
+static std::vector<float> d2h(void* d) {
+    std::vector<float> h(N, -7.0f);
+    CHECK(vgre_memcpy(h.data(), d, kBytes, VGRE_MEMCPY_DEVICE_TO_HOST) == VGRE_SUCCESS, "D2H");
+    return h;
+}
+static void h2d(void* d, const std::vector<float>& h) {
+    CHECK(vgre_memcpy(d, h.data(), h.size() * sizeof(float), VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS, "H2D");
+}
+static bool same(const std::vector<float>& got, const std::vector<float>& want, const char* what) {
+    for (int i = 0; i < N; ++i)
+        if (got[(size_t)i] != want[(size_t)i]) {
+            std::printf("  %s: element %d is %g, expected %g\n", what, i, got[(size_t)i], want[(size_t)i]);
+            return false;
+        }
+    return true;
+}
+static void stats(uint64_t& up, uint64_t& down, uint64_t& held) { fe::MetalKernel::residencyStats(up, down, held); }
+
+int main() {
+    std::string dev;
+    if (!fe::MetalKernel::deviceAvailable(&dev)) {
+        std::printf("SKIP: no Metal device (%s)\n", dev.c_str());
+        return 77;
+    }
+    if (!fe::MetalKernel::residencyActive()) {
+        std::printf("SKIP: resident Metal buffers are off on %s (VGRE_METAL_RESIDENT=0)\n", dev.c_str());
+        return 77;
+    }
+    std::printf("Metal device: %s\n", dev.c_str());
+    CHECK(vgre_init() == VGRE_SUCCESS, "init");
+    auto& eng = vgre::core::RuntimeEngine::instance();
+    setEnv("VGRE_EXEC_BACKEND", "metal");
+    CHECK(vgre_register_kernel("mres_saxpy", kSaxpy, &g_saxpy) == VGRE_SUCCESS, "register saxpy");
+    CHECK(eng.backendKernelTierByName("mres_saxpy") == 5, "saxpy is on the Metal tier");
+    setEnv("VGRE_EXEC_BACKEND", "cp");   // this one runs on the CPU's compiled tier
+    CHECK(vgre_register_kernel("mres_addone_cpu", kAddOne, &g_addOneCpu) == VGRE_SUCCESS, "register addone");
+    std::string vkDev;
+    setEnv("VGRE_VULKAN_HOST_IMPORT", "0");   // MoltenVK keeps its own resident copies too
+    const bool vulkan = fe::VulkanKernel::deviceAvailable(&vkDev);
+    if (vulkan) {
+        setEnv("VGRE_EXEC_BACKEND", "vulkan");
+        CHECK(vgre_register_kernel("mres_twice_vk", kTwiceVk, &g_twiceVk) == VGRE_SUCCESS, "register twice");
+    }
+    std::printf("Vulkan device: %s\n", vulkan ? vkDev.c_str() : ("none (" + vkDev + ")").c_str());
+    setEnv("VGRE_EXEC_BACKEND", "metal");
+
+    std::vector<float> hx(N), hy(N);
+    for (int i = 0; i < N; ++i) { hx[(size_t)i] = 0.25f * (float)(i % 97); hy[(size_t)i] = 3.0f - (float)(i % 13); }
+    void *dx = nullptr, *dy = nullptr, *dz = nullptr;
+    CHECK(vgre_malloc(&dx, kBytes) == VGRE_SUCCESS && vgre_malloc(&dy, kBytes) == VGRE_SUCCESS &&
+              vgre_malloc(&dz, kBytes) == VGRE_SUCCESS, "malloc");
+    h2d(dx, hx);
+    h2d(dy, hy);
+    std::vector<float> want = hy;
+    auto step = [&](float a) { for (int i = 0; i < N; ++i) want[(size_t)i] = a * hx[(size_t)i] + want[(size_t)i]; };
+
+    // 1. A chain: each input uploaded once, the result downloaded once, at the D2H copy;
+    //    no per-launch buffers.
+    uint64_t up0, down0, held0, bufs0, launches0;
+    stats(up0, down0, held0);
+    fe::MetalKernel::stats(bufs0, launches0);
+    for (float a : {2.0f, -0.5f, 1.25f}) { CHECK(saxpy(a, dx, dy), "chain launch"); step(a); }
+    uint64_t up1, down1, held1, bufs1, launches1;
+    stats(up1, down1, held1);
+    fe::MetalKernel::stats(bufs1, launches1);
+    std::printf("chain of 3 launches: %llu uploads, %llu downloads, %llu allocations resident, %llu GPU launches\n",
+                (unsigned long long)(up1 - up0), (unsigned long long)(down1 - down0), (unsigned long long)held1,
+                (unsigned long long)(launches1 - launches0));
+    CHECK(launches1 - launches0 == 3, "the chain ran on the Metal GPU");
+    CHECK(eng.backendKernelGpuLaunchesByName("mres_saxpy") >= 3, "the engine counts the GPU launches");
+    CHECK(up1 - up0 == 2, "x and y uploaded once each");
+    CHECK(down1 - down0 == 0, "nothing comes back between launches");
+    CHECK(held1 >= 2, "x and y stay resident");
+    CHECK(bufs1 == bufs0, "no per-launch buffers for resident allocations");
+    CHECK(same(d2h(dy), want, "chain"), "chain result");
+    uint64_t up2, down2, held2;
+    stats(up2, down2, held2);
+    CHECK(down2 - down1 == 1, "y comes back at the D2H copy");
+    CHECK(same(d2h(dy), want, "repeat D2H"), "a second D2H copy of a clean allocation");
+    uint64_t up3, down3, held3;
+    stats(up3, down3, held3);
+    CHECK(down3 == down2 && up3 == up2, "a clean allocation is not copied again");
+
+    // 2. A partial H2D copy into a GPU-written allocation keeps the rest of its contents.
+    CHECK(saxpy(1.0f, dx, dy), "launch"); step(1.0f);
+    std::vector<float> half(N / 2);
+    for (int i = 0; i < N / 2; ++i) half[(size_t)i] = 100.0f + (float)i;
+    CHECK(vgre_memcpy(dy, half.data(), half.size() * sizeof(float), VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS, "half H2D");
+    for (int i = 0; i < N / 2; ++i) want[(size_t)i] = half[(size_t)i];
+    CHECK(saxpy(0.5f, dx, dy), "launch after a partial H2D"); step(0.5f);
+    CHECK(same(d2h(dy), want, "partial H2D"), "partial H2D");
+
+    // 3. A memset of part of a GPU-written allocation.
+    CHECK(saxpy(2.0f, dx, dy), "launch"); step(2.0f);
+    CHECK(vgre_memset(static_cast<char*>(dy) + 40 * sizeof(float), 0, 10 * sizeof(float)) == VGRE_SUCCESS, "memset");
+    for (int i = 40; i < 50; ++i) want[(size_t)i] = 0.0f;
+    CHECK(saxpy(1.0f, dx, dy), "launch after memset"); step(1.0f);
+    CHECK(same(d2h(dy), want, "memset"), "memset");
+
+    // 4. A D2D copy out of a GPU-written allocation, then a kernel on the copy.
+    CHECK(saxpy(-1.0f, dx, dy), "launch"); step(-1.0f);
+    CHECK(vgre_memcpy(dz, dy, kBytes, VGRE_MEMCPY_DEVICE_TO_DEVICE) == VGRE_SUCCESS, "D2D");
+    std::vector<float> wantZ = want;
+    {
+        float a = 3.0f;
+        CHECK(saxpy(a, dx, dz), "launch on the D2D copy");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = a * hx[(size_t)i] + wantZ[(size_t)i];
+    }
+    CHECK(same(d2h(dz), wantZ, "D2D"), "D2D");
+    CHECK(same(d2h(dy), want, "D2D source"), "D2D source unchanged");
+
+    // 5. A CPU-tier kernel between Metal launches reads the GPU's results and its own
+    //    writes reach the next Metal launch.
+    CHECK(saxpy(1.5f, dx, dy), "launch"); step(1.5f);
+    CHECK(unary(g_addOneCpu, dy), "CPU-tier launch");
+    for (float& v : want) v += 1.0f;
+    CHECK(saxpy(-2.0f, dx, dy), "launch after the CPU tier"); step(-2.0f);
+    CHECK(same(d2h(dy), want, "CPU tier"), "CPU tier in between");
+
+    // 6. A library call (cuBLAS) on a GPU-written allocation.
+    cublasHandle_t h = nullptr;
+    CHECK(cublasCreate_v2(&h) == 0, "cublasCreate");
+    CHECK(saxpy(0.75f, dx, dy), "launch"); step(0.75f);
+    const float alpha = -2.0f;
+    CHECK(cublasSscal_v2(h, N, &alpha, static_cast<float*>(dy), 1) == 0, "cublasSscal");
+    for (float& v : want) v *= alpha;
+    CHECK(saxpy(1.0f, dx, dy), "launch after cuBLAS"); step(1.0f);
+    CHECK(same(d2h(dy), want, "cuBLAS"), "cuBLAS in between");
+    cublasDestroy_v2(h);
+
+    // 7. A Vulkan-tier kernel between Metal launches: each GPU tier's results reach the other.
+    if (vulkan) {
+        const uint64_t vk0 = eng.backendKernelGpuLaunchesByName("mres_twice_vk");
+        for (int round = 0; round < 2; ++round) {
+            CHECK(saxpy(0.5f, dx, dy), "Metal launch before Vulkan"); step(0.5f);
+            CHECK(unary(g_twiceVk, dy), "Vulkan launch");
+            for (float& v : want) v *= 2.0f;
+        }
+        CHECK(saxpy(1.0f, dx, dy), "Metal launch after Vulkan"); step(1.0f);
+        CHECK(same(d2h(dy), want, "Vulkan in between"), "Vulkan tier in between");
+        std::printf("Vulkan launches on the GPU: %llu\n",
+                    (unsigned long long)(eng.backendKernelGpuLaunchesByName("mres_twice_vk") - vk0));
+    }
+
+    // 8. Freed while GPU-written; a new allocation of the same size starts from its own data.
+    CHECK(saxpy(1.0f, dx, dy), "launch");
+    uint64_t upF, downF, heldBefore, heldAfter;
+    stats(upF, downF, heldBefore);
+    CHECK(vgre_free(dy) == VGRE_SUCCESS, "free");
+    uint64_t downAfterFree;
+    stats(upF, downAfterFree, heldAfter);
+    CHECK(heldAfter + 1 == heldBefore, "a freed allocation's Metal buffer is released");
+    CHECK(downAfterFree == downF, "a freed allocation is not copied back");
+    void* dw = nullptr;
+    CHECK(vgre_malloc(&dw, kBytes) == VGRE_SUCCESS, "malloc again");
+    std::vector<float> hw(N);
+    for (int i = 0; i < N; ++i) hw[(size_t)i] = (float)(i % 7) - 1.0f;
+    h2d(dw, hw);
+    CHECK(saxpy(1.0f, dx, dw), "launch on the new allocation");
+    for (int i = 0; i < N; ++i) hw[(size_t)i] = hx[(size_t)i] + hw[(size_t)i];
+    CHECK(same(d2h(dw), hw, "new allocation"), "new allocation");
+
+    // 9. Managed memory is never resident: the host reads it directly after a synchronize.
+    float* m = nullptr;
+    CHECK(vgre_malloc_managed(reinterpret_cast<void**>(&m), kBytes) == VGRE_SUCCESS, "malloc managed");
+    uint64_t heldM0, x0, x1;
+    stats(x0, x1, heldM0);
+    for (int i = 0; i < N; ++i) m[i] = 1.0f;
+    CHECK(saxpy(4.0f, dx, m), "launch on managed memory");
+    vgre_synchronize();
+    bool managedOk = true;
+    for (int i = 0; i < N; ++i) managedOk &= m[i] == 4.0f * hx[(size_t)i] + 1.0f;
+    CHECK(managedOk, "managed memory read directly after the launch");
+    uint64_t heldM1;
+    stats(x0, x1, heldM1);
+    CHECK(heldM1 == heldM0, "managed memory gets no resident buffer");
+
+    vgre_free(m);
+    vgre_free(dw);
+    vgre_free(dz);
+    vgre_free(dx);
+    uint64_t upE, downE, heldE;
+    stats(upE, downE, heldE);
+    CHECK(heldE == 0, "every resident buffer is released with its allocation");
+    vgre_shutdown();
+    if (g_fail == 0) std::printf("PASS: Metal-resident device memory follows CUDA's memcpy rule\n");
+    return g_fail == 0 ? 0 : 1;
+}
