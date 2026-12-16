@@ -520,10 +520,10 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
 
 #ifdef VGRE_ENABLE_JIT
   const char *execMode = std::getenv("VGRE_EXEC_BACKEND");
-  const bool vulkanMode = execMode && std::string(execMode) == "vulkan";
+  const bool vulkanMode = execMode && (std::string(execMode) == "vulkan" || std::string(execMode) == "metal");
   std::shared_ptr<BackendKernel> vulkanBk;
   if (vulkanMode && !isPtxModuleSource(source)) {
-    // VGRE_EXEC_BACKEND=vulkan: the GPU tier plus its from-scratch CPU tier; a
+    // VGRE_EXEC_BACKEND=vulkan / metal: the GPU tier plus its from-scratch CPU tier; a
     // kernel outside the front-end's subset still gets the LLVM JIT below.
     vulkanBk = makeBackendKernel(name, source);
   } else if (!isPtxModuleSource(source) && autoGpuSelection()) {

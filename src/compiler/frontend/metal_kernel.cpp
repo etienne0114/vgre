@@ -183,6 +183,13 @@ std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string& sourc
     if (!impl->pipeline) { err = "no Metal pipeline: " + r.errorText(e); return nullptr; }
     impl->maxThreads = r.msg<NSUInteger>(impl->pipeline, "maxTotalThreadsPerThreadgroup");
     impl->staticShared = r.msg<NSUInteger>(impl->pipeline, "staticThreadgroupMemoryLength");
+    if (impl->mk.warp) {   // CUDA warps are SIMD-groups only when those are 32 lanes wide
+        const NSUInteger width = r.msg<NSUInteger>(impl->pipeline, "threadExecutionWidth");
+        if (width != 32) {
+            err = "warp intrinsics need 32-wide SIMD-groups; this device runs " + std::to_string(width);
+            return nullptr;
+        }
+    }
     return std::unique_ptr<MetalKernel>(new MetalKernel(std::move(impl)));
 }
 

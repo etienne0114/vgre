@@ -132,13 +132,15 @@ public:
         sig += "constant uchar* vgre_args [[buffer(" + std::to_string(kMslArgBuffer) + ")]], ";
         if (dynShared_) sig += "threadgroup uchar* vgre_dynsmem [[threadgroup(0)]], ";
         sig += "uint3 vgre_tid [[thread_position_in_threadgroup]], uint3 vgre_bid [[threadgroup_position_in_grid]], "
-               "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]])";
+               "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
+               "uint vgre_lane [[thread_index_in_simdgroup]])";
 
         out.source = prelude() + structs_ + makers_ + protos_ + bodies_ + sig + " {\n" +
-                     "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim};\n" +
+                     "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane};\n" +
                      hoisted_ + decls + body + "}\n";
         out.entry = "vgre_k";
         out.dynamicShared = dynShared_;
+        out.warp = warp_;
     }
 
 private:
@@ -149,6 +151,7 @@ private:
     std::vector<std::map<std::string, Var>> scopes_;
     bool inKernel_ = true;
     bool dynShared_ = false;
+    bool warp_ = false;   // uses warp intrinsics (SIMD-group functions)
     int sharedCount_ = 0;
     Type retType_;
 
@@ -157,7 +160,24 @@ private:
             "#include <metal_stdlib>\n"
             "#include <metal_atomic>\n"
             "using namespace metal;\n"
-            "struct vgre_ctx { uint3 threadIdx; uint3 blockIdx; uint3 blockDim; uint3 gridDim; };\n"
+            "struct vgre_ctx { uint3 threadIdx; uint3 blockIdx; uint3 blockDim; uint3 gridDim; uint lane; };\n"
+            // CUDA's shuffles over `w`-lane segments of a 32-lane SIMD-group: a source lane
+            // outside the caller's segment leaves the caller's own value (PTX shfl.sync)
+            "template <typename T> inline T vgre_shfl(T v, uint src, uint w, uint lane) {\n"
+            "    return simd_shuffle(v, ushort(((lane & ~(w - 1u)) | (src & (w - 1u))) & 31u));\n"
+            "}\n"
+            "template <typename T> inline T vgre_shfl_up(T v, uint d, uint w, uint lane) {\n"
+            "    T r = simd_shuffle(v, ushort((lane - d) & 31u));\n"
+            "    return (int)lane - (int)d >= (int)(lane & ~(w - 1u)) ? r : v;\n"
+            "}\n"
+            "template <typename T> inline T vgre_shfl_down(T v, uint d, uint w, uint lane) {\n"
+            "    T r = simd_shuffle(v, ushort((lane + d) & 31u));\n"
+            "    return lane + d <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
+            "}\n"
+            "template <typename T> inline T vgre_shfl_xor(T v, uint m, uint w, uint lane) {\n"
+            "    T r = simd_shuffle(v, ushort((lane ^ m) & 31u));\n"
+            "    return (lane ^ m) <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
+            "}\n"
             // CUDA's atomicCAS: the strong compare-and-swap, from MSL's weak one
             "template <typename P, typename T> inline T vgre_atomic_cas(P p, T cmp, T val) {\n"
             "    T e = cmp;\n"
@@ -559,6 +579,7 @@ private:
             r.e.t = elem;
             return true;
         }
+        if (warpBuiltin(e, r)) { warp_ = true; return true; }
         if (n == "__syncthreads") {
             arity(e, 0);
             r.s = "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)";
@@ -671,6 +692,68 @@ private:
         return false;
     }
 
+    // Warp intrinsics as SIMD-group functions (Apple GPUs run 32-wide SIMD-groups, formed
+    // from consecutive linear thread indices like CUDA warps; the host checks the width).
+    bool warpBuiltin(const Expr& e, R& r) {
+        const std::string& n = e.str;
+        auto scalar32 = [&](const R& v) {
+            const Type t = valueType(v.e);
+            if (t.ptr || (t.base != Type::Int && t.base != Type::Float))
+                reject("'" + n + "' on a value that is not a 32-bit int or float");
+            Type u = t;
+            u.isConst = false;
+            return u;
+        };
+        if (n == "__shfl_sync" || n == "__shfl_up_sync" || n == "__shfl_down_sync" || n == "__shfl_xor_sync") {
+            if (e.args.size() != 3 && e.args.size() != 4) reject("'" + n + "' takes 3 or 4 arguments");
+            auto v = args(e);
+            const Type t = scalar32(v[1]);
+            const std::string w = e.args.size() == 4 ? "(uint)(" + v[3].s + ")" : std::string("32u");
+            const std::string f = n == "__shfl_sync" ? "vgre_shfl" : n == "__shfl_up_sync" ? "vgre_shfl_up"
+                                : n == "__shfl_down_sync" ? "vgre_shfl_down" : "vgre_shfl_xor";
+            r.s = f + "((" + scalarName(t) + ")(" + v[1].s + "), (uint)(" + v[2].s + "), " + w + ", ctx.lane)";
+            r.e.t = t;
+            return true;
+        }
+        if (n == "__ballot_sync") {
+            arity(e, 2);
+            auto v = args(e);
+            r.s = "(uint(static_cast<simd_vote::vote_t>(simd_ballot(bool(" + v[1].s + ")))) & (uint)(" + v[0].s + "))";
+            r.e.t = mk(Type::Int, true);
+            return true;
+        }
+        if (n == "__any_sync" || n == "__all_sync") {
+            arity(e, 2);
+            auto v = args(e);
+            r.s = std::string(n == "__any_sync" ? "int(simd_any(bool(" : "int(simd_all(bool(") + v[1].s + ")))";
+            r.e.t = mk(Type::Int);
+            return true;
+        }
+        if (n == "__syncwarp") {
+            if (e.args.size() > 1) reject("'__syncwarp' takes at most 1 argument");
+            args(e);
+            r.s = "simdgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)";
+            r.e.t = mk(Type::Void);
+            return true;
+        }
+        static const std::map<std::string, std::string> kReduce = {
+            {"__reduce_add_sync", "simd_sum"}, {"__reduce_min_sync", "simd_min"}, {"__reduce_max_sync", "simd_max"},
+            {"__reduce_and_sync", "simd_and"}, {"__reduce_or_sync", "simd_or"}, {"__reduce_xor_sync", "simd_xor"}};
+        auto it = kReduce.find(n);
+        if (it != kReduce.end()) {
+            arity(e, 2);
+            auto v = args(e);
+            const Type t = scalar32(v[1]);
+            if (t.base != Type::Int) reject("'" + n + "' on a float");
+            const bool bitwise = n == "__reduce_and_sync" || n == "__reduce_or_sync" || n == "__reduce_xor_sync";
+            const Type rt = bitwise ? mk(Type::Int, true) : t;
+            r.s = it->second + "((" + scalarName(rt) + ")(" + v[1].s + "))";
+            r.e.t = rt;
+            return true;
+        }
+        return false;
+    }
+
     // make_float4(…), make_int2(…), …: a constructor function per vector type used.
     R maker(const Expr& e) {
         const std::string sn = e.str.substr(5);
@@ -727,10 +810,8 @@ private:
             return r;
         }
         if (e.str.rfind("make_", 0) == 0) return maker(e);
-        if (e.str.rfind("__shfl", 0) == 0 || e.str.rfind("__ballot", 0) == 0 || e.str.rfind("__any", 0) == 0 ||
-            e.str.rfind("__all", 0) == 0 || e.str.rfind("__reduce", 0) == 0 || e.str.rfind("__match", 0) == 0 ||
-            e.str == "__syncwarp" || e.str == "__activemask")
-            reject("warp intrinsic '" + e.str + "' (not in the Metal subset yet)");
+        if (e.str.rfind("__match", 0) == 0 || e.str == "__activemask")
+            reject("warp intrinsic '" + e.str + "' (not in the Metal subset)");
         reject("call to '" + e.str + "' (not in the Metal subset)");
     }
 

@@ -14,9 +14,11 @@
 //   * atomics map to MSL's relaxed atomics (float add / exchange and
 //     compare-and-swap through compare-exchange loops on the bits);
 //   * math functions use MSL's precise (non fast-math) variants.
-// Anything outside this subset — double, __half, 64-bit atomics, warp intrinsics,
-// printf, textures, recursion — is rejected with a reason, and the kernel stays
-// on the CPU tiers.
+//   * warp intrinsics (shuffles, votes, ballots, reductions, __syncwarp) map to
+//     SIMD-group functions — Apple GPUs run 32-wide SIMD-groups.
+// Anything outside this subset — double, __half, 64-bit atomics, __match_*_sync /
+// __activemask, printf, textures, recursion — is rejected with a reason, and the
+// kernel stays on the CPU tiers.
 #ifndef VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 #define VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 
@@ -47,6 +49,7 @@ struct MslKernel {
     size_t argBytes = 0;         // size of the argument block (bound with setBytes)
     int argBuffer = 30;          // buffer index of the argument block
     bool dynamicShared = false;  // uses `extern __shared__` (threadgroup memory index 0)
+    bool warp = false;           // uses warp intrinsics: needs 32-wide SIMD-groups
 };
 
 // The argument block's buffer index; pointer parameters take indices 0, 1, … below it.

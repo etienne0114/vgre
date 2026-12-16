@@ -533,8 +533,11 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
   if (tx < h && ty < w) {
     out[ty * h + tx] = tile[threadIdx.x][threadIdx.y];
     addTo(out, ty * h + tx, sum3(loc));
-    addTo(&tile[0][0], threadIdx.y * 17 + threadIdx.x, 1.0f);
   }
+  __syncthreads();
+  addTo(&tile[0][0], threadIdx.y * 17 + threadIdx.x, 1.0f);
+  __syncthreads();
+  if (tx < h && ty < w) addTo(out, ty * h + tx, tile[threadIdx.x][threadIdx.y]);
 })";
         const int w = 100, h = 70;
         c.block = {16, 16, 1};
@@ -543,6 +546,63 @@ extern "C" __global__ void transpose(float* out, const float* in, int w, int h) 
         c.isFloat = {true, true};
         c.scalars = {scalar(w), scalar(h)};
         c.order = {0, 1, -1, -2};
+        g_cases.push_back(c);
+    }
+    {   // warp intrinsics on 32-lane SIMD-groups: a 2-D block (lanes follow the linear
+        // thread index), sub-warp widths, partial last warp, votes and reductions
+        Case c;
+        c.name = "warp";
+        c.src = R"(
+extern "C" __global__ void warp(int* out, float* fo, const int* in, const float* fin) {
+  int t = threadIdx.y * blockDim.x + threadIdx.x;
+  int i = blockIdx.x * (blockDim.x * blockDim.y) + t;
+  int v = in[i];
+  float f = fin[i];
+  unsigned full = 0xffffffffu;
+  out[12 * i + 0] = __shfl_sync(full, v, 5);
+  out[12 * i + 1] = __shfl_sync(full, v, t + 3, 8);
+  out[12 * i + 2] = __shfl_up_sync(full, v, 3);
+  out[12 * i + 3] = __shfl_down_sync(full, v, 2, 16);
+  out[12 * i + 4] = __shfl_xor_sync(full, v, 9);
+  out[12 * i + 5] = __shfl_xor_sync(full, v, 5, 4);
+  out[12 * i + 6] = (int)__ballot_sync(full, v > 0);
+  out[12 * i + 7] = __any_sync(full, v > 900) + 2 * __all_sync(full, v > -1000);
+  out[12 * i + 8] = __reduce_add_sync(full, v);
+  out[12 * i + 9] = __reduce_min_sync(full, v) ^ __reduce_max_sync(full, v);
+  out[12 * i + 10] = (int)(__reduce_and_sync(full, (unsigned)v) ^ __reduce_or_sync(full, (unsigned)v) ^ __reduce_xor_sync(full, (unsigned)v));
+  float s = f;
+  for (int off = 16; off > 0; off >>= 1) s += __shfl_down_sync(full, s, off);
+  __syncwarp();
+  fo[i] = __shfl_sync(full, s, 0);
+  out[12 * i + 11] = __shfl_up_sync(full, v, 1, 4);
+})";
+        const int blocks = 40, threads = 16 * 8;
+        const int n = blocks * threads;
+        c.block = {16, 8, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        c.bufs = {std::vector<uint32_t>(12 * n, 0), std::vector<uint32_t>(n, 0), ints(n, rng, -1000, 1000), floats(n, rng, -1, 1)};
+        c.isFloat = {false, true, false, false};
+        c.order = {0, 1, 2, 3};
+        c.cmp = Cmp::Tight;
+        g_cases.push_back(c);
+    }
+    {   // a block that is not a whole number of warps: the last SIMD-group has 16 lanes
+        Case c;
+        c.name = "warp_tail";
+        c.src = R"(
+extern "C" __global__ void warp_tail(int* out, const int* in) {
+  int t = threadIdx.x, i = blockIdx.x * blockDim.x + t;
+  unsigned mask = t >= 32 ? 0x0000ffffu : 0xffffffffu;
+  int v = in[i];
+  out[3 * i + 0] = (int)__ballot_sync(mask, v & 1);
+  out[3 * i + 1] = __shfl_xor_sync(mask, v, 1) + __shfl_xor_sync(mask, v, 8);
+  out[3 * i + 2] = __shfl_down_sync(mask, v, 4, 8);
+})";
+        c.block = {48, 1, 1};
+        c.grid = {20, 1, 1};
+        c.bufs = {std::vector<uint32_t>(3 * 48 * 20, 0), ints(48 * 20, rng, -1000, 1000)};
+        c.isFloat = {false, false};
+        c.order = {0, 1};
         g_cases.push_back(c);
     }
     {   // two pointers into one allocation (the output follows the input in one buffer)
@@ -576,8 +636,10 @@ int main() {
     const Out outside[] = {
         {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = 1.0; }", "double"},
         {"extern \"C\" __global__ void d(float* o) { o[threadIdx.x] *= 0.5; }", "double literal"},
-        {"extern \"C\" __global__ void d(int* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
+        {"extern \"C\" __global__ void d(unsigned* o) { o[threadIdx.x] = __match_any_sync(0xffffffffu, o[threadIdx.x]); }",
          "warp intrinsic"},
+        {"extern \"C\" __global__ void d(long long* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
+         "not a 32-bit int or float"},
         {"extern \"C\" __global__ void d(int* o) { printf(\"%d\\n\", o[0]); }", "printf"},
         {"__device__ int f(int x) { return x ? f(x - 1) + 1 : 0; }\n"
          "extern \"C\" __global__ void d(int* o) { o[0] = f(o[0]); }", "recursion"},
