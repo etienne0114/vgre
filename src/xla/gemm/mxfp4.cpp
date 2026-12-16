@@ -120,26 +120,12 @@ constexpr int64_t kStrip = 64;
 
 #if defined(VGRE_MXFP4_NEON)
 // NEON decode strips: the same structure as the AVX2 kernel below, 4 columns per
-// vector (16 accumulators per 64-column strip). The codes are decoded in registers:
-// every E2M1 value (±{0, .5, 1, 1.5, 2, 3, 4, 6}) is a float whose low 16 bits are
-// zero, so a column's weight is its code's two high bytes — two 16-entry tbl lookups
-// for 16 columns — zipped into 16-bit halves and widened by a 16-bit shift. The
-// weights are the generic path's decoded values exactly, and the arithmetic per
-// column (block sum += x·w, out += sum·scale) is unchanged: bit-identical results.
+// vector (16 accumulators per 64-column strip).
 void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
                     const uint8_t* scales, float* C, int64_t c0, int64_t c1) {
+    const PairLut& L = pairLut();
     const int64_t nblk = (K + kBlock - 1) / kBlock;
     const uint32x4_t sub0 = vdupq_n_u32(0x00200000u);
-    uint8_t hiTab[16], loTab[16];   // bytes 3 and 2 of decode(c)'s bits
-    for (int c = 0; c < 16; ++c) {
-        const float d = decode((uint8_t)c);
-        uint32_t u;
-        std::memcpy(&u, &d, 4);
-        hiTab[c] = (uint8_t)(u >> 24);
-        loTab[c] = (uint8_t)(u >> 16);
-    }
-    const uint8x16_t hiT = vld1q_u8(hiTab), loT = vld1q_u8(loTab);
-    const uint8x8_t nibMask = vdup_n_u8(0x0F);
     for (int64_t s0 = c0; s0 < c1; s0 += kStrip) {
         float out[kStrip] = {};
         for (int64_t b = 0; b < nblk; ++b) {
@@ -149,21 +135,9 @@ void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
             for (int64_t k = k0; k < k1; ++k) {
                 const float32x4_t xv = vdupq_n_f32(x[k]);
                 const uint8_t* p = codes + ((k * N + s0) >> 1);
-                for (int g = 0; g < 4; ++g) {   // 16 columns from 8 code bytes
-                    const uint8x8_t cb = vld1_u8(p + 8 * g);
-                    const uint8x8x2_t z = vzip_u8(vand_u8(cb, nibMask), vshr_n_u8(cb, 4));   // low nibble first
-                    const uint8x16_t nib = vcombine_u8(z.val[0], z.val[1]);
-                    const uint8x16_t hb = vqtbl1q_u8(hiT, nib), lb = vqtbl1q_u8(loT, nib);
-                    const uint16x8_t h0 = vreinterpretq_u16_u8(vzip1q_u8(lb, hb));   // columns 0..7
-                    const uint16x8_t h1 = vreinterpretq_u16_u8(vzip2q_u8(lb, hb));   // columns 8..15
-                    const float32x4_t w0 = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(h0), 16));
-                    const float32x4_t w1 = vreinterpretq_f32_u32(vshll_high_n_u16(h0, 16));
-                    const float32x4_t w2 = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(h1), 16));
-                    const float32x4_t w3 = vreinterpretq_f32_u32(vshll_high_n_u16(h1, 16));
-                    acc[4 * g + 0] = vaddq_f32(acc[4 * g + 0], vmulq_f32(xv, w0));
-                    acc[4 * g + 1] = vaddq_f32(acc[4 * g + 1], vmulq_f32(xv, w1));
-                    acc[4 * g + 2] = vaddq_f32(acc[4 * g + 2], vmulq_f32(xv, w2));
-                    acc[4 * g + 3] = vaddq_f32(acc[4 * g + 3], vmulq_f32(xv, w3));
+                for (int j = 0; j < 16; ++j) {
+                    const float32x4_t w = vcombine_f32(vld1_f32(L.v[p[2 * j]]), vld1_f32(L.v[p[2 * j + 1]]));
+                    acc[j] = vaddq_f32(acc[j], vmulq_f32(xv, w));
                 }
             }
             const uint8_t* sb = scales + b * N + s0;

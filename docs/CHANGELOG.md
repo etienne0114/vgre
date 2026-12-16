@@ -4,6 +4,14 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — MXFP4 NEON register decode: measured, reverted
+
+- The NEON MXFP4 decode GEMV was changed to decode each 16 codes in registers (two
+  16-entry `tbl` lookups give the high bytes of the weights' float bits, widened with
+  `shll`) instead of loading per-pair products from a table. It was bit-identical and
+  passed under qemu, but on the linux-aarch64 CI runner it ran at 30.5 GFLOP/s against
+  42.4 before (ternary in the same run: 67.2 vs 69.3), so it was reverted.
+
 ## 2026-12-16 — Per-panel GEMM epilogues: measured, not adopted
 
 - A Dot whose only consumer is a fused region taking its output in place was run with
