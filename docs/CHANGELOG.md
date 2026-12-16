@@ -4,6 +4,19 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Per-panel GEMM epilogues: measured, not adopted
+
+- A Dot whose only consumer is a fused region taking its output in place was run with
+  the region as a per-panel epilogue inside the threaded in-tree GEMM (each row block ×
+  column panel processed right after its last K block, while in cache). Results were
+  bit-identical, but on the local Alder Lake host the end-to-end times did not change
+  beyond noise (with vs without, best of 7–15, alternating runs): dot + bias 3.11 vs
+  3.14 ms and dot + bias + erf-GELU 3.99 vs 3.96 ms at 1024 × 512 × 1024; erf-GELU
+  47.9 vs 47.2 ms at 4096 × 128 × 4096.
+  The epilogue is compute-bound (erf) or too small (bias) for the saved cache traffic to
+  show, so the change was not committed; `missingFeatures.md` keeps it as a measurement
+  to repeat on a smaller-cache CPU.
+
 ## 2026-12-16 — Fused regions as NEON code on AArch64
 
 - `src/xla/fusion_jit.cpp` gained an AArch64 code generator: the same expression compiler
