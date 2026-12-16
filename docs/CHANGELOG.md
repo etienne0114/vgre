@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Metal-resident device memory
+
+- The Metal tier keeps the runtime's `cudaMalloc` allocations in shared-storage Metal buffers
+  between launches under CUDA's memcpy rule, like the Vulkan tier's GPU-resident memory: a launch
+  copies in only what the host changed since the GPU last held it, and what a kernel writes stays
+  in the buffer until `cudaMemcpy`/`cudaMemset`, a CPU-tier kernel, a library call or any other
+  API entry needs it. Managed memory is never resident; `VGRE_METAL_RESIDENT=0` turns it off.
+  When a buffer cannot be made, the allocations the launch does not use are written back and
+  released, and the launch retries; failing that, the allocation is copied in and out as before.
+- `vgre/core/device_residency.h` holds one hook set per GPU tier: host accesses reach every
+  tier, and a Vulkan or Metal launch first syncs what the other tier holds of its allocations, so
+  kernels of both tiers can share memory on a Mac with MoltenVK.
+- `test_metal_residency` (ctest `MetalResidency`, printed by the macOS CI job): on the runner's
+  Apple GPU a chain of three launches makes 2 uploads and no download; host copies, partial
+  H2D copies, memsets, D2D copies, a CPU-tier kernel, a cuBLAS call and Vulkan-tier kernels
+  between Metal launches all see the GPU's results; a freed allocation's buffer is released
+  without a copy back; managed memory gets no buffer.
+
 ## 2026-12-16 — Metal GPU tier (Apple GPUs without MoltenVK)
 
 - `VGRE_EXEC_BACKEND=metal` runs CUDA-C kernels on Apple GPUs through Metal directly.

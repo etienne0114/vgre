@@ -122,7 +122,7 @@ compiled and interpreter tiers. An opt-in **Vulkan GPU tier** emits SPIR-V in-tr
 kernels on real GPUs (any vendor, Apple through MoltenVK) or lavapipe, falling back to the
 CPU tiers for anything outside its subset; an opt-in **Metal GPU tier**
 (`VGRE_EXEC_BACKEND=metal`) emits Metal Shading Language in-tree and runs kernels on Apple GPUs
-without MoltenVK. The accepted language is in
+without MoltenVK, with `cudaMalloc` memory resident in Metal buffers between launches. The accepted language is in
 [`supportedCudaSubset.md`](supportedCudaSubset.md).
 
 ### Machine learning on CPU

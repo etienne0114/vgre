@@ -143,7 +143,11 @@ distinct argument allocation into one shared-storage buffer (pointers into the s
 bind it at their byte offsets, read from a `setBytes` argument block), dispatches, waits and
 copies back the allocations a non-const pointer refers to; a launch it cannot run faithfully
 (no device, block shape or threadgroup memory over the pipeline's limits, unknown pointers, a
-GPU error) leaves memory untouched and runs on the kernel's CPU tier. `double`, `__half`, 64-bit
+GPU error) leaves memory untouched and runs on the kernel's CPU tier. The runtime's launches keep
+`cudaMalloc` allocations in resident shared-storage buffers instead (CUDA's memcpy rule, the
+same `device_residency.h` hooks as the Vulkan tier: the hooks hold one set per GPU tier and a
+launch on either tier first syncs what the other holds), so a chain of kernels uploads each
+input once and copies nothing back until the host asks. `double`, `__half`, 64-bit
 atomics, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
 tiers.
 

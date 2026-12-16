@@ -330,6 +330,15 @@ kernel or launch the Metal tier declines. The Metal subset:
 Kernels with `double` (types or unsuffixed literals), `__half`, 64-bit atomics,
 `__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
+
+Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in
+shared-storage Metal buffers between launches, under the same CUDA rule as the Vulkan tier's
+GPU-resident memory: a launch copies in only what the host changed since the GPU last held it,
+and what the kernel writes stays in the buffer until `cudaMemcpy`/`cudaMemset`, a CPU-tier
+kernel, a library call, a Vulkan-tier kernel or any other API entry needs it. Managed memory is
+never resident; `VGRE_METAL_RESIDENT=0` copies every allocation in and out per launch instead.
+On the macOS CI runner's GPU a chain of three launches makes 2 uploads and no download
+(`test_metal_residency`).
 `test_metal_backend` runs every case on the GPU and on the compiled tier (or a host reference
 for functions no CPU tier offers) and compares them — integers exactly, floats within MSL's
 precision — on the macOS CI runner's Apple GPU; elsewhere it checks the translation.
