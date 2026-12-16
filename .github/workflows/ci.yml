@@ -492,6 +492,10 @@ jobs:
           VGRE_LOG_LEVEL: ERROR
         run: ctest --output-on-failure -j 1 --timeout 300
 
+      - name: Fused HLO regions on the GPU (output printed; MoltenVK)
+        working-directory: build
+        run: ctest -R XlaFusionGpu -V --timeout 300
+
       - name: Intel macOS native code (x86-64 build under Rosetta 2)
         # GitHub has no Intel macOS runners left. Apple Silicon executes x86-64
         # binaries through Rosetta 2, which runs the native x86-64 JIT and the
@@ -739,6 +743,10 @@ jobs:
           VGRE_LOG_LEVEL: ERROR
         working-directory: build
         run: ctest --output-on-failure -j 2 --timeout 300
+
+      - name: Fused HLO regions on the GPU (output printed; lavapipe)
+        working-directory: build
+        run: ctest -R XlaFusionGpu -V --timeout 300
 
       - name: Python GGUF and CLI integration
         env:
