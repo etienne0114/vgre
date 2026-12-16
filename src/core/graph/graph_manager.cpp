@@ -1,5 +1,6 @@
 #include "vgre/core/graph_manager.h"
 #include "vgre/common/logger.h"
+#include "vgre/core/device_residency.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/core/graph_optimizer.h"
 #include <algorithm>
@@ -244,6 +245,9 @@ fuse_graph_nodes(const std::vector<GraphNode>& nodes) {
                     fused_node.streamId = a.streamId;
                     fused_node.hostFn = [](void* ctx) {
                         auto* p = static_cast<CopyPair*>(ctx);
+                        // device memory written on the host: resident GPU copies go stale
+                        ::vgre::core::residency::hostRange(p->dst1, p->n1, true);
+                        ::vgre::core::residency::hostRange(p->dst2, p->n2, true);
                         memcpy(p->dst1, p->src1, p->n1);
                         memcpy(p->dst2, p->src2, p->n2);
                     };

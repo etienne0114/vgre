@@ -8,8 +8,9 @@
 //
 // Exempt: entry points that never touch device contents (queries, streams, events,
 // allocation, module loading) and those that handle it precisely themselves (the
-// 1-D memcpy / memset family, which reaches MemoryManager's hooked copies, and kernel
-// launches, which go through the engine). The list below is the whole policy.
+// 1-D memcpy / memset family, which reaches MemoryManager's hooked copies, kernel
+// launches, which go through the engine, and graph launches, whose nodes sync what each
+// touches when it runs on the stream). The list below is the whole policy.
 #undef NDEBUG
 #include <algorithm>
 #include <cctype>
@@ -40,7 +41,8 @@ static const std::regex kName(
 static const std::regex kExempt(
     R"(^(?:)"
     R"(cuda(?:Malloc|Free|LaunchKernel|LaunchCooperativeKernel|DeviceSynchronize|ThreadSynchronize|StreamSynchronize|Stream|Event|Get|Peek|SetDevice|DeviceGet|DeviceSet|DriverGetVersion|RuntimeGetVersion|FuncGet|FuncSet|Occupancy|PointerGetAttributes|MemGetInfo|ChooseDevice|Profiler|ConfigureCall|SetupArgument|PushCallConfiguration|PopCallConfiguration|Register|Unregister|InitDevice|SetValidDevices|SetDeviceFlags)\w*)"
-    R"(|cuda(?:Memcpy|MemcpyAsync|Memset|MemsetAsync))"
+    R"(|cuda(?:Memcpy|MemcpyAsync|Memset|MemsetAsync|GraphLaunch))"
+    R"(|cuGraphLaunch|vgre_graphLaunch)"
     R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"
     R"(|cu(?:MemcpyHtoD|MemcpyDtoH|MemcpyDtoD|MemcpyHtoDAsync|MemcpyDtoHAsync|MemcpyDtoDAsync)(?:_v2)?)"
     R"(|vgre_(?:set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"

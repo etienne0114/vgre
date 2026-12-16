@@ -130,7 +130,6 @@ cudaError_t cudaGraphInstantiate(cudaGraphExec_t *pExec, cudaGraph_t graph,
     return r;
 }
 cudaError_t cudaGraphLaunch(cudaGraphExec_t e, cudaStream_t s) {
-  VGRE_HOST_ACCESS();
     return CUDAInterceptor::instance().graphLaunch(e, s);
 }
 cudaError_t cudaGraphClone(cudaGraph_t *c, cudaGraph_t o) {

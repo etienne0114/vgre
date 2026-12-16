@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Graph launches sync per node
+
+- A graph launch no longer brings every GPU-resident allocation back when it is enqueued (the
+  nodes run later, on the stream, so that sync could also come too early). Each node now syncs
+  what it touches when it runs: memcpy nodes through `MemoryManager`'s hooked copies, memset
+  nodes their fill's extent, kernel nodes on a GPU tier through the engine's launch (CPU tiers
+  sync there too), JIT kernel nodes everything. Host and conditional callbacks follow CUDA's
+  rule. `cudaGraphLaunch`, `cuGraphLaunch` and `vgre_graphLaunch` are exempt in
+  `ApiHostAccessHooks`.
+- Fixed: graph fusion's merged pair of H2D copies (a host node, after
+  `VGRE_GRAPH_FUSION_THRESHOLD` replays) wrote device memory with a raw `memcpy` and no
+  residency hook; it now marks both ranges stale first.
+- `test_vulkan_residency` / `test_metal_residency`: a kernel → memset → kernel → D2H graph
+  replayed four times gives the right results, its kernel nodes run on the GPU and an allocation
+  outside the graph stays on the GPU; two H2D copy nodes into GPU-written allocations, replayed
+  past fusion, reach the GPU. Mutations caught: the launch-wide hook restored, the memset
+  node's hook dropped, the fused node's hooks dropped.
+
 ## 2026-12-16 — cuBLAS calls sync only their operands
 
 - `VGRE_HOST_ARGS(p...)` (`vgre/core/device_residency.h`): an entry point whose operands are

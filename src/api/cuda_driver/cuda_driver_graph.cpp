@@ -61,7 +61,6 @@ CUresult cuGraphInstantiate(void **phGraphExec, void *hGraph,
 }
 
 CUresult cuGraphLaunch(void *hGraphExec, CUstream hStream) {
-  VGRE_HOST_ACCESS();
   if (!hGraphExec) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().graphLaunch(
       reinterpret_cast<vgre::api::cudaGraphExec_t>(hGraphExec), hStream);

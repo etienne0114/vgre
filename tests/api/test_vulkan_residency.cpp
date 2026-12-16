@@ -207,6 +207,87 @@ int main() {
     CHECK(same(d2h(dz), wantZ, "untouched z"), "z not an operand");
     cublasDestroy_v2(h);
 
+    // 6c. A graph — kernel, memset, kernel, D2H copy — replayed: each node syncs what it
+    //     touches when it runs on the stream; z, GPU-written and not in the graph, stays
+    //     on the GPU through every launch.
+    {
+        auto& engine = vgre::core::RuntimeEngine::instance();
+        uint64_t graph = 0, exec = 0, n1 = 0, n2 = 0, n3 = 0, n4 = 0;
+        CHECK(vgre_graphCreate(&graph) == VGRE_SUCCESS, "graph create");
+        float a1 = 0.25f, a3 = 1.0f;
+        int n = N;
+        void* args1[] = {&a1, &dx, &dy, &n};
+        void* args3[] = {&a3, &dx, &dy, &n};
+        uint8_t types[] = {VGRE_ARG_FLOAT32, VGRE_ARG_POINTER, VGRE_ARG_POINTER, VGRE_ARG_INT32};
+        uint32_t grid[3] = {(N + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
+        std::vector<float> hb(N, -7.0f);
+        CHECK(vgre_graphAddKernelNodeEx(graph, g_saxpy, "res_saxpy", grid, block, args1, types, 4, nullptr, 0, &n1) ==
+                  VGRE_SUCCESS, "kernel node 1");
+        std::vector<uint64_t> d1{n1};
+        CHECK(engine.graphAddMemsetNode(graph, static_cast<char*>(dy) + 20 * sizeof(float), 0, 10 * sizeof(float),
+                                        10 * sizeof(float), 1, 1, d1, n2) == vgre::VGREResult::SUCCESS, "memset node");
+        CHECK(vgre_graphAddKernelNodeEx(graph, g_saxpy, "res_saxpy", grid, block, args3, types, 4, &n2, 1, &n3) ==
+                  VGRE_SUCCESS, "kernel node 3");
+        CHECK(vgre_graphAddMemcpyNodeEx(graph, hb.data(), dy, kBytes, VGRE_MEMCPY_DEVICE_TO_HOST, &n3, 1, &n4) ==
+                  VGRE_SUCCESS, "D2H node");
+        CHECK(vgre_graphInstantiate(graph, &exec) == VGRE_SUCCESS, "instantiate");
+        // (building a graph syncs everything, like any API call; launching it does not)
+        CHECK(saxpy(1.0f, dx, dz), "launch on z before the graph");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        const uint64_t gpu0 = engine.backendKernelGpuLaunchesByName("res_saxpy");
+        for (int rep = 0; rep < 4; ++rep) {
+            CHECK(vgre_graphLaunch(exec, 0) == VGRE_SUCCESS, "graph launch");
+            CHECK(vgre_synchronize() == VGRE_SUCCESS, "synchronize");
+            step(0.25f);
+            for (int i = 20; i < 30; ++i) want[(size_t)i] = 0.0f;
+            step(1.0f);
+            CHECK(same(hb, want, "graph"), "graph result (D2H node)");
+        }
+        std::printf("graph: %llu kernel nodes on the GPU over 4 launches\n",
+                    (unsigned long long)(engine.backendKernelGpuLaunchesByName("res_saxpy") - gpu0));
+        CHECK(engine.backendKernelGpuLaunchesByName("res_saxpy") - gpu0 == 8, "the graph's kernel nodes ran on the GPU");
+        uint64_t upG0, downG0, heldG0;
+        stats(upG0, downG0, heldG0);
+        CHECK(same(d2h(dz), wantZ, "z after the graph"), "z after the graph");
+        uint64_t upG1, downG1, heldG1;
+        stats(upG1, downG1, heldG1);
+        CHECK(downG1 - downG0 == 1, "z was still on the GPU after the graph launches");
+        CHECK(same(d2h(dy), want, "y after the graph"), "y after the graph");
+        vgre_graphExecDestroy(exec);
+        vgre_graphDestroy(graph);
+    }
+
+    // 6d. Two independent H2D copy nodes, which graph fusion merges into one host node after
+    //     a few replays, into allocations the GPU last wrote: the copies reach the GPU.
+    {
+        uint64_t graph = 0, exec = 0, c1 = 0, c2 = 0;
+        std::vector<float> lo(N / 2), hi(N / 2);
+        CHECK(vgre_graphCreate(&graph) == VGRE_SUCCESS, "graph create");
+        CHECK(vgre_graphAddMemcpyNodeEx(graph, dy, lo.data(), lo.size() * sizeof(float), VGRE_MEMCPY_HOST_TO_DEVICE,
+                                        nullptr, 0, &c1) == VGRE_SUCCESS, "H2D node 1");
+        CHECK(vgre_graphAddMemcpyNodeEx(graph, static_cast<float*>(dz) + N / 2, hi.data(), hi.size() * sizeof(float),
+                                        VGRE_MEMCPY_HOST_TO_DEVICE, nullptr, 0, &c2) == VGRE_SUCCESS, "H2D node 2");
+        CHECK(vgre_graphInstantiate(graph, &exec) == VGRE_SUCCESS, "instantiate");
+        for (int rep = 0; rep < 5; ++rep) {
+            CHECK(saxpy(1.0f, dx, dy), "launch on y"); step(1.0f);
+            CHECK(saxpy(1.0f, dx, dz), "launch on z");
+            for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+            for (int i = 0; i < N / 2; ++i) {
+                lo[(size_t)i] = (float)(rep * 1000 + i);
+                hi[(size_t)i] = (float)(rep * 2000 - i);
+                want[(size_t)i] = lo[(size_t)i];
+                wantZ[(size_t)(N / 2 + i)] = hi[(size_t)i];
+            }
+            CHECK(vgre_graphLaunch(exec, 0) == VGRE_SUCCESS, "graph launch");
+            CHECK(vgre_synchronize() == VGRE_SUCCESS, "synchronize");
+            CHECK(saxpy(0.5f, dx, dy), "launch after the copies"); step(0.5f);
+            CHECK(same(d2h(dy), want, "graph H2D into y"), "graph H2D node into y");
+            CHECK(same(d2h(dz), wantZ, "graph H2D into z"), "graph H2D node into z");
+        }
+        vgre_graphExecDestroy(exec);
+        vgre_graphDestroy(graph);
+    }
+
     // 7. Freed while GPU-written; a new allocation of the same size starts from its own data.
     CHECK(saxpy(1.0f, dx, dy), "launch");
     uint64_t upF, downF, heldBefore, heldAfter;

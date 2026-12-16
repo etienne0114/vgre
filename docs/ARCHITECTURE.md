@@ -108,7 +108,9 @@ memory only through the API: an allocation is uploaded (through a staging buffer
 commands) when first used or after the host changed it, and what a kernel writes stays on the
 GPU until something on the host needs it. The hooks of `vgre/core/device_residency.h` carry
 that: `MemoryManager`'s copies and the memsets sync or invalidate just their range,
-allocation and free drop the GPU copy, and CPU-tier launches, graph launches and every other
+allocation and free drop the GPU copy, graph launches sync per node when each runs on the
+stream (memcpy nodes through those copies, memset and fused copy nodes their range, GPU kernel
+nodes through the engine, JIT CPU kernel nodes everything), and CPU-tier launches and every other
 API entry point (`VGRE_HOST_ACCESS()`, checked over the sources by `ApiHostAccessHooks`)
 bring GPU-written data back and mark the rest for re-upload. cuBLAS calls whose operands are
 all pointer arguments (201 entry points: every level-1/2/3, strided-batched and `*Ex` call;

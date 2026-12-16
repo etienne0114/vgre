@@ -1148,7 +1148,8 @@ VGREResult RuntimeEngine::graphUpdateExecV2(GraphExecId exec, GraphId graph,
 }
 
 VGREResult RuntimeEngine::graphLaunch(GraphExecId exec, StreamId stream) {
-  VGRE_HOST_ACCESS();   // memcpy / memset / host nodes run on the host
+  // No hook here: the nodes run later, on the stream, and each syncs what it touches
+  // when it runs (executeOpsInline, runtime_engine_graph.cpp).
   {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!initialized_ || !graphManager_)

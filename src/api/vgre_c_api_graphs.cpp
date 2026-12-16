@@ -124,7 +124,6 @@ int vgre_graphExecDestroy(uint64_t exec) {
 }
 
 int vgre_graphLaunch(uint64_t exec, uint64_t stream) {
-  VGRE_HOST_ACCESS();
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
     return s;
   auto r = vgre::core::RuntimeEngine::instance().graphLaunch(

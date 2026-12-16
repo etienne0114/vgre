@@ -2,6 +2,7 @@
 #include "vgre/advanced/adaptive_execution_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "vgre/common/logger.h"
+#include "vgre/core/device_residency.h"
 #include "vgre/core/event.h"
 #include "vgre/core/graph_manager.h"
 #include "vgre/core/memory_manager.h"
@@ -104,6 +105,12 @@ static bool topoSortNodes(const std::vector<GraphNode> &nodes,
 
 // Execute pre-compiled ops inline (no scheduler submission) so CONDITIONAL
 // body graphs run synchronously inside the parent stream task.
+//
+// GPU-resident memory (vgre/core/device_residency.h) is synced per node, when the node
+// runs: backend kernel nodes go through the engine's launch (the GPU tiers keep their
+// data, a CPU tier syncs), memcpy nodes through MemoryManager's hooked copies, memset
+// nodes sync their range, JIT kernel nodes (CPU) everything. Host and conditional
+// callbacks follow CUDA's rule: they may not read cudaMalloc memory on the host.
 static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
                               runtime::CPUParallelExecutor *exec,
                               MemoryManager *mm) {
@@ -130,12 +137,14 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
         if (!kernelExecutionSucceeded)
           VGRE_LOG_ERROR("RuntimeEngine", "Graph backend launch failed for kernel '" +
                                              op.kernelArgs.name + "'");
-      } else
+      } else {
+      VGRE_HOST_ACCESS();   // a CPU kernel reads and writes device memory on the host
       exec->execute(op.kernelArgs.fn, op.gridDim, op.blockDim,
                     const_cast<void **>(op.kernelArgs.argPtrs.data()),
                     op.kernelArgs.sharedMemBytes,
                     flopsPerBlock, bytesPerBlock, dim3(0, 0, 0),
                     op.usesSyncthreads);
+      }
       auto end = std::chrono::steady_clock::now();
       double ms =
           std::chrono::duration<double, std::milli>(end - start).count();
@@ -199,6 +208,10 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
       if (!op.dst || op.memsetWidth == 0 || op.memsetHeight == 0) continue;
       auto *base = static_cast<uint8_t *>(op.dst);
       size_t depth = (op.memsetDepth == 0) ? 1 : op.memsetDepth;
+      // the fill's whole extent: GPU-resident copies of it are stale afterwards
+      ::vgre::core::residency::hostRange(
+          base, (depth - 1) * op.memsetPitch * op.memsetHeight +
+                    (op.memsetHeight - 1) * op.memsetPitch + op.memsetWidth, true);
       auto ms0 = std::chrono::steady_clock::now();
       for (size_t d = 0; d < depth; ++d) {
         for (size_t h = 0; h < op.memsetHeight; ++h) {
