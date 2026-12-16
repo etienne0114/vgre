@@ -939,6 +939,10 @@ set_tests_properties(XlaHloElementwiseFuzz PROPERTIES TIMEOUT 120)
 add_executable(test_fusion_jit xla/test_fusion_jit.cpp)
 target_link_libraries(test_fusion_jit PRIVATE vgre)
 add_test(NAME XlaFusionJit COMMAND test_fusion_jit)
+# Fused regions on the Vulkan tier (lavapipe/MoltenVK in CI; skips the GPU checks without a device).
+add_executable(test_fusion_gpu xla/test_fusion_gpu.cpp)
+target_link_libraries(test_fusion_gpu PRIVATE vgre)
+add_test(NAME XlaFusionGpu COMMAND test_fusion_gpu)
 set_tests_properties(XlaFusionJit PROPERTIES TIMEOUT 120)
 
 # evaluate(std::vector<Literal>&&): f32 parameters taken over instead of copied.

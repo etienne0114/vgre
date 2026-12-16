@@ -372,7 +372,7 @@ status in [`missingFeatures.md`](missingFeatures.md) §1):
       aligned elementwise part of a region is native code (AVX / SSE, 2026-12-15).
       f32 parameters are taken over, not copied, on the C API / While paths; exp / tanh /
       log / logistic are in-tree and vectorized, and subtrees under layout maps are native
-      too, and transposing regions run in cache-sized 2-D tiles (2026-12-16); erf is in-tree and vectorized too, and AArch64 runs regions as NEON code. Vulkan remains; per-panel GEMM epilogues measured no gain here and were not adopted.
+      too, and transposing regions run in cache-sized 2-D tiles (2026-12-16); erf is in-tree and vectorized too, and AArch64 runs regions as NEON code; regions run as exact-math Vulkan kernels where measured faster. Per-panel GEMM epilogues measured no gain here and were not adopted.
       `bench_hlo_fusion` measured 1.69× vs materialized execution at 1,048,576 elements on
       one local Alder Lake Release run; other CPUs and graph shapes remain to measure.
 - [ ] **NUMA affinity for the in-tree thread pool** (the memory manager already binds

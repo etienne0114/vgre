@@ -62,7 +62,7 @@ programs with affine index maps and in-place outputs (see the CHANGELOG for the 
 region now runs as native code on x86-64 and AArch64 (`src/xla/fusion_jit.cpp`, `XlaFusionJit`). Exp / tanh /
 log / logistic / erf are VGRE's own vectorizable implementations (identical bits on every host).
 Every elementwise group of a region is native, including subtrees under layout maps, and
-regions that transpose their innermost dimension run in 2-D output tiles (2026-12-16).
+regions that transpose their innermost dimension run in 2-D output tiles (2026-12-16). Regions also run as exact-math Vulkan kernels (`src/xla/fusion_gpu.cpp`, `XlaFusionGpu`: bitwise on Iris Xe and lavapipe but for NaN payloads), placed per region and size on the tier measured faster.
 The latest LLVM-free Release build passed all 48 XLA CTests. The full 437-test local Release
 suite also passed after rerunning the tests whose first attempts were blocked by sandbox socket,
 service-startup, or external-cache permissions; the PyTorch extension cache was redirected to

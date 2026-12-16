@@ -4,6 +4,59 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Fused HLO regions on the Vulkan tier
+
+- A fused region whose elementwise nodes share the root's indices now also runs as a
+  Vulkan kernel (`src/xla/fusion_gpu.cpp`). Its inputs can be materialized values read at
+  those indices, scalars, or values read through a Broadcast / Transpose / Slice /
+  Reverse / DynamicSlice map; the map's index arithmetic is generated into the kernel, and
+  the dynamic start is passed at run time. That covers a GEMM's bias + activation epilogue
+  written in place into the GEMM output.
+- The region is written as CUDA-C: one thread per element, a grid-stride loop past 65,535
+  blocks, and the evaluator's scalar operations in the same order. VGRE's own exp / tanh /
+  log / logistic / erf are spelled out from + − × ÷, compares and bit casts. It is lowered
+  in exact-math mode, so results are the CPU's bits except that a NaN may carry another
+  payload (the same rule as the native JIT).
+- pow, fmod, erfc, erfinv, sin and cos are not exact on Vulkan; a region using one stays
+  on the CPU, as does a map over a map.
+- The tier follows `VGRE_EXEC_BACKEND` as CUDA kernels do:
+  - `vulkan` runs every eligible region on the GPU;
+  - `auto` (any Vulkan device), or the variable unset on a hardware GPU, chooses per region
+    and size by measured time (`TierChooser`; regions of 65,536 elements or more);
+  - any other value keeps regions on the CPU.
+- The lean `libvgre_nn` has no front-end and keeps every region on the CPU. The Vulkan
+  implementation registers itself from libvgre.
+- `XlaFusionGpu` covers, on the Intel Iris Xe GPU and on lavapipe:
+  - 32 operations over 262,144 inputs spread over all floats plus special values, bitwise;
+  - seven graphs: the in-place GEMM + bias + erf-GELU epilogue, transpose / strided slice /
+    reverse / dynamic slice / column-broadcast inputs, shared-value DAGs at sizes off the
+    block multiple, and a 16.8 M-element grid-stride region;
+  - the CPU fallbacks;
+  - the measured choice (first evaluation on the CPU, second on the GPU).
+
+  Mutations: 18 of 21 were killed; the other three are equivalent (exp's `>> 1` vs `/ 2`
+  split, erf's clamp to [2, 4], one block fewer in the grid-stride grid). The mutations
+  also found a lock taken twice when a region fails to lower to SPIR-V; it was fixed
+  before commit.
+- Measured on the local laptop (12 CPU threads with the AVX region JIT vs the integrated
+  Iris Xe, host memory imported, no copies):
+  - A compute-heavy 4 M-element region (erf, tanh, exp, log): 21 ms on the GPU vs 23 ms on
+    the CPU.
+  - The memory-bound `bench_hlo_fusion` graphs are faster on the CPU:
+    - silu: 2.4 vs 0.73 ms;
+    - 13-op chain: 6.5 vs 4.0 ms;
+    - GELU epilogue: 6.2 vs 4.5 ms.
+  - The measured choice keeps the memory-bound graphs on the CPU here.
+- Two findings on the way:
+  - The CUDA-C front-end rounded `f`-suffixed literals twice (strtod, then a cast to
+    float), which can change the last bit; it now rounds once (`strtof`; `CudaParser` has
+    the 1 + 2⁻²⁴ + ε case).
+  - Mesa's shader compiler (ANV, lavapipe) matches a float select between −1.0 and ±0.0
+    (or 1.0 and −0.0) by value and rewrites it to ±(float)c, which gives −0 where +0 is
+    due, signed-zero-preserving execution mode or not. The region kernels never select
+    between such constants: sign is built from integer masks. CUDA kernels on the GPU
+    tier can still meet it (see `supportedCudaSubset.md`).
+
 ## 2026-12-16 — MXFP4 NEON register decode: measured, reverted
 
 - The NEON MXFP4 decode GEMV was changed to decode each 16 codes in registers (two

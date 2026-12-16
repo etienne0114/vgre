@@ -1,11 +1,14 @@
 // VGRE XLA backend — HLO interpreter (impl).  See include/vgre/xla/hlo.h.
 
 #include "vgre/xla/hlo.h"
+#include "vgre/xla/fusion_gpu.h"
 #include "vgre/xla/fusion_jit.h"
 #include "vgre/xla/thread_pool.h"
 #include "vgre/xla/blas_gemm.h"
 
 #include <algorithm>
+#include <chrono>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -1840,12 +1843,27 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             // slots (computed by the block program before it). The root's group writes the
             // region's output directly.
             struct JitArg { int kind; int ref; int gather; };   // 0: vals[ref] at the group's indices, 1: vals[ref][0], 2: slot ref's block values
-            struct JitGroup { int root = -1; std::shared_ptr<const fusion_jit::Kernel> kernel; std::vector<JitArg> args; };
+            struct JitGroup {
+                int root = -1;
+                std::shared_ptr<const fusion_jit::Kernel> kernel;
+                std::vector<JitArg> args;
+                std::vector<fusion_jit::Node> nodes;   // the group's expression (valid: its result is computed)
+                bool valid = false;
+            };
             std::vector<int> groupOf(S, -1);
             std::vector<JitGroup> groups;
             int rootGroup = -1, gathers = 0;
             bool allJit = false;
-            if (elements >= 2048 && fusion_jit::hostTarget().lanes > 0) {
+            // The Vulkan tier (fusion_gpu.h) runs a region that is one group at the root's
+            // indices: every input read there, a scalar, or a materialized value read
+            // through a layout map (a slot of its own, outside the group).
+            const fusion_gpu::Mode gpuMode = reduceOf[idx] < 0 && elements >= 2048 && elements <= INT32_MAX
+                ? fusion_gpu::mode() : fusion_gpu::Mode::Off;
+            const bool gpuCandidate = gpuMode == fusion_gpu::Mode::Always ||
+                                      (gpuMode == fusion_gpu::Mode::Measured && elements >= 65536);
+            std::shared_ptr<fusion_gpu::Region> gpuRegion;
+            std::vector<fusion_gpu::InputMap> gpuMaps;
+            if (elements >= 2048 && (fusion_jit::hostTarget().lanes > 0 || gpuCandidate)) {
                 auto matData = [&](int operand) -> const std::vector<float>& { return vals[(size_t)operand].data; };
                 auto groupable = [&](size_t slot) {
                     const HloInstruction& node = instrs_[(size_t)program[slot]];
@@ -1926,9 +1944,31 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                     }
                     // the result must be a computed node (a group that only copies or
                     // broadcasts an input is left to the block program)
-                    if (!nodes.empty() && !nodes.back().isInput && nodeOf[(size_t)G.root] == (int)nodes.size() - 1)
+                    G.valid = !nodes.empty() && !nodes.back().isInput && nodeOf[(size_t)G.root] == (int)nodes.size() - 1;
+                    if (G.valid && fusion_jit::hostTarget().lanes > 0)
                         G.kernel = fusion_jit::compileCached(nodes, (int)G.args.size());
-                    if (!G.kernel) G.args.clear();
+                    if (G.valid && gpuCandidate) G.nodes = std::move(nodes);
+                    else if (!G.kernel) G.args.clear();
+                }
+                if (gpuCandidate && groupOf[S - 1] >= 0 && groups[(size_t)groupOf[S - 1]].valid) {
+                    const int g = groupOf[S - 1];
+                    auto affineLeaf = [&](size_t slot) {
+                        return groupOf[slot] < 0 && plan[slot].kind == Kind::Affine && plan[slot].operandSlot[0] < 0;
+                    };
+                    bool ok = true;
+                    for (size_t slot = 0; slot < S; ++slot) ok = ok && (groupOf[slot] == g || affineLeaf(slot));
+                    const JitGroup& G = groups[(size_t)g];
+                    if (ok) {
+                        gpuMaps.resize(G.args.size());
+                        for (size_t k = 0; k < G.args.size(); ++k) {
+                            const JitArg& a = G.args[k];
+                            if (a.kind != 2) continue;
+                            if (!affineLeaf((size_t)a.ref)) { ok = false; break; }
+                            gpuMaps[k].dims = plan[(size_t)a.ref].dims;
+                            gpuMaps[k].coef = plan[(size_t)a.ref].coef;
+                        }
+                    }
+                    if (ok) gpuRegion = fusion_gpu::regionFor(G.nodes, (int)G.args.size(), gpuMaps);
                 }
                 if (groupOf[S - 1] >= 0 && groups[(size_t)groupOf[S - 1]].kernel) rootGroup = groupOf[S - 1];
                 allJit = rootGroup >= 0;
@@ -2278,7 +2318,28 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
             }
             if (donor < 0) out.data.resize((size_t)elements);
             dst = donor >= 0 ? vals[(size_t)donor].data.data() : out.data.data();
-            if (tiled) {
+            // On the GPU when this region and size run there (fusion_gpu.h); otherwise on the
+            // CPU, timed for the choice.
+            bool ranOnGpu = false;
+            const bool gpuChosen = gpuRegion && gpuRegion->chooseGpu(elements);
+            if (gpuChosen) {
+                const JitGroup& G = groups[(size_t)groupOf[S - 1]];
+                std::vector<const float*> in(G.args.size());
+                std::vector<int64_t> inElems(G.args.size()), offsets(G.args.size(), 0);
+                for (size_t k = 0; k < G.args.size(); ++k) {
+                    const JitArg& a = G.args[k];
+                    // kind 2: an affine leaf slot — its materialized operand, through its map
+                    const int operand = a.kind == 2 ? instrs_[(size_t)program[(size_t)a.ref]].operands[0] : a.ref;
+                    const std::vector<float>& d = vals[(size_t)operand].data;
+                    in[k] = d.data();
+                    inElems[k] = (int64_t)d.size();
+                    if (a.kind == 2) offsets[k] = plan[(size_t)a.ref].offset;
+                }
+                std::string why;
+                ranOnGpu = gpuRegion->run(in.data(), inElems.data(), offsets.data(), dst, elements, &why);
+            }
+            const auto c0 = std::chrono::steady_clock::now();
+            if (!ranOnGpu && tiled) {
                 fusion_jit::noteTiledRegionRun();
                 const int64_t bands = (tileRows + TR - 1) / TR;
                 const int64_t tasks = parallel ? std::min<int64_t>(bands, (int64_t)pool->concurrency() * 4) : 1;
@@ -2296,8 +2357,13 @@ std::vector<Literal> HloModule::evaluateMultiImpl(
                 };
                 if (tasks > 1) pool->parallelFor(tasks, 1, processBands);
                 else processBands(0);
-            } else if (parallel) pool->parallelFor(chunks, 1, processBlocks);
-            else processBlocks(0);
+            } else if (!ranOnGpu) {
+                if (parallel) pool->parallelFor(chunks, 1, processBlocks);
+                else processBlocks(0);
+            }
+            if (gpuRegion && !gpuChosen)
+                gpuRegion->recordCpu(elements, (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                   std::chrono::steady_clock::now() - c0).count());
             if (donor >= 0) out.data = std::move(vals[(size_t)donor].data);
             if (isIndexIntegerType(exactIndexTypes[idx]))
                 attachExactIntegerPayload(I, vals, out, exactIndexTypes[idx]);
@@ -3242,3 +3308,20 @@ int HloModule::scatter(int operand, int indices, int updates, std::shared_ptr<Hl
 
 } // namespace xla
 } // namespace vgre
+
+// The GPU tier for fused regions, when this build has one (fusion_gpu.h).
+namespace vgre {
+namespace xla {
+namespace fusion_gpu {
+namespace {
+Provider& provider() { static Provider p; return p; }
+}  // namespace
+void registerProvider(const Provider& p) { provider() = p; }
+Mode mode() { return provider().mode ? provider().mode() : Mode::Off; }
+std::shared_ptr<Region> regionFor(const std::vector<fusion_jit::Node>& nodes, int numInputs,
+                                  const std::vector<InputMap>& maps) {
+    return provider().regionFor ? provider().regionFor(nodes, numInputs, maps) : nullptr;
+}
+}  // namespace fusion_gpu
+}  // namespace xla
+}  // namespace vgre

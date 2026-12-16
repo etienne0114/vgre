@@ -270,7 +270,19 @@ arrays, LOD fetches of mipmapped textures, 1D / 3D / layered surfaces, a texture
 `__device__` helper with warp intrinsics that takes a pointer (the reason names the call and its line). A launch is also run on the CPU
 when a pointer argument is not a VGRE allocation or is misaligned, or the block shape, shared
 memory or parameters exceed the device's limits. Unsigned literals such as `0xffffffffu` are
-`unsigned int` (32-bit) on this tier, as in C. `test_vulkan_backend` compares every case
+`unsigned int` (32-bit) on this tier, as in C. Float literals with an `f` suffix are rounded
+to float once, from their text, on every tier.
+
+Exact-math mode and Mesa: Mesa's shader compiler (seen on Intel's ANV and on lavapipe) matches a
+float select between the constants −1.0 and ±0.0, or 1.0 and −0.0, by value and rewrites it as
+±(float)condition. Where +0 is due, that gives −0, whether or not the kernel asks for
+signed-zero preservation. The constants can reach the select through `?:`, `if`/`else` or
+variables, so the front-end cannot see every case. A kernel computing, say,
+`x < 0.0f ? -1.0f : 0.0f` can therefore return −0 on these drivers where the CPU tiers return
++0. Build such values from bits instead (as VGRE's fused HLO regions do for sign: the input's
+sign bit OR 1.0, masked by an integer).
+
+`test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris
 Xe GPU and on lavapipe.
 

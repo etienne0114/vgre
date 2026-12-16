@@ -2,6 +2,7 @@
 add_library(vgre_xla OBJECT
     hlo_evaluator.cpp
     fusion_jit.cpp
+    fusion_gpu.cpp                 # fused regions on the Vulkan tier (needs vgre_frontend)
     xla_c_api.cpp
     thread_pool.cpp
     blas_gemm.cpp
