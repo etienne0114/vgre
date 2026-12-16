@@ -120,7 +120,9 @@ Win64, SSA backend with x86-64 and AArch64 code generation, compiled closures wi
 interpreter), held together by differential fuzzing. Device `printf` is supported on the
 compiled and interpreter tiers. An opt-in **Vulkan GPU tier** emits SPIR-V in-tree and runs
 kernels on real GPUs (any vendor, Apple through MoltenVK) or lavapipe, falling back to the
-CPU tiers for anything outside its subset. The accepted language is in
+CPU tiers for anything outside its subset; an opt-in **Metal GPU tier**
+(`VGRE_EXEC_BACKEND=metal`) emits Metal Shading Language in-tree and runs kernels on Apple GPUs
+without MoltenVK. The accepted language is in
 [`supportedCudaSubset.md`](supportedCudaSubset.md).
 
 ### Machine learning on CPU
@@ -167,7 +169,7 @@ https://vgre.vercel.app.
   them.
 - Kernels that need nested class templates (CUB, Thrust, Cooperative Groups internals) use
   VGRE's fallback headers or the optional LLVM path.
-- Hardware- or account-gated items (Metal/DirectML backends, confidential computing, live
+- Hardware- or account-gated items (DirectML backend, confidential computing, live
   cloud deployment, physical multi-node runs) are listed in
   [`missingFeatures.md`](missingFeatures.md) §4–§5.
 

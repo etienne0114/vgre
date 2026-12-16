@@ -1288,6 +1288,10 @@ add_executable(test_cuda_warp_shuffle compiler/test_cuda_warp_shuffle.cpp)
 target_link_libraries(test_cuda_warp_shuffle PRIVATE vgre Threads::Threads)
 add_test(NAME CudaWarpShuffle COMMAND test_cuda_warp_shuffle)
 set_tests_properties(CudaWarpShuffle PROPERTIES TIMEOUT 30)
+# The same cases with the SSA tier on its portable evaluator (what hosts without a native
+# SSA emitter run).
+add_test(NAME CudaWarpShuffleSsaEvaluator COMMAND test_cuda_warp_shuffle)
+set_tests_properties(CudaWarpShuffleSsaEvaluator PROPERTIES TIMEOUT 30 ENVIRONMENT "VGRE_SSA_NATIVE=0")
 
 # Legacy (pre-CUDA-9) warp intrinsics without a mask (__shfl*/__ballot/__any/__all),
 # desugared to the _sync forms by the parser.

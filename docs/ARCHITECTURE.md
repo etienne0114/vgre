@@ -45,6 +45,7 @@ verified today is in [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
                  ▼
  Host CPU: x86-64 (SSE…AVX-512, AMX, VNNI) or Arm64 (NEON), one or many machines
  Optional: any Vulkan 1.1 GPU through the SPIR-V tier (loader opened at run time)
+           Apple GPUs through the Metal tier (MSL generated in-tree, Metal opened at run time)
 ```
 
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
@@ -121,6 +122,30 @@ square root with round-to-nearest-even and gradual underflow; transcendental fun
 atomics and filtered textures are declined. All tiers are held bit-exact against each
 other by differential fuzzers (`tests/compiler/test_cuda_fuzz*.cpp`, `test_cuda_native.cpp`,
 `test_ssa_*.cpp`).
+
+**Metal GPU tier (`VGRE_EXEC_BACKEND=metal`).** Apple GPUs also run kernels through Metal
+directly, without MoltenVK. `msl_codegen.cpp` writes the AST out as Metal Shading Language
+source: both are C++ dialects, so statements and expressions carry over one for one, and the
+generator makes the differences explicit — every pointer gets its address space (`device`,
+`threadgroup`, `thread`) from what it points into, `__device__` helpers are instantiated once
+per combination of pointer-argument spaces and read the built-in indices from a context
+argument, `__shared__` variables become kernel-scope `threadgroup` variables (`extern
+__shared__` views the launch's threadgroup memory), structs keep the front-end's byte layout
+through explicit padding checked by `static_assert`, atomics are MSL's relaxed atomics (float
+add / exchange, `atomicCAS`, `atomicInc` / `atomicDec` as compare-exchange loops on the bits),
+warp intrinsics are SIMD-group functions (Apple GPUs run 32-wide SIMD-groups; the pipeline's
+`threadExecutionWidth` is checked), and math uses MSL's precise functions with fast math off.
+`metal_kernel.cpp` compiles the source with the system's Metal compiler at load time and runs
+it through the Objective-C runtime (`objc_msgSend` on `MTLDevice`, `MTLComputePipelineState`,
+`MTLComputeCommandEncoder`; `Metal.framework`, Foundation and `libobjc` opened at run time, so
+the tier builds on every platform and reports "no Metal device" off Apple). A launch copies each
+distinct argument allocation into one shared-storage buffer (pointers into the same allocation
+bind it at their byte offsets, read from a `setBytes` argument block), dispatches, waits and
+copies back the allocations a non-const pointer refers to; a launch it cannot run faithfully
+(no device, block shape or threadgroup memory over the pipeline's limits, unknown pointers, a
+GPU error) leaves memory untouched and runs on the kernel's CPU tier. `double`, `__half`, 64-bit
+atomics, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
+tiers.
 
 **Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and
 executable memory live in `vgre/compiler/frontend/x64_emitter.h`, shared with the HLO

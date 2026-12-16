@@ -175,8 +175,9 @@ private:
             "    return lane + d <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
             "}\n"
             "template <typename T> inline T vgre_shfl_xor(T v, uint m, uint w, uint lane) {\n"
-            "    T r = simd_shuffle(v, ushort((lane ^ m) & 31u));\n"
-            "    return (lane ^ m) <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
+            "    uint j = lane ^ (m & 31u);\n"
+            "    T r = simd_shuffle(v, ushort(j));\n"
+            "    return j <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
             "}\n"
             // CUDA's atomicCAS: the strong compare-and-swap, from MSL's weak one
             "template <typename P, typename T> inline T vgre_atomic_cas(P p, T cmp, T val) {\n"

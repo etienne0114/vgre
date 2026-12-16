@@ -167,7 +167,7 @@ an 8-worker pool, both bit-identical to the serial result.
 | scalar `__shared__` variables (`__shared__ int flag;`) | ✅ a single block-wide cell (`.shared` symbol, `ld.shared`/`st.shared` on bare read/write), so a write by one thread is seen by the whole CTA — the flag/leader-election pattern used by single-pass grid reductions. Distinct scalars occupy distinct cells; compound assignment (`+=`) and `++`/`--` (prefix/postfix, via a shared read-modify-write) are supported. |
 | **dynamic** shared memory — `extern __shared__ T s[];` | ✅ byte size comes from the launch (`LaunchConfig.sharedBytes`), not the source → `.extern .shared`; the interpreter sizes the per-CTA arena as static shared **+** the launch's dynamic bytes (which alias the region after the static area). Textbook launch-sized reductions/scans compile verbatim. |
 | `threadIdx/blockIdx/blockDim/gridDim.{x,y,z}` | ✅ (full 3D) |
-| **warp shuffle** — `__shfl_sync`, `__shfl_up_sync`, `__shfl_down_sync`, `__shfl_xor_sync` | ✅ Tier-0 interpreter (32-lane warp rendezvous; optional power-of-two `width`). **32-bit and 64-bit** values: `double`/`long` shuffle as two `.b32` words (low/high) recombined — bit-exact (a `double` moves through an integer register, shuffling its raw IEEE-754 bits). Runs on the **compiled fiber tier** (per-warp rendezvous with a publish→snapshot buffer, matching the interpreter's width/subgroup/wrap rules) as well as Tier-0 — bit-exact, see `test_cuda_coop.cpp`. In lane-divergent code every tier (interpreter, compiled, SSA native and evaluator) groups the rendezvous by member mask: lanes parked under the same mask go together once every live lane that mask names has parked under it, so lanes of different branches never exchange values; see `test_cuda_warp_divergent.cpp`. |
+| **warp shuffle** — `__shfl_sync`, `__shfl_up_sync`, `__shfl_down_sync`, `__shfl_xor_sync` | ✅ Tier-0 interpreter (32-lane warp rendezvous; optional power-of-two `width`; `__shfl_xor_sync` follows PTX `shfl.bfly`: it reads lane `lane ^ (laneMask & 31)` when that lane is at or before the end of the caller's `width`-lane segment — so earlier segments are readable, as CUDA documents — and keeps the caller's value otherwise, on every tier). **32-bit and 64-bit** values: `double`/`long` shuffle as two `.b32` words (low/high) recombined — bit-exact (a `double` moves through an integer register, shuffling its raw IEEE-754 bits). Runs on the **compiled fiber tier** (per-warp rendezvous with a publish→snapshot buffer, matching the interpreter's width/subgroup/wrap rules) as well as Tier-0 — bit-exact, see `test_cuda_coop.cpp`. In lane-divergent code every tier (interpreter, compiled, SSA native and evaluator) groups the rendezvous by member mask: lanes parked under the same mask go together once every live lane that mask names has parked under it, so lanes of different branches never exchange values; see `test_cuda_warp_divergent.cpp`. |
 | **warp vote** — `__ballot_sync`, `__any_sync`, `__all_sync` | ✅ Tier-0 interpreter. The predicate becomes a real `.pred` (`setp.ne`); a warp-wide rendezvous collects every active lane's bit into a ballot mask, then each lane reads its result (`ballot` = the masked lane bitmask; `any`/`all` = reductions over the membership mask). Runs on the **compiled fiber tier** and Tier-0, bit-exact. |
 | **warp reduce** — `__reduce_{add,min,max,and,or,xor}_sync` | ✅ Tier-0 interpreter. Lowers to `redux.sync.<op>.<type>` (add/min/max honour the value's signedness → `s32`/`u32`; bitwise → `b32`); the warp rendezvous folds `value` over the lanes selected by the membership mask and delivers the result to every calling lane. Runs on the **compiled fiber tier** and Tier-0, bit-exact. |
 | **warp match** — `__match_any_sync(mask, v)`, `__match_all_sync(mask, v, &pred)` (sm_70+) | ✅ Tier-0 interpreter. Lowers to `match.any.sync.b32`/`match.all.sync.b32` (32-bit key); the warp rendezvous snapshots every lane's key. `any` → each lane gets the bitmask of membership-mask lanes holding **its** key; `all` → the membership mask if every participating lane's key agrees (else 0), with `*pred` set to that all-agree flag. Runs on the **compiled fiber tier** (publish→snapshot per-warp compare; `&pred` as a local int or `&out[i]`) and Tier-0, bit-exact — see `test_cuda_coop.cpp`. |
@@ -297,6 +297,42 @@ back and re-upload it afterwards.
 `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris
 Xe GPU and on lavapipe.
+
+## GPU execution (Metal)
+
+`src/compiler/frontend/msl_codegen.cpp` writes a kernel out as Metal Shading Language and
+`metal_kernel.cpp` compiles it with the system's Metal compiler and runs it on the Mac's GPU
+through the Objective-C runtime (Metal.framework opened at run time, nothing linked).
+Enabled with `VGRE_EXEC_BACKEND=metal`; every kernel also keeps its CPU tier, which runs any
+kernel or launch the Metal tier declines. The Metal subset:
+
+- `bool`, `char`/`short`/`int`/`long long` (signed and unsigned), `float`; pointers to them and
+  to structs; user structs and CUDA vector types (`float4`, `int2`, …) with the front-end's
+  layout, by-value struct parameters, `make_<vector>(…)`.
+- All statements of the front-end (`if`/`for`/`while`/`do`/`switch`/`break`/`continue`/
+  `return`), local arrays (multi-dimensional), pointer arithmetic, pointers into one
+  allocation at any offset (aliasing as on a CUDA device), `__device__` helpers taking
+  pointers to global, shared or per-thread memory (not recursive).
+- `__shared__` scalars and arrays (multi-dimensional), `extern __shared__` arrays sized by the
+  launch, `__syncthreads()`.
+- `atomicAdd`/`Sub`/`Min`/`Max`/`And`/`Or`/`Xor`/`Exch`/`CAS`/`Inc`/`Dec` on 32-bit integers in
+  global and shared memory, `atomicAdd`/`atomicExch` on floats (`_block` / `_system` variants too).
+- Warp intrinsics as SIMD-group functions: `__shfl_sync` / `_up` / `_down` / `_xor` (with a
+  width), `__ballot_sync`, `__any_sync`, `__all_sync`, `__reduce_{add,min,max,and,or,xor}_sync`,
+  `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are).
+- Math with fast math off: `sqrtf`, `rsqrtf`, `expf`, `exp2f`, `exp10f`, `logf`, `log2f`,
+  `log10f`, `powf`, trigonometric and hyperbolic functions and their inverses, `fmodf`, `fmaf`,
+  `floorf`/`ceilf`/`roundf`/`truncf`/`rintf`, `fabsf`, `fminf`/`fmaxf`, `copysignf`, `fdimf`,
+  `__fdividef`, `isnan`/`isinf`/`isfinite`/`signbit`, `min`/`max`/`abs`; `__popc`, `__clz`,
+  `__ffs`, `__brev` (and `ll` forms), `__mulhi`/`__umulhi`/`__mul64hi`/`__umul64hi`, float/int bit
+  reinterpretation.
+
+Kernels with `double` (types or unsuffixed literals), `__half`, 64-bit atomics,
+`__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.
+Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
+`test_metal_backend` runs every case on the GPU and on the compiled tier (or a host reference
+for functions no CPU tier offers) and compares them — integers exactly, floats within MSL's
+precision — on the macOS CI runner's Apple GPU; elsewhere it checks the translation.
 
 ## Worked example: FlashAttention
 

@@ -630,7 +630,10 @@ void PtxInterpreter::releaseWarpGroup(int warpBase, int warpEnd, uint32_t group)
             if (mode == "idx")       srcSub = laneArg % width;
             else if (mode == "up")   { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
             else if (mode == "down") { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-            else if (mode == "bfly") { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
+            else if (mode == "bfly") {   // PTX: lane ^ b[4:0], own value past the segment's end
+                const int j = lane ^ (laneArg & 31);
+                if (j > subBase + width - 1) own = true; else srcSub = j - subBase;
+            }
             const int src = subBase + srcSub;
             // a source outside the group (exited, elsewhere) → keep own value (CUDA)
             out[lane].d = zeroExtend(own || !in(src) ? t.shflVal : threads_[warpBase + src].shflVal, 4);

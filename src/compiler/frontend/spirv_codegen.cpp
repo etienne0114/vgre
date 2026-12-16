@@ -3535,8 +3535,13 @@ private:
                         own = bin(OpSLessThan, VK::Bool, srcSub.id, constU(0)); break;
                 case 2: srcSub = bin(OpIAdd, VK::I32, inSub.id, b.id);
                         own = bin(OpSGreaterThanEqual, VK::Bool, srcSub.id, w.id); break;
-                default: srcSub = bin(OpBitwiseXor, VK::I32, inSub.id, b.id);
-                         own = bin(OpSGreaterThanEqual, VK::Bool, srcSub.id, w.id); break;
+                default: {   // PTX: lane ^ b[4:0] (an earlier segment is readable), own value
+                             // past the segment's end
+                    const Val j = bin(OpBitwiseXor, VK::I32, ln.id, bin(OpBitwiseAnd, VK::I32, b.id, constU(31)).id);
+                    srcSub = bin(OpISub, VK::I32, j.id, base.id);
+                    own = bin(OpSGreaterThanEqual, VK::Bool, srcSub.id, w.id);
+                    break;
+                }
             }
             const Val src = bin(OpIAdd, VK::I32, base.id, srcSub.id);
             const Val inRange = bin(OpLogicalAnd, VK::Bool, bin(OpSGreaterThanEqual, VK::Bool, src.id, constU(0)).id,

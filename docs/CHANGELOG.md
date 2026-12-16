@@ -4,6 +4,45 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Metal GPU tier (Apple GPUs without MoltenVK)
+
+- `VGRE_EXEC_BACKEND=metal` runs CUDA-C kernels on Apple GPUs through Metal directly.
+  `src/compiler/frontend/msl_codegen.cpp` writes the AST out as Metal Shading Language: pointer
+  address spaces are inferred from what they point into, `__device__` helpers are instantiated
+  per combination of pointer-argument spaces and read the built-in indices from a context
+  argument, `__shared__` variables become kernel-scope `threadgroup` variables (`extern
+  __shared__` views the launch's threadgroup memory), structs and vector types keep the
+  front-end's layout through explicit padding checked by `static_assert`, atomics map to MSL's
+  relaxed atomics (float add / exchange, `atomicCAS`, `atomicInc` / `atomicDec` as
+  compare-exchange loops), warp intrinsics to 32-wide SIMD-group functions, and math to MSL's
+  precise functions with fast math off.
+- `src/compiler/frontend/metal_kernel.cpp` compiles the source with the system's Metal compiler
+  and runs it through the Objective-C runtime (`objc_msgSend`; Metal.framework, Foundation and
+  `libobjc` opened at run time), so the tier builds on every platform and reports "no Metal
+  device" off Apple. Each distinct argument allocation is copied into one shared-storage
+  buffer (pointers into it bind at their byte offsets), and allocations written through
+  non-const pointers are copied back; a launch the tier cannot run faithfully leaves memory
+  untouched and runs on the CPU tier. In LLVM builds the mode is routed through the engine like
+  `vulkan`.
+- `test_metal_backend` (ctest `MetalBackend`): translation and rejection checks on every
+  platform; on Apple, 15 kernels — saxpy, integer control flow with `switch`, bit operations,
+  integer intrinsics, a shared-memory reduction, dynamic shared memory, global and shared
+  atomics, `atomicInc`/`atomicDec`, structs / `float4` / by-value struct / 8-, 16- and 64-bit
+  types, two math sets, a 2-D shared-tile transpose with helpers on shared / global / per-thread
+  pointers, warp shuffles / votes / reductions on a 2-D block and on a partial warp, and two
+  pointers into one allocation — run on the GPU and on the compiled tier (or a host reference)
+  and agree, declined launches leave memory untouched, and the engine route runs a kernel on the
+  GPU. The macOS CI job prints the test's output.
+- Fixed `__shfl_xor_sync` with a lane mask reaching past `width` on every tier (interpreter,
+  compiled, SSA native and evaluator, Vulkan, and the LLVM path's `cpu_cuda_warp.h`): the
+  source lane was taken inside the caller's segment (`(lane % width) ^ mask`, own value past
+  it — the LLVM path wrapped it), where PTX `shfl.bfly` and CUDA read lane `lane ^ (mask & 31)`
+  whenever it is at or before the end of the caller's segment (an earlier segment is readable)
+  — found by the Metal tier, which follows PTX, disagreeing with the CPU tiers. `xor 5` at width
+  4 on lane 4 now reads lane 1. Covered on the interpreter, compiled and SSA tiers by
+  `CudaWarpShuffle` (and `CudaWarpShuffleSsaEvaluator`, the SSA evaluator) and on Vulkan by
+  `VulkanBackend`'s warp cases.
+
 ## 2026-12-16 — GPU-resident device memory on discrete GPUs (CUDA's memcpy rule)
 
 - On a Vulkan device that cannot use host memory in place (no `VK_EXT_external_memory_host`:

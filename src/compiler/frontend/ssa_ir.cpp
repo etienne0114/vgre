@@ -3485,7 +3485,10 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                         if (mode == 0)      srcSub = laneArg % width;
                         else if (mode == 1) { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
                         else if (mode == 2) { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-                        else                { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
+                        else {   // PTX: lane ^ b[4:0], own value past the segment's end
+                            const int j = (int)l ^ (laneArg & 31);
+                            if (j > subBase + width - 1) own = true; else srcSub = j - subBase;
+                        }
                         int src = subBase + srcSub;
                         f.wres = (own || src < 0 || src >= 32 || !(active & (1u << src))) ? f.wa0 : snap[src];
                     } else if (cls == 1) {   // vote: 0 ballot 1 any 2 all
@@ -3787,7 +3790,10 @@ bool SsaProgram::launch(Extent grid, Extent block, void* const* args, int numArg
                         if (mode == 0)      srcSub = laneArg % width;
                         else if (mode == 1) { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
                         else if (mode == 2) { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-                        else                { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
+                        else {   // PTX: lane ^ b[4:0], own value past the segment's end
+                            const int j = (int)l ^ (laneArg & 31);
+                            if (j > subBase + width - 1) own = true; else srcSub = j - subBase;
+                        }
                         int src = subBase + srcSub;
                         SVal res = (own || src < 0 || src >= 32 || !(active & (1u << src))) ? t.pub : snap[src];
                         t.v[t.parkOp] = coerce(res, in.ty);

@@ -11,6 +11,8 @@
 #include "vgre/compiler/backend/backend_registry.h"
 #include "vgre/compiler/backend/execution_backend.h"
 #include "vgre/compiler/frontend/codegen.h"
+#include "vgre/compiler/frontend/compiled_kernel.h"
+#include "vgre/compiler/frontend/ssa_ir.h"
 
 #include <cmath>
 #include <cstdio>
@@ -71,8 +73,77 @@ extern "C" __global__ void downshift(int* out, const int* in, int n) {
     if (i < n) out[i] = d;
 })";
 
+// __shfl_xor_sync with lane masks reaching past the width: PTX shfl.bfly reads lane ^ mask[4:0]
+// when that lane is at or before the end of the caller's `width`-lane segment (so an earlier
+// segment is readable, as CUDA documents) and keeps the caller's value otherwise.
+static const char* kXorWide = R"(
+extern "C" __global__ void xorwide(int* out, const int* in) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int v = in[i];
+    out[4 * i + 0] = __shfl_xor_sync(0xffffffff, v, 5, 4);
+    out[4 * i + 1] = __shfl_xor_sync(0xffffffff, v, 13, 8);
+    out[4 * i + 2] = __shfl_xor_sync(0xffffffff, v, 16, 16);
+    out[4 * i + 3] = __shfl_xor_sync(0xffffffff, v, 35, 32);
+})";
+static int xorWideRef(const std::vector<int>& in, int i, int mask, int width) {
+    const int lane = i & 31, warp = i - lane;
+    const int j = lane ^ (mask & 31), end = lane / width * width + width - 1;
+    return in[warp + (j > end ? lane : j)];
+}
+
 int main() {
     const int W = 32, blocks = 3, N = W * blocks;   // 3 warps → 3 parallel CTAs
+
+    // ── xor lane masks past the width, on the interpreter, compiled and SSA tiers ──
+    {
+        const int T = 64, NB = 2, NN = T * NB;
+        std::vector<int> in(NN);
+        for (int i = 0; i < NN; ++i) in[i] = i * 7 + 3;
+        const int masks[4][2] = {{5, 4}, {13, 8}, {16, 16}, {35, 32}};
+        auto verify = [&](const std::vector<int>& out, const char* tier) {
+            bool ok = true;
+            for (int i = 0; i < NN && ok; ++i)
+                for (int k = 0; k < 4; ++k)
+                    if (out[4 * i + k] != xorWideRef(in, i, masks[k][0], masks[k][1])) {
+                        std::printf("  %s lane %d mask %d width %d: got %d want %d\n", tier, i, masks[k][0], masks[k][1],
+                                    out[4 * i + k], xorWideRef(in, i, masks[k][0], masks[k][1]));
+                        ok = false;
+                        break;
+                    }
+            return ok;
+        };
+        {
+            std::vector<int> out(4 * NN, -1);
+            void* op = out.data(); void* ip = in.data();
+            void* args[] = {&op, &ip};
+            CHECK(runInterp(kXorWide, "xorwide", NB, T, args, 2), "xorwide runs on the interpreter");
+            CHECK(verify(out, "interpreter"), "interpreter: xor past the width follows PTX shfl.bfly");
+        }
+        {
+            std::string err;
+            auto ck = CompiledKernel::compileSource(kXorWide, "xorwide", err);
+            CHECK(ck != nullptr, "xorwide compiles on the compiled tier");
+            std::vector<int> out(4 * NN, -1);
+            void* op = out.data(); void* ip = in.data();
+            void* args[] = {&op, &ip};
+            if (ck) {
+                CHECK(ck->launch({(uint32_t)NB, 1, 1}, {(uint32_t)T, 1, 1}, args, 2), "xorwide runs on the compiled tier");
+                CHECK(verify(out, "compiled"), "compiled tier: xor past the width follows PTX shfl.bfly");
+            }
+        }
+        {
+            std::string err;
+            auto sp = SsaProgram::compile(kXorWide, "xorwide", err);
+            CHECK(sp != nullptr, "xorwide compiles on the SSA tier");
+            std::vector<int> out(4 * NN, -1);
+            void* op = out.data(); void* ip = in.data();
+            void* args[] = {&op, &ip};
+            if (sp) {
+                CHECK(sp->launch({(uint32_t)NB, 1, 1}, {(uint32_t)T, 1, 1}, args, 2, 0), "xorwide runs on the SSA tier");
+                CHECK(verify(out, "ssa"), "SSA tier: xor past the width follows PTX shfl.bfly");
+            }
+        }
+    }
 
     // ── warp sum (xor butterfly) ─────────────────────────────────────────────
     {

@@ -342,7 +342,7 @@ extern "C" __global__ void warp(int* o, float* f, const int* a, const float* x, 
   r[0] = __shfl_sync(0xffffffffu, v, (lane * 7 + 3) & 31);
   r[1] = __shfl_up_sync(0xffffffffu, v, 3);
   r[2] = __shfl_down_sync(0xffffffffu, v, 5, 16);
-  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8);
+  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8) + 1000 * __shfl_xor_sync(0xffffffffu, v, 13, 4);
   r[4] = __shfl_sync(0xffffffffu, v, 40);
   r[5] = (int)__ballot_sync(0xffffffffu, v > 500);
   r[6] = (int)__ballot_sync(0x0f0f0f0fu, (v & 1) == 0);
@@ -432,7 +432,7 @@ extern "C" __global__ void warpemu(int* o, float* f, long long* w, const int* a,
   r[0] = __shfl_sync(0xffffffffu, v, (lane * 7 + 3) & 31);
   r[1] = __shfl_up_sync(0xffffffffu, v, 3);
   r[2] = __shfl_down_sync(0xffffffffu, v, 5, 16);
-  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8);
+  r[3] = __shfl_xor_sync(0xffffffffu, v, 6, 8) + 1000 * __shfl_xor_sync(0xffffffffu, v, 13, 4);
   r[4] = __shfl_sync(0xffffffffu, v, 40);
   r[5] = (int)__ballot_sync(0xffffffffu, v > 500);
   r[6] = (int)__ballot_sync(0x0f0f0f0fu, (v & 1) == 0);

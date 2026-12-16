@@ -186,7 +186,10 @@ inline Cell coopShuffle(TS& ts, Cell var, int mode, int laneArg, int width, uint
     if (mode == 0)      srcSub = width ? (laneArg % width) : 0;
     else if (mode == 1) { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
     else if (mode == 2) { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-    else                { srcSub = laneInSub ^ laneArg; if (srcSub >= width) own = true; }
+    else {   // PTX: lane ^ b[4:0] (an earlier segment is readable), own value past the segment's end
+        const int j = (int)lane ^ (laneArg & 31);
+        if (j > subBase + width - 1) own = true; else srcSub = j - subBase;
+    }
     const int src = subBase + srcSub;
     if (own || src < 0 || src >= 32 || !(ts.shflActive[ts.lintid] & (1u << src))) return var;
     return ts.shflSnap[warp * 32 + (uint32_t)src];

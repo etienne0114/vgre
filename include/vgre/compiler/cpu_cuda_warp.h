@@ -255,7 +255,8 @@ inline T __shfl_down_sync(unsigned int mask, T val, unsigned int delta, int widt
 }
 
 // ── __shfl_xor_sync ───────────────────────────────────────────────────────────
-// src = group_id*width + (lane_in_group XOR laneMask), bounded to [0, width-1].
+// src = lane XOR laneMask[4:0] (PTX shfl.bfly): a lane in an earlier group of `width`
+// lanes is readable; past the end of the caller's group the caller keeps its own value.
 // Butterfly permutation network: implements parallel prefix sums and reductions.
 template<typename T>
 inline T __shfl_xor_sync(unsigned int mask, T val, int laneMask, int width = 32) {
@@ -271,10 +272,9 @@ inline T __shfl_xor_sync(unsigned int mask, T val, int laneMask, int width = 32)
     vgre_jit_block_barrier_sync();
     T result = val;
     if ((mask >> wlane) & 1u) {
-        int group_id    = wlane / width;
-        int lane_in_grp = wlane % width;
-        int src_in_grp  = (lane_in_grp ^ laneMask) % width; // XOR within group
-        int src         = group_id * width + src_in_grp;
+        int group_end   = (wlane / width) * width + width - 1;
+        int j           = wlane ^ (laneMask & 31);
+        int src         = j > group_end ? wlane : j;
         result = vgre_shfl_read<T>(buf, src);
     }
     vgre_jit_block_barrier_sync();
