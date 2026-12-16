@@ -13,7 +13,7 @@
 #  include <immintrin.h>
 #  define VGRE_MXFP4_AVX2 1
 #endif
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(__AARCH64EB__)   // little-endian: code bytes are read as 64-bit words
 #  include <arm_neon.h>
 #  define VGRE_MXFP4_NEON 1
 #endif
@@ -120,7 +120,12 @@ constexpr int64_t kStrip = 64;
 
 #if defined(VGRE_MXFP4_NEON)
 // NEON decode strips: the same structure as the AVX2 kernel below, 4 columns per
-// vector (16 accumulators per 64-column strip).
+// vector. A 64-column strip is walked as two 32-column halves of 8 accumulators:
+// 16 accumulators plus their decoded weights exceed the 32 vector registers, and
+// the compiler then spills and rotates registers inside the k loop. Each half reads
+// its 16 code bytes as two 64-bit words and takes the table indices from them, so
+// a column pair costs one table load instead of a byte load and a table load. The
+// per-column operations and their order are unchanged (bit-identical).
 void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
                     const uint8_t* scales, float* C, int64_t c0, int64_t c1) {
     const PairLut& L = pairLut();
@@ -130,24 +135,29 @@ void gemvStripsNeon(int64_t N, int64_t K, const float* x, const uint8_t* codes,
         float out[kStrip] = {};
         for (int64_t b = 0; b < nblk; ++b) {
             const int64_t k0 = b * kBlock, k1 = std::min(k0 + kBlock, K);
-            float32x4_t acc[16];
-            for (int j = 0; j < 16; ++j) acc[j] = vdupq_n_f32(0.0f);
-            for (int64_t k = k0; k < k1; ++k) {
-                const float32x4_t xv = vdupq_n_f32(x[k]);
-                const uint8_t* p = codes + ((k * N + s0) >> 1);
-                for (int j = 0; j < 16; ++j) {
-                    const float32x4_t w = vcombine_f32(vld1_f32(L.v[p[2 * j]]), vld1_f32(L.v[p[2 * j + 1]]));
-                    acc[j] = vaddq_f32(acc[j], vmulq_f32(xv, w));
+            for (int h = 0; h < 2; ++h) {
+                float32x4_t acc[8];
+                for (int j = 0; j < 8; ++j) acc[j] = vdupq_n_f32(0.0f);
+                for (int64_t k = k0; k < k1; ++k) {
+                    const float32x4_t xv = vdupq_n_f32(x[k]);
+                    const uint8_t* p = codes + ((k * N + s0) >> 1) + 16 * h;
+                    uint64_t q[2];
+                    std::memcpy(q, p, 16);
+                    for (int j = 0; j < 8; ++j) {
+                        const uint64_t w = q[j >> 2] >> (16 * (j & 3));
+                        const float32x4_t v = vcombine_f32(vld1_f32(L.v[w & 0xFF]), vld1_f32(L.v[(w >> 8) & 0xFF]));
+                        acc[j] = vaddq_f32(acc[j], vmulq_f32(xv, v));
+                    }
                 }
-            }
-            const uint8_t* sb = scales + b * N + s0;
-            for (int j = 0; j < 16; ++j) {
-                const uint8_t* e8 = sb + 4 * j;
-                const uint32_t ev[4] = {e8[0], e8[1], e8[2], e8[3]};
-                const uint32x4_t e = vld1q_u32(ev);
-                const uint32x4_t bits = vbslq_u32(vceqq_u32(e, vdupq_n_u32(0)), sub0, vshlq_n_u32(e, 23));
-                float* o = out + 4 * j;
-                vst1q_f32(o, vaddq_f32(vld1q_f32(o), vmulq_f32(acc[j], vreinterpretq_f32_u32(bits))));
+                const uint8_t* sb = scales + b * N + s0 + 32 * h;
+                for (int j = 0; j < 8; ++j) {
+                    const uint8_t* e8 = sb + 4 * j;
+                    const uint32_t ev[4] = {e8[0], e8[1], e8[2], e8[3]};
+                    const uint32x4_t e = vld1q_u32(ev);
+                    const uint32x4_t bits = vbslq_u32(vceqq_u32(e, vdupq_n_u32(0)), sub0, vshlq_n_u32(e, 23));
+                    float* o = out + 32 * h + 4 * j;
+                    vst1q_f32(o, vaddq_f32(vld1q_f32(o), vmulq_f32(acc[j], vreinterpretq_f32_u32(bits))));
+                }
             }
         }
         std::memcpy(C + s0, out, sizeof out);
