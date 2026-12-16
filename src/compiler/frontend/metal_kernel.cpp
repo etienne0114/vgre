@@ -1,0 +1,297 @@
+// Metal compute tier (see metal_kernel.h): MSL from msl_codegen, compiled and run
+// through the Objective-C runtime — objc_msgSend on Metal's classes, with
+// Metal.framework, Foundation and libobjc opened at run time.
+#include "vgre/compiler/frontend/metal_kernel.h"
+
+#include "vgre/compiler/frontend/msl_codegen.h"
+#include "vgre/compiler/frontend/parser.h"
+
+#include <atomic>
+#include <cstring>
+#include <map>
+#include <vector>
+
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#endif
+
+namespace vgre {
+namespace compiler {
+namespace frontend {
+
+namespace {
+
+std::atomic<uint64_t> g_buffers{0}, g_launches{0};
+
+bool translateModule(const Module& m, const std::string& name, MslKernel& mk, std::string& err) {
+    const Kernel* k = nullptr;
+    for (const auto& kp : m.kernels)
+        if (kp->tparams.empty() && ((name.empty() && kp->isGlobal) || kp->name == name)) { k = kp.get(); break; }
+    if (!k) { err = "kernel not found"; return false; }
+    return emitMsl(m, *k, mk, err);
+}
+
+#if defined(__APPLE__)
+using id = void*;
+using SEL = void*;
+using NSUInteger = unsigned long;
+using NSInteger = long;
+#if defined(__arm64__) || defined(__aarch64__)
+using ObjBool = bool;
+#else
+using ObjBool = signed char;
+#endif
+struct MTLSize { NSUInteger width, height, depth; };
+
+// The Objective-C runtime, the Metal device and its command queue.
+struct Rt {
+    bool ok = false;
+    std::string desc;
+    id (*getClass)(const char*) = nullptr;
+    SEL (*sel)(const char*) = nullptr;
+    void* send = nullptr;
+    void* (*poolPush)() = nullptr;
+    void (*poolPop)(void*) = nullptr;
+    id device = nullptr;
+    id queue = nullptr;
+    NSUInteger maxThreadgroupMemory = 0;
+
+    template <typename Ret, typename... A>
+    Ret msg(id obj, const char* s, A... a) const {
+        return reinterpret_cast<Ret (*)(id, SEL, A...)>(send)(obj, sel(s), a...);
+    }
+    id cls(const char* n) const { return getClass(n); }
+    id str(const std::string& s) const { return msg<id>(cls("NSString"), "stringWithUTF8String:", s.c_str()); }
+    std::string text(id nsstring) const {
+        if (!nsstring) return std::string();
+        const char* c = msg<const char*>(nsstring, "UTF8String");
+        return c ? c : "";
+    }
+    std::string errorText(id err) const {
+        return err ? text(msg<id>(err, "localizedDescription")) : std::string("unknown error");
+    }
+    void release(id o) const { if (o) msg<void>(o, "release"); }
+};
+
+struct Pool {
+    const Rt& r;
+    void* p;
+    explicit Pool(const Rt& rt) : r(rt), p(rt.poolPush()) {}
+    ~Pool() { r.poolPop(p); }
+};
+
+Rt initRt() {
+    Rt r;
+    void* objc = dlopen("/usr/lib/libobjc.A.dylib", RTLD_LAZY | RTLD_GLOBAL);
+    if (!objc) { r.desc = "the Objective-C runtime could not be opened"; return r; }
+    // Foundation (NSString) and Metal register their classes when loaded.
+    dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_LAZY | RTLD_GLOBAL);
+    void* metal = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY | RTLD_GLOBAL);
+    if (!metal) { r.desc = "Metal.framework could not be opened"; return r; }
+    r.getClass = reinterpret_cast<id (*)(const char*)>(dlsym(objc, "objc_getClass"));
+    r.sel = reinterpret_cast<SEL (*)(const char*)>(dlsym(objc, "sel_registerName"));
+    r.send = dlsym(objc, "objc_msgSend");
+    r.poolPush = reinterpret_cast<void* (*)()>(dlsym(objc, "objc_autoreleasePoolPush"));
+    r.poolPop = reinterpret_cast<void (*)(void*)>(dlsym(objc, "objc_autoreleasePoolPop"));
+    auto create = reinterpret_cast<id (*)()>(dlsym(metal, "MTLCreateSystemDefaultDevice"));
+    if (!r.getClass || !r.sel || !r.send || !r.poolPush || !r.poolPop || !create) {
+        r.desc = "the Objective-C runtime or Metal lacks an entry point";
+        return r;
+    }
+    Pool pool(r);
+    r.device = create();
+    if (!r.device) { r.desc = "no Metal device"; return r; }
+    r.queue = r.msg<id>(r.device, "newCommandQueue");
+    if (!r.queue) { r.desc = "the Metal device has no command queue"; return r; }
+    r.maxThreadgroupMemory = r.msg<NSUInteger>(r.device, "maxThreadgroupMemoryLength");
+    r.desc = r.text(r.msg<id>(r.device, "name"));
+    r.ok = true;
+    return r;
+}
+
+const Rt& rt() {
+    static const Rt r = initRt();
+    return r;
+}
+#endif  // __APPLE__
+
+}  // namespace
+
+struct MetalKernel::Impl {
+    MslKernel mk;
+#if defined(__APPLE__)
+    id pipeline = nullptr;
+    NSUInteger maxThreads = 0;
+    NSUInteger staticShared = 0;
+    ~Impl() { if (pipeline) rt().release(pipeline); }
+#endif
+};
+
+MetalKernel::MetalKernel(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+MetalKernel::~MetalKernel() = default;
+
+int MetalKernel::numParams() const { return (int)impl_->mk.params.size(); }
+const std::string& MetalKernel::mslSource() const { return impl_->mk.source; }
+
+void MetalKernel::stats(uint64_t& buffers, uint64_t& launches) {
+    buffers = g_buffers.load();
+    launches = g_launches.load();
+}
+
+bool MetalKernel::translate(const std::string& source, const std::string& name, std::string& msl, std::string& err) {
+    ParseResult pr = parse(source);
+    if (!pr.ok) { err = pr.error; return false; }
+    MslKernel mk;
+    if (!translateModule(*pr.module, name, mk, err)) return false;
+    msl = std::move(mk.source);
+    return true;
+}
+
+#if defined(__APPLE__)
+
+bool MetalKernel::deviceAvailable(std::string* description) {
+    const Rt& r = rt();
+    if (description) *description = r.desc;
+    return r.ok;
+}
+
+std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string& source, const std::string& name,
+                                                        std::string& err) {
+    const Rt& r = rt();
+    if (!r.ok) { err = "no Metal device: " + r.desc; return nullptr; }
+    ParseResult pr = parse(source);
+    if (!pr.ok) { err = pr.error; return nullptr; }
+    auto impl = std::make_unique<Impl>();
+    if (!translateModule(*pr.module, name, impl->mk, err)) return nullptr;
+
+    Pool pool(r);
+    id opts = r.msg<id>(r.msg<id>(r.cls("MTLCompileOptions"), "alloc"), "init");
+    // IEEE arithmetic: no fast-math reassociation, contraction or reciprocal division
+    r.msg<void>(opts, "setFastMathEnabled:", (ObjBool)0);
+    if (r.msg<ObjBool>(opts, "respondsToSelector:", r.sel("setMathMode:")))
+        r.msg<void>(opts, "setMathMode:", (NSInteger)0);   // MTLMathModeSafe
+    id e = nullptr;
+    id lib = r.msg<id>(r.device, "newLibraryWithSource:options:error:", r.str(impl->mk.source), opts, &e);
+    r.release(opts);
+    if (!lib) { err = "the Metal compiler rejected the kernel: " + r.errorText(e); return nullptr; }
+    id fn = r.msg<id>(lib, "newFunctionWithName:", r.str(impl->mk.entry));
+    r.release(lib);
+    if (!fn) { err = "the compiled Metal library lacks the kernel function"; return nullptr; }
+    e = nullptr;
+    impl->pipeline = r.msg<id>(r.device, "newComputePipelineStateWithFunction:error:", fn, &e);
+    r.release(fn);
+    if (!impl->pipeline) { err = "no Metal pipeline: " + r.errorText(e); return nullptr; }
+    impl->maxThreads = r.msg<NSUInteger>(impl->pipeline, "maxTotalThreadsPerThreadgroup");
+    impl->staticShared = r.msg<NSUInteger>(impl->pipeline, "staticThreadgroupMemoryLength");
+    return std::unique_ptr<MetalKernel>(new MetalKernel(std::move(impl)));
+}
+
+bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
+                         size_t sharedBytes, const RangeResolver& resolve, std::string* why) {
+    auto decline = [&](const std::string& m) { if (why) *why = m; return false; };
+    const Rt& r = rt();
+    const MslKernel& mk = impl_->mk;
+    if (numArgs != (int)mk.params.size()) return decline("argument count mismatch");
+    const uint64_t threads = (uint64_t)block.x * block.y * block.z;
+    if (threads == 0 || grid.x == 0 || grid.y == 0 || grid.z == 0) return decline("an empty launch");
+    if (threads > impl_->maxThreads)
+        return decline("a block of " + std::to_string(threads) + " threads exceeds the pipeline's " +
+                       std::to_string(impl_->maxThreads));
+    const size_t dyn = mk.dynamicShared ? (sharedBytes + 15) / 16 * 16 : 0;
+    if (impl_->staticShared + dyn > r.maxThreadgroupMemory)
+        return decline("threadgroup memory beyond the device's " + std::to_string(r.maxThreadgroupMemory) + " bytes");
+
+    // Each distinct allocation once; pointers into it carry their byte offsets.
+    struct Alloc { const void* base; size_t bytes; bool write; };
+    std::vector<Alloc> allocs;
+    std::vector<int> bufOf(mk.params.size(), -1);
+    std::vector<uint8_t> block_(mk.argBytes, 0);
+    for (size_t i = 0; i < mk.params.size(); ++i) {
+        const MslParam& p = mk.params[i];
+        if (!args[i]) return decline("a missing argument");
+        if (!p.pointer) { std::memcpy(block_.data() + p.offset, args[i], p.bytes); continue; }
+        const void* ptr = *static_cast<void* const*>(args[i]);
+        if (!ptr) continue;   // a null pointer: an unused placeholder buffer
+        const void* base = nullptr;
+        size_t bytes = 0;
+        if (!resolve || !resolve(ptr, base, bytes) || bytes == 0) return decline("a pointer outside every known allocation");
+        int a = -1;
+        for (size_t j = 0; j < allocs.size(); ++j) if (allocs[j].base == base) { a = (int)j; break; }
+        if (a < 0) { a = (int)allocs.size(); allocs.push_back({base, bytes, false}); }
+        allocs[a].write |= p.writable;
+        bufOf[i] = a;
+        const uint64_t off = (uint64_t)((const uint8_t*)ptr - (const uint8_t*)base);
+        std::memcpy(block_.data() + p.offset, &off, 8);
+    }
+
+    Pool pool(r);
+    std::vector<id> bufs;
+    auto releaseAll = [&]() { for (id b : bufs) r.release(b); };
+    for (const Alloc& a : allocs) {
+        id b = r.msg<id>(r.device, "newBufferWithBytes:length:options:", a.base, (NSUInteger)a.bytes, (NSUInteger)0);
+        if (!b) { releaseAll(); return decline("no Metal buffer for a " + std::to_string(a.bytes) + "-byte allocation"); }
+        bufs.push_back(b);
+    }
+    id placeholder = nullptr;
+    id cb = r.msg<id>(r.queue, "commandBuffer");
+    id enc = cb ? r.msg<id>(cb, "computeCommandEncoder") : nullptr;
+    if (!enc) { releaseAll(); return decline("no Metal command encoder"); }
+    r.msg<void>(enc, "setComputePipelineState:", impl_->pipeline);
+    for (size_t i = 0; i < mk.params.size(); ++i) {
+        if (!mk.params[i].pointer) continue;
+        id b = nullptr;
+        if (bufOf[i] >= 0) b = bufs[(size_t)bufOf[i]];
+        else {
+            if (!placeholder) placeholder = r.msg<id>(r.device, "newBufferWithLength:options:", (NSUInteger)16, (NSUInteger)0);
+            b = placeholder;
+        }
+        r.msg<void>(enc, "setBuffer:offset:atIndex:", b, (NSUInteger)0, (NSUInteger)mk.params[i].buffer);
+    }
+    r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)block_.data(), (NSUInteger)block_.size(),
+                (NSUInteger)mk.argBuffer);
+    if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
+    const MTLSize g{grid.x, grid.y, grid.z}, t{block.x, block.y, block.z};
+    r.msg<void>(enc, "dispatchThreadgroups:threadsPerThreadgroup:", g, t);
+    r.msg<void>(enc, "endEncoding");
+    r.msg<void>(cb, "commit");
+    r.msg<void>(cb, "waitUntilCompleted");
+    const NSInteger status = r.msg<NSInteger>(cb, "status");
+    if (status != 4) {   // MTLCommandBufferStatusCompleted
+        const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
+        releaseAll();
+        r.release(placeholder);
+        return decline(m);
+    }
+    for (size_t j = 0; j < allocs.size(); ++j)
+        if (allocs[j].write)
+            std::memcpy(const_cast<void*>(allocs[j].base), r.msg<void*>(bufs[j], "contents"), allocs[j].bytes);
+    g_buffers += allocs.size();
+    ++g_launches;
+    releaseAll();
+    r.release(placeholder);
+    return true;
+}
+
+#else  // not an Apple platform
+
+bool MetalKernel::deviceAvailable(std::string* description) {
+    if (description) *description = "Metal is available on Apple platforms only";
+    return false;
+}
+
+std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string&, const std::string&, std::string& err) {
+    err = "no Metal device: Metal is available on Apple platforms only";
+    return nullptr;
+}
+
+bool MetalKernel::launch(const Extent&, const Extent&, void* const*, int, size_t, const RangeResolver&,
+                         std::string* why) {
+    if (why) *why = "no Metal device";
+    return false;
+}
+
+#endif
+
+}  // namespace frontend
+}  // namespace compiler
+}  // namespace vgre

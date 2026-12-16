@@ -1,0 +1,61 @@
+// Metal Shading Language (MSL) code generation from VGRE's CUDA-C AST — the Metal
+// tier's front half (metal_kernel.h runs the result on an Apple GPU).
+//
+// CUDA-C and MSL are both C++ dialects, so the kernel is emitted as source text
+// statement for statement, with the differences made explicit:
+//   * every pointer carries its address space (device / threadgroup / thread),
+//     inferred from what it points into; __device__ helpers are instantiated once
+//     per combination of pointer-argument spaces, and read the thread's built-in
+//     indices from a context argument (MSL has them only on the kernel);
+//   * __shared__ variables become threadgroup variables at kernel scope, and
+//     `extern __shared__` arrays view the launch's threadgroup memory;
+//   * structs (user structs and CUDA vector types) keep the front-end's byte layout
+//     through explicit padding, checked by static_assert at compile time;
+//   * atomics map to MSL's relaxed atomics (float add / exchange and
+//     compare-and-swap through compare-exchange loops on the bits);
+//   * math functions use MSL's precise (non fast-math) variants.
+// Anything outside this subset — double, __half, 64-bit atomics, warp intrinsics,
+// printf, textures, recursion — is rejected with a reason, and the kernel stays
+// on the CPU tiers.
+#ifndef VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
+#define VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
+
+#include "vgre/compiler/frontend/ast.h"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace vgre {
+namespace compiler {
+namespace frontend {
+
+// How the host binds kernel parameter i.
+struct MslParam {
+    bool pointer = false;   // a buffer: bound at index `buffer`, its byte offset in the argument block
+    bool writable = false;  // pointer to non-const memory (copied back after a launch)
+    int buffer = -1;        // buffer index (pointers)
+    size_t offset = 0;      // byte offset in the argument block: the value (scalars, structs) or
+                            // the pointer's byte offset into its buffer (a 64-bit word)
+    size_t bytes = 0;       // the value's size (scalars, structs)
+};
+
+struct MslKernel {
+    std::string source;          // MSL translation unit
+    std::string entry;           // kernel function name in `source`
+    std::vector<MslParam> params;
+    size_t argBytes = 0;         // size of the argument block (bound with setBytes)
+    int argBuffer = 30;          // buffer index of the argument block
+    bool dynamicShared = false;  // uses `extern __shared__` (threadgroup memory index 0)
+};
+
+// The argument block's buffer index; pointer parameters take indices 0, 1, … below it.
+constexpr int kMslArgBuffer = 30;
+
+bool emitMsl(const Module& m, const Kernel& k, MslKernel& out, std::string& err);
+
+}  // namespace frontend
+}  // namespace compiler
+}  // namespace vgre
+
+#endif  // VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H

@@ -12,6 +12,8 @@ add_library(vgre_frontend OBJECT
     ssa_ir.cpp
     spirv_codegen.cpp
     vulkan_kernel.cpp
+    msl_codegen.cpp
+    metal_kernel.cpp
 )
 
 target_include_directories(vgre_frontend PUBLIC

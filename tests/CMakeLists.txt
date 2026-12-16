@@ -2968,6 +2968,12 @@ if(EXISTS "${VGRE_TEST_FIXTURES_DIR}/vulkan-headers/include/vulkan/vulkan_core.h
 endif()
 add_test(NAME VulkanAbiLayout COMMAND test_vulkan_abi_layout)
 set_tests_properties(VulkanAbiLayout PROPERTIES SKIP_RETURN_CODE 77)
+# Metal compute tier (MSL generated in-tree): translation checks everywhere, GPU runs on Apple.
+add_executable(test_metal_backend compiler/test_metal_backend.cpp)
+target_link_libraries(test_metal_backend PRIVATE vgre Threads::Threads)
+add_test(NAME MetalBackend COMMAND test_metal_backend)
+set_tests_properties(MetalBackend PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600)
+
 add_executable(test_vulkan_backend compiler/test_vulkan_backend.cpp)
 target_link_libraries(test_vulkan_backend PRIVATE vgre Threads::Threads)
 add_test(NAME VulkanBackend COMMAND test_vulkan_backend)

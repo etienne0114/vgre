@@ -23,6 +23,7 @@
 #include "vgre/compiler/frontend/parser.h"
 #include "vgre/compiler/frontend/ssa_ir.h"
 #include "vgre/compiler/frontend/vulkan_kernel.h"
+#include "vgre/compiler/frontend/metal_kernel.h"
 #include "vgre/core/memory_manager.h"
 
 #include <cctype>
@@ -47,6 +48,7 @@ namespace be = vgre::compiler::backend;
 struct RuntimeEngine::BackendKernel {
     int numArgs = 0;
     std::unique_ptr<fe::VulkanKernel>     vulkan;     // GPU tier; a CPU tier below is always set too
+    std::unique_ptr<fe::MetalKernel>      metal;      // Metal GPU tier (VGRE_EXEC_BACKEND=metal); likewise
     // Automatic GPU selection: `vulkan` was compiled in exact-math mode (GPU results
     // bit-identical to the CPU tiers'), and each launch size runs on the tier measured
     // faster, re-measured as timings drift (vgre::core::TierChooser).
@@ -101,6 +103,9 @@ static bool startAtCompiled() {
 // the kernel is in the GPU subset; every kernel also gets its usual CPU tier,
 // which runs any launch the GPU tier declines.
 static bool preferVulkan() { return execMode() == "vulkan"; }
+// VGRE_EXEC_BACKEND=metal runs kernels on an Apple GPU through Metal directly (MSL
+// generated in-tree), with the same CPU-tier fallback.
+static bool preferMetal() { return execMode() == "metal"; }
 
 // Automatic GPU selection (missingFeatures §3.3): VGRE_EXEC_BACKEND=auto on any Vulkan
 // device, and by default (the variable unset) on a hardware GPU — not on a CPU
@@ -215,8 +220,21 @@ RuntimeEngine::makeBackendKernel(const std::string &name, const std::string &sou
             VGRE_LOG_INFO("RuntimeEngine", "kernel '" + name + "' stays on the CPU tiers: " + gpuErr);
         }
     }
+    std::unique_ptr<fe::MetalKernel> mtl;
+    if (preferMetal()) {
+        std::string mtlErr;
+        mtl = fe::MetalKernel::compileSource(source, name, mtlErr);
+        if (mtl) {
+            std::string dev;
+            fe::MetalKernel::deviceAvailable(&dev);
+            VGRE_LOG_INFO("RuntimeEngine", "kernel '" + name + "' on the Metal GPU tier (" + dev + ")");
+        } else {
+            VGRE_LOG_INFO("RuntimeEngine", "kernel '" + name + "' stays on the CPU tiers: " + mtlErr);
+        }
+    }
     auto bkOut = makeCpuBackendKernel(name, source);
     if (bkOut && gpu) { bkOut->vulkan = std::move(gpu); bkOut->autoSelect = autoSel; }
+    if (bkOut && mtl) bkOut->metal = std::move(mtl);
     return bkOut;
 }
 
@@ -366,6 +384,24 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             bk->autoStats[bucket].record(vgre::core::TierChooser::Gpu, ns, !ranOnGpu);
         }
     }
+    if (!ranOnGpu && bk->metal) {
+        // The Metal tier copies allocations in and out: host memory must be current.
+        VGRE_HOST_ACCESS();
+        auto resolve = [this](const void *p, const void *&base, size_t &bytes) {
+            for (const auto &mm : deviceMemManagers_) {
+                void *b = nullptr;
+                size_t n = 0;
+                if (mm && mm->findAllocationRange(p, b, n)) { base = b; bytes = n; return true; }
+            }
+            return false;
+        };
+        std::string why;
+        ranOnGpu = bk->metal->launch(fe::Extent{gridDim.x, gridDim.y, gridDim.z},
+                                     fe::Extent{blockDim.x, blockDim.y, blockDim.z}, args, bk->numArgs,
+                                     sharedMem, resolve, &why);
+        if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
+        else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
+    }
     // A CPU tier reads and writes device memory on the host: GPU-resident data first.
     if (!ranOnGpu) VGRE_HOST_ACCESS();
     const auto c0 = std::chrono::steady_clock::now();
@@ -470,6 +506,7 @@ int RuntimeEngine::backendKernelTierByName(const std::string &name) {
     auto bit = backendKernels_.find(nit->second);
     if (bit == backendKernels_.end() || !bit->second) return -1;
     if (bit->second->vulkan && !bit->second->autoSelect) return 4;   // forced GPU tier (auto selection reports its CPU tier)
+    if (bit->second->metal) return 5;
     if (bit->second->ssa) return 3;
     if (bit->second->native) return 2;
     if (bit->second->compiled) return 1;

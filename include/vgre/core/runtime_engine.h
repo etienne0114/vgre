@@ -127,7 +127,8 @@ public:
                                  size_t sharedMem, bool recordProfile);
 
   // Which execution tier holds a registered backend kernel (for tests/diagnostics):
-  //   2  native x86-64 JIT   1  Tier-1 compiled   0  Tier-0 interpreter   -1 unknown.
+  //   5  Metal GPU   4  Vulkan GPU (forced)   3  Tier-2 SSA   2  native x86-64 JIT
+  //   1  Tier-1 compiled   0  Tier-0 interpreter   -1 unknown.
   int backendKernelTierByName(const std::string &name);
   // Launches of `name` that ran on the GPU tier, and whether it has an automatically
   // selected (exact-math) GPU tier; -1 if `name` is not a from-source backend kernel.
