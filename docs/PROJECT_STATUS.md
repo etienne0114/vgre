@@ -59,7 +59,7 @@ and a 1.69× speedup at 1,048,576 elements on one local Alder Lake host run; thi
 cross-platform performance result. Since 2026-12-15 regions are DAGs compiled into block
 programs with affine index maps and in-place outputs (see the CHANGELOG for the four new
 `bench_hlo_fusion` graphs, all bitwise equal to materialized execution). The aligned elementwise part of each
-region now runs as x86-64 native code (`src/xla/fusion_jit.cpp`, `XlaFusionJit`). Exp / tanh /
+region now runs as native code on x86-64 and AArch64 (`src/xla/fusion_jit.cpp`, `XlaFusionJit`). Exp / tanh /
 log / logistic / erf are VGRE's own vectorizable implementations (identical bits on every host).
 Every elementwise group of a region is native, including subtrees under layout maps, and
 regions that transpose their innermost dimension run in 2-D output tiles (2026-12-16).

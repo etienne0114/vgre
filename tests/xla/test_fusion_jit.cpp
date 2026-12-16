@@ -45,6 +45,7 @@ std::vector<fj::Target> targets() {
     std::vector<fj::Target> out;
     const fj::Target host = fj::hostTarget();
     if (host.lanes == 0) return out;
+    if (host.neon) return {host};   // AArch64: one code shape
     for (int lanes : {4, 8}) {
         if (lanes > host.lanes) continue;
         for (int sse41 = 0; sse41 <= 1; ++sse41) {
@@ -66,6 +67,7 @@ std::vector<fj::Target> targets() {
 }
 
 std::string name(const fj::Target& t) {
+    if (t.neon) return "4 lanes, NEON";
     return std::to_string(t.lanes) + " lanes" + (t.sse41 ? "" : " (no SSE4.1)") + (t.win64 ? ", win64" : ", sysv");
 }
 
@@ -180,7 +182,7 @@ int main() {
     }
     const fj::Target host = fj::hostTarget();
     if (host.lanes == 0) {
-        std::printf("[fusion-jit] not an x86-64 host: compile() declines (the evaluator keeps its block program)\n");
+        std::printf("[fusion-jit] no code generator for this host: compile() declines (the evaluator keeps its block program)\n");
         assert(!fj::compile({fj::Node{}}, 0, fj::Target{4, true, false}));
         std::printf("FUSION JIT PASS (no native code on this host)\n");
         return 0;
@@ -254,8 +256,8 @@ int main() {
             runs += checkAll(e, {{2.5f}, x}, "scalar inputs");
         }
     }
-    {   // without SSE4.1, floor / ceil / nearbyint are callbacks, not roundps (which would
-        // fault there): the code holds the call sequence
+    if (!host.neon) {   // without SSE4.1, floor / ceil / nearbyint are callbacks, not roundps
+        // (which would fault there): the code holds the call sequence
         Expr e; e.n = 8;
         e.op(HloOp::Floor, {e.input(false)});
         fj::Target with{4, true, host.win64}, without{4, false, host.win64};

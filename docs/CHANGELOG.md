@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — Fused regions as NEON code on AArch64
+
+- `src/xla/fusion_jit.cpp` gained an AArch64 code generator: the same expression compiler
+  (register stack of six, Sethi–Ullman order, shared values in frame slots, libm-backed
+  ops through the evaluator's scalar callback) emitting 4-lane NEON from its own A64
+  encoders, for Linux (mmap RW → mprotect RX, `__builtin___clear_cache`) and macOS
+  (`MAP_JIT`, `pthread_jit_write_protect_np`, `sys_icache_invalidate`). Values live in
+  v16..v31; exp / tanh / log / logistic / erf keep their intermediates in v0..v7. C's
+  `a > b ? a : b` is a compare and a bit select (not `fmax`, whose NaN rule differs);
+  floor / ceil / round-half-even / round-half-away are `frintm` / `frintp` / `frintn` /
+  `frinta`. Every lane is bit-identical to the evaluator's scalar code, so the
+  evaluator's fused regions now run native on AArch64 hosts too (`hostTarget()` reports
+  4 NEON lanes).
+- `encodingSelfTest` checks all 64 A64 instruction words against llvm-mc's encodings on
+  every host. Locally the AArch64 build ran under qemu with an arm64 sysroot:
+  `XlaFusionJit` (every op at special and random values, 299 random DAGs, the evaluator
+  graphs and tiled regions), `XlaHloElementwiseFuzz`, `XlaHloReduce` and
+  `XlaHloParamTakeover` pass; CI runs them on native Arm64 (Linux and macOS), where the
+  minimal job now also prints `bench_hlo_fusion`. Mutations, run under qemu: 15 of 16
+  caught; the survivor (a logical instead of arithmetic shift splitting exp's exponent) is
+  equivalent — the differing top bit never reaches the 9 bits shifted into the exponent.
+
 ## 2026-12-16 — erf: in-tree, vectorized, the same on every host
 
 - `Erf` no longer calls libm's `erff`: `detail::verf` (`hlo_evaluator.cpp`) computes three

@@ -359,15 +359,17 @@ jobs:
         run: >
           ctest --output-on-failure -j 2 --test-load 4 --timeout 300
 
-      - name: Lane and quantized-decode timing (printed, not asserted)
+      - name: Lane, quantized-decode and fused-region timing (printed, not asserted)
         # One thread per call vs the four NEON lanes (arm64) on saxpy and a naive matmul,
-        # the ternary / MXFP4 decode GEMVs against the measured memory bandwidth, and the
-        # W8A8 (int8 x int8) GEMV kernels.
+        # the ternary / MXFP4 decode GEMVs against the measured memory bandwidth, the
+        # W8A8 (int8 x int8) GEMV kernels, and fused HLO regions (native SSE / AVX / NEON
+        # code) against materialized evaluation.
         working-directory: build_min
         run: |
           ./tests/test_ssa_vector | grep -E "lane\(s\) per call"
           ./tools/bench_roofline | grep -E "triad|ternary|MXFP4"
           ./tests/test_w8a8_gemm | grep -E "kernel|GEMV"
+          ./tools/bench_hlo_fusion --iters 5
 
       - name: Upload test logs on failure
         if: failure()

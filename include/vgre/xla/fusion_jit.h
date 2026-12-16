@@ -1,18 +1,18 @@
 #ifndef VGRE_XLA_FUSION_JIT_H
 #define VGRE_XLA_FUSION_JIT_H
 
-// Native code for fused HLO regions: a from-scratch, LLVM-free x86-64 JIT that
-// compiles the elementwise part of a fused region (the nodes evaluated at the
-// region root's own element indices) into one vectorized loop. Every element is
-// computed with the same IEEE operations, in the same order, as the evaluator's
-// scalar code (applyUnary / applyBinary in hlo_evaluator.cpp), so results are
-// bit-identical: arithmetic, min/max, compares, select, logic, abs/neg, sqrt,
-// rsqrt and rounding run as packed SSE / AVX instructions with values kept in
-// registers; the operations whose scalar form is a libm call (exp, log, tanh,
-// erf, pow, ...) call that very scalar code once per vector.
+// Native code for fused HLO regions: a from-scratch, LLVM-free JIT (x86-64 and
+// AArch64) that compiles an elementwise group of a fused region into one vectorized
+// loop. Every element is computed with the same IEEE operations, in the same order,
+// as the evaluator's scalar code (applyUnary / applyBinary in hlo_evaluator.cpp), so
+// results are bit-identical: arithmetic, min/max, compares, select, logic, abs/neg,
+// sqrt, rsqrt, rounding and VGRE's own exp / tanh / log / logistic / erf run as
+// packed SSE / AVX / NEON instructions with values kept in registers; the operations
+// whose scalar form is a libm call (pow, sin, erfc, ...) call that very scalar code
+// once per vector.
 //
-// x86-64 hosts (System V and Win64) only; elsewhere compile() returns nullptr and
-// the evaluator keeps its block program. See docs/ARCHITECTURE.md (HLO fusion).
+// x86-64 (System V and Win64) and AArch64 (Linux, macOS) hosts; elsewhere compile()
+// returns nullptr and the evaluator keeps its block program.
 
 #include "vgre/xla/hlo.h"
 
@@ -53,9 +53,10 @@ struct Node {
 };
 
 struct Target {
-    int lanes = 0;         // 8 (AVX on AVX2 hosts), 4 (SSE), 0: no native code on this host
+    int lanes = 0;         // 8 (AVX on AVX2 hosts), 4 (SSE, NEON), 0: no native code on this host
     bool sse41 = false;    // roundps at 4 lanes (else floor / ceil / nearbyint call the scalar code)
     bool win64 = false;    // the Win64 calling convention (System V otherwise)
+    bool neon = false;     // AArch64 NEON code (4 lanes; an AArch64 host's only shape)
 };
 // What this host runs. On a System V x86-64 host, a Win64-shaped kernel also runs
 // (its scalar callbacks are reached through ms_abi thunks): tests use that to
@@ -75,7 +76,7 @@ public:
 
 // Compile for `target`. nullptr (with `why`) when the expression is outside the
 // subset (more than kMaxInputs inputs, register pressure beyond the six volatile
-// vector registers, too many shared values) or the host is not x86-64.
+// vector registers, too many shared values) or the host has no code generator.
 constexpr int kMaxInputs = 64;
 std::shared_ptr<const Kernel> compile(const std::vector<Node>& nodes, int numInputs,
                                       const Target& target, std::string* why = nullptr);
@@ -92,8 +93,8 @@ void noteRegionRun();
 uint64_t tiledRegionsRun();
 void noteTiledRegionRun();
 
-// Byte-exact check of the encoders only this JIT uses (roundps, lea, movabs, ...)
-// against llvm-mc's encodings. True on non-x86-64 hosts.
+// Byte-exact check of the encoders only this JIT uses (x86-64: roundps, lea, movabs,
+// ...; AArch64: every instruction word) against llvm-mc's encodings, on every host.
 bool encodingSelfTest(std::string& err);
 
 }  // namespace fusion_jit
