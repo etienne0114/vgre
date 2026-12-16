@@ -12,6 +12,7 @@
  *   implemented as thin delegates to the global ref-count operations above.
  */
 
+#include "vgre/core/device_residency.h"
 #include "cudart_graph_internal.h"
 
 extern "C" {
@@ -22,6 +23,7 @@ cudaError_t cudaGraphAddDependencies(
         cudaGraph_t graph,
         const cudaGraphNode_t *from, const cudaGraphNode_t *to,
         size_t numDependencies) {
+  VGRE_HOST_ACCESS();
     if (!from || !to || numDependencies == 0) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -34,6 +36,7 @@ cudaError_t cudaGraphRemoveDependencies(
         cudaGraph_t graph,
         const cudaGraphNode_t *from, const cudaGraphNode_t *to,
         size_t numDependencies) {
+  VGRE_HOST_ACCESS();
     if (!from || !to || numDependencies == 0) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -73,6 +76,7 @@ cudaError_t cudaUserObjectCreate(
         void (*destroy)(void *),
         unsigned int initialRefcount,
         unsigned int flags) {
+  VGRE_HOST_ACCESS();
     (void)flags;
     if (!object_out || !destroy || initialRefcount == 0)
         return cudaErrorInvalidValue;
@@ -93,6 +97,7 @@ cudaError_t cudaUserObjectCreate(
 }
 
 cudaError_t cudaUserObjectRetain(void *object, unsigned int count) {
+  VGRE_HOST_ACCESS();
     if (!object || count == 0) return cudaErrorInvalidValue;
     uintptr_t id = reinterpret_cast<uintptr_t>(object);
 
@@ -105,6 +110,7 @@ cudaError_t cudaUserObjectRetain(void *object, unsigned int count) {
 }
 
 cudaError_t cudaUserObjectRelease(void *object, unsigned int count) {
+  VGRE_HOST_ACCESS();
     if (!object || count == 0) return cudaErrorInvalidValue;
     uintptr_t id = reinterpret_cast<uintptr_t>(object);
 
@@ -136,12 +142,14 @@ cudaError_t cudaUserObjectRelease(void *object, unsigned int count) {
 cudaError_t cudaGraphRetainUserObject(
         cudaGraph_t graph, void *object, unsigned int count,
         unsigned int flags) {
+  VGRE_HOST_ACCESS();
     (void)graph; (void)flags;
     return cudaUserObjectRetain(object, count);
 }
 
 cudaError_t cudaGraphReleaseUserObject(
         cudaGraph_t graph, void *object, unsigned int count) {
+  VGRE_HOST_ACCESS();
     (void)graph;
     return cudaUserObjectRelease(object, count);
 }

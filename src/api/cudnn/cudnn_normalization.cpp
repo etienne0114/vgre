@@ -5,6 +5,7 @@
 //   CUDNN_NORM_PER_CHANNEL    → per-channel batch normalization (delegates to BN math)
 //   CUDNN_NORM_PER_ACTIVATION → per-element layer normalization over all non-batch dims
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 
@@ -30,6 +31,7 @@ cudnnStatus_t cudnnNormalizationForwardInference(
     const cudnnTensorDescriptor_t yDesc, void *y,
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !yDesc || !x || !y || !normScale || !normBias || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
     if (mode != CUDNN_NORM_PER_ACTIVATION && mode != CUDNN_NORM_PER_CHANNEL &&
@@ -170,6 +172,7 @@ cudnnStatus_t cudnnNormalizationForwardTraining(
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/,
     void * /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !yDesc || !x || !y || !normScale || !normBias)
         return CUDNN_STATUS_INVALID_VALUE;
     auto *t = reinterpret_cast<TensorDesc*>(xDesc);
@@ -284,6 +287,7 @@ cudnnStatus_t cudnnNormalizationBackward(
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/,
     void * /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !dyDesc || !dxDesc || !x || !dy || !dx || !normScale)
         return CUDNN_STATUS_INVALID_VALUE;
     auto *t = reinterpret_cast<TensorDesc*>(xDesc);

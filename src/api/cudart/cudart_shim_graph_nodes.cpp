@@ -14,6 +14,7 @@
  * vgre_lookup_kernel_name/source (exported from cudart_shim.cpp, same .so).
  */
 
+#include "vgre/core/device_residency.h"
 #include "cudart_graph_internal.h"
 
 extern "C" {
@@ -24,6 +25,7 @@ cudaError_t cudaGraphAddKernelNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         const cudaKernelNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || !pNodeParams || !pNodeParams->func)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -68,6 +70,7 @@ cudaError_t cudaGraphAddMemsetNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         const cudaMemsetParams *pMemsetParams) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || !pMemsetParams || !pMemsetParams->dst)
         return cudaErrorInvalidValue;
     if (pMemsetParams->width == 0 || pMemsetParams->height == 0 ||
@@ -101,6 +104,7 @@ cudaError_t cudaGraphAddHostNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         const cudaHostNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || !pNodeParams || !pNodeParams->fn)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -126,6 +130,7 @@ cudaError_t cudaGraphAddChildGraphNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         cudaGraph_t childGraph) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || childGraph == 0)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -150,6 +155,7 @@ cudaError_t cudaGraphAddChildGraphNode(
 cudaError_t cudaGraphAddEmptyNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -174,6 +180,7 @@ cudaError_t cudaGraphAddEventRecordNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !event)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -196,6 +203,7 @@ cudaError_t cudaGraphAddEventWaitNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !event)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -220,6 +228,7 @@ cudaError_t cudaGraphAddMemAllocNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         cudaMemAllocNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !pNodeParams || pNodeParams->bytesize == 0)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
@@ -244,6 +253,7 @@ cudaError_t cudaGraphAddMemFreeNode(
         cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
         const cudaGraphNode_t *pDependencies, size_t numDependencies,
         void *dptr) {
+  VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !dptr)
         return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;

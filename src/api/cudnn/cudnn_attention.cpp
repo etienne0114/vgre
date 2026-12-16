@@ -1,5 +1,6 @@
 // cuDNN multi-head attention forward + backward
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 
@@ -16,6 +17,7 @@ cudnnStatus_t cudnnMultiHeadAttnForward(
     cudnnTensorDescriptor_t oDesc, void* o,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!attnDesc || !weights || !q || !k || !v || !o) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* ad = (MultiHeadAttnDesc*)attnDesc;
@@ -138,6 +140,7 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardData(
     cudnnTensorDescriptor_t dvDesc, void* dv,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!attnDesc || !weights || !q || !k || !v || !do_ || !dq || !dk || !dv)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -318,6 +321,7 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(
     void* dw,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (!attnDesc || !q || !k || !v || !do_ || !dw) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* ad = (MultiHeadAttnDesc*)attnDesc;

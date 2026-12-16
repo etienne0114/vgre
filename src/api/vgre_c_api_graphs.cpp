@@ -2,6 +2,7 @@
  * VGRE C API — Graph API Implementation
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/common/error_codes.h"
 #include "vgre/core/runtime_engine.h"
@@ -61,6 +62,7 @@ static bool to_arg_types_local(const uint8_t *types, int count,
 /* ── CUDA Graphs (DAG) ──────────────────────────────────────────────────────
  */
 int vgre_graphCreate(uint64_t *out_graph) {
+  VGRE_HOST_ACCESS();
   if (!out_graph)
     return VGRE_ERROR_INVALID_VALUE;
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
@@ -74,6 +76,7 @@ int vgre_graphCreate(uint64_t *out_graph) {
 }
 
 int vgre_graphClone(uint64_t src_graph, uint64_t *out_clone) {
+  VGRE_HOST_ACCESS();
   if (!out_clone)
     return VGRE_ERROR_INVALID_VALUE;
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
@@ -88,6 +91,7 @@ int vgre_graphClone(uint64_t src_graph, uint64_t *out_clone) {
 }
 
 int vgre_graphDestroy(uint64_t graph) {
+  VGRE_HOST_ACCESS();
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
     return s;
   auto r = vgre::core::RuntimeEngine::instance().graphDestroy(
@@ -96,6 +100,7 @@ int vgre_graphDestroy(uint64_t graph) {
 }
 
 int vgre_graphInstantiate(uint64_t graph, uint64_t *out_exec) {
+  VGRE_HOST_ACCESS();
   if (!out_exec)
     return VGRE_ERROR_INVALID_VALUE;
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
@@ -110,6 +115,7 @@ int vgre_graphInstantiate(uint64_t graph, uint64_t *out_exec) {
 }
 
 int vgre_graphExecDestroy(uint64_t exec) {
+  VGRE_HOST_ACCESS();
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
     return s;
   auto r = vgre::core::RuntimeEngine::instance().graphExecDestroy(
@@ -118,6 +124,7 @@ int vgre_graphExecDestroy(uint64_t exec) {
 }
 
 int vgre_graphLaunch(uint64_t exec, uint64_t stream) {
+  VGRE_HOST_ACCESS();
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
     return s;
   auto r = vgre::core::RuntimeEngine::instance().graphLaunch(
@@ -132,6 +139,7 @@ int vgre_graphAddKernelNodeEx(uint64_t graph, uint64_t kernel_id,
                               const uint8_t *arg_types, int num_args,
                               const uint64_t *deps, int num_deps,
                               uint64_t *out_node_id) {
+  VGRE_HOST_ACCESS();
   if (!name || !grid_dim || !block_dim || num_args < 0 || num_deps < 0 ||
       !out_node_id) {
     return VGRE_ERROR_INVALID_VALUE;
@@ -165,6 +173,7 @@ int vgre_graphAddKernelNodeEx(uint64_t graph, uint64_t kernel_id,
 int vgre_graphAddMemcpyNodeEx(uint64_t graph, void *dst, void *src,
                               size_t count, int kind, const uint64_t *deps,
                               int num_deps, uint64_t *out_node_id) {
+  VGRE_HOST_ACCESS();
   if (!dst || !src || count == 0 || num_deps < 0 || !out_node_id)
     return VGRE_ERROR_INVALID_VALUE;
   if (num_deps > 0 && !deps)
@@ -193,6 +202,7 @@ int vgre_graphAddConditionalNodeEx(uint64_t graph, int (*cond_fn)(void *),
                                     int cond_type, unsigned int max_iterations,
                                     const uint64_t *deps, int num_deps,
                                     uint64_t *out_node_id) {
+  VGRE_HOST_ACCESS();
   if (!cond_fn || !out_node_id || num_deps < 0)
     return VGRE_ERROR_INVALID_VALUE;
   if (num_deps > 0 && !deps)
@@ -216,6 +226,7 @@ int vgre_graphAddConditionalNodeEx(uint64_t graph, int (*cond_fn)(void *),
 
 int vgre_graphAddDependency(uint64_t graph, uint64_t node_id,
                             uint64_t depends_on) {
+  VGRE_HOST_ACCESS();
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)
     return s;
   auto r = vgre::core::RuntimeEngine::instance().graphAddDependency(
@@ -225,6 +236,7 @@ int vgre_graphAddDependency(uint64_t graph, uint64_t node_id,
 
 int vgre_graphUpdateKernelNode(uint64_t graph, uint64_t node_id, void **args,
                                const uint8_t *arg_types, int num_args) {
+  VGRE_HOST_ACCESS();
   if (num_args < 0)
     return VGRE_ERROR_INVALID_VALUE;
   if (num_args > 0 && !args)
@@ -241,6 +253,7 @@ int vgre_graphUpdateKernelNode(uint64_t graph, uint64_t node_id, void **args,
 
 int vgre_graphUpdateMemcpyNode(uint64_t graph, uint64_t node_id, void *dst,
                                void *src, size_t count, int kind) {
+  VGRE_HOST_ACCESS();
   if (!dst || !src || count == 0)
     return VGRE_ERROR_INVALID_VALUE;
   if (int s = require_initialized_local(); s != VGRE_SUCCESS)

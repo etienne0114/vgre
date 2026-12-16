@@ -1,5 +1,6 @@
 // cuDNN convolution: forward, backward-data, backward-filter
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 
 #include "vgre/common/openmp_helper.h"
@@ -66,6 +67,7 @@ cudnnStatus_t cudnnGetConvolutionForwardWorkspaceSize(
     cudnnConvolutionDescriptor_t convDesc,
     cudnnTensorDescriptor_t yDesc, int algo, size_t* size)
 {
+  VGRE_HOST_ACCESS();
     if (!size) return CUDNN_STATUS_INVALID_VALUE;
     // Workspace is only needed for im2col-based algorithms.
     // im2col buffer: (N × outH × outW) rows × (C × KH × KW) cols of float.
@@ -103,6 +105,7 @@ cudnnStatus_t cudnnFindConvolutionForwardAlgorithm(
     int requestedCount, int* returnedCount,
     cudnnConvolutionFwdAlgoPerf_t* results)
 {
+  VGRE_HOST_ACCESS();
     if (!returnedCount || !results) return CUDNN_STATUS_INVALID_VALUE;
     auto* x = (TensorDesc*)xDesc; auto* f = (FilterDesc*)wDesc;
     auto* cv = (ConvDesc*)convDesc;
@@ -120,6 +123,7 @@ cudnnStatus_t cudnnGetConvolutionForwardAlgorithm_v7(
     int requestedCount, int* returnedCount,
     cudnnConvolutionFwdAlgoPerf_t* results)
 {
+  VGRE_HOST_ACCESS();
     return cudnnFindConvolutionForwardAlgorithm(handle, xDesc, wDesc,
         convDesc, yDesc, requestedCount, returnedCount, results);
 }
@@ -134,6 +138,7 @@ cudnnStatus_t cudnnConvolutionForward(
     const void* beta,
     cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !wDesc || !convDesc || !yDesc || !x || !w || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -276,6 +281,7 @@ cudnnStatus_t cudnnGetConvolutionBackwardDataWorkspaceSize(
     cudnnConvolutionDescriptor_t, cudnnTensorDescriptor_t,
     cudnnConvolutionBwdDataAlgo_t, size_t* size)
 {
+  VGRE_HOST_ACCESS();
     if (size) *size = 0;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -289,6 +295,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardDataAlgorithm(
     int requestedCount, int* returnedCount,
     cudnnConvolutionBwdDataAlgoPerf_t* results)
 {
+  VGRE_HOST_ACCESS();
     if (!returnedCount || !results) return CUDNN_STATUS_INVALID_VALUE;
     *returnedCount = 1;
     results[0] = {CUDNN_CONVOLUTION_BWD_DATA_ALGO_0, CUDNN_STATUS_SUCCESS, 0.0f, 0, 0, {0,0,0}};
@@ -307,6 +314,7 @@ cudnnStatus_t cudnnConvolutionBackwardData(
     const void* beta,
     cudnnTensorDescriptor_t dxDesc, void* dx)
 {
+  VGRE_HOST_ACCESS();
     if (!wDesc || !dyDesc || !convDesc || !dxDesc || !w || !dy || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -360,6 +368,7 @@ cudnnStatus_t cudnnGetConvolutionBackwardFilterWorkspaceSize(
     cudnnConvolutionDescriptor_t, cudnnFilterDescriptor_t,
     cudnnConvolutionBwdFilterAlgo_t, size_t* size)
 {
+  VGRE_HOST_ACCESS();
     if (size) *size = 0;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -373,6 +382,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardFilterAlgorithm(
     int requestedCount, int* returnedCount,
     cudnnConvolutionBwdFilterAlgoPerf_t* results)
 {
+  VGRE_HOST_ACCESS();
     if (!returnedCount || !results) return CUDNN_STATUS_INVALID_VALUE;
     *returnedCount = 1;
     results[0] = {CUDNN_CONVOLUTION_BWD_FILTER_ALGO_0, CUDNN_STATUS_SUCCESS, 0.0f, 0, 0, {0,0,0}};
@@ -391,6 +401,7 @@ cudnnStatus_t cudnnConvolutionBackwardFilter(
     const void* beta,
     cudnnFilterDescriptor_t dwDesc, void* dw)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !dyDesc || !convDesc || !dwDesc || !x || !dy || !dw || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -452,6 +463,7 @@ cudnnStatus_t cudnnConvolutionBiasActivationForward(
     cudnnActivationDescriptor_t activationDesc,
     cudnnTensorDescriptor_t yDesc,    void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !wDesc || !convDesc || !yDesc || !x || !w || !y || !alpha1 || !alpha2)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -528,6 +540,7 @@ cudnnStatus_t cudnnConvolutionBackwardBias(
     const void* beta,
     cudnnTensorDescriptor_t dbDesc, void* db)
 {
+  VGRE_HOST_ACCESS();
     if (!dyDesc || !dbDesc || !dy || !db || !alpha || !beta)
         return CUDNN_STATUS_BAD_PARAM;
 

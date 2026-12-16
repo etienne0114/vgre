@@ -1,0 +1,124 @@
+// Every CUDA-runtime / driver / library / C API entry point that may touch device memory
+// on the host must start with VGRE_HOST_ACCESS(), so data the GPU tier keeps resident
+// (vgre/core/device_residency.h) is brought back — and re-uploaded later — around it.
+// This test reads the sources and fails on any exported function definition without it,
+// so a new entry point cannot silently read stale device memory on a discrete GPU.
+//
+// Exempt: entry points that never touch device contents (queries, streams, events,
+// allocation, module loading) and those that handle it precisely themselves (the
+// 1-D memcpy / memset family, which reaches MemoryManager's hooked copies, and kernel
+// launches, which go through the engine). The list below is the whole policy.
+#undef NDEBUG
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#ifndef VGRE_SOURCE_DIR
+#error "VGRE_SOURCE_DIR must name the source tree"
+#endif
+
+// Every .cpp under these directories, and these files.
+static const char* kDirs[] = {"src/api/cublas", "src/api/cublaslt", "src/api/cudnn", "src/api/cufft",
+                              "src/api/curand", "src/api/cusolver", "src/api/cusparse", "src/api/nccl",
+                              "src/api/cudart", "src/api/cuda_driver"};
+static const char* kExtra[] = {"src/api/cuda_ipc_memory.cpp", "src/api/cuda_virtual_memory.cpp",
+                               "src/api/cuda_external_semaphore.cpp", "src/api/vgre_c_api.cpp",
+                               "src/api/vgre_c_api_graphs.cpp", "src/api/vgre_c_api_telemetry.cpp",
+                               "src/api/vgre_ext.cpp"};
+
+static const std::regex kName(
+    R"(^(?:[A-Za-z_][\w:<>,\*\s]*?[\s\*&])?((?:cuda|cu[A-Z]|cublas|cudnn|cufft|curand|cusolver|cusparse|nccl|vgre_)\w*)\s*\()");
+static const std::regex kExempt(
+    R"(^(?:)"
+    R"(cuda(?:Malloc|Free|LaunchKernel|LaunchCooperativeKernel|DeviceSynchronize|ThreadSynchronize|StreamSynchronize|Stream|Event|Get|Peek|SetDevice|DeviceGet|DeviceSet|DriverGetVersion|RuntimeGetVersion|FuncGet|FuncSet|Occupancy|PointerGetAttributes|MemGetInfo|ChooseDevice|Profiler|ConfigureCall|SetupArgument|PushCallConfiguration|PopCallConfiguration|Register|Unregister|InitDevice|SetValidDevices|SetDeviceFlags)\w*)"
+    R"(|cuda(?:Memcpy|MemcpyAsync|Memset|MemsetAsync))"
+    R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"
+    R"(|cu(?:MemcpyHtoD|MemcpyDtoH|MemcpyDtoD|MemcpyHtoDAsync|MemcpyDtoHAsync|MemcpyDtoDAsync)(?:_v2)?)"
+    R"(|vgre_(?:set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
+    R"()$)");
+
+static bool startsWithAny(const std::string& line) {
+    if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#' || line[0] == '/') return false;
+    if (line.rfind("static", 0) == 0 || line.rfind("inline", 0) == 0) return false;
+    return line.find("cu") != std::string::npos || line.find("nccl") != std::string::npos ||
+           line.find("vgre_") != std::string::npos;
+}
+
+int main(int argc, char** argv) {
+    const bool list = argc > 1 && std::string(argv[1]) == "--list";   // print every definition found
+    namespace fs = std::filesystem;
+    std::vector<std::string> rels;
+    for (const char* d : kDirs) {
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(fs::path(VGRE_SOURCE_DIR) / d, ec))
+            if (e.path().extension() == ".cpp") rels.push_back(std::string(d) + "/" + e.path().filename().string());
+        if (ec) { std::printf("FAIL: cannot list %s\n", d); return 1; }
+    }
+    for (const char* f : kExtra) rels.push_back(f);
+    std::sort(rels.begin(), rels.end());
+    int defs = 0, exempt = 0, missing = 0, files = 0;
+    for (const std::string& relS : rels) {
+        const char* rel = relS.c_str();
+        const std::string path = std::string(VGRE_SOURCE_DIR) + "/" + rel;
+        std::ifstream in(path, std::ios::binary);
+        if (!in) { std::printf("FAIL: cannot read %s\n", path.c_str()); return 1; }
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string src = ss.str();
+        ++files;
+        size_t lineStart = 0;
+        while (lineStart < src.size()) {
+            size_t lineEnd = src.find('\n', lineStart);
+            if (lineEnd == std::string::npos) lineEnd = src.size();
+            const std::string line = src.substr(lineStart, lineEnd - lineStart);
+            std::smatch m;
+            if (startsWithAny(line) && std::regex_search(line, m, kName)) {
+                // the parameter list's closing parenthesis, then the body's '{' (a definition)
+                size_t i = lineStart + (size_t)m.position(0) + (size_t)m.length(0) - 1;
+                int depth = 0;
+                for (; i < src.size(); ++i) {
+                    if (src[i] == '(') ++depth;
+                    else if (src[i] == ')' && --depth == 0) break;
+                }
+                size_t k = i + 1;
+                while (k < src.size() && std::isspace((unsigned char)src[k])) ++k;
+                if (src.compare(k, 8, "noexcept") == 0) {
+                    k += 8;
+                    while (k < src.size() && std::isspace((unsigned char)src[k])) ++k;
+                }
+                if (k < src.size() && src[k] == '{') {
+                    ++defs;
+                    const std::string name = m[1].str();
+                    if (list) std::printf("%s %s\n", rel, name.c_str());
+                    if (std::regex_match(name, kExempt)) {
+                        ++exempt;
+                    } else {
+                        size_t j = k + 1;
+                        for (;;) {   // skip whitespace and comments
+                            while (j < src.size() && std::isspace((unsigned char)src[j])) ++j;
+                            if (src.compare(j, 2, "//") == 0) { j = src.find('\n', j); continue; }
+                            if (src.compare(j, 2, "/*") == 0) { j = src.find("*/", j) + 2; continue; }
+                            break;
+                        }
+                        if (src.compare(j, 19, "VGRE_HOST_ACCESS();") != 0) {
+                            std::printf("FAIL: %s: %s does not start with VGRE_HOST_ACCESS()\n", rel, name.c_str());
+                            ++missing;
+                        }
+                    }
+                }
+            }
+            lineStart = lineEnd + 1;
+        }
+    }
+    std::printf("%d files, %d API definitions, %d exempt, %d missing the hook\n", files, defs, exempt, missing);
+    if (defs < 1000) { std::printf("FAIL: expected over 1000 API definitions (did the scan break?)\n"); return 1; }
+    if (missing) return 1;
+    std::printf("PASS: every API entry point that may touch device memory starts with VGRE_HOST_ACCESS()\n");
+    return 0;
+}

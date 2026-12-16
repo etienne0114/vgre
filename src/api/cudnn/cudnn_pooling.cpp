@@ -1,5 +1,6 @@
 // cuDNN pooling forward + backward
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 
 #include "vgre/common/openmp_helper.h"
@@ -14,6 +15,7 @@ cudnnStatus_t cudnnPoolingForward(
     const void* beta,
     cudnnTensorDescriptor_t /*yDesc*/, void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!pd || !xDesc || !x || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
     auto* p=(PoolDesc*)pd; auto* xt=(TensorDesc*)xDesc;
@@ -86,6 +88,7 @@ cudnnStatus_t cudnnPoolingBackward(
     const void* beta,
     cudnnTensorDescriptor_t dxDesc, void* dx)
 {
+  VGRE_HOST_ACCESS();
     if (!pd || !yDesc || !dyDesc || !xDesc || !dxDesc || !y || !dy || !x || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

@@ -438,7 +438,7 @@ private:
                                  const dim3 &gridDim, const dim3 &blockDim,
                                  void **args, size_t sharedMem,
                                  const std::string &kernelName,
-                                 bool recordProfile);
+                                 bool recordProfile, StreamId stream = 0);
   std::unique_ptr<runtime::CPUParallelExecutor> executor_;
   std::unique_ptr<runtime::VectorEngine> vectorEngine_;
   std::unique_ptr<GraphManager> graphManager_;

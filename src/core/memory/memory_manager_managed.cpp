@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/core/memory_manager.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 #include "vgre/advanced/adaptive_execution_engine.h"
@@ -374,6 +375,7 @@ VGREResult MemoryManager::allocateManaged(size_t size, MemoryHandle &outHandle,
     std::unique_lock<std::shared_mutex> lock(mutex_);
     allocations_[ptr] = alloc;
     allocRange_[static_cast<uint8_t*>(ptr)] = alignedSize;
+    ::vgre::core::residency::release(ptr, alignedSize);
 
     // Register in lock-free managed regions array for signal-safe lookup.
     if (!registerManagedRegion(ptr, alignedSize, (flags == 2))) {
@@ -478,6 +480,7 @@ VGREResult MemoryManager::allocateManagedAt(void* addr, size_t size, MemoryHandl
     std::unique_lock<std::shared_mutex> lock(mutex_);
     allocations_[ptr] = alloc;
     allocRange_[static_cast<uint8_t*>(ptr)] = alignedSize;
+    ::vgre::core::residency::release(ptr, alignedSize);
 
     // Register in lock-free managed regions array for signal-safe lookup.
     if (!registerManagedRegion(ptr, alignedSize, (flags == 2))) {

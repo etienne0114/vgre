@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/common/platform.h"
 #include "vgre/common/logger.h"
@@ -143,6 +144,8 @@ cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
                 count);
     break;
   case cudaMemcpyHostToHost:
+    core::residency::hostRange(src, count, false);
+    core::residency::hostRange(dst, count, true);
     ::memcpy(dst, src, count);
     r = VGREResult::SUCCESS;
     break;
@@ -466,6 +469,7 @@ cudaError_t CUDAInterceptor::memset(void *devPtr, int value, size_t count) {
   if (!raw)
     return cudaErrorInvalidValue;
 
+  core::residency::hostRange(raw, count, true);   // CUDA's rule: the GPU copy is stale now
   ::memset(raw, value, count);
   return cudaSuccess;
 }

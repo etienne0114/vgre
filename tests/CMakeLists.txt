@@ -2979,6 +2979,19 @@ add_test(NAME VulkanBackendInt64Emulated COMMAND test_vulkan_backend)
 set_tests_properties(VulkanBackendInt64Emulated PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 600
                      ENVIRONMENT "VGRE_VULKAN_INT64_EMULATION=1;VGRE_VULKAN_HOST_IMPORT=0")
 
+# Every API entry point that may touch device memory starts with VGRE_HOST_ACCESS()
+# (a source scan: resident GPU data is synchronised around each of them).
+add_executable(test_api_host_access_hooks unit/test_api_host_access_hooks.cpp)
+target_compile_definitions(test_api_host_access_hooks PRIVATE VGRE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+add_test(NAME ApiHostAccessHooks COMMAND test_api_host_access_hooks)
+
+# Device memory resident on the GPU between launches under CUDA's memcpy rule (host
+# import off, so any Vulkan device takes the discrete-GPU path): every host access path.
+add_executable(test_vulkan_residency api/test_vulkan_residency.cpp)
+target_link_libraries(test_vulkan_residency PRIVATE vgre Threads::Threads)
+add_test(NAME VulkanResidency COMMAND test_vulkan_residency)
+set_tests_properties(VulkanResidency PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+
 # Automatic GPU selection's tier choice under drifting timings.
 add_executable(test_tier_chooser unit/test_tier_chooser.cpp)
 target_include_directories(test_tier_chooser PRIVATE ${CMAKE_SOURCE_DIR}/include)

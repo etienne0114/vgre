@@ -1,5 +1,6 @@
 // See include/vgre/api/kernel_backend_dispatch.h.
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/kernel_backend_dispatch.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 
@@ -186,6 +187,7 @@ int tryLaunchBackendKernel(uint64_t kid, const uint32_t grid[3], const uint32_t 
         pk = it->second.ptx.get();
         nargs = it->second.numArgs;
     }
+    VGRE_HOST_ACCESS();   // a CPU tier: GPU-resident device memory comes back first
     if (sp) {
         fe::Extent g{nz(grid[0]), nz(grid[1]), nz(grid[2])};
         fe::Extent b{nz(block[0]), nz(block[1]), nz(block[2])};

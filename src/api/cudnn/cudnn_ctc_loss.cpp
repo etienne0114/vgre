@@ -5,6 +5,7 @@
 // For production speed with long sequences, link against a GPU-backed
 // cuDNN or use an optimized CTC library (e.g., warp-ctc).
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <vector>
@@ -121,23 +122,27 @@ void ctcBackward(int T, int C, const float* probs,
 extern "C" {
 
 cudnnStatus_t cudnnCreateCTCLossDescriptor(void** ctcDesc) {
+  VGRE_HOST_ACCESS();
     if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     *ctcDesc = new CTCLossDesc();
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnDestroyCTCLossDescriptor(void* ctcDesc) {
+  VGRE_HOST_ACCESS();
     delete static_cast<CTCLossDesc*>(ctcDesc);
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, int blankLabel) {
+  VGRE_HOST_ACCESS();
     if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, int* blankLabel) {
+  VGRE_HOST_ACCESS();
     if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
     *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
     return CUDNN_STATUS_SUCCESS;
@@ -146,6 +151,7 @@ cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, int* blankLabel) {
 // Extended descriptor (gradMode)
 cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int blankLabel,
                                           int /*gradMode*/, int /*paddingMode*/) {
+  VGRE_HOST_ACCESS();
     if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
     return CUDNN_STATUS_SUCCESS;
@@ -153,6 +159,7 @@ cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int blankLabel,
 
 cudnnStatus_t cudnnGetCTCLossDescriptorEx(void* ctcDesc, int* blankLabel,
                                           int* /*gradMode*/, int* /*paddingMode*/) {
+  VGRE_HOST_ACCESS();
     if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
     *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
     return CUDNN_STATUS_SUCCESS;
@@ -168,6 +175,7 @@ cudnnStatus_t cudnnGetCTCLossWorkspaceSize(
     void* ctcDesc,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     // Workspace is not used in our reference implementation (allocs internally)
     *sizeInBytes = 0;
@@ -188,6 +196,7 @@ cudnnStatus_t cudnnCTCLoss(
     const void* gradientsDesc,
     void* gradients)
 {
+  VGRE_HOST_ACCESS();
     if (!probsDesc || !probs || !labels || !labelLengths || !inputLengths ||
         !ctcDesc || !costs || !gradientsDesc || !gradients)
         return CUDNN_STATUS_INVALID_VALUE;

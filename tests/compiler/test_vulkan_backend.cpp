@@ -2322,7 +2322,11 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         void *dx = nullptr, *dy = nullptr;
         CHECK(vgre_malloc(&dx, n * 4) == VGRE_SUCCESS && vgre_malloc(&dy, n * 4) == VGRE_SUCCESS, "malloc");
         if (dx && dy) {
-            for (int i = 0; i < n; ++i) { ((float*)dx)[i] = (float)i; ((float*)dy)[i] = -1.0f; }
+            // device memory through the API only (CUDA's rule: it may be resident on the GPU)
+            std::vector<float> hx(n), hy(n, -1.0f);
+            for (int i = 0; i < n; ++i) hx[i] = (float)i;
+            vgre_memcpy(dx, hx.data(), n * 4, VGRE_MEMCPY_HOST_TO_DEVICE);
+            vgre_memcpy(dy, hy.data(), n * 4, VGRE_MEMCPY_HOST_TO_DEVICE);
             float s = 0.5f;
             int nn = n;
             void* args[] = {&dy, &dx, &s, &nn};
@@ -2330,7 +2334,8 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
             CHECK(vgre_launch_kernel(kid, grid, block, args, 4, 0, 0) == VGRE_SUCCESS, "launch");
             vgre_synchronize();
             bool ok = true;
-            for (int i = 0; i < n; ++i) ok &= ((float*)dy)[i] == 0.5f * (float)i;
+            vgre_memcpy(hy.data(), dy, n * 4, VGRE_MEMCPY_DEVICE_TO_HOST);
+            for (int i = 0; i < n; ++i) ok &= hy[i] == 0.5f * (float)i;
             CHECK(ok, "engine launch on the GPU computes y = 0.5 x");
             vgre_free(dx);
             vgre_free(dy);
@@ -2507,32 +2512,40 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
               vgre_malloc(&dy, n * 4) == VGRE_SUCCESS, "malloc (auto)");
         if (dx && dz && dy) {
             std::vector<uint32_t> ref(n);
+            std::vector<float> hxv(n), hzv(n);   // device memory is reached through the API only
             if (floatExact) {
                 std::uniform_real_distribution<float> U(-1000, 1000);
-                for (int i = 0; i < n; ++i) { ((float*)dx)[i] = U(rng); ((float*)dz)[i] = U(rng); }
+                for (int i = 0; i < n; ++i) { hxv[i] = U(rng); hzv[i] = U(rng); }
                 for (int i = 0; i < n; ++i) {   // the IEEE float result, each operation rounded
-                    const float xv = ((float*)dx)[i], zv = ((float*)dz)[i];
+                    const float xv = hxv[i], zv = hzv[i];
                     volatile float a = xv * zv, b = xv * 3.0f, c = zv * xv, d = c * 0.5f, e = a + b;
                     const float r = e - d;
                     std::memcpy(&ref[i], &r, 4);
                 }
             } else {
-                for (int i = 0; i < n; ++i) { ((int*)dx)[i] = (int)rng(); ((int*)dz)[i] = (int)rng(); }
+                int* hxi = reinterpret_cast<int*>(hxv.data());
+                int* hzi = reinterpret_cast<int*>(hzv.data());
+                for (int i = 0; i < n; ++i) { hxi[i] = (int)rng(); hzi[i] = (int)rng(); }
                 for (int i = 0; i < n; ++i) {
-                    const uint32_t xv = (uint32_t)((int*)dx)[i], zv = (uint32_t)((int*)dz)[i];
-                    ref[i] = xv * zv + (uint32_t)(((int*)dx)[i] >> 3) - (zv ^ (xv * 7u));
+                    const uint32_t xv = (uint32_t)hxi[i], zv = (uint32_t)hzi[i];
+                    ref[i] = xv * zv + (uint32_t)(hxi[i] >> 3) - (zv ^ (xv * 7u));
                 }
             }
+            vgre_memcpy(dx, hxv.data(), (size_t)n * 4, VGRE_MEMCPY_HOST_TO_DEVICE);
+            vgre_memcpy(dz, hzv.data(), (size_t)n * 4, VGRE_MEMCPY_HOST_TO_DEVICE);
+            const std::vector<uint32_t> poison(n, 0xdeadbeefu);
+            std::vector<uint32_t> got(n);
             int nn = n;
             void* args[] = {&dy, &dx, &dz, &nn};
             uint32_t grid[3] = {(n + 255) / 256, 1, 1}, block[3] = {256, 1, 1};
             int64_t gpuBefore = eng.backendKernelGpuLaunchesByName("au_exact");
             bool allSame = true;
             for (int rep = 0; rep < 4; ++rep) {
-                std::fill((uint32_t*)dy, (uint32_t*)dy + n, 0xdeadbeefu);
+                vgre_memcpy(dy, poison.data(), (size_t)n * 4, VGRE_MEMCPY_HOST_TO_DEVICE);
                 CHECK(vgre_launch_kernel(k1, grid, block, args, 4, 0, 0) == VGRE_SUCCESS, "launch (auto)");
                 vgre_synchronize();
-                allSame &= std::memcmp(dy, ref.data(), (size_t)n * 4) == 0;
+                vgre_memcpy(got.data(), dy, (size_t)n * 4, VGRE_MEMCPY_DEVICE_TO_HOST);
+                allSame &= std::memcmp(got.data(), ref.data(), (size_t)n * 4) == 0;
                 if (rep == 0) CHECK(eng.backendKernelGpuLaunchesByName("au_exact") == gpuBefore, "auto: launch 1 on the CPU");
                 if (rep == 1) CHECK(eng.backendKernelGpuLaunchesByName("au_exact") == gpuBefore + 1, "auto: launch 2 on the GPU");
             }
@@ -2555,14 +2568,16 @@ extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, flo
         void *sy = nullptr, *sc = nullptr;
         CHECK(vgre_malloc(&sy, 1000 * 4) == VGRE_SUCCESS && vgre_malloc(&sc, 4) == VGRE_SUCCESS, "malloc (second session)");
         if (sy && sc) {
-            *(int*)sc = 0;
+            vgre_memset(sc, 0, 4);
             int nn = 1000;
             void* args[] = {&sy, &sc, &nn};
             uint32_t grid[3] = {4, 1, 1}, block[3] = {256, 1, 1};
             CHECK(vgre_launch_kernel(k4, grid, block, args, 3, 0, 0) == VGRE_SUCCESS, "launch (second session)");
             vgre_synchronize();
             bool ok = true;
-            for (int i = 0; i < 1000; ++i) ok &= ((int*)sy)[i] == 2 * i;
+            std::vector<int> hsy(1000);
+            vgre_memcpy(hsy.data(), sy, 1000 * 4, VGRE_MEMCPY_DEVICE_TO_HOST);
+            for (int i = 0; i < 1000; ++i) ok &= hsy[i] == 2 * i;
             CHECK(ok, "a kernel registered after a shutdown runs its own code (no stale backend kernel)");
             vgre_free(sy);
             vgre_free(sc);

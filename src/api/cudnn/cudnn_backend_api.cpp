@@ -4,6 +4,7 @@
 //
 // For unimplemented operations, returns CUDNN_STATUS_NOT_SUPPORTED.
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_backend_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include "vgre/common/logger.h"
@@ -334,6 +335,7 @@ extern "C" cudnnStatus_t cudnnConvolutionForward(
     int, void*, size_t, const void*, cudnnTensorDescriptor_t, void*);
 
 std::unordered_map<uintptr_t, void*> cudnn_parseVariantPack(void* variantPack) {
+  VGRE_HOST_ACCESS();
     return parseVariantPack(variantPack);
 }
 
@@ -354,6 +356,7 @@ cudnnStatus_t cudnn_executeFusedConvBN(cudnnHandle_t handle,
                                         uintptr_t bnNodeId,
                                         void* variantPack)
 {
+  VGRE_HOST_ACCESS();
     auto dataPtrs = parseVariantPack(variantPack);
 
     const BackendNode* convNode = getNode(convNodeId);
@@ -532,6 +535,7 @@ extern "C" {
 // ── Descriptor lifecycle ───────────────────────────────────────────────────────
 
 cudnnStatus_t cudnnBackendCreateDescriptor(cudnnBackendDescriptorType_t type, void** descriptor) {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUDNN_STATUS_INVALID_VALUE;
     uintptr_t id = g_nextBackendId++;
     BackendNode& node = g_backendNodes[id];
@@ -542,6 +546,7 @@ cudnnStatus_t cudnnBackendCreateDescriptor(cudnnBackendDescriptorType_t type, vo
 }
 
 cudnnStatus_t cudnnBackendDestroyDescriptor(void* descriptor) {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUDNN_STATUS_SUCCESS;
     g_backendNodes.erase(reinterpret_cast<uintptr_t>(descriptor));
     return CUDNN_STATUS_SUCCESS;
@@ -554,6 +559,7 @@ cudnnStatus_t cudnnBackendSetAttribute(void* descriptor,
                                        int attributeType, // 0=char,1=float,2=double,3=int32,4=int64,5=uint64,6=descriptor
                                        int64_t elementCount,
                                        const void* arrayOfElements) {
+  VGRE_HOST_ACCESS();
     if (!descriptor || !arrayOfElements || elementCount <= 0) return CUDNN_STATUS_INVALID_VALUE;
     auto it = g_backendNodes.find(reinterpret_cast<uintptr_t>(descriptor));
     if (it == g_backendNodes.end()) return CUDNN_STATUS_INVALID_VALUE;
@@ -574,6 +580,7 @@ cudnnStatus_t cudnnBackendGetAttribute(void* descriptor,
                                        int64_t requestedElementCount,
                                        int64_t* elementCount,
                                        void* arrayOfElements) {
+  VGRE_HOST_ACCESS();
     if (!descriptor || !elementCount || !arrayOfElements) return CUDNN_STATUS_INVALID_VALUE;
     auto it = g_backendNodes.find(reinterpret_cast<uintptr_t>(descriptor));
     if (it == g_backendNodes.end()) return CUDNN_STATUS_INVALID_VALUE;
@@ -599,6 +606,7 @@ cudnnStatus_t cudnnBackendGetAttribute(void* descriptor,
 // ── Finalize ─────────────────────────────────────────────────────────────────
 
 cudnnStatus_t cudnnBackendFinalize(void* descriptor) {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUDNN_STATUS_INVALID_VALUE;
     auto it = g_backendNodes.find(reinterpret_cast<uintptr_t>(descriptor));
     if (it == g_backendNodes.end()) return CUDNN_STATUS_INVALID_VALUE;
@@ -649,6 +657,7 @@ cudnnStatus_t cudnnBackendFinalize(void* descriptor) {
 // ── Initialize / Populate / Execute ──────────────────────────────────────────
 
 cudnnStatus_t cudnnBackendInitialize(void* descriptor) {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUDNN_STATUS_INVALID_VALUE;
     if (g_backendNodes.find(reinterpret_cast<uintptr_t>(descriptor)) == g_backendNodes.end())
         return CUDNN_STATUS_INVALID_VALUE;
@@ -656,6 +665,7 @@ cudnnStatus_t cudnnBackendInitialize(void* descriptor) {
 }
 
 cudnnStatus_t cudnnBackendPopulate(void* /*handle*/, void* descriptor) {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUDNN_STATUS_INVALID_VALUE;
     if (g_backendNodes.find(reinterpret_cast<uintptr_t>(descriptor)) == g_backendNodes.end())
         return CUDNN_STATUS_INVALID_VALUE;
@@ -689,6 +699,7 @@ cudnnStatus_t cudnnDivisiveNormalizationBackward(cudnnHandle_t, cudnnTensorDescr
 cudnnStatus_t cudnnRNNForwardInference(cudnnHandle_t, void* /*rnnDesc*/, int, cudnnTensorDescriptor_t*, const void*, cudnnTensorDescriptor_t, const void*, cudnnTensorDescriptor_t, const void*, void* /*wDesc*/, const void*, cudnnTensorDescriptor_t*, void*, cudnnTensorDescriptor_t, void*, cudnnTensorDescriptor_t, void*, void*, size_t);
 
 cudnnStatus_t cudnnBackendExecute(cudnnHandle_t handle, void* plan, void* variantPack) {
+  VGRE_HOST_ACCESS();
     if (!plan || !variantPack) return CUDNN_STATUS_INVALID_VALUE;
 
     // Parse variant pack: map from backend node ID -> data pointer
@@ -2268,6 +2279,7 @@ cudnnStatus_t cudnnBackendExecute(cudnnHandle_t handle, void* plan, void* varian
 // ── Re-executable plan creation ──────────────────────────────────────────────
 
 cudnnStatus_t cudnnBackendCreateReexecutable(cudnnHandle_t /*handle*/, void* opGraph, void** plan) {
+  VGRE_HOST_ACCESS();
     if (!opGraph || !plan) return CUDNN_STATUS_INVALID_VALUE;
     uintptr_t graphId = reinterpret_cast<uintptr_t>(opGraph);
     const BackendNode *graph = getNode(graphId);

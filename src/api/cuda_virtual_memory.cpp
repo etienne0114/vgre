@@ -10,6 +10,7 @@
 //   cuMemSetAccess      → updates per-VA-range access descriptor table
 //   cuMemRelease        → munmap the physical backing
 
+#include "vgre/core/device_residency.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/platform.h"
 
@@ -193,6 +194,7 @@ extern "C" {
 
 CUresult cuMemCreate(CUmemGenericAllocationHandle* handle,
                      size_t size, const void* prop, uint64_t flags) {
+  VGRE_HOST_ACCESS();
     if (!handle || size == 0) return CUDA_ERROR_INVALID_VALUE;
     
     // Validate allocation properties and flags
@@ -255,6 +257,7 @@ CUresult cuMemCreate(CUmemGenericAllocationHandle* handle,
 }
 
 CUresult cuMemRelease(CUmemGenericAllocationHandle handle) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     auto it = getPhysAllocs().find(handle);
     if (it == getPhysAllocs().end()) return CUDA_ERROR_INVALID_VALUE;
@@ -287,6 +290,7 @@ CUresult cuMemRelease(CUmemGenericAllocationHandle handle) {
 CUresult cuMemAddressReserve(CUdeviceptr* ptr, size_t size,
                               size_t alignment, CUdeviceptr hint,
                               uint64_t /*flags*/) {
+  VGRE_HOST_ACCESS();
     if (!ptr || size == 0) return CUDA_ERROR_INVALID_VALUE;
 
     // Invariant: alignment must be 0 (use page granularity) or a power of two.
@@ -392,6 +396,7 @@ CUresult cuMemAddressReserve(CUdeviceptr* ptr, size_t size,
 
 // Fix (Gap 9): validate that the size argument matches the recorded reservation size.
 CUresult cuMemAddressFree(CUdeviceptr ptr, size_t size) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     void* p = reinterpret_cast<void*>(static_cast<uintptr_t>(ptr));
     // Remove any reservation that starts at this address
@@ -435,6 +440,7 @@ CUresult cuMemAddressFree(CUdeviceptr ptr, size_t size) {
 // Fix (Gap 10): validate VA ptr falls within a reserved range before mapping.
 CUresult cuMemMap(CUdeviceptr ptr, size_t size, size_t offset,
                   CUmemGenericAllocationHandle handle, uint64_t /*flags*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     auto it = getPhysAllocs().find(handle);
     if (it == getPhysAllocs().end()) return CUDA_ERROR_INVALID_VALUE;
@@ -540,6 +546,7 @@ CUresult cuMemMap(CUdeviceptr ptr, size_t size, size_t offset,
 // Fix (Gap 7): acquire mutex BEFORE calling mprotect/VirtualProtect (correct lock ordering).
 // Fix (Gap 11): validate VA was previously mapped; double-unmap returns CUDA_ERROR_INVALID_VALUE.
 CUresult cuMemUnmap(CUdeviceptr ptr, size_t size) {
+  VGRE_HOST_ACCESS();
     // Fix (Gap 7): hold the lock for the entire operation — including the
     // mprotect/VirtualProtect call — so the mapping table and the OS protection
     // change are atomic with respect to other threads.
@@ -594,6 +601,7 @@ CUresult cuMemUnmap(CUdeviceptr ptr, size_t size) {
 //            holds a copy of desc[0..count-1] and the associated range size.
 CUresult cuMemSetAccess(CUdeviceptr ptr, size_t size,
                          const CUmemAccessDesc_t* desc, size_t count) {
+  VGRE_HOST_ACCESS();
     if (size == 0) return CUDA_ERROR_INVALID_VALUE;
     if (count > 0 && !desc) return CUDA_ERROR_INVALID_VALUE;
 
@@ -609,6 +617,7 @@ CUresult cuMemSetAccess(CUdeviceptr ptr, size_t size,
 }
 
 CUresult cuMemGetAccess(uint64_t* flags, const void* /*location*/, CUdeviceptr /*ptr*/) {
+  VGRE_HOST_ACCESS();
     if (flags) *flags = 0x3ULL; // CU_MEM_ACCESS_FLAGS_PROT_READWRITE
     return CUDA_SUCCESS;
 }
@@ -616,6 +625,7 @@ CUresult cuMemGetAccess(uint64_t* flags, const void* /*location*/, CUdeviceptr /
 CUresult cuMemGetAllocationGranularity(size_t* granularity,
                                         const CUmemAllocationProp_t* /*prop*/,
                                         int /*option*/) {
+  VGRE_HOST_ACCESS();
     if (!granularity) return CUDA_ERROR_INVALID_VALUE;
     *granularity = pageSize();
     return CUDA_SUCCESS;
@@ -623,6 +633,7 @@ CUresult cuMemGetAllocationGranularity(size_t* granularity,
 
 CUresult cuMemGetAllocationPropertiesFromHandle(CUmemAllocationProp_t* prop,
                                                  CUmemGenericAllocationHandle handle) {
+  VGRE_HOST_ACCESS();
     if (!prop) return CUDA_ERROR_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(getVMMutex());
     if (getPhysAllocs().count(handle) == 0) return CUDA_ERROR_INVALID_VALUE;
@@ -635,6 +646,7 @@ CUresult cuMemGetAllocationPropertiesFromHandle(CUmemAllocationProp_t* prop,
 CUresult cuMemExportToShareableHandle(void* shareableHandle,
                                        CUmemGenericAllocationHandle handle,
                                        int /*handleType*/, uint64_t /*flags*/) {
+  VGRE_HOST_ACCESS();
     if (!shareableHandle) return CUDA_ERROR_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(getVMMutex());
     if (getPhysAllocs().find(handle) == getPhysAllocs().end()) {
@@ -648,6 +660,7 @@ CUresult cuMemExportToShareableHandle(void* shareableHandle,
 
 CUresult cuMemImportFromShareableHandle(CUmemGenericAllocationHandle* handle,
                                          void* shareableHandle, int /*handleType*/) {
+  VGRE_HOST_ACCESS();
     if (!handle || !shareableHandle) return CUDA_ERROR_INVALID_VALUE;
     auto *in = static_cast<ShareableMemHandle *>(shareableHandle);
     if (in->magic != kShareableMemMagic) return CUDA_ERROR_INVALID_VALUE;
@@ -666,6 +679,7 @@ CUresult cuMemImportFromShareableHandle(CUmemGenericAllocationHandle* handle,
 // handle. Looks up the mapping range that contains `addr`.
 CUresult cuMemRetainAllocationHandle(CUmemGenericAllocationHandle* handle,
                                      void* addr) {
+  VGRE_HOST_ACCESS();
     if (!handle || !addr) return CUDA_ERROR_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(getVMMutex());
     const uintptr_t a = reinterpret_cast<uintptr_t>(addr);
@@ -692,6 +706,7 @@ CUresult cuMemRetainAllocationHandle(CUmemGenericAllocationHandle* handle,
 // This is semantically correct for GPU unicast-to-multicast patterns.
 
 CUresult cuMulticastCreate(uint64_t* mcHandle, const void* /*prop*/) {
+  VGRE_HOST_ACCESS();
     if (!mcHandle) return CUDA_ERROR_INVALID_VALUE;
     uint64_t h = getNextVMHandle().fetch_add(1, std::memory_order_relaxed);
     std::lock_guard<std::mutex> lk(getVMMutex());
@@ -702,6 +717,7 @@ CUresult cuMulticastCreate(uint64_t* mcHandle, const void* /*prop*/) {
 }
 
 CUresult cuMulticastAddDevice(uint64_t mcHandle, int device) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     auto it = getMCObjects().find(mcHandle);
     if (it == getMCObjects().end()) return CUDA_ERROR_INVALID_VALUE;
@@ -717,6 +733,7 @@ CUresult cuMulticastAddDevice(uint64_t mcHandle, int device) {
 CUresult cuMulticastBindMem(uint64_t mcHandle, size_t mcOffset,
                               uint64_t memHandle, size_t offset,
                               size_t size, uint64_t /*flags*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     auto mcIt = getMCObjects().find(mcHandle);
     if (mcIt == getMCObjects().end()) return CUDA_ERROR_INVALID_VALUE;
@@ -752,6 +769,7 @@ CUresult cuMulticastBindMem(uint64_t mcHandle, size_t mcOffset,
 }
 
 CUresult cuMulticastGetGranularity(size_t* granularity, const void* /*prop*/, int /*option*/) {
+  VGRE_HOST_ACCESS();
     if (!granularity) return CUDA_ERROR_INVALID_VALUE;
     *granularity = pageSize();
     return CUDA_SUCCESS;
@@ -759,6 +777,7 @@ CUresult cuMulticastGetGranularity(size_t* granularity, const void* /*prop*/, in
 
 // Unbind a previously bound physical allocation from a multicast object.
 CUresult cuMulticastUnbind(uint64_t mcHandle, int /*device*/, size_t /*mcOffset*/, size_t /*size*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getVMMutex());
     if (getMCObjects().find(mcHandle) == getMCObjects().end())
         return CUDA_ERROR_INVALID_VALUE;

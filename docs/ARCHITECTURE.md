@@ -100,7 +100,17 @@ pages (merged where they overlap) are imported as device memory and each buffer 
 alignment boundary at or below its allocation, the pointers' push-constant element offsets (a
 surface's first-byte word) skipping the slack, so nothing is copied; buffers whose slack is
 not whole elements, texture snapshots, and every buffer on devices without the extension (or
-with `VGRE_VULKAN_HOST_IMPORT=0`) are copied to host-visible GPU memory and back. The model's routed MoE experts can run on this tier too
+with `VGRE_VULKAN_HOST_IMPORT=0`) are copied to host-visible GPU memory and back. On such
+devices (discrete GPUs) the runtime's launches keep `cudaMalloc` allocations resident in
+device-local memory between launches instead, under CUDA's rule that the host reaches device
+memory only through the API: an allocation is uploaded (through a staging buffer, by transfer
+commands) when first used or after the host changed it, and what a kernel writes stays on the
+GPU until something on the host needs it. The hooks of `vgre/core/device_residency.h` carry
+that: `MemoryManager`'s copies and the memsets sync or invalidate just their range,
+allocation and free drop the GPU copy, and CPU-tier launches, graph launches and every other
+API entry point (`VGRE_HOST_ACCESS()`, checked over the sources by `ApiHostAccessHooks`)
+bring GPU-written data back and mark the rest for re-upload. Managed memory never stays
+resident; `VGRE_VULKAN_RESIDENT=0` turns residency off. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
 through two in-tree expert kernels in the active weight format, with routing and the gated
 sum kept on the CPU. Automatic selection compiles kernels in *exact-math mode*, which accepts

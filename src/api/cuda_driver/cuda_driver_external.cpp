@@ -4,6 +4,7 @@
 // cudart_shim_external_memory.cpp, using CU* types and CUresult returns.
 // Both APIs share the same underlying OS primitives (eventfd on Linux).
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/common/logger.h"
 
@@ -56,6 +57,7 @@ struct CUexternalMemoryBufferDesc {
 
 CUresult cuImportExternalMemory(CUexternalMemory *extMemOut,
                                 const CUexternalMemoryHandleDesc *memHandleDesc) {
+  VGRE_HOST_ACCESS();
   if (!extMemOut || !memHandleDesc || memHandleDesc->size == 0)
     return CUDA_ERROR_INVALID_VALUE;
 
@@ -81,6 +83,7 @@ CUresult cuImportExternalMemory(CUexternalMemory *extMemOut,
 }
 
 CUresult cuDestroyExternalMemory(CUexternalMemory extMem) {
+  VGRE_HOST_ACCESS();
   std::lock_guard<std::mutex> lk(g_cuExtMemMu);
   auto it = g_cuExtMemRegistry.find(extMem);
   if (it == g_cuExtMemRegistry.end()) return CUDA_ERROR_INVALID_VALUE;
@@ -91,6 +94,7 @@ CUresult cuDestroyExternalMemory(CUexternalMemory extMem) {
 
 CUresult cuExternalMemoryGetMappedBuffer(void **devPtr, CUexternalMemory extMem,
                                          const CUexternalMemoryBufferDesc *bufferDesc) {
+  VGRE_HOST_ACCESS();
   if (!devPtr || !bufferDesc) return CUDA_ERROR_INVALID_VALUE;
   std::lock_guard<std::mutex> lk(g_cuExtMemMu);
   auto it = g_cuExtMemRegistry.find(extMem);
@@ -107,6 +111,7 @@ CUresult cuExternalMemoryGetMappedBuffer(void **devPtr, CUexternalMemory extMem,
 CUresult cuExternalMemoryGetMappedMipmappedArray(void **mipmapOut,
                                                  CUexternalMemory extMem,
                                                  const void *mipmapDesc) {
+  VGRE_HOST_ACCESS();
   if (!mipmapOut || !mipmapDesc) return CUDA_ERROR_INVALID_VALUE;
 
   auto *mipmapArrayDesc =
@@ -237,6 +242,7 @@ struct CUexternalSemaphoreWaitParams {
 
 CUresult cuImportExternalSemaphore(CUexternalSemaphore *extSemOut,
                                    const CUexternalSemaphoreHandleDesc *semHandleDesc) {
+  VGRE_HOST_ACCESS();
   if (!extSemOut || !semHandleDesc) return CUDA_ERROR_INVALID_VALUE;
 
   auto *s = new CUextSem_st();
@@ -272,6 +278,7 @@ CUresult cuImportExternalSemaphore(CUexternalSemaphore *extSemOut,
 }
 
 CUresult cuDestroyExternalSemaphore(CUexternalSemaphore extSem) {
+  VGRE_HOST_ACCESS();
   std::lock_guard<std::mutex> lk(g_cuExtSemMu);
   auto it = g_cuExtSems.find(extSem);
   if (it == g_cuExtSems.end()) return CUDA_ERROR_INVALID_VALUE;
@@ -292,6 +299,7 @@ CUresult cuSignalExternalSemaphoresAsync(const CUexternalSemaphore *extSems,
                                          const CUexternalSemaphoreSignalParams *paramsArray,
                                          unsigned int numExtSems,
                                          CUstream /*hStream*/) {
+  VGRE_HOST_ACCESS();
   if (!extSems || numExtSems == 0) return CUDA_ERROR_INVALID_VALUE;
   std::lock_guard<std::mutex> lk(g_cuExtSemMu);
   for (unsigned i = 0; i < numExtSems; ++i) {
@@ -319,6 +327,7 @@ CUresult cuWaitExternalSemaphoresAsync(const CUexternalSemaphore *extSems,
                                        const CUexternalSemaphoreWaitParams *paramsArray,
                                        unsigned int numExtSems,
                                        CUstream /*hStream*/) {
+  VGRE_HOST_ACCESS();
   if (!extSems || numExtSems == 0) return CUDA_ERROR_INVALID_VALUE;
   for (unsigned i = 0; i < numExtSems; ++i) {
     CUextSem_st *s = nullptr;

@@ -11,6 +11,7 @@
 //   y[n,c,h,w]    = x[n,c,h,w] / scale[n,c,h,w]
 // where the sum is over j = [c - floor((N-1)/2), c + floor(N/2)] clipped to [0,C-1].
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <cmath>
@@ -21,12 +22,14 @@ extern "C" {
 // ── Descriptor lifecycle ─────────────────────────────────────────────────────
 
 cudnnStatus_t cudnnCreateLRNDescriptor(cudnnLRNDescriptor_t* desc) {
+  VGRE_HOST_ACCESS();
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     *desc = new LRNDesc{5, 1e-4, 0.75, 2.0};
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnDestroyLRNDescriptor(cudnnLRNDescriptor_t desc) {
+  VGRE_HOST_ACCESS();
     delete static_cast<LRNDesc*>(desc);
     return CUDNN_STATUS_SUCCESS;
 }
@@ -36,6 +39,7 @@ cudnnStatus_t cudnnSetLRNDescriptor(cudnnLRNDescriptor_t desc,
                                     double lrnAlpha,
                                     double lrnBeta,
                                     double lrnK) {
+  VGRE_HOST_ACCESS();
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     auto* d = static_cast<LRNDesc*>(desc);
     d->lrnN     = lrnN;
@@ -50,6 +54,7 @@ cudnnStatus_t cudnnGetLRNDescriptor(cudnnLRNDescriptor_t desc,
                                     double* lrnAlpha,
                                     double* lrnBeta,
                                     double* lrnK) {
+  VGRE_HOST_ACCESS();
     if (!desc || !lrnN || !lrnAlpha || !lrnBeta || !lrnK)
         return CUDNN_STATUS_INVALID_VALUE;
     auto* d = static_cast<LRNDesc*>(desc);
@@ -74,6 +79,7 @@ cudnnStatus_t cudnnLRNCrossChannelForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!desc || !alpha || !beta || !xDesc || !yDesc || !x || !y)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -142,6 +148,7 @@ cudnnStatus_t cudnnLRNCrossChannelBackward(
     void* dx,
     const void* beta)
 {
+  VGRE_HOST_ACCESS();
     if (!desc || !alpha || !beta || !xDesc || !dyDesc || !dxDesc || !x || !dy || !dx)
         return CUDNN_STATUS_INVALID_VALUE;
 

@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "cublas_internal.h"
 
 // Forward declarations for level-2 functions used in batched helpers below
@@ -67,6 +68,7 @@ cublasStatus_t cublasStrsmBatched(cublasHandle_t handle,
     int m, int n, const float *alpha,
     const float *const *A, int lda, float **B, int ldb, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b] || !B[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -81,6 +83,7 @@ cublasStatus_t cublasDtrsmBatched(cublasHandle_t handle,
     int m, int n, const double *alpha,
     const double *const *A, int lda, double **B, int ldb, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b] || !B[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -94,6 +97,7 @@ cublasStatus_t cublasSsyrkBatched(cublasHandle_t handle,
     const float *alpha, const float *const *A, int lda,
     const float *beta, float **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b] || !C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -107,6 +111,7 @@ cublasStatus_t cublasDsyrkBatched(cublasHandle_t handle,
     const double *alpha, const double *const *A, int lda,
     const double *beta, double **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b] || !C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -120,6 +125,7 @@ cublasStatus_t cublasSsyr2kBatched(cublasHandle_t handle,
     const float *alpha, const float *const *A, int lda,
     const float *const *B, int ldb, const float *beta, float **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -133,6 +139,7 @@ cublasStatus_t cublasDsyr2kBatched(cublasHandle_t handle,
     const double *alpha, const double *const *A, int lda,
     const double *const *B, int ldb, const double *beta, double **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -147,6 +154,7 @@ cublasStatus_t cublasStrmmBatched(cublasHandle_t handle,
     const float *alpha, const float *const *A, int lda,
     const float *const *B, int ldb, float **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -166,6 +174,7 @@ cublasStatus_t cublasDtrmmBatched(cublasHandle_t handle,
     const double *alpha, const double *const *A, int lda,
     const double *const *B, int ldb, double **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -182,6 +191,7 @@ cublasStatus_t cublasSsymmBatched(cublasHandle_t handle,
     const float *alpha, const float *const *A, int lda,
     const float *const *B, int ldb, const float *beta, float **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -195,6 +205,7 @@ cublasStatus_t cublasDsymmBatched(cublasHandle_t handle,
     const double *alpha, const double *const *A, int lda,
     const double *const *B, int ldb, const double *beta, double **C, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!A[b]||!B[b]||!C[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -220,6 +231,7 @@ cublasStatus_t cublasStrmmStridedBatched(cublasHandle_t handle,
     float *C, int ldc, long long int strideC,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || !C || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const float *Ab = A + b * strideA;
@@ -244,6 +256,7 @@ cublasStatus_t cublasDtrmmStridedBatched(cublasHandle_t handle,
     double *C, int ldc, long long int strideC,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || !C || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const double *Ab = A + b * strideA;
@@ -268,6 +281,7 @@ cublasStatus_t cublasStrsvBatched(cublasHandle_t handle,
     int n, const float *const *Aarray, int lda,
     float *const *xarray, int incx, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b] || !xarray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -282,6 +296,7 @@ cublasStatus_t cublasDtrsvBatched(cublasHandle_t handle,
     int n, const double *const *Aarray, int lda,
     double *const *xarray, int incx, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b] || !xarray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -297,6 +312,7 @@ cublasStatus_t cublasStrsvStridedBatched(cublasHandle_t handle,
     int n, const float *A, int lda, long long int strideA,
     float *x, int incx, long long int strideX, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         auto s = cublasStrsv_v2(handle, uplo, trans, diag, n,
@@ -311,6 +327,7 @@ cublasStatus_t cublasDtrsvStridedBatched(cublasHandle_t handle,
     int n, const double *A, int lda, long long int strideA,
     double *x, int incx, long long int strideX, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         auto s = cublasDtrsv_v2(handle, uplo, trans, diag, n,
@@ -334,6 +351,7 @@ cublasStatus_t cublasStrsmStridedBatched(cublasHandle_t handle,
     float *B, int ldb, long long int strideB,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const float *Ab = A + b * strideA;
@@ -352,6 +370,7 @@ cublasStatus_t cublasDtrsmStridedBatched(cublasHandle_t handle,
     double *B, int ldb, long long int strideB,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const double *Ab = A + b * strideA;
@@ -375,6 +394,7 @@ cublasStatus_t cublasChemmBatched(cublasHandle_t handle,
     const cuComplex *beta,
     cuComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Barray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -392,6 +412,7 @@ cublasStatus_t cublasZhemmBatched(cublasHandle_t handle,
     const cuDoubleComplex *beta,
     cuDoubleComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Barray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -408,6 +429,7 @@ cublasStatus_t cublasCHerkBatched(cublasHandle_t handle,
     const float *beta,
     cuComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -424,6 +446,7 @@ cublasStatus_t cublasZHerkBatched(cublasHandle_t handle,
     const double *beta,
     cuDoubleComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -441,6 +464,7 @@ cublasStatus_t cublasCHer2kBatched(cublasHandle_t handle,
     const float *beta,
     cuComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Barray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -458,6 +482,7 @@ cublasStatus_t cublasZHer2kBatched(cublasHandle_t handle,
     const double *beta,
     cuDoubleComplex **Carray, int ldc, int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b]||!Barray[b]||!Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;

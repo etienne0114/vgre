@@ -13,6 +13,7 @@
  * All queries return copies — callers never hold references into live graph data.
  */
 
+#include "vgre/core/device_residency.h"
 #include "cudart_graph_internal.h"
 
 // Exposed from cudart_shim.cpp
@@ -24,6 +25,7 @@ extern "C" {
 
 cudaError_t cudaGraphGetNodes(
         cudaGraph_t graph, cudaGraphNode_t *nodes, size_t *numNodes) {
+  VGRE_HOST_ACCESS();
     if (!numNodes) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -40,6 +42,7 @@ cudaError_t cudaGraphGetNodes(
 
 cudaError_t cudaGraphGetRootNodes(
         cudaGraph_t graph, cudaGraphNode_t *pRootNodes, size_t *pNumRootNodes) {
+  VGRE_HOST_ACCESS();
     if (!pNumRootNodes) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -57,6 +60,7 @@ cudaError_t cudaGraphGetRootNodes(
 cudaError_t cudaGraphGetEdges(
         cudaGraph_t graph,
         cudaGraphNode_t *from, cudaGraphNode_t *to, size_t *numEdges) {
+  VGRE_HOST_ACCESS();
     if (!numEdges) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -76,6 +80,7 @@ cudaError_t cudaGraphGetEdges(
 
 cudaError_t cudaGraphNodeGetType(
         cudaGraphNode_t node, cudaGraph_t graph, cudaGraphNodeType *pType) {
+  VGRE_HOST_ACCESS();
     if (!pType) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -90,6 +95,7 @@ cudaError_t cudaGraphNodeGetType(
 cudaError_t cudaGraphNodeGetDependencies(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaGraphNode_t *pDependencies, size_t *pNumDependencies) {
+  VGRE_HOST_ACCESS();
     if (!pNumDependencies) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -109,6 +115,7 @@ cudaError_t cudaGraphNodeGetDependencies(
 cudaError_t cudaGraphNodeGetDependentNodes(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaGraphNode_t *pDependentNodes, size_t *pNumDependentNodes) {
+  VGRE_HOST_ACCESS();
     if (!pNumDependentNodes) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -130,6 +137,7 @@ cudaError_t cudaGraphNodeGetDependentNodes(
 cudaError_t cudaGraphKernelNodeGetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaKernelNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -158,6 +166,7 @@ cudaError_t cudaGraphKernelNodeGetParams(
 cudaError_t cudaGraphMemsetNodeGetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaMemsetParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -178,6 +187,7 @@ cudaError_t cudaGraphMemsetNodeGetParams(
 cudaError_t cudaGraphHostNodeGetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaHostNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -195,6 +205,7 @@ cudaError_t cudaGraphHostNodeGetParams(
 cudaError_t cudaGraphMemcpyNodeGetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         cudaMemcpy3DParms *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -219,6 +230,7 @@ cudaError_t cudaGraphMemcpyNodeGetParams(
 cudaError_t cudaGraphNodeFindInClone(
         cudaGraphNode_t *pNode, cudaGraphNode_t originalNode,
         cudaGraph_t clonedGraph) {
+  VGRE_HOST_ACCESS();
     if (!pNode) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -232,6 +244,7 @@ cudaError_t cudaGraphNodeFindInClone(
 
 cudaError_t cudaGraphDebugDotPrint(
         cudaGraph_t graph, const char *path, unsigned int flags) {
+  VGRE_HOST_ACCESS();
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
     return RE().graphDebugDotPrint(
         static_cast<vgre::GraphId>(graph), path, flags)
@@ -242,6 +255,7 @@ cudaError_t cudaGraphDebugDotPrint(
 cudaError_t cudaGraphKernelNodeCopyAttributes(
         cudaGraphNode_t dst, cudaGraph_t dstGraph,
         cudaGraphNode_t src, cudaGraph_t srcGraph) {
+  VGRE_HOST_ACCESS();
     (void)dst; (void)dstGraph; (void)src; (void)srcGraph;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
     return cudaSuccess;

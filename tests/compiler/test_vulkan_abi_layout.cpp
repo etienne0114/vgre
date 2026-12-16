@@ -398,6 +398,15 @@ static void checks() {
     CHECK_OFF(VkFenceCreateInfo, sType);
     CHECK_OFF(VkFenceCreateInfo, pNext);
     CHECK_OFF(VkFenceCreateInfo, flags);
+    CHECK_SIZE(VkBufferCopy);
+    CHECK_OFF(VkBufferCopy, srcOffset);
+    CHECK_OFF(VkBufferCopy, dstOffset);
+    CHECK_OFF(VkBufferCopy, size);
+    static_assert((long long)vgre::vk::VK_BUFFER_USAGE_TRANSFER_SRC_BIT == (long long)VK_BUFFER_USAGE_TRANSFER_SRC_BIT, "usage bit");
+    static_assert((long long)vgre::vk::VK_BUFFER_USAGE_TRANSFER_DST_BIT == (long long)VK_BUFFER_USAGE_TRANSFER_DST_BIT, "usage bit");
+    static_assert((long long)vgre::vk::VK_PIPELINE_STAGE_TRANSFER_BIT == (long long)VK_PIPELINE_STAGE_TRANSFER_BIT, "stage bit");
+    static_assert((long long)vgre::vk::VK_ACCESS_TRANSFER_READ_BIT == (long long)VK_ACCESS_TRANSFER_READ_BIT, "access bit");
+    static_assert((long long)vgre::vk::VK_ACCESS_TRANSFER_WRITE_BIT == (long long)VK_ACCESS_TRANSFER_WRITE_BIT, "access bit");
     CHECK_SIZE(VkMemoryBarrier);
     CHECK_OFF(VkMemoryBarrier, sType);
     CHECK_OFF(VkMemoryBarrier, pNext);

@@ -1,5 +1,6 @@
 // cuDNN dropout forward + backward + reserve space query
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 
@@ -32,6 +33,7 @@ cudnnStatus_t cudnnGetDropoutReserveSpaceSize(
     cudnnTensorDescriptor_t xDesc,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     auto* t = (TensorDesc*)xDesc;
     *sizeInBytes = t->n * t->c * t->h * t->w * sizeof(uint8_t);
@@ -48,6 +50,7 @@ cudnnStatus_t cudnnDropoutForward(
     void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!desc || !xDesc || !yDesc || !x || !y || !reserveSpace)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -92,6 +95,7 @@ cudnnStatus_t cudnnDropoutBackward(
     void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!desc || !dyDesc || !dxDesc || !dy || !dx || !reserveSpace)
         return CUDNN_STATUS_INVALID_VALUE;
 

@@ -1,5 +1,6 @@
 // CUDA Driver API — cuda driver module
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/api/fatbinary_utils.h"
 #include "vgre/common/platform.h"
@@ -316,6 +317,7 @@ struct CUlinkStateImpl {
 
 CUresult cuLinkCreate(unsigned int numOptions, int *options, void **optionValues,
                       CUlinkState *stateOut) {
+  VGRE_HOST_ACCESS();
     (void)numOptions; (void)options; (void)optionValues;
     if (!stateOut) return CUDA_ERROR_INVALID_VALUE;
     *stateOut = reinterpret_cast<CUlinkState>(new CUlinkStateImpl());
@@ -324,12 +326,14 @@ CUresult cuLinkCreate(unsigned int numOptions, int *options, void **optionValues
 
 CUresult cuLinkCreate_v2(unsigned int numOptions, int *options, void **optionValues,
                          CUlinkState *stateOut) {
+  VGRE_HOST_ACCESS();
     return cuLinkCreate(numOptions, options, optionValues, stateOut);
 }
 
 CUresult cuLinkAddData(CUlinkState state, int type, void *data, size_t size,
                        const char * /*name*/, unsigned int /*numOptions*/,
                        int * /*options*/, void ** /*optionValues*/) {
+  VGRE_HOST_ACCESS();
     if (!state || !data || size == 0) return CUDA_ERROR_INVALID_VALUE;
     auto *ls = reinterpret_cast<CUlinkStateImpl*>(state);
 
@@ -421,12 +425,14 @@ CUresult cuLinkAddData(CUlinkState state, int type, void *data, size_t size,
 CUresult cuLinkAddData_v2(CUlinkState state, int type, void *data, size_t size,
                           const char *name, unsigned int numOptions,
                           int *options, void **optionValues) {
+  VGRE_HOST_ACCESS();
     return cuLinkAddData(state, type, data, size, name, numOptions, options, optionValues);
 }
 
 CUresult cuLinkAddFile(CUlinkState state, int type, const char *path,
                        unsigned int numOptions, int *options,
                        void **optionValues) {
+  VGRE_HOST_ACCESS();
     if (!state || !path) return CUDA_ERROR_INVALID_VALUE;
     std::vector<uint8_t> buf;
     {
@@ -447,6 +453,7 @@ CUresult cuLinkAddFile(CUlinkState state, int type, const char *path,
 
 CUresult cuLinkAddFile_v2(CUlinkState state, int type, const char *path,
                           unsigned int numOptions, int *options, void **optionValues) {
+  VGRE_HOST_ACCESS();
     return cuLinkAddFile(state, type, path, numOptions, options, optionValues);
 }
 
@@ -645,6 +652,7 @@ static std::string ptx_strip_extern_globals(const std::string &src,
 extern "C" {
 
 CUresult cuLinkComplete(CUlinkState state, void **cubinOut, size_t *sizeOut) {
+  VGRE_HOST_ACCESS();
     if (!state || !cubinOut || !sizeOut) return CUDA_ERROR_INVALID_VALUE;
     auto *ls = reinterpret_cast<CUlinkStateImpl*>(state);
     if (ls->ptxBuffers.empty()) { *cubinOut = nullptr; *sizeOut = 0; return CUDA_SUCCESS; }
@@ -701,6 +709,7 @@ CUresult cuLinkComplete(CUlinkState state, void **cubinOut, size_t *sizeOut) {
 }
 
 CUresult cuLinkDestroy(CUlinkState state) {
+  VGRE_HOST_ACCESS();
     if (!state) return CUDA_ERROR_INVALID_VALUE;
     delete reinterpret_cast<CUlinkStateImpl*>(state);
     return CUDA_SUCCESS;

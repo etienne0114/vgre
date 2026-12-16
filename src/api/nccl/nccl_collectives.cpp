@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/api/nccl_internal.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/os_backend.h"
@@ -107,6 +108,7 @@ static ncclResult_t ring_allreduce(const void*, void*, size_t, ncclDataType_t, n
 ncclResult_t ncclAllReduce(const void* sendbuff, void* recvbuff, size_t count,
                             ncclDataType_t datatype, ncclRedOp_t op,
                             ncclComm_t comm, void* /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!comm || !sendbuff || !recvbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
 
@@ -383,6 +385,7 @@ static ncclResult_t ring_allreduce(const void* sendbuff, void* recvbuff,
 ncclResult_t ncclBroadcast(const void* sendbuff, void* recvbuff, size_t count,
                             ncclDataType_t datatype, int root,
                             ncclComm_t comm, void* /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!comm) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -423,6 +426,7 @@ ncclResult_t ncclBroadcast(const void* sendbuff, void* recvbuff, size_t count,
 ncclResult_t ncclReduce(const void* sendbuff, void* recvbuff, size_t count,
                          ncclDataType_t datatype, ncclRedOp_t op, int root,
                          ncclComm_t comm, void* /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!comm || !sendbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -469,6 +473,7 @@ ncclResult_t ncclReduce(const void* sendbuff, void* recvbuff, size_t count,
 ncclResult_t ncclAllGather(const void* sendbuff, void* recvbuff,
                             size_t sendcount, ncclDataType_t datatype,
                             ncclComm_t comm, void* /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!comm || !sendbuff || !recvbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -534,6 +539,7 @@ ncclResult_t ncclAllGather(const void* sendbuff, void* recvbuff,
 ncclResult_t ncclReduceScatter(const void* sendbuff, void* recvbuff,
                                 size_t recvcount, ncclDataType_t datatype,
                                 ncclRedOp_t op, ncclComm_t comm, void* /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!comm || !sendbuff || !recvbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;

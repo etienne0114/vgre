@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 using namespace vgre;
 using namespace vgre::api;
@@ -50,15 +51,21 @@ int main() {
   CHECK_CUDA(interceptor.malloc((void **)&d_b2, size));
   CHECK_CUDA(interceptor.malloc((void **)&d_c2, size));
 
-  // ── Initialize input data ──
+  // ── Initialize input data (device memory through cudaMemcpy only, as on CUDA:
+  //    a GPU tier may keep it resident in device memory) ──
+  std::vector<float> h_a1(N), h_b1(N), h_a2(N), h_b2(N), h_c1(N, 0.0f), h_c2(N, 0.0f);
   for (int i = 0; i < N; ++i) {
-    d_a1[i] = static_cast<float>(i);
-    d_b1[i] = static_cast<float>(i * 2);
-    d_a2[i] = static_cast<float>(i * 3);
-    d_b2[i] = static_cast<float>(i * 4);
-    d_c1[i] = 0.0f;
-    d_c2[i] = 0.0f;
+    h_a1[i] = static_cast<float>(i);
+    h_b1[i] = static_cast<float>(i * 2);
+    h_a2[i] = static_cast<float>(i * 3);
+    h_b2[i] = static_cast<float>(i * 4);
   }
+  CHECK_CUDA(interceptor.memcpy(d_a1, h_a1.data(), size, cudaMemcpyHostToDevice));
+  CHECK_CUDA(interceptor.memcpy(d_b1, h_b1.data(), size, cudaMemcpyHostToDevice));
+  CHECK_CUDA(interceptor.memcpy(d_a2, h_a2.data(), size, cudaMemcpyHostToDevice));
+  CHECK_CUDA(interceptor.memcpy(d_b2, h_b2.data(), size, cudaMemcpyHostToDevice));
+  CHECK_CUDA(interceptor.memcpy(d_c1, h_c1.data(), size, cudaMemcpyHostToDevice));
+  CHECK_CUDA(interceptor.memcpy(d_c2, h_c2.data(), size, cudaMemcpyHostToDevice));
 
   cudaStream_t stream1 = 0;
   cudaStream_t stream2 = 0;
@@ -96,20 +103,24 @@ int main() {
             << std::endl;
 
   // ── Verify correctness ──
+  CHECK_CUDA(interceptor.memcpy(h_c1.data(), d_c1, size, cudaMemcpyDeviceToHost));
+  CHECK_CUDA(interceptor.memcpy(h_c2.data(), d_c2, size, cudaMemcpyDeviceToHost));
+  const float* c1 = h_c1.data();
+  const float* c2 = h_c2.data();
   int errors = 0;
   for (int i = 0; i < N; ++i) {
     float expected1 = static_cast<float>(i) + static_cast<float>(i * 2);
     float expected2 = static_cast<float>(i * 3) + static_cast<float>(i * 4);
 
-    if (std::fabs(d_c1[i] - expected1) > 1e-3f) {
+    if (std::fabs(c1[i] - expected1) > 1e-3f) {
       if (errors < 5)
-        std::cerr << "Stream1 error at " << i << ": got " << d_c1[i]
+        std::cerr << "Stream1 error at " << i << ": got " << c1[i]
                   << " expected " << expected1 << std::endl;
       errors++;
     }
-    if (std::fabs(d_c2[i] - expected2) > 1e-3f) {
+    if (std::fabs(c2[i] - expected2) > 1e-3f) {
       if (errors < 5)
-        std::cerr << "Stream2 error at " << i << ": got " << d_c2[i]
+        std::cerr << "Stream2 error at " << i << ": got " << c2[i]
                   << " expected " << expected2 << std::endl;
       errors++;
     }

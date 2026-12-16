@@ -3,6 +3,7 @@
 //
 // Algorithm: row-by-row gather for direct solves; scatter-based for transposed.
 
+#include "vgre/core/device_residency.h"
 #include "cusparse_state.h"
 
 using namespace vgre_sp;
@@ -10,6 +11,7 @@ using namespace vgre_sp;
 extern "C" {
 
 cusparseStatus_t cusparseSpSV_createDescr(cusparseSpSVDescr_t *descr) {
+  VGRE_HOST_ACCESS();
     if (!descr) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     uintptr_t id = g_nextSpSV++;
@@ -19,6 +21,7 @@ cusparseStatus_t cusparseSpSV_createDescr(cusparseSpSVDescr_t *descr) {
 }
 
 cusparseStatus_t cusparseSpSV_destroyDescr(cusparseSpSVDescr_t descr) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     g_spsvDescrs.erase(reinterpret_cast<uintptr_t>(descr));
     return CUSPARSE_STATUS_SUCCESS;
@@ -30,6 +33,7 @@ cusparseStatus_t cusparseSpSV_bufferSize(cusparseHandle_t /*h*/,
                                           cusparseDnVecDescr_t /*vecX*/, cusparseDnVecDescr_t /*vecY*/,
                                           cudaDataType_t /*ct*/, cusparseSpSVAlg_t /*alg*/,
                                           cusparseSpSVDescr_t /*d*/, size_t *bufferSize) {
+  VGRE_HOST_ACCESS();
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -40,6 +44,7 @@ cusparseStatus_t cusparseSpSV_analysis(cusparseHandle_t /*h*/,
                                         cusparseDnVecDescr_t /*vecX*/, cusparseDnVecDescr_t /*vecY*/,
                                         cudaDataType_t /*ct*/, cusparseSpSVAlg_t /*alg*/,
                                         cusparseSpSVDescr_t descr, void * /*buffer*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_spsvDescrs.find(reinterpret_cast<uintptr_t>(descr));
     if (it != g_spsvDescrs.end()) it->second.analyzed = true;
@@ -68,6 +73,7 @@ cusparseStatus_t cusparseSpSV_solve(cusparseHandle_t /*h*/,
                                      cusparseDnVecDescr_t vecX, cusparseDnVecDescr_t vecY,
                                      cudaDataType_t computeType, cusparseSpSVAlg_t /*alg*/,
                                      cusparseSpSVDescr_t /*descr*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto xIt = g_dnVecs.find(reinterpret_cast<uintptr_t>(vecX));
@@ -429,6 +435,7 @@ cusparseStatus_t cusparseSpSV_solve(cusparseHandle_t /*h*/,
 // Strategy: column-by-column substitution using the same triangular solve math as SpSV.
 
 cusparseStatus_t cusparseSpSM_createDescr(cusparseSpSMDescr_t *descr) {
+  VGRE_HOST_ACCESS();
     if (!descr) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     uintptr_t id = g_nextSpSM++;
@@ -438,6 +445,7 @@ cusparseStatus_t cusparseSpSM_createDescr(cusparseSpSMDescr_t *descr) {
 }
 
 cusparseStatus_t cusparseSpSM_destroyDescr(cusparseSpSMDescr_t descr) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     g_spsmDescrs.erase(reinterpret_cast<uintptr_t>(descr));
     return CUSPARSE_STATUS_SUCCESS;
@@ -449,6 +457,7 @@ cusparseStatus_t cusparseSpSM_bufferSize(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t /*matB*/, cusparseDnMatDescr_t /*matX*/,
     cudaDataType_t /*ct*/, cusparseSpSMAlg_t /*alg*/,
     cusparseSpSMDescr_t /*descr*/, size_t *bufferSize) {
+  VGRE_HOST_ACCESS();
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -459,6 +468,7 @@ cusparseStatus_t cusparseSpSM_analysis(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t /*matB*/, cusparseDnMatDescr_t /*matX*/,
     cudaDataType_t /*ct*/, cusparseSpSMAlg_t /*alg*/,
     cusparseSpSMDescr_t descr, void * /*buffer*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_spsmDescrs.find(reinterpret_cast<uintptr_t>(descr));
     if (it != g_spsmDescrs.end()) it->second.analyzed = true;
@@ -473,6 +483,7 @@ cusparseStatus_t cusparseSpSM_solve(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t matB, cusparseDnMatDescr_t matX,
     cudaDataType_t computeType, cusparseSpSMAlg_t /*alg*/,
     cusparseSpSMDescr_t /*descr*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));

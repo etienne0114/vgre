@@ -1,5 +1,6 @@
 // CUDA Driver API — memcpy variants (1D/2D/3D, sync/async, peer)
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 
 extern "C" {
@@ -8,6 +9,7 @@ extern "C" {
 
 CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
                        CUstream hStream) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().memcpyAsync(
       reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), ByteCount,
       vgre::api::cudaMemcpyDeviceToDevice, hStream);
@@ -43,6 +45,7 @@ CUresult cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
 CUresult cuMemcpyPeer(CUdeviceptr dstDevice, int dstContext,
                       CUdeviceptr srcDevice, int srcContext,
                       size_t ByteCount) {
+  VGRE_HOST_ACCESS();
   (void)dstContext; (void)srcContext;
   auto err = vgre::api::CUDAInterceptor::instance().memcpyPeer(
       reinterpret_cast<void*>(dstDevice), dstContext,
@@ -53,6 +56,7 @@ CUresult cuMemcpyPeer(CUdeviceptr dstDevice, int dstContext,
 CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, int dstContext,
                            CUdeviceptr srcDevice, int srcContext,
                            size_t ByteCount, CUstream hStream) {
+  VGRE_HOST_ACCESS();
   (void)dstContext; (void)srcContext;
   auto err = vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
       reinterpret_cast<void*>(dstDevice), dstContext,
@@ -80,6 +84,7 @@ struct CUDA_MEMCPY2D {
 };
 
 CUresult cuMemcpy2D(const CUDA_MEMCPY2D *pCopy) {
+  VGRE_HOST_ACCESS();
   if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
   // Validate that we have valid source/destination pointers based on memory type
   if (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST && !pCopy->dstHost)
@@ -109,6 +114,7 @@ CUresult cuMemcpy2D(const CUDA_MEMCPY2D *pCopy) {
 }
 
 CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D *pCopy, CUstream hStream) {
+  VGRE_HOST_ACCESS();
   if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
   if (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST && !pCopy->dstHost)
     return CUDA_ERROR_INVALID_VALUE;
@@ -163,6 +169,7 @@ struct CUDA_MEMCPY3D {
 };
 
 CUresult cuMemcpy3D(const CUDA_MEMCPY3D *pCopy) {
+  VGRE_HOST_ACCESS();
   if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
   // 3D copy decomposed into per-depth-slice 2D copies for CPU emulation
   size_t srcSlicePitch = pCopy->srcPitch * pCopy->srcHeight;
@@ -205,6 +212,7 @@ CUresult cuMemcpy3D(const CUDA_MEMCPY3D *pCopy) {
 }
 
 CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D *pCopy, CUstream /*hStream*/) {
+  VGRE_HOST_ACCESS();
   // CPU emulation is host-synchronous; delegate to the synchronous path.
   return cuMemcpy3D(pCopy);
 }

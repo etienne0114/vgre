@@ -1,5 +1,6 @@
 // cuDNN batch normalization: inference, training, backward
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 
 #include "vgre/common/openmp_helper.h"
@@ -15,6 +16,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardInference(
     const void* scale, const void* bias,
     const void* mean, const void* var, double eps)
 {
+  VGRE_HOST_ACCESS();
     auto* t=(TensorDesc*)xDesc;
     int N=t->n, C=t->c, HW=t->h*t->w;
     float a=*(const float*)alpha, b=*(const float*)beta;
@@ -48,6 +50,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardTraining(
     double epsilon,
     void* resultSaveMean, void* resultSaveInvVariance)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !yDesc || !x || !y || !alpha || !beta || !scale || !bias)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -180,6 +183,7 @@ cudnnStatus_t cudnnBatchNormalizationBackward(
     double /*epsilon*/,
     const void* savedMean, const void* savedInvVariance)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !dyDesc || !dxDesc || !x || !dy || !dx || !bnScale ||
         !savedMean || !savedInvVariance)
         return CUDNN_STATUS_INVALID_VALUE;
@@ -308,6 +312,7 @@ cudnnStatus_t cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize(
     cudnnActivationDescriptor_t /*activationDesc*/,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -327,6 +332,7 @@ cudnnStatus_t cudnnGetBatchNormalizationBackwardExWorkspaceSize(
     cudnnActivationDescriptor_t /*activationDesc*/,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -341,6 +347,7 @@ cudnnStatus_t cudnnGetBatchNormalizationTrainingExReserveSpaceSize(
     cudnnTensorDescriptor_t /*xDesc*/,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -368,6 +375,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
     void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
     void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)
@@ -432,6 +440,7 @@ cudnnStatus_t cudnnBatchNormalizationBackwardEx(
     void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
     void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
+  VGRE_HOST_ACCESS();
     if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)

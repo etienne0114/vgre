@@ -9,6 +9,7 @@
 //   Signal on stream → enqueue task that writes to eventfd / sets Win32 event
 //   Wait on stream   → enqueue task that polls eventfd / waits Win32 event
 
+#include "vgre/core/device_residency.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/platform.h"
 
@@ -103,6 +104,7 @@ vgre_err_t cudaImportExternalSemaphore(
     cudaExternalSemaphore_t* extSem,
     const cudaExternalSemaphoreHandleDesc* desc)
 {
+  VGRE_HOST_ACCESS();
     if (!extSem || !desc) return kInvalidVal;
 
     auto* s = new ExtSem();
@@ -171,6 +173,7 @@ vgre_err_t cudaImportExternalSemaphore(
 }
 
 vgre_err_t cudaDestroyExternalSemaphore(cudaExternalSemaphore_t extSem) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getExtSemMutex());
     auto it = getExtSems().find(extSem);
     if (it == getExtSems().end()) return kInvalidVal;
@@ -194,6 +197,7 @@ vgre_err_t cudaSignalExternalSemaphoresAsync(
     unsigned int numExtSems,
     void* /*stream*/)
 {
+  VGRE_HOST_ACCESS();
     if (!extSems) return kInvalidVal;
     std::lock_guard<std::mutex> lk(getExtSemMutex());
     for (unsigned i = 0; i < numExtSems; ++i) {
@@ -224,6 +228,7 @@ vgre_err_t cudaWaitExternalSemaphoresAsync(
     unsigned int numExtSems,
     void* /*stream*/)
 {
+  VGRE_HOST_ACCESS();
     if (!extSems) return kInvalidVal;
     for (unsigned i = 0; i < numExtSems; ++i) {
         ExtSem* s = nullptr;

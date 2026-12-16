@@ -2,6 +2,7 @@
  * VGRE C API — Telemetry, Profiling, Bandwidth, Cluster Info Implementation
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/runtime/gpu_thread_context.h"
 #include <atomic>
@@ -550,6 +551,7 @@ int vgre_cluster_set_security(int enabled) {
 // buffer itself (VGRE_SUCCESS, data unchanged). In a started cluster a failure is
 // returned, never hidden. Wired to the implemented CollectiveOpsManager::allReduce.
 int vgre_cluster_all_reduce(void* ptr, size_t count, int datatype) {
+  VGRE_HOST_ACCESS();
   if (!ptr || count == 0) return VGRE_ERROR_INVALID_VALUE;
   auto& cluster = vgre::advanced::TCPClusterManager::instance();
   if (!cluster.isEnabled()) return VGRE_SUCCESS;
@@ -583,6 +585,7 @@ int vgre_cluster_get_security_info(vgre_security_info_t *info) {
 }
 
 int vgre_cluster_wait(uint64_t kernel_id, int timeout_ms) {
+  VGRE_HOST_ACCESS();
     if (int s = require_initialized_tel(); s != VGRE_SUCCESS)
       return s;
     auto r = vgre::advanced::TCPClusterManager::instance().waitForRemoteResult(kernel_id, timeout_ms);

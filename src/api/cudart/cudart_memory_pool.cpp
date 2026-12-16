@@ -6,6 +6,7 @@
  * like PyTorch/TensorFlow, routing them to the VGRE Engine.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/elf_reader.h"
@@ -53,6 +54,7 @@ enum cudaMemPoolAttr {
 };
 
 cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t pool, cudaMemPoolAttr attr, void *value) {
+  VGRE_HOST_ACCESS();
   if (!value) return cudaErrorInvalidValue;
   auto &mm = vgre::core::MemoryManager::instance();
   switch (attr) {
@@ -79,6 +81,7 @@ cudaError_t cudaMemPoolSetAttribute(cudaMemPool_t pool, cudaMemPoolAttr attr, vo
 }
 
 cudaError_t cudaMemPoolGetAttribute(cudaMemPool_t pool, cudaMemPoolAttr attr, void *value) {
+  VGRE_HOST_ACCESS();
   if (!value) return cudaErrorInvalidValue;
   auto& mm = vgre::core::MemoryManager::instance();
   switch (attr) {
@@ -117,6 +120,7 @@ cudaError_t cudaMemPoolGetAttribute(cudaMemPool_t pool, cudaMemPoolAttr attr, vo
 }
 
 cudaError_t cudaMemPoolTrimTo(cudaMemPool_t pool, size_t minBytesToKeep) {
+  VGRE_HOST_ACCESS();
   // Release unused slab blocks back to OS while keeping at least minBytesToKeep.
   auto &mm = vgre::core::MemoryManager::instance();
   uint64_t threshold = 0;
@@ -139,6 +143,7 @@ struct cudaMemAccessDesc {
 
 cudaError_t cudaMemPoolSetAccess(cudaMemPool_t pool,
                                   const void* descList, size_t count) {
+  VGRE_HOST_ACCESS();
   if (!descList && count > 0) return cudaErrorInvalidValue;
   auto &mm = vgre::core::MemoryManager::instance();
   auto *descs = static_cast<const cudaMemAccessDesc *>(descList);
@@ -151,6 +156,7 @@ cudaError_t cudaMemPoolSetAccess(cudaMemPool_t pool,
 
 cudaError_t cudaMemPoolGetAccess(unsigned int *flags,
                                   cudaMemPool_t pool, const void* location) {
+  VGRE_HOST_ACCESS();
   if (!flags || !location) return cudaErrorInvalidValue;
   auto &mm = vgre::core::MemoryManager::instance();
   const auto *loc = static_cast<const cudaMemLocation *>(location);
@@ -177,6 +183,7 @@ static constexpr uint64_t kPoolPtrMagic   = 0x5647524550505452ull; // "VGREP PTR
 
 cudaError_t cudaMemPoolExportToShareableHandle(void* handle, cudaMemPool_t pool,
                                                 unsigned int /*handleType*/, unsigned int /*flags*/) {
+  VGRE_HOST_ACCESS();
   if (!handle) return cudaErrorInvalidValue;
   // Validate pool exists.
   unsigned int tmp = 0;
@@ -191,6 +198,7 @@ cudaError_t cudaMemPoolExportToShareableHandle(void* handle, cudaMemPool_t pool,
 }
 cudaError_t cudaMemPoolImportFromShareableHandle(cudaMemPool_t* pool, void* handle,
                                                   unsigned int /*handleType*/, unsigned int /*flags*/) {
+  VGRE_HOST_ACCESS();
   if (!pool || !handle) return cudaErrorInvalidValue;
   auto *h = static_cast<vgreMemPoolShareableHandle *>(handle);
   if (h->magic != kPoolShareMagic) return cudaErrorInvalidValue;
@@ -203,6 +211,7 @@ cudaError_t cudaMemPoolImportFromShareableHandle(cudaMemPool_t* pool, void* hand
   return cudaSuccess;
 }
 cudaError_t cudaMemPoolExportPointer(void* exportData, void* ptr) {
+  VGRE_HOST_ACCESS();
   if (!exportData || !ptr) return cudaErrorInvalidValue;
   auto &mm = vgre::core::MemoryManager::instance();
   if (!mm.isValidHandle(ptr)) return cudaErrorInvalidValue;
@@ -227,6 +236,7 @@ cudaError_t cudaMemPoolExportPointer(void* exportData, void* ptr) {
 }
 cudaError_t cudaMemPoolImportPointer(void** ptr, cudaMemPool_t pool,
                                       void* exportData) {
+  VGRE_HOST_ACCESS();
   if (!ptr || !exportData) return cudaErrorInvalidValue;
   auto *in = static_cast<vgreMemPoolPointerExportData *>(exportData);
   if (in->magic != kPoolPtrMagic || in->pool != pool) return cudaErrorInvalidValue;

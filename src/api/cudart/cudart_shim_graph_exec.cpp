@@ -20,6 +20,7 @@
  *   cudaGraphInstantiateWithFlags, cudaGraphUpload
  */
 
+#include "vgre/core/device_residency.h"
 #include "cudart_graph_internal.h"
 
 extern "C" {
@@ -29,6 +30,7 @@ extern "C" {
 cudaError_t cudaGraphKernelNodeSetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         const cudaKernelNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->func) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -50,6 +52,7 @@ cudaError_t cudaGraphKernelNodeSetParams(
 cudaError_t cudaGraphMemsetNodeSetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         const cudaMemsetParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->dst) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -64,6 +67,7 @@ cudaError_t cudaGraphMemsetNodeSetParams(
 cudaError_t cudaGraphHostNodeSetParams(
         cudaGraphNode_t node, cudaGraph_t graph,
         const cudaHostNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->fn) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -78,6 +82,7 @@ cudaError_t cudaGraphHostNodeSetParams(
 cudaError_t cudaGraphExecKernelNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         const cudaKernelNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->func) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -99,6 +104,7 @@ cudaError_t cudaGraphExecKernelNodeSetParams(
 cudaError_t cudaGraphExecMemcpyNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         const cudaMemcpy3DParms *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -117,6 +123,7 @@ cudaError_t cudaGraphExecMemcpyNodeSetParams(
 cudaError_t cudaGraphExecMemsetNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         const cudaMemsetParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->dst) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -131,6 +138,7 @@ cudaError_t cudaGraphExecMemsetNodeSetParams(
 cudaError_t cudaGraphExecHostNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         const cudaHostNodeParams *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams || !pNodeParams->fn) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -143,6 +151,7 @@ cudaError_t cudaGraphExecHostNodeSetParams(
 cudaError_t cudaGraphExecChildGraphNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         cudaGraph_t childGraph) {
+  VGRE_HOST_ACCESS();
     if (graphExec == 0 || childGraph == 0) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -154,6 +163,7 @@ cudaError_t cudaGraphExecChildGraphNodeSetParams(
 
 cudaError_t cudaGraphExecEventRecordNodeSetEvent(
         cudaGraphExec_t graphExec, cudaGraphNode_t node, cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
     if (!event) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -165,6 +175,7 @@ cudaError_t cudaGraphExecEventRecordNodeSetEvent(
 
 cudaError_t cudaGraphExecEventWaitNodeSetEvent(
         cudaGraphExec_t graphExec, cudaGraphNode_t node, cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
     if (!event) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -179,6 +190,7 @@ cudaError_t cudaGraphExecEventWaitNodeSetEvent(
 cudaError_t cudaGraphNodeSetEnabled(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         unsigned int isEnabled) {
+  VGRE_HOST_ACCESS();
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
     return RE().graphNodeSetEnabled(
         static_cast<vgre::GraphExecId>(graphExec), node, isEnabled != 0)
@@ -188,6 +200,7 @@ cudaError_t cudaGraphNodeSetEnabled(
 cudaError_t cudaGraphNodeGetEnabled(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         unsigned int *isEnabled) {
+  VGRE_HOST_ACCESS();
     if (!isEnabled) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -201,6 +214,7 @@ cudaError_t cudaGraphNodeGetEnabled(
 
 cudaError_t cudaGraphExecGetFlags(
         cudaGraphExec_t graphExec, unsigned int *flags) {
+  VGRE_HOST_ACCESS();
     if (!flags) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
     return RE().graphExecGetFlags(
@@ -213,6 +227,7 @@ cudaError_t cudaGraphExecGetFlags(
 cudaError_t cudaGraphInstantiateWithFlags(
         cudaGraphExec_t *pGraphExec, cudaGraph_t graph,
         unsigned long long flags) {
+  VGRE_HOST_ACCESS();
     if (!pGraphExec) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
@@ -229,6 +244,7 @@ cudaError_t cudaGraphInstantiateWithFlags(
 // resident in host memory.  Return SUCCESS so call sequences that upload before
 // launch work unmodified.
 cudaError_t cudaGraphUpload(cudaGraphExec_t graphExec, cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
     (void)graphExec; (void)stream;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
     return cudaSuccess;
@@ -251,6 +267,7 @@ extern "C" cudaError_t vgreGraphExtSemGetWaitNodeParams(
 cudaError_t cudaGraphExecNodeSetParams(
         cudaGraphExec_t graphExec, cudaGraphNode_t node,
         const void *pNodeParams) {
+  VGRE_HOST_ACCESS();
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 

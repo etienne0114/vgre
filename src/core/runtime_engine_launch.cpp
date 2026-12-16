@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/advanced/adaptive_execution_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
@@ -110,9 +111,11 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
         if (nameIt != kernelIRCache_.end()) backendKernelName = nameIt->second.name;
       }
       return launchBackendKernel(bk, gridDim, blockDim, args, sharedMem,
-                                 backendKernelName, true);
+                                 backendKernelName, true, stream);
     }
   }
+  // Everything below runs (or records) the kernel on the host: GPU-resident data first.
+  VGRE_HOST_ACCESS();
 
   CompiledKernelFn fn;
   std::shared_ptr<std::vector<std::vector<uint8_t>>> argValues;
@@ -565,6 +568,7 @@ VGREResult RuntimeEngine::launchCooperativeKernelMultiDevice(
     const std::vector<CoopMultiLaunchParams> &launchList) {
 
   if (launchList.empty()) return VGREResult::SUCCESS;
+  VGRE_HOST_ACCESS();   // the devices run on the host
 
   const size_t N = launchList.size();
   VGRE_LOG_INFO("RuntimeEngine",
@@ -749,6 +753,7 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
                                                    const dim3 &gridOffset,
                                                    const dim3 &clusterDim) {
   (void)gridOffset;
+  VGRE_HOST_ACCESS();   // cooperative and clustered kernels run on the host
   if (gridDim.x == 0 || blockDim.x == 0)
     return VGREResult::ERR_INVALID_VALUE;
   if ((gridDim.y == 0 && gridDim.z != 0) ||

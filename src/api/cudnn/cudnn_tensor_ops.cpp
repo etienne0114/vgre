@@ -1,5 +1,6 @@
 // cuDNN OpTensor, ReduceTensor, TransformTensor
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 
@@ -15,6 +16,7 @@ cudnnStatus_t cudnnOpTensor(
     const void* beta,
     cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_HOST_ACCESS();
     if (!opDesc || !aDesc || !bDesc || !cDesc || !A || !B || !C || !alpha1 || !alpha2 || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -61,6 +63,7 @@ cudnnStatus_t cudnnGetReductionWorkspaceSize(
     cudnnTensorDescriptor_t,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ACCESS();
     if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
@@ -76,6 +79,7 @@ cudnnStatus_t cudnnReduceTensor(
     const void* beta,
     cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_HOST_ACCESS();
     if (!reduceDesc || !aDesc || !cDesc || !A || !C || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -233,6 +237,7 @@ cudnnStatus_t cudnnTransformTensor(
     const void* beta,
     cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !yDesc || !x || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -267,6 +272,7 @@ cudnnStatus_t cudnnAddTensor(
     const void* beta,
     cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_HOST_ACCESS();
     if (!aDesc || !cDesc || !A || !C || !alpha || !beta)
         return CUDNN_STATUS_BAD_PARAM;
 
@@ -308,6 +314,7 @@ cudnnStatus_t cudnnScaleTensor(
     cudnnTensorDescriptor_t yDesc, void* y,
     const void* alpha)
 {
+  VGRE_HOST_ACCESS();
     if (!yDesc || !y || !alpha) return CUDNN_STATUS_INVALID_VALUE;
     auto* yt = (TensorDesc*)yDesc;
     int total = yt->n * yt->c * yt->h * yt->w;
@@ -330,6 +337,7 @@ cudnnStatus_t cudnnSetTensor(
     cudnnTensorDescriptor_t yDesc, void* y,
     const void* valuePtr)
 {
+  VGRE_HOST_ACCESS();
     if (!yDesc || !y || !valuePtr) return CUDNN_STATUS_INVALID_VALUE;
     auto* yt = (TensorDesc*)yDesc;
     int total = yt->n * yt->c * yt->h * yt->w;

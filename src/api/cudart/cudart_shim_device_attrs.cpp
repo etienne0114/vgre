@@ -10,6 +10,7 @@
  *         cudaLaunchKernelExC / cudaLaunchConfig.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/common/logger.h"
@@ -208,6 +209,7 @@ static constexpr int cudaFuncAttributePreferredSharedMemoryCarveout = 9;
 
 // Allow other compilation units (e.g., cuda_interceptor.cpp) to query the limit.
 size_t vgre_func_max_shared_mem(const void* func) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_limitMu);
     auto it = g_funcMaxSharedMem.find(func);
     return (it != g_funcMaxSharedMem.end()) ? it->second : 0;

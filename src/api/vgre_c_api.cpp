@@ -6,6 +6,7 @@
  * extern "C" interface that Python (ctypes) and other FFI consumers use.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/api/kernel_backend_dispatch.h"
 #include "vgre/advanced/adaptive_execution_engine.h"
@@ -170,6 +171,7 @@ int vgre_init(void) {
 }
 
 int vgre_shutdown(void) {
+  VGRE_HOST_ACCESS();
   auto r = vgre::core::RuntimeEngine::instance().shutdown();
   return to_status(r);
 }
@@ -336,6 +338,7 @@ int vgre_memset(void *ptr, int value, size_t count) {
   void *raw = mm.getPointer(ptr);
   if (!raw)
     return VGRE_ERROR_INVALID_VALUE;
+  vgre::core::residency::hostRange(raw, count, true);   // CUDA's rule: the GPU copy is stale now
   memset(raw, value, count);
   return VGRE_SUCCESS;
 }
@@ -624,6 +627,7 @@ int vgre_free_async(void *ptr, uint64_t pool, uint64_t stream) {
 
 int vgre_convert_precision(const void *src, void *dst, size_t n,
                            int src_type, int dst_type) {
+  VGRE_HOST_ACCESS();
   using namespace vgre::math;
   if (!src || !dst) return VGRE_ERROR_INVALID_VALUE;
   if (n == 0) return VGRE_SUCCESS;
@@ -669,6 +673,7 @@ int vgre_convert_precision(const void *src, void *dst, size_t n,
 
 int vgre_quantize_affine(const float *src, void *dst, size_t n,
                          float scale, float zero_point, int dst_type) {
+  VGRE_HOST_ACCESS();
   using namespace vgre::math;
   if (!src || !dst) return VGRE_ERROR_INVALID_VALUE;
   QuantizationParams<float> p(scale, zero_point);
@@ -679,6 +684,7 @@ int vgre_quantize_affine(const float *src, void *dst, size_t n,
 
 int vgre_dequantize_affine(const void *src, float *dst, size_t n,
                            float scale, float zero_point, int src_type) {
+  VGRE_HOST_ACCESS();
   if (!src || !dst) return VGRE_ERROR_INVALID_VALUE;
   if (src_type == VGRE_PREC_INT8) {
     const int8_t *s = static_cast<const int8_t *>(src);
@@ -695,6 +701,7 @@ int vgre_dequantize_affine(const void *src, float *dst, size_t n,
 
 int vgre_mixed_precision_gemm(const void *A, const void *B, float *C,
                               size_t m, size_t n, size_t k, int in_type) {
+  VGRE_HOST_ACCESS();
   using namespace vgre::math;
   if (!A || !B || !C) return VGRE_ERROR_INVALID_VALUE;
   // C[m×k] = A[m×n] · B[n×k], row-major, FP32 accumulation.
@@ -734,6 +741,7 @@ int vgre_tensor_core_caps(int *has_avx512vnni, int *has_avx512bf16, int *has_amx
 
 int vgre_tensor_core_gemm_int8(const int8_t *A, const int8_t *B, int32_t *C,
                                size_t m, size_t n, size_t k) {
+  VGRE_HOST_ACCESS();
   if (!A || !B || !C) return VGRE_ERROR_INVALID_VALUE;
   if (m == 0 || n == 0 || k == 0) return VGRE_SUCCESS;
   // C[m×n] = A[m×k]·B[k×n]; the INT8 path routes to VectorEngine (AVX-VNNI/AMX).
@@ -747,6 +755,7 @@ int vgre_block_sparse_spmv(const float *values, const int32_t *col_indices,
                            const int32_t *row_offsets, int32_t num_rows,
                            int32_t num_cols, int32_t block_size,
                            const float *x, float *y) {
+  VGRE_HOST_ACCESS();
   if (!values || !col_indices || !row_offsets || !x || !y)
     return VGRE_ERROR_INVALID_VALUE;
   if (num_rows <= 0 || num_cols <= 0 || block_size <= 0) return VGRE_ERROR_INVALID_VALUE;
@@ -759,6 +768,7 @@ int vgre_block_sparse_spmv(const float *values, const int32_t *col_indices,
 
 int vgre_cache_oblivious_matmul(const float *A, const float *B, float *C,
                                 size_t m, size_t n, size_t p) {
+  VGRE_HOST_ACCESS();
   if (!A || !B || !C) return VGRE_ERROR_INVALID_VALUE;
   if (m == 0 || n == 0 || p == 0) return VGRE_SUCCESS;
   // C[m×p] = A[m×n]·B[n×p], contiguous row-major (leading dims = row lengths).

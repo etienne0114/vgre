@@ -5,6 +5,7 @@
 // Sampler forward:  bilinear interpolation of input at grid coordinates
 // Sampler backward: scatter-add gradients to dx and dgrid
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <algorithm>
@@ -25,6 +26,7 @@ typedef SpatialTfDesc* cudnnSpatialTransformerDescriptor_t;
 cudnnStatus_t cudnnCreateSpatialTransformerDescriptor(
     cudnnSpatialTransformerDescriptor_t* desc)
 {
+  VGRE_HOST_ACCESS();
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     *desc = new SpatialTfDesc();
     return CUDNN_STATUS_SUCCESS;
@@ -33,6 +35,7 @@ cudnnStatus_t cudnnCreateSpatialTransformerDescriptor(
 cudnnStatus_t cudnnDestroySpatialTransformerDescriptor(
     cudnnSpatialTransformerDescriptor_t desc)
 {
+  VGRE_HOST_ACCESS();
     delete desc;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -42,6 +45,7 @@ cudnnStatus_t cudnnSetSpatialTransformerNdDescriptor(
     int samplerType, cudnnDataType_t dataType,
     int nbDims, const int dimA[])
 {
+  VGRE_HOST_ACCESS();
     if (!desc || !dimA || nbDims < 1) return CUDNN_STATUS_INVALID_VALUE;
     desc->samplerType = samplerType;
     desc->dataType    = dataType;
@@ -61,6 +65,7 @@ cudnnStatus_t cudnnSpatialTfGridGeneratorForward(
     const void* theta,
     void* grid)
 {
+  VGRE_HOST_ACCESS();
     if (!stDesc || !theta || !grid) return CUDNN_STATUS_INVALID_VALUE;
 
     const int N    = stDesc->dimA[0];
@@ -108,6 +113,7 @@ cudnnStatus_t cudnnSpatialTfSamplerForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!stDesc || !xDesc || !yDesc || !x || !y || !grid) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* xd = static_cast<TensorDesc*>(xDesc);
@@ -173,6 +179,7 @@ cudnnStatus_t cudnnSpatialTfSamplerBackward(
     void* dgrid,
     cudnnTensorDescriptor_t dyDesc, const void* dy)
 {
+  VGRE_HOST_ACCESS();
     if (!stDesc || !xDesc || !dxDesc || !dyDesc || !x || !dx || !dy) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* xd  = static_cast<TensorDesc*>(xDesc);

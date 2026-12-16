@@ -1,5 +1,6 @@
 // cuBLAS level2 API functions
 
+#include "vgre/core/device_residency.h"
 #include "cublas_internal.h"
 #include "vgre/common/openmp_helper.h"
 
@@ -14,6 +15,7 @@ cublasStatus_t cublasSgemv_v2(
     const float* x, int incx,
     const float* beta, float* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x || !y || !alpha || !beta) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     CBLAS_TRANSPOSE t = (trans == CUBLAS_OP_N) ? CblasNoTrans : CblasTrans;
@@ -48,6 +50,7 @@ cublasStatus_t cublasDgemv_v2(
     const double* x, int incx,
     const double* beta, double* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x || !y || !alpha || !beta) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     CBLAS_TRANSPOSE t = (trans == CUBLAS_OP_N) ? CblasNoTrans : CblasTrans;
@@ -76,6 +79,7 @@ cublasStatus_t cublasStrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const float* A, int lda, float* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -94,6 +98,7 @@ cublasStatus_t cublasDtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const double* A, int lda, double* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -113,6 +118,7 @@ cublasStatus_t cublasSger_v2(cublasHandle_t handle, int m, int n,
     const float* alpha, const float* x, int incx,
     const float* y, int incy, float* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !y || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_sger(CblasRowMajor, m, n, *alpha, x, incx, y, incy, A, lda);
@@ -131,6 +137,7 @@ cublasStatus_t cublasDger_v2(cublasHandle_t handle, int m, int n,
     const double* alpha, const double* x, int incx,
     const double* y, int incy, double* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !y || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_dger(CblasRowMajor, m, n, *alpha, x, incx, y, incy, A, lda);
@@ -151,6 +158,7 @@ cublasStatus_t cublasSsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
     const float* x, int incx, const float* beta,
     float* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_ssymv(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -180,6 +188,7 @@ cublasStatus_t cublasDsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
     const double* x, int incx, const double* beta,
     double* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_dsymv(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -211,6 +220,7 @@ cublasStatus_t cublasSgbmv_v2(cublasHandle_t handle, cublasOperation_t trans,
     const float* x, int incx, const float* beta,
     float* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_sgbmv(CblasRowMajor,
@@ -257,6 +267,7 @@ cublasStatus_t cublasDgbmv_v2(cublasHandle_t handle, cublasOperation_t trans,
     const double* x, int incx, const double* beta,
     double* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_dgbmv(CblasRowMajor,
@@ -302,6 +313,7 @@ cublasStatus_t cublasSsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
     const float* alpha, const float* x, int incx,
     const float* y, int incy, float* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !y || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_ssyr2(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -330,6 +342,7 @@ cublasStatus_t cublasDsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
     const double* alpha, const double* x, int incx,
     const double* y, int incy, double* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !y || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_dsyr2(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -359,6 +372,7 @@ cublasStatus_t cublasStrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const float* A, int lda, float* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -377,6 +391,7 @@ cublasStatus_t cublasDtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const double* A, int lda, double* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -398,6 +413,7 @@ cublasStatus_t cublasSsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const float* B, int ldb, const float* beta,
     float* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -445,6 +461,7 @@ cublasStatus_t cublasDsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const double* B, int ldb, const double* beta,
     double* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -497,6 +514,7 @@ cublasStatus_t cublasChemv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const cuComplex *alpha, const cuComplex *A, int lda,
     const cuComplex *x, int incx,
     const cuComplex *beta,  cuComplex *y, int incy) {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y || n <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -529,6 +547,7 @@ cublasStatus_t cublasZhemv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda,
     const cuDoubleComplex *x, int incx,
     const cuDoubleComplex *beta,  cuDoubleComplex *y, int incy) {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y || n <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);

@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "cublas_internal.h"
 
 extern "C" {
@@ -18,6 +19,7 @@ cublasStatus_t cublasStbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n, int k,
     const float *A, int lda, float *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool unit  = (diag == CUBLAS_DIAG_UNIT);
@@ -81,6 +83,7 @@ cublasStatus_t cublasDtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n, int k,
     const double *A, int lda, double *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !x || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool unit  = (diag == CUBLAS_DIAG_UNIT);
@@ -123,10 +126,10 @@ cublasStatus_t cublasDtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasStbsv(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t,
     cublasDiagType_t d, int n, int k, const float *A, int lda, float *x, int incx)
-{ return cublasStbsv_v2(h,u,t,d,n,k,A,lda,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasStbsv_v2(h,u,t,d,n,k,A,lda,x,incx); }
 cublasStatus_t cublasDtbsv(cublasHandle_t h, cublasFillMode_t u, cublasOperation_t t,
     cublasDiagType_t d, int n, int k, const double *A, int lda, double *x, int incx)
-{ return cublasDtbsv_v2(h,u,t,d,n,k,A,lda,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasDtbsv_v2(h,u,t,d,n,k,A,lda,x,incx); }
 
 // ── STPSV / DTPSV — triangular packed solve ────────────────────────────────────
 // Packed upper: AP[i*(i+1)/2 + j] = A[j,i] for j<=i
@@ -139,6 +142,7 @@ cublasStatus_t cublasStpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const float *AP, float *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !AP || !x || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper  = (uplo  == CUBLAS_FILL_MODE_UPPER);
     bool unit   = (diag  == CUBLAS_DIAG_UNIT);
@@ -179,6 +183,7 @@ cublasStatus_t cublasDtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const double *AP, double *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !AP || !x || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo==CUBLAS_FILL_MODE_UPPER), unit=(diag==CUBLAS_DIAG_UNIT);
     bool notrans=(trans==CUBLAS_OP_N);
@@ -212,10 +217,10 @@ cublasStatus_t cublasDtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasStpsv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,const float*AP,float*x,int incx)
-{ return cublasStpsv_v2(h,u,t,d,n,AP,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasStpsv_v2(h,u,t,d,n,AP,x,incx); }
 cublasStatus_t cublasDtpsv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,const double*AP,double*x,int incx)
-{ return cublasDtpsv_v2(h,u,t,d,n,AP,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasDtpsv_v2(h,u,t,d,n,AP,x,incx); }
 
 // ── SSPMV / DSPMV — symmetric packed matrix-vector multiply ───────────────────
 
@@ -223,6 +228,7 @@ cublasStatus_t cublasSspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const float *alpha, const float *AP,
     const float *x, int incx, const float *beta, float *y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!y||!alpha||!beta||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i) y[i*incy] = (*beta)*y[i*incy];
@@ -253,6 +259,7 @@ cublasStatus_t cublasDspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const double *alpha, const double *AP,
     const double *x, int incx, const double *beta, double *y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!y||!alpha||!beta||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i) {
@@ -269,10 +276,10 @@ cublasStatus_t cublasDspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasSspmv(cublasHandle_t h,cublasFillMode_t u,int n,
     const float*a,const float*AP,const float*x,int incx,const float*b,float*y,int incy)
-{ return cublasSspmv_v2(h,u,n,a,AP,x,incx,b,y,incy); }
+{ VGRE_HOST_ACCESS(); return cublasSspmv_v2(h,u,n,a,AP,x,incx,b,y,incy); }
 cublasStatus_t cublasDspmv(cublasHandle_t h,cublasFillMode_t u,int n,
     const double*a,const double*AP,const double*x,int incx,const double*b,double*y,int incy)
-{ return cublasDspmv_v2(h,u,n,a,AP,x,incx,b,y,incy); }
+{ VGRE_HOST_ACCESS(); return cublasDspmv_v2(h,u,n,a,AP,x,incx,b,y,incy); }
 
 // ── SSBMV / DSBMV — symmetric banded matrix-vector multiply ───────────────────
 // Storage: A stored in AB such that AB[ku + i - j][j] = A[i,j], ku = k.
@@ -281,6 +288,7 @@ cublasStatus_t cublasSsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, int k, const float *alpha, const float *A, int lda,
     const float *x, int incx, const float *beta, float *y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!A||!x||!y||!alpha||!beta||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i) y[i*incy] = (*beta)*y[i*incy];
@@ -303,6 +311,7 @@ cublasStatus_t cublasDsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, int k, const double *alpha, const double *A, int lda,
     const double *x, int incx, const double *beta, double *y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!A||!x||!y||!alpha||!beta||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i) y[i*incy] = (*beta)*y[i*incy];
@@ -323,10 +332,10 @@ cublasStatus_t cublasDsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasSsbmv(cublasHandle_t h,cublasFillMode_t u,int n,int k,
     const float*a,const float*A,int lda,const float*x,int incx,const float*b,float*y,int incy)
-{ return cublasSsbmv_v2(h,u,n,k,a,A,lda,x,incx,b,y,incy); }
+{ VGRE_HOST_ACCESS(); return cublasSsbmv_v2(h,u,n,k,a,A,lda,x,incx,b,y,incy); }
 cublasStatus_t cublasDsbmv(cublasHandle_t h,cublasFillMode_t u,int n,int k,
     const double*a,const double*A,int lda,const double*x,int incx,const double*b,double*y,int incy)
-{ return cublasDsbmv_v2(h,u,n,k,a,A,lda,x,incx,b,y,incy); }
+{ VGRE_HOST_ACCESS(); return cublasDsbmv_v2(h,u,n,k,a,A,lda,x,incx,b,y,incy); }
 
 // ── SSPR / DSPR — symmetric packed rank-1 update ──────────────────────────────
 // A += alpha * x * x^T  (A in packed storage)
@@ -334,6 +343,7 @@ cublasStatus_t cublasDsbmv(cublasHandle_t h,cublasFillMode_t u,int n,int k,
 cublasStatus_t cublasSspr_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const float *alpha, const float *x, int incx, float *AP)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!alpha||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i)
@@ -347,6 +357,7 @@ cublasStatus_t cublasSspr_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 cublasStatus_t cublasDspr_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const double *alpha, const double *x, int incx, double *AP)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!alpha||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i)
@@ -359,10 +370,10 @@ cublasStatus_t cublasDspr_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasSspr(cublasHandle_t h,cublasFillMode_t u,int n,
     const float*a,const float*x,int incx,float*AP)
-{ return cublasSspr_v2(h,u,n,a,x,incx,AP); }
+{ VGRE_HOST_ACCESS(); return cublasSspr_v2(h,u,n,a,x,incx,AP); }
 cublasStatus_t cublasDspr(cublasHandle_t h,cublasFillMode_t u,int n,
     const double*a,const double*x,int incx,double*AP)
-{ return cublasDspr_v2(h,u,n,a,x,incx,AP); }
+{ VGRE_HOST_ACCESS(); return cublasDspr_v2(h,u,n,a,x,incx,AP); }
 
 // ── SSPR2 / DSPR2 — symmetric packed rank-2 update ────────────────────────────
 // A += alpha*x*y^T + alpha*y*x^T
@@ -371,6 +382,7 @@ cublasStatus_t cublasSspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const float *alpha, const float *x, int incx,
     const float *y, int incy, float *AP)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!y||!alpha||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i)
@@ -385,6 +397,7 @@ cublasStatus_t cublasDspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     int n, const double *alpha, const double *x, int incx,
     const double *y, int incy, double *AP)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||!y||!alpha||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER);
     for (int i=0;i<n;++i)
@@ -397,10 +410,10 @@ cublasStatus_t cublasDspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasSspr2(cublasHandle_t h,cublasFillMode_t u,int n,
     const float*a,const float*x,int incx,const float*y,int incy,float*AP)
-{ return cublasSspr2_v2(h,u,n,a,x,incx,y,incy,AP); }
+{ VGRE_HOST_ACCESS(); return cublasSspr2_v2(h,u,n,a,x,incx,y,incy,AP); }
 cublasStatus_t cublasDspr2(cublasHandle_t h,cublasFillMode_t u,int n,
     const double*a,const double*x,int incx,const double*y,int incy,double*AP)
-{ return cublasDspr2_v2(h,u,n,a,x,incx,y,incy,AP); }
+{ VGRE_HOST_ACCESS(); return cublasDspr2_v2(h,u,n,a,x,incx,y,incy,AP); }
 
 // ── STBMV / DTBMV — triangular banded matrix-vector multiply ──────────────────
 
@@ -408,6 +421,7 @@ cublasStatus_t cublasStbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n, int k,
     const float *A, int lda, float *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!A||!x||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER), unit=(diag==CUBLAS_DIAG_UNIT);
     bool notrans=(trans==CUBLAS_OP_N);
@@ -446,6 +460,7 @@ cublasStatus_t cublasDtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n, int k,
     const double *A, int lda, double *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!A||!x||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER), unit=(diag==CUBLAS_DIAG_UNIT);
     bool notrans=(trans==CUBLAS_OP_N);
@@ -470,10 +485,10 @@ cublasStatus_t cublasDtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasStbmv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,int k,const float*A,int lda,float*x,int incx)
-{ return cublasStbmv_v2(h,u,t,d,n,k,A,lda,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasStbmv_v2(h,u,t,d,n,k,A,lda,x,incx); }
 cublasStatus_t cublasDtbmv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,int k,const double*A,int lda,double*x,int incx)
-{ return cublasDtbmv_v2(h,u,t,d,n,k,A,lda,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasDtbmv_v2(h,u,t,d,n,k,A,lda,x,incx); }
 
 // ── STPMV / DTPMV — triangular packed matrix-vector multiply ──────────────────
 
@@ -481,6 +496,7 @@ cublasStatus_t cublasStpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const float *AP, float *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER), unit=(diag==CUBLAS_DIAG_UNIT);
     bool notrans=(trans==CUBLAS_OP_N);
@@ -522,6 +538,7 @@ cublasStatus_t cublasDtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     cublasOperation_t trans, cublasDiagType_t diag, int n,
     const double *AP, double *x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle||!AP||!x||n<=0) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper=(uplo==CUBLAS_FILL_MODE_UPPER), unit=(diag==CUBLAS_DIAG_UNIT);
     bool notrans=(trans==CUBLAS_OP_N);
@@ -561,9 +578,9 @@ cublasStatus_t cublasDtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo,
 
 cublasStatus_t cublasStpmv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,const float*AP,float*x,int incx)
-{ return cublasStpmv_v2(h,u,t,d,n,AP,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasStpmv_v2(h,u,t,d,n,AP,x,incx); }
 cublasStatus_t cublasDtpmv(cublasHandle_t h,cublasFillMode_t u,cublasOperation_t t,
     cublasDiagType_t d,int n,const double*AP,double*x,int incx)
-{ return cublasDtpmv_v2(h,u,t,d,n,AP,x,incx); }
+{ VGRE_HOST_ACCESS(); return cublasDtpmv_v2(h,u,t,d,n,AP,x,incx); }
 
 } // extern "C"

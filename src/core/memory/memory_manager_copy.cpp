@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/core/memory_manager.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 #include "vgre/advanced/adaptive_execution_engine.h"
@@ -122,6 +123,8 @@ VGREResult MemoryManager::copyHostToDevice(MemoryHandle dst, const void *src,
 #endif
   }
 
+  ::vgre::core::residency::hostRange(dstPtr, bytes, true);   // CUDA's rule: a GPU-resident copy is refreshed from here
+
   auto start = std::chrono::steady_clock::now();
 
 #ifdef ENABLE_VGRE_MEMORY_COMPRESSION
@@ -190,6 +193,8 @@ VGREResult MemoryManager::copyDeviceToHost(void *dst, MemoryHandle src,
     mprotect(regionPtr, regionSz, PROT_READ | PROT_WRITE);
 #endif
   }
+
+  ::vgre::core::residency::hostRange(srcPtr, bytes, false);  // CUDA's rule: GPU-written data comes back first
 
   auto start = std::chrono::steady_clock::now();
 
@@ -280,6 +285,9 @@ VGREResult MemoryManager::copyDeviceToDevice(MemoryHandle dst, MemoryHandle src,
     mprotect(srcRegion, srcRegSz, PROT_READ | PROT_WRITE);
 #endif
   }
+
+  ::vgre::core::residency::hostRange(srcPtr, bytes, false);
+  ::vgre::core::residency::hostRange(dstPtr, bytes, true);
 
   auto start = std::chrono::steady_clock::now();
 

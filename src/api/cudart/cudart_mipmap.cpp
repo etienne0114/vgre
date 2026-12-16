@@ -6,6 +6,7 @@
  * like PyTorch/TensorFlow, routing them to the VGRE Engine.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/elf_reader.h"
@@ -81,6 +82,7 @@ cudaError_t cudaGetMipmappedArrayLevel(void **levelArrayPtr,
 
 // Generate mip levels from the base (level 0) data using box filtering.
 cudaError_t cudaGenerateMipmaps(void *mipmappedArray) {
+  VGRE_HOST_ACCESS();
   auto id = static_cast<vgre::core::TextureId>(
       reinterpret_cast<uintptr_t>(mipmappedArray));
   auto r = vgre::core::TextureManager::instance().generateMipmaps(id);

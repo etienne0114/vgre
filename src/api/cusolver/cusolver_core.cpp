@@ -7,6 +7,7 @@
 // This shim covers the most commonly used cuSOLVER routines:
 //   potrf (Cholesky), geqrf (QR), gesvd (SVD), syevd (eigenvalues).
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cusparse_shim.h"
 #include "sparse_lu.h"
@@ -122,11 +123,13 @@ void dgelsd_(const int *m, const int *n, const int *nrhs, double *a, const int *
 
 cusolverStatus_t cusolverDnSgetrf_bufferSize(cusolverDnHandle_t /*h*/, int m, int n,
                                               float * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (Lwork) *Lwork = m * n; // conservative estimate
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverDnDgetrf_bufferSize(cusolverDnHandle_t /*h*/, int m, int n,
                                               double * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (Lwork) *Lwork = m * n;
     return CUSOLVER_STATUS_SUCCESS;
 }
@@ -134,6 +137,7 @@ cusolverStatus_t cusolverDnDgetrf_bufferSize(cusolverDnHandle_t /*h*/, int m, in
 cusolverStatus_t cusolverDnSgetrf(cusolverDnHandle_t /*h*/, int m, int n,
                                    float *A, int lda, float * /*work*/,
                                    int *devIpiv, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<int> ipiv(std::min(m, n));
@@ -144,6 +148,7 @@ cusolverStatus_t cusolverDnSgetrf(cusolverDnHandle_t /*h*/, int m, int n,
 cusolverStatus_t cusolverDnDgetrf(cusolverDnHandle_t /*h*/, int m, int n,
                                    double *A, int lda, double * /*work*/,
                                    int *devIpiv, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<int> ipiv(std::min(m, n));
@@ -158,6 +163,7 @@ cusolverStatus_t cusolverDnSgetrs(cusolverDnHandle_t /*h*/, int trans,
                                    int n, int nrhs, const float *A, int lda,
                                    const int *devIpiv, float *B, int ldb,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || !devIpiv || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char t = (trans == 1) ? 'T' : 'N';
@@ -168,6 +174,7 @@ cusolverStatus_t cusolverDnDgetrs(cusolverDnHandle_t /*h*/, int trans,
                                    int n, int nrhs, const double *A, int lda,
                                    const int *devIpiv, double *B, int ldb,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || !devIpiv || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char t = (trans == 1) ? 'T' : 'N';
@@ -182,6 +189,7 @@ cusolverStatus_t cusolverDnSormqr_bufferSize(cusolverDnHandle_t /*h*/, int /*sid
                                               const float * /*A*/, int /*lda*/,
                                               const float * /*tau*/, const float * /*C*/,
                                               int /*ldc*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (m <= 0 || n <= 0 || k <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (Lwork) *Lwork = std::max(1, std::max(m, n));
     return CUSOLVER_STATUS_SUCCESS;
@@ -191,6 +199,7 @@ cusolverStatus_t cusolverDnDormqr_bufferSize(cusolverDnHandle_t /*h*/, int /*sid
                                               const double * /*A*/, int /*lda*/,
                                               const double * /*tau*/, const double * /*C*/,
                                               int /*ldc*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (m <= 0 || n <= 0 || k <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (Lwork) *Lwork = std::max(1, std::max(m, n));
     return CUSOLVER_STATUS_SUCCESS;
@@ -201,6 +210,7 @@ cusolverStatus_t cusolverDnSormqr(cusolverDnHandle_t /*h*/, int side, int trans,
                                    const float *A, int lda, const float *tau,
                                    float *C, int ldc, float *work, int lwork,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !tau || !C || m <= 0 || n <= 0 || k <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char s = (side == 0) ? 'L' : 'R';
@@ -213,6 +223,7 @@ cusolverStatus_t cusolverDnDormqr(cusolverDnHandle_t /*h*/, int side, int trans,
                                    const double *A, int lda, const double *tau,
                                    double *C, int ldc, double *work, int lwork,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !tau || !C || m <= 0 || n <= 0 || k <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char s = (side == 0) ? 'L' : 'R';
@@ -228,6 +239,7 @@ cusolverStatus_t cusolverDnSgelsd_bufferSize(cusolverDnHandle_t /*h*/, int m, in
                                               const float * /*B*/, int ldb,
                                               const float * /*S*/, const float * /*rcond*/,
                                               int * /*rank*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (lda < std::max(1, m) || ldb < std::max(1, std::max(m, n))) return CUSOLVER_STATUS_INVALID_VALUE;
     // Workspace query: call LAPACK with lwork=-1
@@ -248,6 +260,7 @@ cusolverStatus_t cusolverDnDgelsd_bufferSize(cusolverDnHandle_t h, int m, int n,
                                               const double * /*B*/, int ldb,
                                               const double * /*S*/, const double * /*rcond*/,
                                               int * /*rank*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (!h) return CUSOLVER_STATUS_INVALID_VALUE;
     if (lda < std::max(1, m) || ldb < std::max(1, std::max(m, n))) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -269,6 +282,7 @@ cusolverStatus_t cusolverDnSgelsd(cusolverDnHandle_t /*h*/, int m, int n, int nr
                                    float *S, const float *rcond, int *rank,
                                    float *work, int lwork, int * /*devIwork*/,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || m <= 0 || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     float rc = rcond ? *rcond : -1.0f;
@@ -284,6 +298,7 @@ cusolverStatus_t cusolverDnDgelsd(cusolverDnHandle_t /*h*/, int m, int n, int nr
                                    double *S, const double *rcond, int *rank,
                                    double *work, int lwork, int * /*devIwork*/,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || m <= 0 || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     double rc = rcond ? *rcond : -1.0;
@@ -320,24 +335,28 @@ extern "C" {
 // ── Handle lifecycle ─────────────────────────────────────────────────────────
 
 cusolverStatus_t cusolverDnCreate(cusolverDnHandle_t *handle) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     *handle = reinterpret_cast<cusolverDnHandle_t>(allocHandle());
     return CUSOLVER_STATUS_SUCCESS;
 }
 
 cusolverStatus_t cusolverDnDestroy(cusolverDnHandle_t handle) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     freeHandle(reinterpret_cast<uintptr_t>(handle));
     return CUSOLVER_STATUS_SUCCESS;
 }
 
 cusolverStatus_t cusolverDnGetStream(cusolverDnHandle_t /*handle*/, void *stream) {
+  VGRE_HOST_ACCESS();
     if (!stream) return CUSOLVER_STATUS_INVALID_VALUE;
     *static_cast<void**>(stream) = nullptr;
     return CUSOLVER_STATUS_SUCCESS;
 }
 
 cusolverStatus_t cusolverDnSetStream(cusolverDnHandle_t /*handle*/, void * /*stream*/) {
+  VGRE_HOST_ACCESS();
     return CUSOLVER_STATUS_SUCCESS;
 }
 
@@ -345,6 +364,7 @@ cusolverStatus_t cusolverDnSetStream(cusolverDnHandle_t /*handle*/, void * /*str
 
 cusolverStatus_t cusolverDnSpotrf_bufferSize(cusolverDnHandle_t /*handle*/, char /*uplo*/,
                                              int n, float * /*A*/, int lda, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = n * n; // Conservative upper bound
     return CUSOLVER_STATUS_SUCCESS;
@@ -352,6 +372,7 @@ cusolverStatus_t cusolverDnSpotrf_bufferSize(cusolverDnHandle_t /*handle*/, char
 
 cusolverStatus_t cusolverDnDpotrf_bufferSize(cusolverDnHandle_t /*handle*/, char /*uplo*/,
                                              int n, double * /*A*/, int lda, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = n * n;
     return CUSOLVER_STATUS_SUCCESS;
@@ -437,6 +458,7 @@ extern "C" { // reopen for cuSolver API functions
 cusolverStatus_t cusolverDnSpotrf(cusolverDnHandle_t /*handle*/, char uplo,
                                   int n, float *A, int lda, float * /*Workspace*/,
                                   int /*Lwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
 #ifdef VGRE_LAPACK_FALLBACK
@@ -453,6 +475,7 @@ cusolverStatus_t cusolverDnSpotrf(cusolverDnHandle_t /*handle*/, char uplo,
 cusolverStatus_t cusolverDnDpotrf(cusolverDnHandle_t /*handle*/, char uplo,
                                   int n, double *A, int lda, double * /*Workspace*/,
                                   int /*Lwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
 #ifdef VGRE_LAPACK_FALLBACK
@@ -470,6 +493,7 @@ cusolverStatus_t cusolverDnDpotrf(cusolverDnHandle_t /*handle*/, char uplo,
 
 cusolverStatus_t cusolverDnSgeqrf_bufferSize(cusolverDnHandle_t /*handle*/, int m, int n,
                                              float * /*A*/, int lda, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = m * n;
     return CUSOLVER_STATUS_SUCCESS;
@@ -477,6 +501,7 @@ cusolverStatus_t cusolverDnSgeqrf_bufferSize(cusolverDnHandle_t /*handle*/, int 
 
 cusolverStatus_t cusolverDnDgeqrf_bufferSize(cusolverDnHandle_t /*handle*/, int m, int n,
                                              double * /*A*/, int lda, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = m * n;
     return CUSOLVER_STATUS_SUCCESS;
@@ -485,6 +510,7 @@ cusolverStatus_t cusolverDnDgeqrf_bufferSize(cusolverDnHandle_t /*handle*/, int 
 cusolverStatus_t cusolverDnSgeqrf(cusolverDnHandle_t /*handle*/, int m, int n,
                                   float *A, int lda, float *TAU, float *Workspace,
                                   int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !TAU || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     sgeqrf_(&m, &n, A, &lda, TAU, Workspace, &Lwork, devInfo);
@@ -494,6 +520,7 @@ cusolverStatus_t cusolverDnSgeqrf(cusolverDnHandle_t /*handle*/, int m, int n,
 cusolverStatus_t cusolverDnDgeqrf(cusolverDnHandle_t /*handle*/, int m, int n,
                                   double *A, int lda, double *TAU, double *Workspace,
                                   int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !TAU || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     dgeqrf_(&m, &n, A, &lda, TAU, Workspace, &Lwork, devInfo);
@@ -516,6 +543,7 @@ cusolverStatus_t cusolverDnSgeqrfBatched(cusolverDnHandle_t /*handle*/,
                                           float **Aarray, int lda,
                                           float **TauArray,
                                           int *info, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !TauArray || !info || m <= 0 || n <= 0 || lda < m || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -541,6 +569,7 @@ cusolverStatus_t cusolverDnDgeqrfBatched(cusolverDnHandle_t /*handle*/,
                                           double **Aarray, int lda,
                                           double **TauArray,
                                           int *info, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !TauArray || !info || m <= 0 || n <= 0 || lda < m || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -563,6 +592,7 @@ cusolverStatus_t cusolverDnDgeqrfBatched(cusolverDnHandle_t /*handle*/,
 // ── SVD (gesvd) ──────────────────────────────────────────────────────────────
 
 cusolverStatus_t cusolverDnSgesvd_bufferSize(cusolverDnHandle_t /*handle*/, int m, int n, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     float work_query; int info, query_lwork = -1;
     std::vector<float> dummy_a(static_cast<size_t>(m) * n), dummy_s(std::min(m,n));
@@ -575,6 +605,7 @@ cusolverStatus_t cusolverDnSgesvd_bufferSize(cusolverDnHandle_t /*handle*/, int 
 }
 
 cusolverStatus_t cusolverDnDgesvd_bufferSize(cusolverDnHandle_t /*handle*/, int m, int n, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     double work_query; int info, query_lwork = -1;
     std::vector<double> dummy_a(static_cast<size_t>(m) * n), dummy_s(std::min(m,n));
@@ -590,6 +621,7 @@ cusolverStatus_t cusolverDnSgesvd(cusolverDnHandle_t /*handle*/, char jobu, char
                                   int m, int n, float *A, int lda, float *S,
                                   float *U, int ldu, float *VT, int ldvt,
                                   float *Work, int Lwork, float * /*rwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !S || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     sgesvd_(&jobu, &jobvt, &m, &n, A, &lda, S, U, &ldu, VT, &ldvt, Work, &Lwork, devInfo);
@@ -600,6 +632,7 @@ cusolverStatus_t cusolverDnDgesvd(cusolverDnHandle_t /*handle*/, char jobu, char
                                   int m, int n, double *A, int lda, double *S,
                                   double *U, int ldu, double *VT, int ldvt,
                                   double *Work, int Lwork, double * /*rwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !S || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     dgesvd_(&jobu, &jobvt, &m, &n, A, &lda, S, U, &ldu, VT, &ldvt, Work, &Lwork, devInfo);
@@ -616,6 +649,7 @@ cusolverStatus_t cusolverDnDgesvd(cusolverDnHandle_t /*handle*/, char jobu, char
 
 cusolverStatus_t cusolverDnSsyevd_bufferSize(cusolverDnHandle_t /*handle*/, char jobz, char uplo,
                                              int n, float * /*A*/, int lda, float * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     (void)uplo;
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';
@@ -625,6 +659,7 @@ cusolverStatus_t cusolverDnSsyevd_bufferSize(cusolverDnHandle_t /*handle*/, char
 
 cusolverStatus_t cusolverDnDsyevd_bufferSize(cusolverDnHandle_t /*handle*/, char jobz, char uplo,
                                              int n, double * /*A*/, int lda, double * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     (void)uplo;
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';
@@ -635,6 +670,7 @@ cusolverStatus_t cusolverDnDsyevd_bufferSize(cusolverDnHandle_t /*handle*/, char
 cusolverStatus_t cusolverDnSsyevd(cusolverDnHandle_t /*handle*/, char jobz, char uplo,
                                   int n, float *A, int lda, float *W, float *work,
                                   int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !W || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';
@@ -647,6 +683,7 @@ cusolverStatus_t cusolverDnSsyevd(cusolverDnHandle_t /*handle*/, char jobz, char
 cusolverStatus_t cusolverDnDsyevd(cusolverDnHandle_t /*handle*/, char jobz, char uplo,
                                   int n, double *A, int lda, double *W, double *work,
                                   int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !W || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';
@@ -676,6 +713,7 @@ cusolverStatus_t cusolverDnSsygvd_bufferSize(cusolverDnHandle_t handle, int ityp
                                              int n, float * /*A*/, int lda,
                                              float * /*B*/, int /*ldb*/,
                                              float * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     if (itype < 1 || itype > 3) return CUSOLVER_STATUS_INVALID_VALUE;
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -696,6 +734,7 @@ cusolverStatus_t cusolverDnDsygvd_bufferSize(cusolverDnHandle_t handle, int ityp
                                              int n, double * /*A*/, int lda,
                                              double * /*B*/, int /*ldb*/,
                                              double * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     if (itype < 1 || itype > 3) return CUSOLVER_STATUS_INVALID_VALUE;
     if (!Lwork || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -715,6 +754,7 @@ cusolverStatus_t cusolverDnSsygvd(cusolverDnHandle_t handle, int itype,
                                   int n, float *A, int lda,
                                   float *B, int ldb,
                                   float *W, float *work, int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     if (itype < 1 || itype > 3) return CUSOLVER_STATUS_NOT_SUPPORTED;
     if (!A || !B || !W || n <= 0 || lda < n || ldb < n) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -737,6 +777,7 @@ cusolverStatus_t cusolverDnDsygvd(cusolverDnHandle_t handle, int itype,
                                   int n, double *A, int lda,
                                   double *B, int ldb,
                                   double *W, double *work, int Lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     (void)handle;
     if (itype < 1 || itype > 3) return CUSOLVER_STATUS_NOT_SUPPORTED;
     if (!A || !B || !W || n <= 0 || lda < n || ldb < n) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -790,6 +831,7 @@ extern "C" {
 
 // ── cusolverSp handle lifecycle ───────────────────────────────────────────────
 cusolverStatus_t cusolverSpCreate(cusolverSpHandle_t *handle) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_spHandleMutex);
     uintptr_t h = g_nextSpHandle++;
@@ -798,12 +840,14 @@ cusolverStatus_t cusolverSpCreate(cusolverSpHandle_t *handle) {
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverSpDestroy(cusolverSpHandle_t handle) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUSOLVER_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_spHandleMutex);
     g_spHandles.erase(reinterpret_cast<uintptr_t>(handle));
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverSpSetStream(cusolverSpHandle_t /*h*/, void * /*stream*/) {
+  VGRE_HOST_ACCESS();
     return CUSOLVER_STATUS_SUCCESS;
 }
 
@@ -842,6 +886,7 @@ cusolverStatus_t cusolverSpScsrlsvlu(cusolverSpHandle_t /*h*/, int m, int nnz,
                                       const float *csrVal, const int *csrRowPtr,
                                       const int *csrColInd, const float *b,
                                       float tol, int reorder, float *x, int *singularity) {
+  VGRE_HOST_ACCESS();
     return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
                        singularity, vgre::cusolver_sparse::Pivoting::Partial);
 }
@@ -850,6 +895,7 @@ cusolverStatus_t cusolverSpDcsrlsvlu(cusolverSpHandle_t /*h*/, int m, int nnz,
                                       const double *csrVal, const int *csrRowPtr,
                                       const int *csrColInd, const double *b,
                                       double tol, int reorder, double *x, int *singularity) {
+  VGRE_HOST_ACCESS();
     return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
                        singularity, vgre::cusolver_sparse::Pivoting::Partial);
 }
@@ -860,6 +906,7 @@ cusolverStatus_t cusolverSpScsrlsvchol(cusolverSpHandle_t /*h*/, int m, int nnz,
                                         const float *csrVal, const int *csrRowPtr,
                                         const int *csrColInd, const float *b,
                                         float tol, int reorder, float *x, int *singularity) {
+  VGRE_HOST_ACCESS();
     return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
                        singularity, vgre::cusolver_sparse::Pivoting::Diagonal);
 }
@@ -868,6 +915,7 @@ cusolverStatus_t cusolverSpDcsrlsvchol(cusolverSpHandle_t /*h*/, int m, int nnz,
                                         const double *csrVal, const int *csrRowPtr,
                                         const int *csrColInd, const double *b,
                                         double tol, int reorder, double *x, int *singularity) {
+  VGRE_HOST_ACCESS();
     return sparseSolve(m, nnz, descr, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
                        singularity, vgre::cusolver_sparse::Pivoting::Diagonal);
 }
@@ -879,6 +927,7 @@ cusolverStatus_t cusolverSpScsrlsqvqr(cusolverSpHandle_t /*h*/, int m, int n, in
                                        const int *csrColInd, const float *b,
                                        float tol, int *rankA, float *x,
                                        int *p, float *min_norm) {
+  VGRE_HOST_ACCESS();
     if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<float> A; csr_to_dense_colmajor(m, n, csrVal, csrRowPtr, csrColInd, A);
     int ldb = std::max(m, n);
@@ -906,6 +955,7 @@ cusolverStatus_t cusolverSpDcsrlsqvqr(cusolverSpHandle_t /*h*/, int m, int n, in
                                        const int *csrColInd, const double *b,
                                        double tol, int *rankA, double *x,
                                        int *p, double *min_norm) {
+  VGRE_HOST_ACCESS();
     if (!csrVal || !csrRowPtr || !csrColInd || !b || !x || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<double> A; csr_to_dense_colmajor(m, n, csrVal, csrRowPtr, csrColInd, A);
     int ldb = std::max(m, n);
@@ -991,6 +1041,7 @@ cusolverStatus_t cusolverSpScsreigvsi(cusolverSpHandle_t /*h*/, int m, int nnz,
                                        const float *csrVal, const int *csrRowPtr,
                                        const int *csrColInd, float mu0, const float *x0,
                                        int maxIter, float tol, float *mu, float *x) {
+  VGRE_HOST_ACCESS();
     if (!csrVal || !csrRowPtr || !csrColInd || !x0 || !mu || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     return eigvsi_impl<float>(m, nnz, csrVal, csrRowPtr, csrColInd, mu0, x0, maxIter, tol, mu, x,
         [](int *m, int *n, float *a, int *lda, int *p, int *i) { sgetrf_(m, n, a, lda, p, i); },
@@ -1002,6 +1053,7 @@ cusolverStatus_t cusolverSpDcsreigvsi(cusolverSpHandle_t /*h*/, int m, int nnz,
                                        const double *csrVal, const int *csrRowPtr,
                                        const int *csrColInd, double mu0, const double *x0,
                                        int maxIter, double tol, double *mu, double *x) {
+  VGRE_HOST_ACCESS();
     if (!csrVal || !csrRowPtr || !csrColInd || !x0 || !mu || !x || m <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     return eigvsi_impl<double>(m, nnz, csrVal, csrRowPtr, csrColInd, mu0, x0, maxIter, tol, mu, x,
         [](int *m, int *n, double *a, int *lda, int *p, int *i) { dgetrf_(m, n, a, lda, p, i); },
@@ -1015,6 +1067,7 @@ cusolverStatus_t cusolverSpDcsreigvsi(cusolverSpHandle_t /*h*/, int m, int nnz,
 cusolverStatus_t cusolverDnSpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, float **Aarray, int lda,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnSpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1025,6 +1078,7 @@ cusolverStatus_t cusolverDnSpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnDpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, double **Aarray, int lda,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnDpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1042,6 +1096,7 @@ cusolverStatus_t cusolverDnDpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnCpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, float **Aarray, int lda,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnCpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1058,6 +1113,7 @@ cusolverStatus_t cusolverDnCpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnZpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, double **Aarray, int lda,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnZpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1077,6 +1133,7 @@ cusolverStatus_t cusolverDnSgetrfBatched(cusolverDnHandle_t /*handle*/,
                                           float **Aarray, int lda,
                                           int *PivotArray,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || lda < n || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<int> local_piv;
@@ -1095,6 +1152,7 @@ cusolverStatus_t cusolverDnDgetrfBatched(cusolverDnHandle_t /*handle*/,
                                           double **Aarray, int lda,
                                           int *PivotArray,
                                           int *infoArray, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !infoArray || n <= 0 || lda < n || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<int> local_piv;
@@ -1117,6 +1175,7 @@ cusolverStatus_t cusolverDnSgetrsBatched(cusolverDnHandle_t h, int trans,
                                           const int *devIpivArray,
                                           float **Barray, int ldb,
                                           int *info, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !Barray || !devIpivArray || !info || n <= 0 || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -1135,6 +1194,7 @@ cusolverStatus_t cusolverDnDgetrsBatched(cusolverDnHandle_t h, int trans,
                                           const int *devIpivArray,
                                           double **Barray, int ldb,
                                           int *info, int batchSize) {
+  VGRE_HOST_ACCESS();
     if (!Aarray || !Barray || !devIpivArray || !info || n <= 0 || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -1152,12 +1212,14 @@ cusolverStatus_t cusolverDnDgetrsBatched(cusolverDnHandle_t h, int trans,
 
 cusolverStatus_t cusolverDnCgetrf_bufferSize(cusolverDnHandle_t /*h*/, int /*m*/, int /*n*/,
                                               float * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = 0;
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverDnZgetrf_bufferSize(cusolverDnHandle_t /*h*/, int /*m*/, int /*n*/,
                                               double * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = 0;
     return CUSOLVER_STATUS_SUCCESS;
@@ -1166,6 +1228,7 @@ cusolverStatus_t cusolverDnZgetrf_bufferSize(cusolverDnHandle_t /*h*/, int /*m*/
 cusolverStatus_t cusolverDnCgetrf(cusolverDnHandle_t /*h*/, int m, int n,
                                    float *A, int lda, float * /*Workspace*/,
                                    int *devIpiv, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<int> ipiv(std::min(m, n));
@@ -1176,6 +1239,7 @@ cusolverStatus_t cusolverDnCgetrf(cusolverDnHandle_t /*h*/, int m, int n,
 cusolverStatus_t cusolverDnZgetrf(cusolverDnHandle_t /*h*/, int m, int n,
                                    double *A, int lda, double * /*Workspace*/,
                                    int *devIpiv, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<int> ipiv(std::min(m, n));
@@ -1190,6 +1254,7 @@ cusolverStatus_t cusolverDnCgetrs(cusolverDnHandle_t /*h*/, int trans,
                                    int n, int nrhs, const float *A, int lda,
                                    const int *devIpiv, float *B, int ldb,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || !devIpiv || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char t = (trans == 1) ? 'T' : (trans == 2) ? 'C' : 'N';
@@ -1200,6 +1265,7 @@ cusolverStatus_t cusolverDnZgetrs(cusolverDnHandle_t /*h*/, int trans,
                                    int n, int nrhs, const double *A, int lda,
                                    const int *devIpiv, double *B, int ldb,
                                    int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || !devIpiv || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char t = (trans == 1) ? 'T' : (trans == 2) ? 'C' : 'N';
@@ -1211,12 +1277,14 @@ cusolverStatus_t cusolverDnZgetrs(cusolverDnHandle_t /*h*/, int trans,
 
 cusolverStatus_t cusolverDnCpotrf_bufferSize(cusolverDnHandle_t /*h*/, char /*uplo*/,
                                               int /*n*/, float * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = 0;
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverDnZpotrf_bufferSize(cusolverDnHandle_t /*h*/, char /*uplo*/,
                                               int /*n*/, double * /*A*/, int /*lda*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork) return CUSOLVER_STATUS_INVALID_VALUE;
     *Lwork = 0;
     return CUSOLVER_STATUS_SUCCESS;
@@ -1225,6 +1293,7 @@ cusolverStatus_t cusolverDnZpotrf_bufferSize(cusolverDnHandle_t /*h*/, char /*up
 cusolverStatus_t cusolverDnCpotrf(cusolverDnHandle_t /*h*/, char uplo,
                                    int n, float *A, int lda, float * /*Workspace*/,
                                    int /*Lwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     cpotrf_(&uplo, &n, A, &lda, devInfo);
@@ -1233,6 +1302,7 @@ cusolverStatus_t cusolverDnCpotrf(cusolverDnHandle_t /*h*/, char uplo,
 cusolverStatus_t cusolverDnZpotrf(cusolverDnHandle_t /*h*/, char uplo,
                                    int n, double *A, int lda, double * /*Workspace*/,
                                    int /*Lwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     zpotrf_(&uplo, &n, A, &lda, devInfo);
@@ -1242,6 +1312,7 @@ cusolverStatus_t cusolverDnZpotrf(cusolverDnHandle_t /*h*/, char uplo,
 cusolverStatus_t cusolverDnCpotrs(cusolverDnHandle_t /*h*/, char uplo,
                                    int n, int nrhs, const float *A, int lda,
                                    float *B, int ldb, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     cpotrs_(&uplo, &n, &nrhs, A, &lda, B, &ldb, devInfo);
@@ -1250,6 +1321,7 @@ cusolverStatus_t cusolverDnCpotrs(cusolverDnHandle_t /*h*/, char uplo,
 cusolverStatus_t cusolverDnZpotrs(cusolverDnHandle_t /*h*/, char uplo,
                                    int n, int nrhs, const double *A, int lda,
                                    double *B, int ldb, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !B || n <= 0 || nrhs <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     zpotrs_(&uplo, &n, &nrhs, A, &lda, B, &ldb, devInfo);
@@ -1259,6 +1331,7 @@ cusolverStatus_t cusolverDnZpotrs(cusolverDnHandle_t /*h*/, char uplo,
 // ── Complex SVD (gesvd) — C/Z prefix ─────────────────────────────────────────
 
 cusolverStatus_t cusolverDnCgesvd_bufferSize(cusolverDnHandle_t /*h*/, int m, int n, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     char jobu = 'A', jobvt = 'A';
     int info = 0, lwork = -1;
@@ -1276,6 +1349,7 @@ cusolverStatus_t cusolverDnCgesvd_bufferSize(cusolverDnHandle_t /*h*/, int m, in
     return CUSOLVER_STATUS_SUCCESS;
 }
 cusolverStatus_t cusolverDnZgesvd_bufferSize(cusolverDnHandle_t /*h*/, int m, int n, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || m <= 0 || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     char jobu = 'A', jobvt = 'A';
     int info = 0, lwork = -1;
@@ -1297,6 +1371,7 @@ cusolverStatus_t cusolverDnCgesvd(cusolverDnHandle_t /*h*/, signed char jobu, si
                                    int m, int n, float *A, int lda, float *S,
                                    float *U, int ldu, float *VT, int ldvt,
                                    float *work, int lwork, float * /*rwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !S || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<float> rwork(5 * std::min(m, n));
@@ -1308,6 +1383,7 @@ cusolverStatus_t cusolverDnZgesvd(cusolverDnHandle_t /*h*/, signed char jobu, si
                                    int m, int n, double *A, int lda, double *S,
                                    double *U, int ldu, double *VT, int ldvt,
                                    double *work, int lwork, double * /*rwork*/, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !S || m <= 0 || n <= 0 || lda < m) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     std::vector<double> rwork(5 * std::min(m, n));
@@ -1321,6 +1397,7 @@ cusolverStatus_t cusolverDnZgesvd(cusolverDnHandle_t /*h*/, signed char jobu, si
 cusolverStatus_t cusolverDnCheevd_bufferSize(cusolverDnHandle_t /*h*/, char jobz, char uplo,
                                               int n, const float * /*A*/, int /*lda*/,
                                               const float * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = -1, info = 0;
     float work_q[2] = {0.f, 0.f};
@@ -1337,6 +1414,7 @@ cusolverStatus_t cusolverDnCheevd_bufferSize(cusolverDnHandle_t /*h*/, char jobz
 cusolverStatus_t cusolverDnZheevd_bufferSize(cusolverDnHandle_t /*h*/, char jobz, char uplo,
                                               int n, const double * /*A*/, int /*lda*/,
                                               const double * /*W*/, int *Lwork) {
+  VGRE_HOST_ACCESS();
     if (!Lwork || n <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = -1, info = 0;
     double work_q[2] = {0.0, 0.0};
@@ -1354,6 +1432,7 @@ cusolverStatus_t cusolverDnZheevd_bufferSize(cusolverDnHandle_t /*h*/, char jobz
 cusolverStatus_t cusolverDnCheevd(cusolverDnHandle_t /*h*/, char jobz, char uplo,
                                    int n, float *A, int lda, float *W,
                                    float *work, int lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !W || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';
@@ -1369,6 +1448,7 @@ cusolverStatus_t cusolverDnCheevd(cusolverDnHandle_t /*h*/, char jobz, char uplo
 cusolverStatus_t cusolverDnZheevd(cusolverDnHandle_t /*h*/, char jobz, char uplo,
                                    int n, double *A, int lda, double *W,
                                    double *work, int lwork, int *devInfo) {
+  VGRE_HOST_ACCESS();
     if (!A || !W || n <= 0 || lda < n) return CUSOLVER_STATUS_INVALID_VALUE;
     if (devInfo) *devInfo = 0;
     char jz = (jobz == 'V' || jobz == 'v') ? 'V' : 'N';

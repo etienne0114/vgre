@@ -1,5 +1,6 @@
 // cuDNN activation forward + backward
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 
 #include "vgre/common/openmp_helper.h"
@@ -10,6 +11,7 @@ cudnnStatus_t cudnnActivationForward(cudnnHandle_t, cudnnActivationDescriptor_t 
     const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
     const void* beta,  cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!actDesc || !xDesc || !yDesc || !x || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
     auto* tx=(TensorDesc*)xDesc; auto* ty=(TensorDesc*)yDesc; auto* act=(ActDesc*)actDesc;
@@ -68,6 +70,7 @@ cudnnStatus_t cudnnActivationBackward(cudnnHandle_t, cudnnActivationDescriptor_t
     cudnnTensorDescriptor_t xDesc, const void* x,
     const void* beta, cudnnTensorDescriptor_t dxDesc, void* dx)
 {
+  VGRE_HOST_ACCESS();
     if (!actDesc || !xDesc || !yDesc || !dyDesc || !dxDesc || !x || !y || !dy || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

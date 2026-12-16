@@ -4,6 +4,47 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — GPU-resident device memory on discrete GPUs (CUDA's memcpy rule)
+
+- On a Vulkan device that cannot use host memory in place (no `VK_EXT_external_memory_host`:
+  discrete GPUs), every launch copied each argument allocation to the GPU and back. Launches
+  through the runtime now keep `cudaMalloc` allocations in device-local memory between
+  launches. An allocation is uploaded on first use or after the host changed it, through a
+  staging buffer in 64 MB chunks with transfer commands. What a kernel writes stays on the GPU
+  until the host needs it.
+- The host reaches device memory only through VGRE (CUDA's rule), so every such path tells the
+  GPU tier first (`vgre/core/device_residency.h`):
+  - `MemoryManager`'s H2D / D2H / D2D copies and the memsets bring back or invalidate just
+    their range;
+  - allocation and free drop the GPU copy;
+  - CPU-tier, cooperative and graph launches bring everything back and mark it for re-upload;
+  - so does every other CUDA runtime / driver / library / C API entry point.
+- That last point is 892 entry points, each starting with `VGRE_HOST_ACCESS()`. The
+  `ApiHostAccessHooks` test scans the sources and fails on any exported definition without
+  it, apart from a stated list of entry points that never touch device contents or handle
+  them precisely.
+- Managed memory is never resident. `VGRE_VULKAN_RESIDENT=0` turns residency off, for
+  programs that dereference device pointers on the host.
+- `test_vulkan_residency` runs with host import off, so the Intel Iris Xe and lavapipe here
+  (and lavapipe / MoltenVK in CI) take the discrete-GPU path. It covers a three-launch
+  chain (2 uploads, no downloads until the D2H copy), partial H2D, memset, D2D, a CPU-tier
+  kernel, `cublasSscal`, free and reallocation, and managed memory. 13 mutations (each hook
+  and state transition) fail it.
+- Two fixes found on the way, both from the LLVM build's run of the test:
+  - JIT builds launch C-API kernels registered with `VGRE_EXEC_BACKEND` through a separate
+    dispatch (`kernel_backend_dispatch.cpp`), which now syncs resident memory too.
+  - The engine's synchronous tiers (the GPU tier, and the CPU tiers without LLVM) now wait
+    for work already queued on the launch's stream, such as asynchronous LLVM-JIT launches
+    and copies, before they read device memory. Scheduler workers (graph and stream tasks)
+    don't wait, since they already run in order.
+- `test_vulkan_backend`'s engine sections now reach `vgre_malloc` memory through
+  `vgre_memcpy` / `vgre_memset`, as a CUDA program must. They had dereferenced it directly,
+  which failed once the device was treated as discrete (`VulkanBackendInt64Emulated`).
+  `test_stream_concurrency` did the same and now uses `cudaMemcpy`. With host import off for
+  the whole run (every test as on a discrete GPU), all 449 tests of the LLVM-free build and
+  all 467 tests of the LLVM build pass.
+- Not measured on a discrete GPU: there is none on the local machine or the CI runners.
+
 ## 2026-12-16 — MXFP4 decode on Arm: no register spills in the NEON strip
 
 - The NEON MXFP4 decode GEMV kept 16 accumulators for a 64-column strip. With their

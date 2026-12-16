@@ -4,6 +4,7 @@ add_library(vgre_core OBJECT
     memory/bounds_checker.cpp
     memory/memory_manager_managed.cpp
     memory/memory_manager_copy.cpp
+    memory/device_residency.cpp
     memory/pool_allocator.cpp
     memory/uvm_migration.cpp
     memory/bandwidth_model.cpp

@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "vgre/core/memory_manager.h"
 #include "vgre/advanced/adaptive_execution_engine.h"
 #include "vgre/advanced/memory_compression.h"
@@ -976,6 +977,7 @@ VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
     allocations_[ptr] = alloc;
     allocRange_[static_cast<uint8_t*>(ptr)] = alignedSize;
   }
+  ::vgre::core::residency::release(ptr, alignedSize);   // no GPU copy of earlier memory here survives
 
   outHandle = ptr;
 
@@ -1033,6 +1035,7 @@ VGREResult MemoryManager::free(MemoryHandle handle) {
 #endif
 
   allocRange_.erase(static_cast<uint8_t*>(ptr));
+  ::vgre::core::residency::release(ptr, freed);   // its GPU-resident copy goes, unread
   if (it->second.isManaged) {
     unregisterManagedRegion(ptr);
 #if defined(_WIN32)

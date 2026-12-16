@@ -8,6 +8,7 @@
 //   cudnnDivisiveNormalizationForward
 //   cudnnDivisiveNormalizationBackward
 
+#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <cmath>
@@ -32,6 +33,7 @@ cudnnStatus_t cudnnDivisiveNormalizationForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !yDesc || !x || !y)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -116,6 +118,7 @@ cudnnStatus_t cudnnDivisiveNormalizationBackward(
     cudnnTensorDescriptor_t dxDesc,
     void* dx)
 {
+  VGRE_HOST_ACCESS();
     if (!xDesc || !dxDesc || !x || !dy || !dx)
         return CUDNN_STATUS_INVALID_VALUE;
 

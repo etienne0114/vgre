@@ -7,6 +7,8 @@
 // In every build, raw PTX module kernels (cuModuleLoadData / fat binaries) run
 // here on the PTX interpreter.
 
+#include "vgre/core/device_residency.h"
+#include "vgre/core/scheduler.h"
 #include "vgre/core/tier_chooser.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
@@ -309,7 +311,12 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
                                               const dim3 &gridDim, const dim3 &blockDim,
                                               void **args, size_t sharedMem,
                                               const std::string &kernelName,
-                                              bool recordProfile) {
+                                              bool recordProfile, StreamId stream) {
+    // Stream order: these tiers run the kernel here and now, so work already queued on the
+    // stream (asynchronous launches and copies) finishes first — what it writes is what this
+    // kernel reads. A scheduler worker (graph and stream tasks) is already in order.
+    if (!Scheduler::onWorkerThread() && !currentScheduler().isStreamIdle(stream))
+        currentScheduler().waitStream(stream);
     const auto start = std::chrono::steady_clock::now();
     VGREResult result = VGREResult::ERR_NOT_SUPPORTED;
     bool ranOnGpu = false;
@@ -337,7 +344,19 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
         fe::Extent b{blockDim.x, blockDim.y, blockDim.z};
         std::string why;
-        ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why);
+        // CUDA's rule lets cudaMalloc memory stay in GPU memory between launches; managed
+        // memory must stay readable by the host after a synchronize, so it never does.
+        auto residentOk = [this](const void *base) {
+            for (const auto &mm : deviceMemManagers_) {
+                size_t n = 0;
+                bool managed = false;
+                DeviceId dev = 0;
+                unsigned int flags = 0;
+                if (mm && mm->getPointerAttributes(const_cast<void *>(base), n, managed, dev, flags)) return !managed;
+            }
+            return false;
+        };
+        ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why, residentOk);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
         else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
         if (chooser) {   // a declined launch counts as never faster (until probed again)
@@ -347,6 +366,8 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             bk->autoStats[bucket].record(vgre::core::TierChooser::Gpu, ns, !ranOnGpu);
         }
     }
+    // A CPU tier reads and writes device memory on the host: GPU-resident data first.
+    if (!ranOnGpu) VGRE_HOST_ACCESS();
     const auto c0 = std::chrono::steady_clock::now();
     if (ranOnGpu) {
     } else if (bk->ssa) {

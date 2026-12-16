@@ -12,6 +12,7 @@
 // to the opener is the base of the mapped region, adjusted to the sub-offset
 // within the original allocation.
 
+#include "vgre/core/device_residency.h"
 #include "vgre/core/shm_manager.h"
 #include "vgre/core/memory_manager.h"
 #include "vgre/common/logger.h"
@@ -74,6 +75,7 @@ extern "C" {
 
 // cudaIpcGetMemHandle: export a VGRE allocation for use by other processes.
 int cudaIpcGetMemHandle(cudaIpcMemHandle_t* handle, void* devPtr) {
+  VGRE_HOST_ACCESS();
     if (!handle || !devPtr) return 1; // cudaErrorInvalidValue
 
     auto& mm = vgre::core::MemoryManager::instance();
@@ -124,6 +126,7 @@ int cudaIpcGetMemHandle(cudaIpcMemHandle_t* handle, void* devPtr) {
 // cudaIpcOpenMemHandle: import a handle exported by another process.
 // flags: cudaIpcMemLazyEnablePeerAccess (ignored — CPU always has access).
 int cudaIpcOpenMemHandle(void** devPtr, cudaIpcMemHandle_t handle, unsigned int /*flags*/) {
+  VGRE_HOST_ACCESS();
     if (!devPtr) return 1;
 
     IPCHandle h{};
@@ -156,6 +159,7 @@ int cudaIpcOpenMemHandle(void** devPtr, cudaIpcMemHandle_t handle, unsigned int 
 
 // cudaIpcCloseMemHandle: unmap an imported handle.
 int cudaIpcCloseMemHandle(void* devPtr) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(getIPCMutex());
     auto it = getOpenedRegions().find(devPtr);
     if (it == getOpenedRegions().end()) return 1;
@@ -195,6 +199,7 @@ static std::unordered_map<uint64_t, std::shared_ptr<vgre::core::ShmManager>>& ge
 }
 
 int cudaIpcGetEventHandle(EventIPCHandle_st* handle, void* event) {
+  VGRE_HOST_ACCESS();
     if (!handle || !event) return 1;
 
     uint64_t eid = getEventIPCCounter().fetch_add(1, std::memory_order_relaxed);
@@ -225,6 +230,7 @@ int cudaIpcGetEventHandle(EventIPCHandle_st* handle, void* event) {
 }
 
 int cudaIpcOpenEventHandle(void** event, EventIPCHandle_st handle) {
+  VGRE_HOST_ACCESS();
     if (!event) return 1;
     EventIPCHandle h{};
     memcpy(&h, handle.reserved, 64);

@@ -1,5 +1,6 @@
 // CUDA Driver API — cuda driver texture
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include <unordered_map>
 
@@ -39,6 +40,7 @@ using CUsurfObject = vgre::api::CUDAInterceptor::cudaSurfaceObject_t;
 
 CUresult cuTexObjectCreate(CUtexObject *pTexObject, const CUDA_RESOURCE_DESC *pResDesc,
                            const CUDA_TEXTURE_DESC *pTexDesc, const void *pResViewDesc) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().createTextureObject(
       pTexObject, reinterpret_cast<const vgre::api::CUDAInterceptor::cudaResourceDesc*>(pResDesc),
       reinterpret_cast<const vgre::api::CUDAInterceptor::cudaTextureDesc*>(pTexDesc), pResViewDesc);
@@ -46,29 +48,34 @@ CUresult cuTexObjectCreate(CUtexObject *pTexObject, const CUDA_RESOURCE_DESC *pR
 }
 
 CUresult cuTexObjectDestroy(CUtexObject texObject) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().destroyTextureObject(texObject);
   return toCU(err);
 }
 
 CUresult cuSurfObjectCreate(CUsurfObject *pSurfObject, const CUDA_RESOURCE_DESC *pResDesc) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().createSurfaceObject(
       pSurfObject, reinterpret_cast<const vgre::api::CUDAInterceptor::cudaResourceDesc*>(pResDesc));
   return toCU(err);
 }
 
 CUresult cuSurfObjectDestroy(CUsurfObject surfObject) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().destroySurfaceObject(surfObject);
   return toCU(err);
 }
 
 // ── Legacy Texture/Surface Reference API Support ───────────────────────────
 CUresult cuTexRefCreate(CUtexref *pTexRef) {
+  VGRE_HOST_ACCESS();
   if (!pTexRef) return CUDA_ERROR_INVALID_VALUE;
   *pTexRef = new CUtexref_st();
   return CUDA_SUCCESS;
 }
 
 CUresult cuTexRefSetAddress(size_t *ByteOffset, CUtexref hTexRef, CUdeviceptr dptr, size_t bytes) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   if (ByteOffset) *ByteOffset = 0;
   hTexRef->devPtr = dptr;
@@ -99,6 +106,7 @@ CUresult cuTexRefSetAddress(size_t *ByteOffset, CUtexref hTexRef, CUdeviceptr dp
 }
 
 CUresult cuTexRefSetFormat(CUtexref hTexRef, int fmt, int NumPackedComponents) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   
   switch(fmt) {
@@ -162,6 +170,7 @@ static constexpr unsigned int CU_TRSF_SRGB                   = 0x10;
 // callers that require accurate sRGB linearisation must do it in kernel code.
 
 CUresult cuTexRefSetFlags(CUtexref hTexRef, unsigned int Flags) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   hTexRef->desc.normalizedCoords = (Flags & CU_TRSF_NORMALIZED_COORDINATES) != 0;
   // READ_AS_INTEGER: disable interpolation — force POINT/nearest filter mode
@@ -207,6 +216,7 @@ static size_t elementSizeFromFormat(int fmt, unsigned int numChannels) {
 
 CUresult cuTexRefSetAddress2D(CUtexref hTexRef, const void *desc,
                               CUdeviceptr dptr, size_t pitch) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   if (!desc) return CUDA_ERROR_INVALID_VALUE;
 
@@ -264,6 +274,7 @@ CUresult cuTexRefSetAddress2D(CUtexref hTexRef, const void *desc,
 }
 
 CUresult cuTexRefSetAddressMode(CUtexref hTexRef, int dim, int am) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef || dim < 0 || dim > 2) return CUDA_ERROR_INVALID_VALUE;
   // am: 0=Wrap, 1=Clamp, 2=Mirror, 3=Border
   switch (am) {
@@ -279,6 +290,7 @@ CUresult cuTexRefSetAddressMode(CUtexref hTexRef, int dim, int am) {
 }
 
 CUresult cuTexRefSetFilterMode(CUtexref hTexRef, int fm) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   // fm: 0=Point, 1=Linear
   hTexRef->desc.filterMode = (fm == 1)
@@ -288,12 +300,14 @@ CUresult cuTexRefSetFilterMode(CUtexref hTexRef, int fm) {
 }
 
 CUresult cuTexRefSetMaxAnisotropy(CUtexref hTexRef, unsigned int maxAniso) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   hTexRef->desc.maxAnisotropy = maxAniso;
   return CUDA_SUCCESS;
 }
 
 CUresult cuTexRefSetMipmapFilterMode(CUtexref hTexRef, int mmfm) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   (void)mmfm;
   // VGRE TextureDescriptor does not have a separate mipmap filter mode
@@ -301,6 +315,7 @@ CUresult cuTexRefSetMipmapFilterMode(CUtexref hTexRef, int mmfm) {
 }
 
 CUresult cuTexRefSetMipmapLevelBias(CUtexref hTexRef, float bias) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   (void)bias;
   // VGRE TextureDescriptor does not store mipmap bias
@@ -309,6 +324,7 @@ CUresult cuTexRefSetMipmapLevelBias(CUtexref hTexRef, float bias) {
 
 CUresult cuTexRefSetMipmapLevelClamp(CUtexref hTexRef, float minMipmapLevelClamp,
                                     float maxMipmapLevelClamp) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef) return CUDA_ERROR_INVALID_VALUE;
   (void)minMipmapLevelClamp;
   (void)maxMipmapLevelClamp;
@@ -317,6 +333,7 @@ CUresult cuTexRefSetMipmapLevelClamp(CUtexref hTexRef, float minMipmapLevelClamp
 }
 
 CUresult cuTexRefSetBorderColor(CUtexref hTexRef, float *pBorderColor) {
+  VGRE_HOST_ACCESS();
   if (!hTexRef || !pBorderColor) return CUDA_ERROR_INVALID_VALUE;
   // VGRE TextureDescriptor has a single float borderColor; store component 0
   hTexRef->desc.borderColor = pBorderColor[0];
@@ -337,6 +354,7 @@ CUresult cuModuleGetTexRef(CUtexref *pTexRef, CUmodule hmod, const char *name) {
 }
 
 CUresult cuTexRefGetAddress(CUdeviceptr *pdptr, CUtexref hTexRef) {
+  VGRE_HOST_ACCESS();
   if (!pdptr || !hTexRef) return CUDA_ERROR_INVALID_VALUE;
   *pdptr = hTexRef->devPtr;
   return CUDA_SUCCESS;
@@ -355,6 +373,7 @@ CUresult cuModuleGetSurfRef(CUsurfref *pSurfRef, CUmodule /*hmod*/, const char *
 }
 
 CUresult cuSurfRefSetArray(CUsurfref hSurfRef, void* hArray, unsigned int Flags) {
+  VGRE_HOST_ACCESS();
   (void)Flags;
   if (!hSurfRef) return CUDA_ERROR_INVALID_VALUE;
   uintptr_t id = reinterpret_cast<uintptr_t>(hSurfRef);
@@ -365,6 +384,7 @@ CUresult cuSurfRefSetArray(CUsurfref hSurfRef, void* hArray, unsigned int Flags)
 }
 
 CUresult cuSurfRefGetArray(void **phArray, CUsurfref hSurfRef) {
+  VGRE_HOST_ACCESS();
   if (!phArray) return CUDA_ERROR_INVALID_VALUE;
   if (!hSurfRef) { *phArray = nullptr; return CUDA_ERROR_INVALID_VALUE; }
   uintptr_t id = reinterpret_cast<uintptr_t>(hSurfRef);
@@ -375,6 +395,7 @@ CUresult cuSurfRefGetArray(void **phArray, CUsurfref hSurfRef) {
 }
 
 CUresult cuSurfRefSetFormat(CUsurfref /*hSurfRef*/, int fmt, int NumPackedComponents) {
+  VGRE_HOST_ACCESS();
   (void)fmt; (void)NumPackedComponents;
   // Surface references in VGRE reuse the same format mapping as textures
   return CUDA_SUCCESS;

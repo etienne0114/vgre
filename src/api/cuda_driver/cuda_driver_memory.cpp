@@ -1,5 +1,6 @@
 // CUDA Driver API — cuda driver memory
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/common/platform.h"
 #include <cstdint>
@@ -49,6 +50,7 @@ CUresult cuMemAllocManaged(CUdeviceptr *dptr, size_t bytesize, unsigned int flag
 }
 
 CUresult cuMemHostAlloc(void **pp, size_t bytesize, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   if (!pp) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().hostAlloc(pp, bytesize, flags);
   return toCU(err);
@@ -60,6 +62,7 @@ CUresult cuMemFreeHost(void *p) {
 }
 
 CUresult cuMemHostGetDevicePointer(CUdeviceptr *pdptr, void *p, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   (void)flags;
   if (!pdptr) return CUDA_ERROR_INVALID_VALUE;
   // In VGRE's unified memory model, host-allocated pinned memory is directly accessible
@@ -69,12 +72,14 @@ CUresult cuMemHostGetDevicePointer(CUdeviceptr *pdptr, void *p, unsigned int fla
 }
 
 CUresult cuMemHostRegister(void *p, size_t bytesize, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   if (!p || bytesize == 0) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().hostRegister(p, bytesize, flags);
   return toCU(err);
 }
 
 CUresult cuMemHostUnregister(void *p) {
+  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().hostUnregister(p);
   return toCU(err);
 }
@@ -169,6 +174,7 @@ CUresult cuMemFreeAsync(CUdeviceptr dptr, CUstream /*hStream*/) {
 }
 
 CUresult cuMemPoolCreate(CUmemoryPool *pool, const CUmemPoolProps * /*poolProps*/) {
+  VGRE_HOST_ACCESS();
   if (!pool) return CUDA_ERROR_INVALID_VALUE;
   auto* p = new CUmemoryPool_st();
   *pool = p;
@@ -176,6 +182,7 @@ CUresult cuMemPoolCreate(CUmemoryPool *pool, const CUmemPoolProps * /*poolProps*
 }
 
 CUresult cuMemPoolDestroy(CUmemoryPool pool) {
+  VGRE_HOST_ACCESS();
   if (pool && pool != &g_defaultPool) delete pool;
   return CUDA_SUCCESS;
 }
@@ -187,6 +194,7 @@ CUresult cuDeviceGetDefaultMemPool(CUmemoryPool *pool_out, CUdevice /*dev*/) {
 }
 
 CUresult cuMemPoolSetAttribute(CUmemoryPool pool, CUmemPool_attribute attr, void *value) {
+  VGRE_HOST_ACCESS();
   if (!pool || !value) return CUDA_ERROR_INVALID_VALUE;
   std::lock_guard<std::mutex> lk(g_poolMu);
   switch (attr) {
@@ -206,6 +214,7 @@ CUresult cuMemPoolSetAttribute(CUmemoryPool pool, CUmemPool_attribute attr, void
 }
 
 CUresult cuMemPoolGetAttribute(CUmemoryPool pool, CUmemPool_attribute attr, void *value) {
+  VGRE_HOST_ACCESS();
   if (!pool || !value) return CUDA_ERROR_INVALID_VALUE;
   std::lock_guard<std::mutex> lk(g_poolMu);
   switch (attr) {
@@ -257,6 +266,7 @@ CUresult cuMemAllocFromPoolAsync(CUdeviceptr *dptr, size_t bytesize,
 }
 
 CUresult cuMemPoolTrimTo(CUmemoryPool /*pool*/, size_t /*minBytesToKeep*/) {
+  VGRE_HOST_ACCESS();
   // No pool-specific memory to trim; MemoryManager handles its own pool.
   return CUDA_SUCCESS;
 }

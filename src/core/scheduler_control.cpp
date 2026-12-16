@@ -33,6 +33,9 @@ void Scheduler::waitStream(StreamId stream) {
   }
 }
 
+extern thread_local int t_workerIdx;
+bool Scheduler::onWorkerThread() { return t_workerIdx >= 0; }
+
 bool Scheduler::isStreamIdle(StreamId stream) const {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = streamQueues_.find(stream);

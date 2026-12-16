@@ -6,6 +6,7 @@
 // Both functions populate a VgreTMADescriptor (= CUtensorMap) which the PTX
 // emulation layer reads directly via vgre_tma_load_*_b / vgre_tma_load_im2col_2d.
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include <cstring>
 
@@ -59,6 +60,7 @@ CUresult cuTensorMapEncodeTiled(
     CUtensorMapL2promotion  /*l2Promotion*/,
     CUtensorMapFloatOOBfill /*oobFill*/)
 {
+  VGRE_HOST_ACCESS();
     if (!tensorMap || !globalAddress || !globalDim || !globalStrides || !boxDim)
         return CUDA_ERROR_INVALID_VALUE;
     if (tensorRank < 1 || tensorRank > 5)
@@ -123,6 +125,7 @@ CUresult cuTensorMapEncodeIm2col(
     CUtensorMapL2promotion  /*l2Promotion*/,
     CUtensorMapFloatOOBfill /*oobFill*/)
 {
+  VGRE_HOST_ACCESS();
     if (!tensorMap || !globalAddress || !globalDim || !globalStrides ||
         !pixelBoxLowerCorner || !pixelBoxUpperCorner)
         return CUDA_ERROR_INVALID_VALUE;
@@ -172,6 +175,7 @@ CUresult cuTensorMapEncodeIm2col(
 // double-buffering) without re-encoding the full descriptor.
 CUresult cuTensorMapReplaceAddress(CUtensorMap* tensorMap, void* globalAddress)
 {
+  VGRE_HOST_ACCESS();
     if (!tensorMap || !globalAddress)
         return CUDA_ERROR_INVALID_VALUE;
     tensorMap->baseAddr = globalAddress;

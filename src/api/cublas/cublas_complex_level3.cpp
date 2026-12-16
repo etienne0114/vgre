@@ -1,5 +1,6 @@
 // cuBLAS Complex (C/Z) Level-3 routines: GEMM, SYRK, SYR2K, TRSM, SYMM, TRMM
 
+#include "vgre/core/device_residency.h"
 #include "cublas_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <algorithm>
@@ -16,6 +17,7 @@ cublasStatus_t cublasCgemm_v2(cublasHandle_t handle,
     const cuComplex* B, int ldb,
     const cuComplex* beta, cuComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (m < 0 || n < 0 || k < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -62,6 +64,7 @@ cublasStatus_t cublasZgemm_v2(cublasHandle_t handle,
     const cuDoubleComplex* B, int ldb,
     const cuDoubleComplex* beta, cuDoubleComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (m < 0 || n < 0 || k < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -106,6 +109,7 @@ cublasStatus_t cublasCsyrk_v2(cublasHandle_t handle,
     const cuComplex* alpha, const cuComplex* A, int lda,
     const cuComplex* beta, cuComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || k < 0 || !alpha || !A || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -144,6 +148,7 @@ cublasStatus_t cublasZsyrk_v2(cublasHandle_t handle,
     const cuDoubleComplex* alpha, const cuDoubleComplex* A, int lda,
     const cuDoubleComplex* beta, cuDoubleComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || k < 0 || !alpha || !A || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -183,6 +188,7 @@ cublasStatus_t cublasCtrsm_v2(cublasHandle_t handle,
     int m, int n, const cuComplex* alpha,
     const cuComplex* A, int lda, cuComplex* B, int ldb)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -307,6 +313,7 @@ cublasStatus_t cublasZtrsm_v2(cublasHandle_t handle,
     int m, int n, const cuDoubleComplex* alpha,
     const cuDoubleComplex* A, int lda, cuDoubleComplex* B, int ldb)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -433,6 +440,7 @@ cublasStatus_t cublasCsymm_v2(cublasHandle_t handle,
     const cuComplex* B, int ldb,
     const cuComplex* beta, cuComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -476,6 +484,7 @@ cublasStatus_t cublasZsymm_v2(cublasHandle_t handle,
     const cuDoubleComplex* B, int ldb,
     const cuDoubleComplex* beta, cuDoubleComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -521,6 +530,7 @@ cublasStatus_t cublasCsyr2k_v2(cublasHandle_t handle,
     const cuComplex* B, int ldb,
     const cuComplex* beta, cuComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || k < 0 || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -559,6 +569,7 @@ cublasStatus_t cublasZsyr2k_v2(cublasHandle_t handle,
     const cuDoubleComplex* B, int ldb,
     const cuDoubleComplex* beta, cuDoubleComplex* C, int ldc)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || k < 0 || !alpha || !A || !B || !beta || !C)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -597,6 +608,7 @@ cublasStatus_t cublasCtrmm_v2(cublasHandle_t handle,
     int m, int n, const cuComplex* alpha,
     const cuComplex* A, int lda, cuComplex* B, int ldb)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -650,6 +662,7 @@ cublasStatus_t cublasZtrmm_v2(cublasHandle_t handle,
     int m, int n, const cuDoubleComplex* alpha,
     const cuDoubleComplex* A, int lda, cuDoubleComplex* B, int ldb)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !A || !B)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -710,6 +723,7 @@ cublasStatus_t cublasCgemmBatched(
     cuComplex* const Carray[], int ldc,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !Aarray || !Barray || !Carray || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
@@ -724,6 +738,7 @@ cublasStatus_t cublasCgemmBatched(
 cublasStatus_t cublasCgemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb,
     int m, int n, int k, const cuComplex* a, const cuComplex* A, int lda,
     const cuComplex* B, int ldb, const cuComplex* b, cuComplex* C, int ldc) {
+  VGRE_HOST_ACCESS();
     return cublasCgemm_v2(h, ta, tb, m, n, k, a, A, lda, B, ldb, b, C, ldc);
 }
 
@@ -738,6 +753,7 @@ cublasStatus_t cublasCgemmStridedBatched(
     cuComplex* C, int ldc, long long strideC,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || !C || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
@@ -762,6 +778,7 @@ cublasStatus_t cublasZgemmBatched(
     cuDoubleComplex* const Carray[], int ldc,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !Aarray || !Barray || !Carray || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
@@ -776,6 +793,7 @@ cublasStatus_t cublasZgemmBatched(
 cublasStatus_t cublasZgemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb,
     int m, int n, int k, const cuDoubleComplex* a, const cuDoubleComplex* A, int lda,
     const cuDoubleComplex* B, int ldb, const cuDoubleComplex* b, cuDoubleComplex* C, int ldc) {
+  VGRE_HOST_ACCESS();
     return cublasZgemm_v2(h, ta, tb, m, n, k, a, A, lda, B, ldb, b, C, ldc);
 }
 
@@ -790,6 +808,7 @@ cublasStatus_t cublasZgemmStridedBatched(
     cuDoubleComplex* C, int ldc, long long strideC,
     int batchCount)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !A || !B || !C || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {

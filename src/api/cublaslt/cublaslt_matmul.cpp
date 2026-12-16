@@ -1,6 +1,7 @@
 // cuBLASLt matmul execution shim — fuses epilogues (ReLU, GELU, bias,
 // backward activation gradients) in post-processing for CPU emulation.
 
+#include "vgre/core/device_residency.h"
 #include "cublaslt_state.h"
 #include <algorithm>  // std::find/sort/... (don't rely on transitive includes)
 #include "vgre/common/openmp_helper.h"
@@ -111,6 +112,7 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t /*lightHandle*/,
                               void *D, cublasLtMatrixLayout_t Ddesc,
                               const void * /*algo*/, void * /*workspace*/,
                               size_t /*workspaceSizeInBytes*/, void * /*stream*/) {
+  VGRE_HOST_ACCESS();
     if (!matmulDesc || !alpha || !A || !B || !C) return CUBLAS_STATUS_INVALID_VALUE;
 
     std::lock_guard<std::mutex> lk(g_ltMutex);

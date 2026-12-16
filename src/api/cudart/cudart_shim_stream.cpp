@@ -6,6 +6,7 @@
  * like PyTorch/TensorFlow, routing them to the VGRE Engine.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/common/logger.h"
@@ -172,6 +173,7 @@ cudaError_t cudaDeviceSynchronize(void) {
 }
 
 cudaError_t cudaDeviceReset(void) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().deviceReset();
 }
 
@@ -195,16 +197,19 @@ cudaError_t cudaDeviceGetByPCIBusId(int *device, const char *pciBusId) {
 
 cudaError_t cudaDeviceCanAccessPeer(int *canAccessPeer, int device,
                                     int peerDevice) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().deviceCanAccessPeer(
       canAccessPeer, device, peerDevice);
 }
 
 cudaError_t cudaDeviceEnablePeerAccess(int peerDevice, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().deviceEnablePeerAccess(
       peerDevice, flags);
 }
 
 cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().deviceDisablePeerAccess(
       peerDevice);
 }
@@ -238,6 +243,7 @@ cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t count,
 cudaError_t cudaMemcpy2D(void *dst, size_t dpitch, const void *src,
                          size_t spitch, size_t width, size_t height,
                          cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpy2D(
       dst, dpitch, src, spitch, width, height, kind);
 }
@@ -245,20 +251,24 @@ cudaError_t cudaMemcpy2D(void *dst, size_t dpitch, const void *src,
 cudaError_t cudaMemcpy2DAsync(void *dst, size_t dpitch, const void *src,
                               size_t spitch, size_t width, size_t height,
                               cudaMemcpyKind_t kind, cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpy2DAsync(
       dst, dpitch, src, spitch, width, height, kind, stream);
 }
 
 cudaError_t cudaMemAdvise(const void *devPtr, size_t count, unsigned int advice, int device) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memAdvise(devPtr, count, static_cast<int>(advice), device);
 }
 
 cudaError_t cudaMemPrefetchAsync(const void *devPtr, size_t count, int dstDevice, cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memPrefetchAsync(devPtr, count, dstDevice, stream);
 }
 
 cudaError_t cudaMemcpyPeer(void *dst, int dstDevice, const void *src,
                            int srcDevice, size_t count) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpyPeer(
       dst, dstDevice, src, srcDevice, count);
 }
@@ -266,6 +276,7 @@ cudaError_t cudaMemcpyPeer(void *dst, int dstDevice, const void *src,
 cudaError_t cudaMemcpyPeerAsync(void *dst, int dstDevice, const void *src,
                                 int srcDevice, size_t count,
                                 cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
       dst, dstDevice, src, srcDevice, count, stream);
 }
@@ -303,6 +314,7 @@ cudaError_t cudaFreeArray(void *array) {
 
 // cudaArrayDestroy is the legacy CUDA 1.x alias for cudaFreeArray.
 cudaError_t cudaArrayDestroy(void *array) {
+  VGRE_HOST_ACCESS();
   return cudaFreeArray(array);
 }
 
@@ -328,6 +340,7 @@ cudaError_t cudaArrayGetMemoryRequirements(
     _cudaArray_t  array,
     int           device)
 {
+  VGRE_HOST_ACCESS();
     if (!memRequirements) return cudaErrorInvalidValue;
     (void)device;
     // cudaArray_t is stored as a TextureId cast to pointer.
@@ -352,6 +365,7 @@ cudaError_t cudaMipmappedArrayGetMemoryRequirements(
     _cudaMipmappedArray_t mipArray,
     int                   device)
 {
+  VGRE_HOST_ACCESS();
     if (!memRequirements) return cudaErrorInvalidValue;
     (void)device;
     auto texId = static_cast<vgre::core::TextureId>(reinterpret_cast<uintptr_t>(mipArray));
@@ -387,6 +401,7 @@ cudaError_t cudaArrayGetSparseProperties(
     struct cudaArraySparseProperties* sparseProperties,
     _cudaArray_t array)
 {
+  VGRE_HOST_ACCESS();
     if (!sparseProperties) return cudaErrorInvalidValue;
     (void)array;
     memset(sparseProperties, 0, sizeof(*sparseProperties));
@@ -403,6 +418,7 @@ cudaError_t cudaMipmappedArrayGetSparseProperties(
     struct cudaArraySparseProperties* sparseProperties,
     _cudaMipmappedArray_t mipArray)
 {
+  VGRE_HOST_ACCESS();
     if (!sparseProperties) return cudaErrorInvalidValue;
     (void)mipArray;
     memset(sparseProperties, 0, sizeof(*sparseProperties));
@@ -440,6 +456,7 @@ cudaError_t cudaMallocPitch(void **devPtr, size_t *pitch, size_t width,
 }
 
 cudaError_t cudaHostAlloc(void **pHost, size_t size, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().hostAlloc(pHost, size, flags);
 }
 
@@ -456,6 +473,7 @@ std::unordered_map<const void*, unsigned int> g_hostFlags;
 extern "C" {
 
 cudaError_t cudaHostRegister(void *pHost, size_t size, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   cudaError_t err = vgre::api::CUDAInterceptor::instance().hostRegister(
       pHost, size, flags);
   if (err == cudaSuccess) {
@@ -466,6 +484,7 @@ cudaError_t cudaHostRegister(void *pHost, size_t size, unsigned int flags) {
 }
 
 cudaError_t cudaHostUnregister(void *pHost) {
+  VGRE_HOST_ACCESS();
   cudaError_t err = vgre::api::CUDAInterceptor::instance().hostUnregister(pHost);
   {
     std::lock_guard<std::mutex> lock(g_hostFlagsMutex);
@@ -534,6 +553,7 @@ cudaError_t cudaStreamAddCallback(cudaStream_t stream,
 
 cudaError_t cudaLaunchHostFunc(cudaStream_t stream,
                                 void (*fn)(void *), void *userData) {
+  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().launchHostFunc(
       stream, fn, userData);
 }
@@ -748,6 +768,7 @@ enum vgre_cudaMemRangeAttribute {
 cudaError_t cudaMemRangeGetAttribute(void *data, size_t dataSize,
                                       int attribute,
                                       const void *devPtr, size_t /*count*/) {
+  VGRE_HOST_ACCESS();
   if (!data || !devPtr) return cudaErrorInvalidValue;
   auto& mm = vgre::core::MemoryManager::instance();
 
@@ -782,6 +803,7 @@ cudaError_t cudaMemRangeGetAttribute(void *data, size_t dataSize,
 cudaError_t cudaMemRangeGetAttributes(void **data, size_t *dataSizes,
                                        int *attributes, size_t numAttributes,
                                        const void *devPtr, size_t count) {
+  VGRE_HOST_ACCESS();
   if (!data || !dataSizes || !attributes || !devPtr) return cudaErrorInvalidValue;
   for (size_t i = 0; i < numAttributes; ++i) {
     cudaError_t r = cudaMemRangeGetAttribute(
@@ -818,6 +840,7 @@ struct cudaMemcpyNodeParams {
 
 cudaError_t cudaMemcpyBatchAsync(cudaMemcpyNodeParams *params, size_t count,
                                   size_t *failIdx, cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   for (size_t i = 0; i < count; ++i) {
     cudaError_t r = vgre::api::CUDAInterceptor::instance()
         .memcpyAsync(params[i].dst, params[i].src, params[i].count,
@@ -839,6 +862,7 @@ struct cudaMemcpy3DBatchParams {
 cudaError_t cudaMemcpy3DBatchAsync(cudaMemcpy3DBatchParams *params,
                                     size_t count, size_t *failIdx,
                                     cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   if (!params) return cudaErrorInvalidValue;
   for (size_t i = 0; i < count; ++i) {
     const auto &p = params[i];

@@ -1,6 +1,7 @@
 // cuSPARSE sparse-vector operations: SpVV, Axpby, Gather, Scatter, Rot.
 // All arithmetic is correct CPU implementations; no stubs.
 
+#include "vgre/core/device_residency.h"
 #include "cusparse_state.h"
 #include <cmath>
 #include <cstring>
@@ -66,6 +67,7 @@ cusparseStatus_t cusparseCreateSpVec(
     cusparseIndexBase_t idxBase,
     cudaDataType_t valueType)
 {
+  VGRE_HOST_ACCESS();
     if (!descr) return CUSPARSE_STATUS_INVALID_VALUE;
     SpVec v;
     v.size    = size;
@@ -85,6 +87,7 @@ cusparseStatus_t cusparseCreateSpVec(
 
 cusparseStatus_t cusparseDestroySpVec(cusparseSpVecDescr_t descr)
 {
+  VGRE_HOST_ACCESS();
     if (!descr) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_spvecMutex);
     g_spVecs.erase(reinterpret_cast<uintptr_t>(descr));
@@ -94,6 +97,7 @@ cusparseStatus_t cusparseDestroySpVec(cusparseSpVecDescr_t descr)
 cusparseStatus_t cusparseSpVecGetIndexBase(
     cusparseSpVecDescr_t descr, cusparseIndexBase_t *idxBase)
 {
+  VGRE_HOST_ACCESS();
     if (!descr || !idxBase) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_spvecMutex);
     auto it = g_spVecs.find(reinterpret_cast<uintptr_t>(descr));
@@ -113,6 +117,7 @@ cusparseStatus_t cusparseSpVV_bufferSize(
     cusparseSpVVAlg_t alg,
     size_t *bufferSize)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)opX; (void)vecX; (void)vecY;
     (void)result; (void)computeType; (void)alg;
     if (bufferSize) *bufferSize = 0;
@@ -129,6 +134,7 @@ cusparseStatus_t cusparseSpVV(
     cusparseSpVVAlg_t alg,
     void *buf)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)opX; (void)alg; (void)buf;
     if (!vecXd || !vecYd || !result) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -169,6 +175,7 @@ cusparseStatus_t cusparseAxpby(
     cusparseAxpbyAlg_t alg,
     void *buf)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd || !alpha || !beta) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -208,6 +215,7 @@ cusparseStatus_t cusparseGather(
     cusparseGatherAlg_t alg,
     void *buf)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -242,6 +250,7 @@ cusparseStatus_t cusparseScatter(
     cusparseScatterAlg_t alg,
     void *buf)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -280,6 +289,7 @@ cusparseStatus_t cusparseRot(
     cudaDataType_t yType,
     cusparseRotAlg_t alg)
 {
+  VGRE_HOST_ACCESS();
     (void)handle; (void)alg;
     if (!vecXd || !vecYd || !c_coeff || !s_coeff) return CUSPARSE_STATUS_INVALID_VALUE;
 

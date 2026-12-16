@@ -4,6 +4,7 @@
 // dispatch on cudaDataType (CUDA_R_32F -> S-prefix LAPACK, CUDA_R_64F -> D-prefix).
 // cusolverDnParams is an opaque handle; we store no configuration in it.
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cusparse_shim.h"   // for cudaDataType_t / CUDA_R_32F / CUDA_R_64F
 #include <cstddef>
@@ -33,17 +34,20 @@ extern "C" {
 
 // ── Params handle ────────────────────────────────────────────────────────────
 cusolverStatus_t cusolverDnCreateParams(cusolverDnParams_t* params) {
+  VGRE_HOST_ACCESS();
     if (!params) return CUSOLVER_STATUS_INVALID_VALUE;
     *params = new cusolverDnParams_st();
     return CUSOLVER_STATUS_SUCCESS;
 }
 
 cusolverStatus_t cusolverDnDestroyParams(cusolverDnParams_t params) {
+  VGRE_HOST_ACCESS();
     delete params;
     return CUSOLVER_STATUS_SUCCESS;
 }
 
 cusolverStatus_t cusolverDnSetAdvOptions(cusolverDnParams_t, int, int) {
+  VGRE_HOST_ACCESS();
     return CUSOLVER_STATUS_SUCCESS;  // no-op; VGRE has one algorithm path
 }
 
@@ -57,6 +61,7 @@ cusolverStatus_t cusolverDnXgetrf_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
+  VGRE_HOST_ACCESS();
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -83,6 +88,7 @@ cusolverStatus_t cusolverDnXgetrf(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
+  VGRE_HOST_ACCESS();
     if (!A) return CUSOLVER_STATUS_INVALID_VALUE;
     // devIpiv is int64_t* in the X API; typed variants use int*.  Allocate a
     // temporary int array and copy back when done.
@@ -116,6 +122,7 @@ cusolverStatus_t cusolverDnXpotrf_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
+  VGRE_HOST_ACCESS();
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     char uplo = fillModeToChar(fillMode);
     int lwork = 0;
@@ -142,6 +149,7 @@ cusolverStatus_t cusolverDnXpotrf(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
+  VGRE_HOST_ACCESS();
     if (!A) return CUSOLVER_STATUS_INVALID_VALUE;
     char uplo = fillModeToChar(fillMode);
     if (isFloat32(dataTypeA)) {
@@ -169,6 +177,7 @@ cusolverStatus_t cusolverDnXgesvd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
+  VGRE_HOST_ACCESS();
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     (void)jobu; (void)jobvt;
     int lwork = 0;
@@ -199,6 +208,7 @@ cusolverStatus_t cusolverDnXgesvd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
+  VGRE_HOST_ACCESS();
     if (!A || !S) return CUSOLVER_STATUS_INVALID_VALUE;
     if (isFloat32(dataTypeA)) {
         int lwork = (int)(bufferOnDeviceBytes / sizeof(float));
@@ -230,6 +240,7 @@ cusolverStatus_t cusolverDnXsygvd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
+  VGRE_HOST_ACCESS();
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -350,6 +361,7 @@ cusolverStatus_t cusolverDnXsygvd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
+  VGRE_HOST_ACCESS();
     if (!A || !B || !W) return CUSOLVER_STATUS_INVALID_VALUE;
     (void)itype;
 
@@ -406,6 +418,7 @@ cusolverStatus_t cusolverDnXsyevd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
+  VGRE_HOST_ACCESS();
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -431,6 +444,7 @@ cusolverStatus_t cusolverDnXsyevd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
+  VGRE_HOST_ACCESS();
     if (!A || !W) return CUSOLVER_STATUS_INVALID_VALUE;
     if (isFloat32(dataTypeA)) {
         int lwork = (int)(bufferOnDeviceBytes / sizeof(float));

@@ -1,5 +1,6 @@
 // CUDA Driver API — error strings, profiler
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "vgre/api/vgre_c_api.h"
@@ -37,6 +38,7 @@ CUresult cuGetErrorString(CUresult error, const char **pStr) {
 }
 
 CUresult cuProfilerStart(void) {
+  VGRE_HOST_ACCESS();
   auto &prof = vgre::advanced::RuntimeProfiler::instance();
   prof.setEnabled(true);
   const char *dumpPath = vgre_get_config("VGRE_PROFILER_DUMP");
@@ -46,6 +48,7 @@ CUresult cuProfilerStart(void) {
 }
 
 CUresult cuProfilerStop(void) {
+  VGRE_HOST_ACCESS();
   auto &prof = vgre::advanced::RuntimeProfiler::instance();
   prof.setEnabled(false);
   const char *dumpPath = vgre_get_config("VGRE_PROFILER_DUMP");

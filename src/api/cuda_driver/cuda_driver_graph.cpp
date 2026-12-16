@@ -1,5 +1,6 @@
 // CUDA Driver API — graph management and stream capture
 
+#include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/common/logger.h"
 #include <vector>
@@ -13,6 +14,7 @@ extern "C" {
 // ── Graph lifecycle ──────────────────────────────────────────────────────────
 
 CUresult cuGraphCreate(void **phGraph, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   if (!phGraph) return CUDA_ERROR_INVALID_VALUE;
   vgre::api::cudaGraph_t graph = 0;
   auto err = vgre::api::CUDAInterceptor::instance().graphCreate(&graph, flags);
@@ -23,6 +25,7 @@ CUresult cuGraphCreate(void **phGraph, unsigned int flags) {
 }
 
 CUresult cuGraphClone(void **phGraphClone, void *hOriginalGraph) {
+  VGRE_HOST_ACCESS();
   if (!phGraphClone || !hOriginalGraph) return CUDA_ERROR_INVALID_VALUE;
   vgre::api::cudaGraph_t clone = 0;
   auto err = vgre::api::CUDAInterceptor::instance().graphClone(
@@ -34,6 +37,7 @@ CUresult cuGraphClone(void **phGraphClone, void *hOriginalGraph) {
 }
 
 CUresult cuGraphDestroy(void *hGraph) {
+  VGRE_HOST_ACCESS();
   if (!hGraph) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().graphDestroy(
       reinterpret_cast<vgre::api::cudaGraph_t>(hGraph));
@@ -44,6 +48,7 @@ CUresult cuGraphDestroy(void *hGraph) {
 
 CUresult cuGraphInstantiate(void **phGraphExec, void *hGraph,
                             unsigned long long flags) {
+  VGRE_HOST_ACCESS();
   if (!phGraphExec || !hGraph) return CUDA_ERROR_INVALID_VALUE;
   (void)flags;
   vgre::api::cudaGraphExec_t exec = 0;
@@ -56,6 +61,7 @@ CUresult cuGraphInstantiate(void **phGraphExec, void *hGraph,
 }
 
 CUresult cuGraphLaunch(void *hGraphExec, CUstream hStream) {
+  VGRE_HOST_ACCESS();
   if (!hGraphExec) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().graphLaunch(
       reinterpret_cast<vgre::api::cudaGraphExec_t>(hGraphExec), hStream);
@@ -63,6 +69,7 @@ CUresult cuGraphLaunch(void *hGraphExec, CUstream hStream) {
 }
 
 CUresult cuGraphExecDestroy(void *hGraphExec) {
+  VGRE_HOST_ACCESS();
   if (!hGraphExec) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().graphExecDestroy(
       reinterpret_cast<vgre::api::cudaGraphExec_t>(hGraphExec));
@@ -74,6 +81,7 @@ CUresult cuGraphExecDestroy(void *hGraphExec) {
 CUresult cuGraphAddMemcpyNode(void **phGraphNode, void *hGraph,
                               void **dependencies, size_t numDependencies,
                               const void *copyParams) {
+  VGRE_HOST_ACCESS();
   if (!phGraphNode || !hGraph || !copyParams) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().graphAddMemcpyNode(
       reinterpret_cast<vgre::api::CUDAInterceptor::cudaGraphNode_t*>(phGraphNode),
@@ -88,6 +96,7 @@ CUresult cuGraphAddMemsetNode(void **phGraphNode, void *hGraph,
                               void **dependencies, size_t numDependencies,
                               const void *memsetParams,
                               CUcontext /*ctx*/) {
+  VGRE_HOST_ACCESS();
   if (!phGraphNode || !hGraph || !memsetParams) return CUDA_ERROR_INVALID_VALUE;
   if (numDependencies > 0 && !dependencies) return CUDA_ERROR_INVALID_VALUE;
 
@@ -112,6 +121,7 @@ CUresult cuGraphAddMemsetNode(void **phGraphNode, void *hGraph,
 CUresult cuGraphAddKernelNode(void **phGraphNode, void *hGraph,
                               void **dependencies, size_t numDependencies,
                               const void *nodeParams) {
+  VGRE_HOST_ACCESS();
   if (!phGraphNode || !hGraph || !nodeParams) return CUDA_ERROR_INVALID_VALUE;
   if (numDependencies > 0 && !dependencies) return CUDA_ERROR_INVALID_VALUE;
 

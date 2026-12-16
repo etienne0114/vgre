@@ -1,6 +1,7 @@
 // cuFFT Xt multi-GPU / callback API — VGRE single-CPU emulation layer.
 // All Xt calls are thin wrappers over the existing single-GPU FFT paths.
 
+#include "vgre/core/device_residency.h"
 #include "cufft_internal.h"
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,7 @@ extern "C" {
 cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor,
                              cufftXtSubFormat_t /*format*/)
 {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUFFT_INVALID_VALUE;
 
     CufftPlan p;
@@ -61,6 +63,7 @@ cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor,
 // ── cufftXtFree ───────────────────────────────────────────────────────────────
 cufftResult_t cufftXtFree(cudaLibXtDesc *descriptor)
 {
+  VGRE_HOST_ACCESS();
     if (!descriptor) return CUFFT_INVALID_VALUE;
     if (descriptor->data[0]) std::free(descriptor->data[0]);
     std::free(descriptor);
@@ -71,6 +74,7 @@ cufftResult_t cufftXtFree(cudaLibXtDesc *descriptor)
 cufftResult_t cufftXtMemcpy(cufftHandle plan, void *dstPointer, void *srcPointer,
                              cufftXtCopyType_t type)
 {
+  VGRE_HOST_ACCESS();
     if (!dstPointer || !srcPointer) return CUFFT_INVALID_VALUE;
 
     CufftPlan p;
@@ -112,6 +116,7 @@ cufftResult_t cufftXtMemcpy(cufftHandle plan, void *dstPointer, void *srcPointer
 cufftResult_t cufftXtExecDescriptor(cufftHandle plan, cudaLibXtDesc *input,
                                     cudaLibXtDesc *output, int direction)
 {
+  VGRE_HOST_ACCESS();
     if (!input || !output) return CUFFT_INVALID_VALUE;
 
     void *idata = input->data[0];
@@ -150,6 +155,7 @@ cufftResult_t cufftXtGetSizeMany(cufftHandle plan, size_t *workSize,
                                  int /*executionType*/,
                                  int /*numGPUs*/, int * /*whichGPUs*/)
 {
+  VGRE_HOST_ACCESS();
     if (!workSize) return CUFFT_INVALID_VALUE;
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -168,6 +174,7 @@ cufftResult_t cufftXtMakePlanMany(cufftHandle plan, int rank, long long int *n,
                                   long long int batch, size_t *workSize,
                                   int /*executionType*/)
 {
+  VGRE_HOST_ACCESS();
     if (!n || batch <= 0 || rank < 1 || rank > 3) return CUFFT_INVALID_VALUE;
     if (!workSize) return CUFFT_INVALID_VALUE;
 
@@ -228,6 +235,7 @@ cufftResult_t cufftXtSetCallback(cufftHandle plan, void ** /*callbackRoutine*/,
                                   cufftXtCallbackType_t /*cbType*/,
                                   void ** /*callerInfo*/)
 {
+  VGRE_HOST_ACCESS();
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     return CUFFT_SUCCESS;
@@ -236,6 +244,7 @@ cufftResult_t cufftXtSetCallback(cufftHandle plan, void ** /*callbackRoutine*/,
 // ── cufftXtClearCallback ──────────────────────────────────────────────────────
 cufftResult_t cufftXtClearCallback(cufftHandle plan, cufftXtCallbackType_t /*cbType*/)
 {
+  VGRE_HOST_ACCESS();
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     return CUFFT_SUCCESS;

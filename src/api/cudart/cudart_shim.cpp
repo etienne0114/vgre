@@ -6,6 +6,7 @@
  * like PyTorch/TensorFlow, routing them to the VGRE Engine.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/api/fatbinary_utils.h"
 #include "vgre/common/logger.h"
@@ -618,6 +619,7 @@ cudaError_t cudaGetSymbolAddress(void **devPtr, const void *symbol) {
 
 cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count,
                                size_t offset, cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
   if (!symbol || !src || count == 0) {
     return cudaErrorInvalidValue;
   }
@@ -632,6 +634,7 @@ cudaError_t cudaMemcpyToSymbolAsync(const void *symbol, const void *src,
                                     size_t count, size_t offset,
                                     cudaMemcpyKind_t kind,
                                     cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   if (!symbol || !src || count == 0) {
     return cudaErrorInvalidValue;
   }
@@ -644,6 +647,7 @@ cudaError_t cudaMemcpyToSymbolAsync(const void *symbol, const void *src,
 
 cudaError_t cudaMemcpyFromSymbol(void *dst, const void *symbol, size_t count,
                                   size_t offset, cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
   if (!dst || !symbol || count == 0) {
     return cudaErrorInvalidValue;
   }
@@ -658,6 +662,7 @@ cudaError_t cudaMemcpyFromSymbolAsync(void *dst, const void *symbol,
                                       size_t count, size_t offset,
                                       cudaMemcpyKind_t kind,
                                       cudaStream_t stream) {
+  VGRE_HOST_ACCESS();
   if (!dst || !symbol || count == 0) {
     return cudaErrorInvalidValue;
   }
@@ -738,6 +743,7 @@ cudaError_t cudaFreeAsync(void *devPtr, cudaStream_t stream) {
 }
 
 cudaError_t cudaMemPoolCreate(cudaMemPool_t *pool, unsigned int flags) {
+  VGRE_HOST_ACCESS();
   (void)flags;
   if (!pool) return cudaErrorInvalidValue;
   auto r = vgre::core::MemoryManager::instance().createPool(*pool);
@@ -745,6 +751,7 @@ cudaError_t cudaMemPoolCreate(cudaMemPool_t *pool, unsigned int flags) {
 }
 
 cudaError_t cudaMemPoolDestroy(cudaMemPool_t pool) {
+  VGRE_HOST_ACCESS();
   auto r = vgre::core::MemoryManager::instance().destroyPool(pool);
   return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue;
 }
@@ -761,9 +768,11 @@ using cudaExternalSemaphore_t = uint64_t;
 // same shared library can call them without name-mangling issues.
 
 std::string vgre_lookup_kernel_name(const void *hostFn) {
+  VGRE_HOST_ACCESS();
   return CUDAModuleRegistry::instance().lookupKernelName(hostFn);
 }
 
 std::string vgre_lookup_kernel_source(const void *hostFn) {
+  VGRE_HOST_ACCESS();
   return CUDAModuleRegistry::instance().lookupKernelSource(hostFn);
 }

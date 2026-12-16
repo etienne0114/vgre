@@ -309,6 +309,8 @@ public:
   void waitAll();
   void waitStream(StreamId stream);
   bool isStreamIdle(StreamId stream) const;
+  // True on a scheduler worker thread (inside a stream or graph task).
+  static bool onWorkerThread();
   int getThreadCount() const;
   void setThreadCount(int n);
 

@@ -1,6 +1,7 @@
 // cuSPARSE format conversion shim — CSC descriptor, SparseToDense, DenseToSparse,
 // sparse matrix attribute get/set, and pointer/size update helpers.
 
+#include "vgre/core/device_residency.h"
 #include "cusparse_state.h"
 #include <cstring>
 
@@ -18,6 +19,7 @@ cusparseStatus_t cusparseCreateCsc(cusparseSpMatDescr_t *spMatDescr,
                                     cusparseIndexType_t cscRowIndType,
                                     cusparseIndexBase_t idxBase,
                                     cudaDataType_t valueType) {
+  VGRE_HOST_ACCESS();
     if (!spMatDescr || rows <= 0 || cols <= 0 || nnz < 0) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     uintptr_t id = g_nextDescr++;
@@ -39,6 +41,7 @@ cusparseStatus_t cusparseCreateCsc(cusparseSpMatDescr_t *spMatDescr,
 cusparseStatus_t cusparseSpMatGetAttribute(cusparseSpMatDescr_t spMatDescr,
                                             cusparseSpMatAttribute_t attr,
                                             void *data, size_t dataSize) {
+  VGRE_HOST_ACCESS();
     if (!spMatDescr || !data) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_csrMats.find(reinterpret_cast<uintptr_t>(spMatDescr));
@@ -61,6 +64,7 @@ cusparseStatus_t cusparseSpMatGetAttribute(cusparseSpMatDescr_t spMatDescr,
 cusparseStatus_t cusparseSpMatSetAttribute(cusparseSpMatDescr_t spMatDescr,
                                             cusparseSpMatAttribute_t attr,
                                             const void *data, size_t dataSize) {
+  VGRE_HOST_ACCESS();
     if (!spMatDescr || !data) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_csrMats.find(reinterpret_cast<uintptr_t>(spMatDescr));
@@ -80,6 +84,7 @@ cusparseStatus_t cusparseSpMatSetAttribute(cusparseSpMatDescr_t spMatDescr,
 // ── Descriptor size / pointer update ─────────────────────────────────────────
 cusparseStatus_t cusparseSpMatGetSize(cusparseSpMatDescr_t spMatDescr,
                                        int64_t *rows, int64_t *cols, int64_t *nnz) {
+  VGRE_HOST_ACCESS();
     if (!spMatDescr) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_csrMats.find(reinterpret_cast<uintptr_t>(spMatDescr));
@@ -94,6 +99,7 @@ cusparseStatus_t cusparseSpMatGetSize(cusparseSpMatDescr_t spMatDescr,
 cusparseStatus_t cusparseCsrSetPointers(cusparseSpMatDescr_t spMatDescr,
                                          void *csrRowOffsets, void *csrColInd,
                                          void *csrValues) {
+  VGRE_HOST_ACCESS();
     if (!spMatDescr) return CUSPARSE_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto it = g_csrMats.find(reinterpret_cast<uintptr_t>(spMatDescr));
@@ -113,6 +119,7 @@ cusparseStatus_t cusparseSparseToDense_bufferSize(cusparseHandle_t /*h*/,
                                                    cusparseDnMatDescr_t /*matB*/,
                                                    cusparseSparseToDenseAlg_t /*alg*/,
                                                    size_t *bufferSize) {
+  VGRE_HOST_ACCESS();
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -122,6 +129,7 @@ cusparseStatus_t cusparseSparseToDense(cusparseHandle_t /*h*/,
                                         cusparseDnMatDescr_t matB,
                                         cusparseSparseToDenseAlg_t /*alg*/,
                                         void * /*buffer*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -170,6 +178,7 @@ cusparseStatus_t cusparseDenseToSparse_bufferSize(cusparseHandle_t /*h*/,
                                                    cusparseSpMatDescr_t /*matB*/,
                                                    cusparseDenseToSparseAlg_t /*alg*/,
                                                    size_t *bufferSize) {
+  VGRE_HOST_ACCESS();
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -179,6 +188,7 @@ cusparseStatus_t cusparseDenseToSparse_analysis(cusparseHandle_t /*h*/,
                                                  cusparseSpMatDescr_t matB,
                                                  cusparseDenseToSparseAlg_t /*alg*/,
                                                  void * /*buffer*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -210,6 +220,7 @@ cusparseStatus_t cusparseDenseToSparse_compress(cusparseHandle_t /*h*/,
                                                  cusparseSpMatDescr_t matB,
                                                  cusparseDenseToSparseAlg_t /*alg*/,
                                                  void * /*buffer*/) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matB));

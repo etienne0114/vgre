@@ -1,3 +1,4 @@
+#include "vgre/core/device_residency.h"
 #include "cufft_internal.h"
 
 #include <cstring>
@@ -23,6 +24,7 @@ using namespace vgre_cufft;
 extern "C" {
 
 cufftResult_t cufftPlan1d(cufftHandle *plan, int nx, cufftType_t type, int batch) {
+  VGRE_HOST_ACCESS();
     if (!plan || nx <= 0 || batch <= 0) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
 
@@ -39,6 +41,7 @@ cufftResult_t cufftPlan1d(cufftHandle *plan, int nx, cufftType_t type, int batch
 }
 
 cufftResult_t cufftPlan2d(cufftHandle *plan, int nx, int ny, cufftType_t type) {
+  VGRE_HOST_ACCESS();
     if (!plan || nx <= 0 || ny <= 0) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
 
@@ -55,6 +58,7 @@ cufftResult_t cufftPlan2d(cufftHandle *plan, int nx, int ny, cufftType_t type) {
 }
 
 cufftResult_t cufftPlan3d(cufftHandle *plan, int nx, int ny, int nz, cufftType_t type) {
+  VGRE_HOST_ACCESS();
     if (!plan || nx <= 0 || ny <= 0 || nz <= 0) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
 
@@ -74,6 +78,7 @@ cufftResult_t cufftPlan3d(cufftHandle *plan, int nx, int ny, int nz, cufftType_t
 cufftResult_t cufftPlanMany(cufftHandle *plan, int rank, int *n, int *inembed,
                             int istride, int idist, int *onembed, int ostride,
                             int odist, cufftType_t type, int batch) {
+  VGRE_HOST_ACCESS();
     if (!plan || !n || batch <= 0) return CUFFT_INVALID_VALUE;
     if (!validatePlanShape(rank, n)) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
@@ -102,12 +107,14 @@ cufftResult_t cufftPlanMany(cufftHandle *plan, int rank, int *n, int *inembed,
 }
 
 cufftResult_t cufftDestroy(cufftHandle plan) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_planMutex);
     g_plans.erase(plan);
     return CUFFT_SUCCESS;
 }
 
 cufftResult_t cufftSetStream(cufftHandle plan, void *stream) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_planMutex);
     auto it = g_plans.find(plan);
     if (it == g_plans.end()) return CUFFT_INVALID_PLAN;
@@ -116,6 +123,7 @@ cufftResult_t cufftSetStream(cufftHandle plan, void *stream) {
 }
 
 cufftResult_t cufftGetStream(cufftHandle plan, void **stream) {
+  VGRE_HOST_ACCESS();
     if (!stream) return CUFFT_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_planMutex);
     auto it = g_plans.find(plan);
@@ -125,6 +133,7 @@ cufftResult_t cufftGetStream(cufftHandle plan, void **stream) {
 }
 
 cufftResult_t cufftSetWorkArea(cufftHandle plan, void * /*workArea*/) {
+  VGRE_HOST_ACCESS();
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     // CPU runtime manages workspace internally — user-supplied buffer is ignored.
@@ -132,12 +141,14 @@ cufftResult_t cufftSetWorkArea(cufftHandle plan, void * /*workArea*/) {
 }
 
 cufftResult_t cufftGetVersion(int *version) {
+  VGRE_HOST_ACCESS();
     if (!version) return CUFFT_INVALID_VALUE;
     *version = 11000; // cuFFT 11.0
     return CUFFT_SUCCESS;
 }
 
 cufftResult_t cufftEstimate1d(int nx, cufftType_t type, int batch, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (nx <= 0 || batch <= 0 || !workSize) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
     int n[1] = {nx};
@@ -146,6 +157,7 @@ cufftResult_t cufftEstimate1d(int nx, cufftType_t type, int batch, size_t *workS
 }
 
 cufftResult_t cufftEstimate2d(int nx, int ny, cufftType_t type, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (nx <= 0 || ny <= 0 || !workSize) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
     int n[2] = {nx, ny};
@@ -154,6 +166,7 @@ cufftResult_t cufftEstimate2d(int nx, int ny, cufftType_t type, size_t *workSize
 }
 
 cufftResult_t cufftEstimate3d(int nx, int ny, int nz, cufftType_t type, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (nx <= 0 || ny <= 0 || nz <= 0 || !workSize) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
     int n[3] = {nx, ny, nz};
@@ -162,6 +175,7 @@ cufftResult_t cufftEstimate3d(int nx, int ny, int nz, cufftType_t type, size_t *
 }
 
 cufftResult_t cufftGetSize1d(cufftHandle plan, int nx, cufftType_t type, int batch, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (!workSize) return CUFFT_INVALID_VALUE;
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -169,6 +183,7 @@ cufftResult_t cufftGetSize1d(cufftHandle plan, int nx, cufftType_t type, int bat
 }
 
 cufftResult_t cufftGetSize2d(cufftHandle plan, int nx, int ny, cufftType_t type, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (!workSize) return CUFFT_INVALID_VALUE;
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -176,6 +191,7 @@ cufftResult_t cufftGetSize2d(cufftHandle plan, int nx, int ny, cufftType_t type,
 }
 
 cufftResult_t cufftGetSize3d(cufftHandle plan, int nx, int ny, int nz, cufftType_t type, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (!workSize) return CUFFT_INVALID_VALUE;
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -185,6 +201,7 @@ cufftResult_t cufftGetSize3d(cufftHandle plan, int nx, int ny, int nz, cufftType
 cufftResult_t cufftGetSizeMany(cufftHandle plan, int rank, int *n, int *inembed,
                                int istride, int idist, int *onembed, int ostride,
                                int odist, cufftType_t type, int batch, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     (void)inembed;
     (void)istride;
     (void)idist;
@@ -203,6 +220,7 @@ cufftResult_t cufftGetSizeMany(cufftHandle plan, int rank, int *n, int *inembed,
 cufftResult_t cufftMakePlanMany(cufftHandle plan, int rank, int *n, int *inembed,
                                 int istride, int idist, int *onembed, int ostride,
                                 int odist, cufftType_t type, int batch, size_t *workSize) {
+  VGRE_HOST_ACCESS();
     if (!n || batch <= 0 || !workSize) return CUFFT_INVALID_VALUE;
     if (!validatePlanShape(rank, n)) return CUFFT_INVALID_VALUE;
     if (!isValidType(type)) return CUFFT_INVALID_TYPE;
@@ -235,6 +253,7 @@ static_assert(sizeof(vgre_cufft_ipc_handle_t) == 64,
               "cuFFT IPC handle must be exactly 64 bytes");
 
 cufftResult_t cufftGetPlanIpcHandle(cufftHandle plan, vgre_cufft_ipc_handle_t *handle) {
+  VGRE_HOST_ACCESS();
     if (!handle) return CUFFT_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_planMutex);
     auto it = g_plans.find(static_cast<uint64_t>(plan));
@@ -252,6 +271,7 @@ cufftResult_t cufftGetPlanIpcHandle(cufftHandle plan, vgre_cufft_ipc_handle_t *h
 
 cufftResult_t cufftCreatePlanFromIpcHandle(cufftHandle *plan,
                                            const vgre_cufft_ipc_handle_t *handle) {
+  VGRE_HOST_ACCESS();
     if (!plan || !handle || handle->rank < 1 || handle->rank > 3)
         return CUFFT_INVALID_VALUE;
 

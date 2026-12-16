@@ -101,6 +101,8 @@ enum : uint32_t {
     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x2,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x4,
     VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x8,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 0x1,
+    VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x2,
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 0x20,
     VK_SHARING_MODE_EXCLUSIVE = 0,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7,
@@ -111,10 +113,13 @@ enum : uint32_t {
     VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x2,
     VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT = 0x1,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x800,
+    VK_PIPELINE_STAGE_TRANSFER_BIT = 0x1000,
     VK_PIPELINE_STAGE_HOST_BIT = 0x4000,
     VK_ACCESS_SHADER_READ_BIT = 0x20,
     VK_ACCESS_SHADER_WRITE_BIT = 0x40,
     VK_ACCESS_HOST_READ_BIT = 0x2000,
+    VK_ACCESS_TRANSFER_READ_BIT = 0x800,
+    VK_ACCESS_TRANSFER_WRITE_BIT = 0x1000,
     VK_ACCESS_HOST_WRITE_BIT = 0x4000,
     VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR = 0x1,
     VK_SUBGROUP_FEATURE_BASIC_BIT = 0x1,
@@ -631,6 +636,12 @@ struct VkFenceCreateInfo {
     const void*           pNext;
     VkFenceCreateFlags    flags;
 };
+struct VkBufferCopy {
+    VkDeviceSize srcOffset;
+    VkDeviceSize dstOffset;
+    VkDeviceSize size;
+};
+
 struct VkMemoryBarrier {
     VkStructureType    sType;
     const void*        pNext;
@@ -687,6 +698,7 @@ typedef void (VGRE_VKAPI* PFN_vkCmdBindDescriptorSets)(VkCommandBuffer, VkPipeli
 typedef void (VGRE_VKAPI* PFN_vkCmdPushConstants)(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t, const void*);
 typedef void (VGRE_VKAPI* PFN_vkCmdDispatch)(VkCommandBuffer, uint32_t, uint32_t, uint32_t);
 typedef void (VGRE_VKAPI* PFN_vkCmdPipelineBarrier)(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const void*, uint32_t, const void*);
+typedef void (VGRE_VKAPI* PFN_vkCmdCopyBuffer)(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy*);
 typedef VkResult (VGRE_VKAPI* PFN_vkQueueSubmit)(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
 typedef VkResult (VGRE_VKAPI* PFN_vkCreateFence)(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence*);
 typedef void (VGRE_VKAPI* PFN_vkDestroyFence)(VkDevice, VkFence, const VkAllocationCallbacks*);

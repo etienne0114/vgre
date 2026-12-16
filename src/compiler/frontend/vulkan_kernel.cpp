@@ -4,6 +4,7 @@
 
 #include "vgre/compiler/frontend/vulkan_kernel.h"
 #include "vgre/common/device_printf.h"
+#include "vgre/core/device_residency.h"
 #include "vgre/core/texture_manager.h"
 
 #include "vgre/common/os_backend.h"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -106,6 +108,7 @@ struct Device {
     VGRE_VK_FN(vkCmdPushConstants)
     VGRE_VK_FN(vkCmdDispatch)
     VGRE_VK_FN(vkCmdPipelineBarrier)
+    VGRE_VK_FN(vkCmdCopyBuffer)
     VGRE_VK_FN(vkQueueSubmit)
     VGRE_VK_FN(vkCreateFence)
     VGRE_VK_FN(vkDestroyFence)
@@ -434,6 +437,7 @@ struct Device {
         VGRE_VK_DEV(vkCmdPushConstants)
         VGRE_VK_DEV(vkCmdDispatch)
         VGRE_VK_DEV(vkCmdPipelineBarrier)
+        VGRE_VK_DEV(vkCmdCopyBuffer)
         VGRE_VK_DEV(vkQueueSubmit)
         VGRE_VK_DEV(vkCreateFence)
         VGRE_VK_DEV(vkDestroyFence)
@@ -475,6 +479,18 @@ struct Device {
             if (score > bestScore) { best = (int)i; bestScore = score; }
         }
         return best;
+    }
+
+    // Memory for a resident allocation: device-local when `typeBits` offers it (VRAM on
+    // a discrete GPU), else any type. Only reached through transfer commands.
+    int deviceLocalType(uint32_t typeBits) const {
+        int any = -1;
+        for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+            if (!(typeBits & (1u << i))) continue;
+            if (memory.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) return (int)i;
+            if (any < 0) any = (int)i;
+        }
+        return any;
     }
 };
 
@@ -720,6 +736,298 @@ extern "C" __global__ void vgre_subnormal_probe(float* o, const float* a, const 
     return kept;
 }
 
+// ── Resident device memory (discrete GPUs) ──────────────────────────────────────
+// On a device that cannot use host memory in place, launches through the runtime keep
+// each VGRE allocation in a device-local buffer between launches (CUDA's rule; see
+// vgre/core/device_residency.h). An entry is Clean (host and GPU agree), GpuNewer (a
+// kernel wrote it; the host copy is stale) or HostNewer (the host may have changed it;
+// uploaded before the next use). Data moves through one host-visible staging buffer in
+// chunks, with transfer commands, so the same path runs on every device. All of it is
+// guarded by the device mutex.
+namespace {
+
+enum class ResState { Clean, GpuNewer, HostNewer };
+struct Resident {
+    size_t bytes = 0;
+    VkBuffer buffer = 0;
+    VkDeviceMemory mem = 0;
+    ResState state = ResState::HostNewer;
+    uint64_t used = 0;     // the launch that last bound it (eviction order)
+};
+struct ResidentStore {
+    std::map<uintptr_t, Resident> byBase;   // keyed by the allocation's base address
+    VkBuffer staging = 0;
+    VkDeviceMemory stagingMem = 0;
+    void* stagingMap = nullptr;
+    size_t stagingBytes = 0;
+    uint64_t launches = 0;
+};
+ResidentStore& residentStore() {
+    static ResidentStore* s = new ResidentStore();   // never destroyed, like the device
+    return *s;
+}
+std::atomic<bool> g_anyResident{false};
+std::atomic<uint64_t> g_resUploads{0}, g_resDownloads{0};
+constexpr size_t kStagingChunk = size_t(64) << 20;
+
+bool residencyEnabled(const Device& d) {
+    static const bool off = [] {
+        const char* e = std::getenv("VGRE_VULKAN_RESIDENT");
+        return e && !std::strcmp(e, "0");
+    }();
+    return d.ok && !d.hostImport && !off;
+}
+
+void freeResident(Device& d, Resident& r) {
+    if (r.buffer) d.vkDestroyBuffer(d.device, r.buffer, nullptr);
+    if (r.mem) d.vkFreeMemory(d.device, r.mem, nullptr);
+    r.buffer = 0;
+    r.mem = 0;
+}
+
+bool ensureStaging(Device& d, ResidentStore& st, size_t bytes) {
+    bytes = std::max<size_t>((bytes + 3) & ~(size_t)3, 16);
+    if (st.staging && st.stagingBytes >= bytes) return true;
+    if (st.stagingMap) d.vkUnmapMemory(d.device, st.stagingMem);
+    if (st.staging) d.vkDestroyBuffer(d.device, st.staging, nullptr);
+    if (st.stagingMem) d.vkFreeMemory(d.device, st.stagingMem, nullptr);
+    st.staging = 0; st.stagingMem = 0; st.stagingMap = nullptr; st.stagingBytes = 0;
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (d.vkCreateBuffer(d.device, &bci, nullptr, &st.staging) != VK_SUCCESS) { st.staging = 0; return false; }
+    VkMemoryRequirements req{};
+    d.vkGetBufferMemoryRequirements(d.device, st.staging, &req);
+    const int type = d.memoryType(req.memoryTypeBits);
+    VkMemoryAllocateInfo mai{};
+    mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = (uint32_t)type;
+    if (type < 0 || d.vkAllocateMemory(d.device, &mai, nullptr, &st.stagingMem) != VK_SUCCESS ||
+        d.vkBindBufferMemory(d.device, st.staging, st.stagingMem, 0) != VK_SUCCESS ||
+        d.vkMapMemory(d.device, st.stagingMem, 0, VK_WHOLE_SIZE, 0, &st.stagingMap) != VK_SUCCESS) {
+        if (st.stagingMem) d.vkFreeMemory(d.device, st.stagingMem, nullptr);
+        d.vkDestroyBuffer(d.device, st.staging, nullptr);
+        st.staging = 0; st.stagingMem = 0; st.stagingMap = nullptr;
+        return false;
+    }
+    st.stagingBytes = bytes;
+    return true;
+}
+
+// One buffer-to-buffer copy, submitted and waited for. The barriers order it after
+// every earlier kernel or copy on the queue and make its writes visible to later
+// kernels, copies and host reads.
+bool submitCopy(Device& d, VkBuffer src, VkBuffer dst, uint64_t srcOff, uint64_t dstOff, uint64_t bytes) {
+    VkCommandBufferAllocateInfo cbai{};
+    cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cbai.commandPool = d.pool;
+    cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cbai.commandBufferCount = 1;
+    VkCommandBuffer cmd = nullptr;
+    if (d.vkAllocateCommandBuffers(d.device, &cbai, &cmd) != VK_SUCCESS) return false;
+    VkCommandBufferBeginInfo cbbi{};
+    cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    d.vkBeginCommandBuffer(cmd, &cbbi);
+    VkMemoryBarrier before{};
+    before.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    before.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    d.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
+    const VkBufferCopy region{srcOff, dstOff, bytes};
+    d.vkCmdCopyBuffer(cmd, src, dst, 1, &region);
+    VkMemoryBarrier after{};
+    after.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    after.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    after.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT |
+                          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    d.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_HOST_BIT |
+                               VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, 1, &after, 0, nullptr, 0, nullptr);
+    bool ok = d.vkEndCommandBuffer(cmd) == VK_SUCCESS;
+    VkFence fence = 0;
+    if (ok) {
+        VkFenceCreateInfo fci{};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        ok = d.vkCreateFence(d.device, &fci, nullptr, &fence) == VK_SUCCESS;
+        if (!ok) fence = 0;
+    }
+    if (ok) {
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        ok = d.vkQueueSubmit(d.queue, 1, &si, fence) == VK_SUCCESS &&
+             d.vkWaitForFences(d.device, 1, &fence, 1, ~0ull) == VK_SUCCESS;
+    }
+    if (fence) d.vkDestroyFence(d.device, fence, nullptr);
+    d.vkFreeCommandBuffers(d.device, d.pool, 1, &cmd);
+    return ok;
+}
+
+// Move an allocation's bytes between the host and its resident buffer.
+bool residentTransfer(Device& d, Resident& r, uint8_t* host, bool toGpu) {
+    ResidentStore& st = residentStore();
+    if (!r.bytes) return true;
+    if (!ensureStaging(d, st, std::min(r.bytes, kStagingChunk))) return false;
+    for (size_t off = 0; off < r.bytes; off += kStagingChunk) {
+        const size_t n = std::min(kStagingChunk, r.bytes - off);
+        if (toGpu) {
+            std::memcpy(st.stagingMap, host + off, n);
+            if (!submitCopy(d, st.staging, r.buffer, 0, off, n)) return false;
+        } else {
+            if (!submitCopy(d, r.buffer, st.staging, off, 0, n)) return false;
+            std::memcpy(host + off, st.stagingMap, n);
+        }
+    }
+    ++(toGpu ? g_resUploads : g_resDownloads);
+    return true;
+}
+
+// Bring a GPU-written allocation back to the host. A failed copy leaves it GpuNewer
+// (and reports it): the host bytes are then not the kernel's results.
+void residentSync(Device& d, uintptr_t base, Resident& r) {
+    if (r.state != ResState::GpuNewer) return;
+    if (residentTransfer(d, r, reinterpret_cast<uint8_t*>(base), false)) r.state = ResState::Clean;
+    else std::fprintf(stderr, "[vgre] Vulkan: copying a resident allocation back to the host failed\n");
+}
+
+void residentDropLocked(Device& d, std::map<uintptr_t, Resident>::iterator it, bool keepData) {
+    ResidentStore& st = residentStore();
+    if (keepData) residentSync(d, it->first, it->second);
+    freeResident(d, it->second);
+    st.byBase.erase(it);
+    if (st.byBase.empty()) g_anyResident.store(false);
+}
+
+// Hook: the host may read or write any device memory.
+void hookAll() {
+    if (!g_anyResident.load()) return;
+    Device& d = device();
+    std::lock_guard<std::mutex> lock(d.mu);
+    for (auto& [base, r] : residentStore().byBase) {
+        residentSync(d, base, r);
+        if (r.state == ResState::Clean) r.state = ResState::HostNewer;
+    }
+}
+
+// The resident allocations overlapping [p, p + n) (they never overlap each other).
+template <typename F>
+void forOverlapping(uintptr_t p, size_t n, F&& f) {
+    auto& m = residentStore().byBase;
+    const uintptr_t end = p + std::max<size_t>(n, 1);
+    std::vector<std::map<uintptr_t, Resident>::iterator> hits;
+    for (auto it = m.lower_bound(end); it != m.begin();) {
+        --it;
+        if (it->first + std::max<size_t>(it->second.bytes, 1) <= p) break;
+        hits.push_back(it);
+    }
+    for (auto& h : hits) f(h);
+}
+
+// Hook: the host reads (or writes) [p, p + n) of device memory.
+void hookRange(const void* p, size_t n, bool write) {
+    if (!g_anyResident.load()) return;
+    Device& d = device();
+    std::lock_guard<std::mutex> lock(d.mu);
+    forOverlapping((uintptr_t)p, n, [&](std::map<uintptr_t, Resident>::iterator it) {
+        residentSync(d, it->first, it->second);
+        if (write && it->second.state == ResState::Clean) it->second.state = ResState::HostNewer;
+    });
+}
+
+// Hook: [p, p + n) was freed or newly allocated; its GPU copies are dropped unread.
+void hookRelease(const void* p, size_t n) {
+    if (!g_anyResident.load()) return;
+    Device& d = device();
+    std::lock_guard<std::mutex> lock(d.mu);
+    std::vector<uintptr_t> gone;
+    forOverlapping((uintptr_t)p, n, [&](std::map<uintptr_t, Resident>::iterator it) { gone.push_back(it->first); });
+    for (uintptr_t b : gone) residentDropLocked(d, residentStore().byBase.find(b), false);
+}
+
+const core::residency::Hooks kResidencyHooks{hookAll, hookRange, hookRelease};
+
+// The resident buffer for allocation [base, base + bytes), made (and filled) on first
+// use and refreshed when the host changed it. Allocations bound by this launch
+// (`launch`) are not evicted to make room. nullptr when the device has no room.
+Resident* residentFor(Device& d, uintptr_t base, size_t bytes, uint64_t launch, std::string& err) {
+    ResidentStore& st = residentStore();
+    auto it = st.byBase.find(base);
+    if (it != st.byBase.end() && it->second.bytes != bytes) {   // a different allocation now
+        residentDropLocked(d, it, false);
+        it = st.byBase.end();
+    }
+    if (it == st.byBase.end()) {
+        core::residency::install(&kResidencyHooks);
+        Resident r;
+        r.bytes = bytes;
+        VkBufferCreateInfo bci{};
+        bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bci.size = std::max<size_t>((bytes + 3) & ~(size_t)3, 16);
+        bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        for (int attempt = 0; attempt < 2 && !r.mem; ++attempt) {
+            if (attempt) {   // out of device memory: evict what this launch does not use
+                std::vector<uintptr_t> victims;
+                for (auto& [b, v] : st.byBase)
+                    if (v.used != launch) victims.push_back(b);
+                if (victims.empty()) break;
+                for (uintptr_t b : victims) residentDropLocked(d, st.byBase.find(b), true);
+            }
+            if (!r.buffer && d.vkCreateBuffer(d.device, &bci, nullptr, &r.buffer) != VK_SUCCESS) {
+                r.buffer = 0;
+                continue;
+            }
+            VkMemoryRequirements req{};
+            d.vkGetBufferMemoryRequirements(d.device, r.buffer, &req);
+            const int type = d.deviceLocalType(req.memoryTypeBits);
+            if (type < 0) break;
+            VkMemoryAllocateInfo mai{};
+            mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            mai.allocationSize = req.size;
+            mai.memoryTypeIndex = (uint32_t)type;
+            if (d.vkAllocateMemory(d.device, &mai, nullptr, &r.mem) != VK_SUCCESS) r.mem = 0;
+        }
+        if (!r.mem || d.vkBindBufferMemory(d.device, r.buffer, r.mem, 0) != VK_SUCCESS) {
+            freeResident(d, r);
+            err = "no device memory for a resident allocation";
+            return nullptr;
+        }
+        it = st.byBase.emplace(base, r).first;
+        g_anyResident.store(true);
+    }
+    Resident& r = it->second;
+    r.used = launch;
+    if (r.state == ResState::HostNewer) {
+        if (!residentTransfer(d, r, reinterpret_cast<uint8_t*>(base), true)) {
+            err = "uploading a resident allocation failed";
+            return nullptr;
+        }
+        r.state = ResState::Clean;
+    }
+    return &r;
+}
+
+}  // namespace
+
+void VulkanKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident) {
+    uploads = g_resUploads.load();
+    downloads = g_resDownloads.load();
+    Device& d = device();
+    if (!d.ok) { resident = 0; return; }
+    std::lock_guard<std::mutex> lock(d.mu);
+    resident = residentStore().byBase.size();
+}
+
+bool VulkanKernel::residencyActive() { return residencyEnabled(device()); }
+
 static std::atomic<uint64_t> g_hostImported{0}, g_hostCopied{0};
 bool VulkanKernel::int64Emulated() {
     Device& d = device();
@@ -817,7 +1125,7 @@ static void emitPrintfRecords(const SpirvKernel& sk, const uint32_t* w, size_t n
 }
 
 bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
-                          const RangeResolver& resolve, std::string* why) {
+                          const RangeResolver& resolve, std::string* why, const ResidentFilter& resident) {
     std::string reason;
     auto decline = [&](const std::string& r) { if (why) *why = r; return false; };
     Device& d = device();
@@ -840,7 +1148,15 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     std::vector<uint8_t> pc(sk.pushConstantBytes, 0);
     const uint32_t gridWords[3] = {grid.x, grid.y, grid.z};
     std::memcpy(pc.data() + kSpirvPcGridOffset, gridWords, sizeof gridWords);
+    // Resident mode (a device without host import, a runtime launch): the allocations the
+    // filter accepts stay in device memory. Texture snapshots and surfaces read the host
+    // copies, so a kernel with either first brings every GPU-written allocation back.
+    const bool residentMode = resident && residencyEnabled(d);
+    if (residentMode)
+        for (const SpirvParam& sp : sk.params)
+            if (sp.texture || sp.surface) { hookAll(); break; }
     struct Buf { uint8_t* host = nullptr; size_t bytes = 0; bool written = false; bool imported = false;
+                 bool alloc = false, wantResident = false, resident = false;   // a pointer argument's allocation
                  VkBuffer buffer = 0; VkDeviceMemory mem = 0; void* mapped = nullptr;
                  std::vector<std::pair<uint32_t, uint32_t>> elemRefs;   // (push-constant offset, element bytes)
                  uint32_t granule = 1;
@@ -976,6 +1292,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             Buf nb;
             nb.host = static_cast<uint8_t*>(const_cast<void*>(base));
             nb.bytes = size;
+            nb.alloc = true;
+            nb.wantResident = residentMode && resident(base);
             if (size > L.maxStorageBufferRange) return decline("an allocation exceeds maxStorageBufferRange");
             bufs.push_back(nb);
         }
@@ -1033,6 +1351,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         if (cmd) d.vkFreeCommandBuffers(d.device, d.pool, 1, &cmd);
         if (dpool) d.vkDestroyDescriptorPool(d.device, dpool, nullptr);
         for (Buf& b : bufs) {
+            if (b.resident) continue;   // owned by the resident store
             if (b.mapped) d.vkUnmapMemory(d.device, b.mem);
             if (b.buffer) d.vkDestroyBuffer(d.device, b.buffer, nullptr);
             if (b.mem) d.vkFreeMemory(d.device, b.mem, nullptr);
@@ -1076,10 +1395,21 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             im.type = (uint32_t)type;
         }
     }
+    const uint64_t launchId = residentMode ? ++residentStore().launches : 0;
     do {
         bool bufOk = true;
         for (size_t bi = 0; bi < bufs.size(); ++bi) {
             Buf& b = bufs[bi];
+            if (b.wantResident) {
+                std::string rerr;
+                if (Resident* r = residentFor(d, (uintptr_t)b.host, b.bytes, launchId, rerr)) {
+                    b.buffer = r->buffer;
+                    b.resident = true;
+                    continue;
+                }
+                if (rerr.rfind("upload", 0) == 0) { reason = rerr; bufOk = false; break; }
+                // no room on the device: this allocation is copied in and out as usual
+            }
             VkBufferCreateInfo bci{};
             bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             bci.size = std::max<size_t>((b.bytes + 3) & ~(size_t)3, 16);
@@ -1157,7 +1487,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             }
             if (b.bytes) std::memcpy(b.mapped, b.host, b.bytes);
         }
-        if (!bufOk) { reason = "GPU buffer allocation failed"; break; }
+        if (!bufOk) { if (reason.empty()) reason = "GPU buffer allocation failed"; break; }
 
         if (sk.numBuffers) {
             VkDescriptorPoolSize ps{};
@@ -1255,9 +1585,19 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             break;
         }
         for (Buf& b : bufs)
-            if (b.written && b.bytes && !b.imported) std::memcpy(b.host, b.mapped, b.bytes);
+            if (b.written && b.bytes && !b.imported && !b.resident) std::memcpy(b.host, b.mapped, b.bytes);
         ok = true;
     } while (false);
+    // What the kernel wrote to resident allocations stays on the GPU (GpuNewer). After a
+    // failed launch the GPU copies of the allocations it may have written are not trusted:
+    // the host's bytes (untouched) are uploaded again before their next use.
+    for (Buf& b : bufs)
+        if (b.resident && b.written) {
+            auto it = residentStore().byBase.find((uintptr_t)b.host);
+            if (it != residentStore().byBase.end())
+                it->second.state = ok ? ResState::GpuNewer
+                                      : (it->second.state == ResState::GpuNewer ? ResState::GpuNewer : ResState::HostNewer);
+        }
     cleanup();
     if (!ok) return decline(reason);
     if (printfWords) emitPrintfRecords(sk, printfWords, printfCount);

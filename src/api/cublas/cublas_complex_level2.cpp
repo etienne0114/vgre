@@ -1,5 +1,6 @@
 // cuBLAS Complex (C/Z) Level-2 routines: GEMV, TRSV, GERU, GERC
 
+#include "vgre/core/device_residency.h"
 #include "cublas_internal.h"
 
 extern "C" {
@@ -12,6 +13,7 @@ cublasStatus_t cublasCgemv_v2(cublasHandle_t handle,
     const cuComplex* x, int incx,
     const cuComplex* beta, cuComplex* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (m < 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -48,6 +50,7 @@ cublasStatus_t cublasZgemv_v2(cublasHandle_t handle,
     const cuDoubleComplex* x, int incx,
     const cuDoubleComplex* beta, cuDoubleComplex* y, int incy)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !A || !x || !beta || !y)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (m < 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -80,6 +83,7 @@ cublasStatus_t cublasCtrsv_v2(cublasHandle_t handle,
     cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag,
     int n, const cuComplex* A, int lda, cuComplex* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool unit  = (diag == CUBLAS_DIAG_UNIT);
@@ -140,6 +144,7 @@ cublasStatus_t cublasZtrsv_v2(cublasHandle_t handle,
     cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag,
     int n, const cuDoubleComplex* A, int lda, cuDoubleComplex* x, int incx)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || n < 0 || !A || !x) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool unit  = (diag == CUBLAS_DIAG_UNIT);
@@ -200,6 +205,7 @@ cublasStatus_t cublasCgeru_v2(cublasHandle_t handle, int m, int n,
     const cuComplex* alpha, const cuComplex* x, int incx,
     const cuComplex* y, int incy, cuComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !x || !y || !A)
         return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex a = *alpha;
@@ -213,6 +219,7 @@ cublasStatus_t cublasZgeru_v2(cublasHandle_t handle, int m, int n,
     const cuDoubleComplex* alpha, const cuDoubleComplex* x, int incx,
     const cuDoubleComplex* y, int incy, cuDoubleComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !x || !y || !A)
         return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex a = *alpha;
@@ -227,6 +234,7 @@ cublasStatus_t cublasCgerc_v2(cublasHandle_t handle, int m, int n,
     const cuComplex* alpha, const cuComplex* x, int incx,
     const cuComplex* y, int incy, cuComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !x || !y || !A)
         return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex a = *alpha;
@@ -240,6 +248,7 @@ cublasStatus_t cublasZgerc_v2(cublasHandle_t handle, int m, int n,
     const cuDoubleComplex* alpha, const cuDoubleComplex* x, int incx,
     const cuDoubleComplex* y, int incy, cuDoubleComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || m < 0 || n < 0 || !alpha || !x || !y || !A)
         return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex a = *alpha;
@@ -264,6 +273,7 @@ cublasStatus_t cublasCher_v2(cublasHandle_t handle,
     const cuComplex* x, int incx,
     cuComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !A || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
     float alp = *alpha;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -310,6 +320,7 @@ cublasStatus_t cublasZher_v2(cublasHandle_t handle,
     const cuDoubleComplex* x, int incx,
     cuDoubleComplex* A, int lda)
 {
+  VGRE_HOST_ACCESS();
     if (!handle || !alpha || !x || !A || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
     double alp = *alpha;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);

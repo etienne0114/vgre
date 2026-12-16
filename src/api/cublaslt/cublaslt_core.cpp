@@ -1,6 +1,7 @@
 // cuBLASLt emulation shim — descriptors, layout management, algorithm heuristics.
 // cublasLtMatmul execution lives in cublaslt_matmul.cpp.
 
+#include "vgre/core/device_residency.h"
 #include "cublaslt_state.h"
 #include <algorithm>
 #include <cstdint>
@@ -29,12 +30,14 @@ extern "C" {
 // ── Handle lifecycle ─────────────────────────────────────────────────────────
 
 cublasStatus_t cublasLtCreate(cublasLtHandle_t *lightHandle) {
+  VGRE_HOST_ACCESS();
     if (!lightHandle) return CUBLAS_STATUS_INVALID_VALUE;
     *lightHandle = reinterpret_cast<cublasLtHandle_t>(allocHandle());
     return CUBLAS_STATUS_SUCCESS;
 }
 
 cublasStatus_t cublasLtDestroy(cublasLtHandle_t lightHandle) {
+  VGRE_HOST_ACCESS();
     if (!lightHandle) return CUBLAS_STATUS_INVALID_VALUE;
     freeHandle(reinterpret_cast<uintptr_t>(lightHandle));
     return CUBLAS_STATUS_SUCCESS;
@@ -45,6 +48,7 @@ cublasStatus_t cublasLtDestroy(cublasLtHandle_t lightHandle) {
 cublasStatus_t cublasLtMatrixLayoutCreate(cublasLtMatrixLayout_t *matLayout,
                                             cublasLtDatatype_t type, uint64_t rows,
                                             uint64_t cols, int64_t ld) {
+  VGRE_HOST_ACCESS();
     if (!matLayout || rows == 0 || cols == 0 || ld <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     uintptr_t id = g_nextLayout++;
@@ -55,6 +59,7 @@ cublasStatus_t cublasLtMatrixLayoutCreate(cublasLtMatrixLayout_t *matLayout,
 }
 
 cublasStatus_t cublasLtMatrixLayoutDestroy(cublasLtMatrixLayout_t matLayout) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_ltMutex);
     g_layouts.erase(reinterpret_cast<uintptr_t>(matLayout));
     return CUBLAS_STATUS_SUCCESS;
@@ -63,6 +68,7 @@ cublasStatus_t cublasLtMatrixLayoutDestroy(cublasLtMatrixLayout_t matLayout) {
 cublasStatus_t cublasLtMatrixLayoutSetAttribute(cublasLtMatrixLayout_t matLayout,
                                                 cublasLtMatrixLayoutAttribute_t attr,
                                                 const void *buf, size_t sizeInBytes) {
+  VGRE_HOST_ACCESS();
     if (!matLayout || !buf || sizeInBytes == 0) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     auto it = g_layouts.find(reinterpret_cast<uintptr_t>(matLayout));
@@ -101,6 +107,7 @@ cublasStatus_t cublasLtMatrixLayoutGetAttribute(cublasLtMatrixLayout_t matLayout
                                                 cublasLtMatrixLayoutAttribute_t attr,
                                                 void *buf, size_t sizeInBytes,
                                                 size_t *sizeWritten) {
+  VGRE_HOST_ACCESS();
     if (!matLayout || !buf) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     auto it = g_layouts.find(reinterpret_cast<uintptr_t>(matLayout));
@@ -127,6 +134,7 @@ cublasStatus_t cublasLtMatrixLayoutGetAttribute(cublasLtMatrixLayout_t matLayout
 cublasStatus_t cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *matmulDesc,
                                         cublasComputeType_t computeType,
                                         cublasLtDatatype_t scaleType) {
+  VGRE_HOST_ACCESS();
     if (!matmulDesc) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     uintptr_t id = g_nextMatmulDesc++;
@@ -138,6 +146,7 @@ cublasStatus_t cublasLtMatmulDescCreate(cublasLtMatmulDesc_t *matmulDesc,
 }
 
 cublasStatus_t cublasLtMatmulDescDestroy(cublasLtMatmulDesc_t matmulDesc) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_ltMutex);
     g_matmulDescs.erase(reinterpret_cast<uintptr_t>(matmulDesc));
     return CUBLAS_STATUS_SUCCESS;
@@ -146,6 +155,7 @@ cublasStatus_t cublasLtMatmulDescDestroy(cublasLtMatmulDesc_t matmulDesc) {
 cublasStatus_t cublasLtMatmulDescSetAttribute(cublasLtMatmulDesc_t matmulDesc,
                                               cublasLtMatmulDescAttributes_t attr,
                                               const void *buf, size_t sizeInBytes) {
+  VGRE_HOST_ACCESS();
     if (!matmulDesc || !buf || sizeInBytes == 0) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     auto it = g_matmulDescs.find(reinterpret_cast<uintptr_t>(matmulDesc));
@@ -213,6 +223,7 @@ cublasStatus_t cublasLtMatmulDescGetAttribute(cublasLtMatmulDesc_t matmulDesc,
                                               cublasLtMatmulDescAttributes_t attr,
                                               void *buf, size_t sizeInBytes,
                                               size_t *sizeWritten) {
+  VGRE_HOST_ACCESS();
     if (!matmulDesc || !buf) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_ltMutex);
     auto it = g_matmulDescs.find(reinterpret_cast<uintptr_t>(matmulDesc));
@@ -236,6 +247,7 @@ cublasStatus_t cublasLtMatmulDescGetAttribute(cublasLtMatmulDesc_t matmulDesc,
 // ── MatmulPreference ─────────────────────────────────────────────────────────
 
 cublasStatus_t cublasLtMatmulPreferenceCreate(cublasLtMatmulPreference_t *pref) {
+  VGRE_HOST_ACCESS();
     if (!pref) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_prefMutex);
     uintptr_t id = static_cast<uintptr_t>(g_prefs.size() + 0xBE000000ULL);
@@ -245,6 +257,7 @@ cublasStatus_t cublasLtMatmulPreferenceCreate(cublasLtMatmulPreference_t *pref) 
 }
 
 cublasStatus_t cublasLtMatmulPreferenceDestroy(cublasLtMatmulPreference_t pref) {
+  VGRE_HOST_ACCESS();
     std::lock_guard<std::mutex> lk(g_prefMutex);
     g_prefs.erase(reinterpret_cast<uintptr_t>(pref));
     return CUBLAS_STATUS_SUCCESS;
@@ -253,6 +266,7 @@ cublasStatus_t cublasLtMatmulPreferenceDestroy(cublasLtMatmulPreference_t pref) 
 cublasStatus_t cublasLtMatmulPreferenceSetAttribute(cublasLtMatmulPreference_t pref,
                                                     cublasLtMatmulPreferenceAttributes_t attr,
                                                     const void *buf, size_t sizeInBytes) {
+  VGRE_HOST_ACCESS();
     if (!pref || !buf) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_prefMutex);
     auto it = g_prefs.find(reinterpret_cast<uintptr_t>(pref));
@@ -266,6 +280,7 @@ cublasStatus_t cublasLtMatmulPreferenceGetAttribute(cublasLtMatmulPreference_t p
                                                     cublasLtMatmulPreferenceAttributes_t attr,
                                                     void *buf, size_t sizeInBytes,
                                                     size_t *sizeWritten) {
+  VGRE_HOST_ACCESS();
     if (!pref || !buf) return CUBLAS_STATUS_INVALID_VALUE;
     std::lock_guard<std::mutex> lk(g_prefMutex);
     auto it = g_prefs.find(reinterpret_cast<uintptr_t>(pref));
@@ -291,6 +306,7 @@ cublasStatus_t cublasLtMatmulAlgoGetHeuristic(cublasLtHandle_t /*handle*/,
                                                int requestedAlgoCount,
                                                cublasLtMatmulHeuristicResult_t *heuristicResultsArray,
                                                int *returnAlgoCount) {
+  VGRE_HOST_ACCESS();
     if (!heuristicResultsArray || !returnAlgoCount || requestedAlgoCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -401,6 +417,7 @@ cublasStatus_t cublasLtMatmulAlgoGetHeuristics(cublasLtHandle_t handle,
                                                int requestedAlgoCount,
                                                cublasLtMatmulHeuristicResult_t *heuristicResultsArray,
                                                int *returnAlgoCount) {
+  VGRE_HOST_ACCESS();
     return cublasLtMatmulAlgoGetHeuristic(handle, matmulDesc, Adesc, Bdesc,
                                           Cdesc, Ddesc, pref, requestedAlgoCount,
                                           heuristicResultsArray, returnAlgoCount);
@@ -409,16 +426,19 @@ cublasStatus_t cublasLtMatmulAlgoGetHeuristics(cublasLtHandle_t handle,
 // ── Version / status queries ─────────────────────────────────────────────────
 
 cublasStatus_t cublasLtGetVersion(size_t *version) {
+  VGRE_HOST_ACCESS();
     if (version) *version = 12004;
     return CUBLAS_STATUS_SUCCESS;
 }
 
 cublasStatus_t cublasLtGetCudartVersion(size_t *version) {
+  VGRE_HOST_ACCESS();
     if (version) *version = 12040;
     return CUBLAS_STATUS_SUCCESS;
 }
 
 const char *cublasLtGetStatusName(cublasStatus_t status) {
+  VGRE_HOST_ACCESS();
     switch (status) {
     case CUBLAS_STATUS_SUCCESS:          return "CUBLAS_STATUS_SUCCESS";
     case CUBLAS_STATUS_NOT_INITIALIZED:  return "CUBLAS_STATUS_NOT_INITIALIZED";
@@ -432,6 +452,7 @@ const char *cublasLtGetStatusName(cublasStatus_t status) {
 }
 
 const char *cublasLtGetStatusString(cublasStatus_t status) {
+  VGRE_HOST_ACCESS();
     return cublasLtGetStatusName(status);
 }
 

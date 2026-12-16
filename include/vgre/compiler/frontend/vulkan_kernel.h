@@ -8,10 +8,11 @@
 //
 // Memory model: each pointer argument must point into an allocation the caller
 // can describe (RangeResolver — the engine resolves VGRE device allocations).
-// A launch copies each distinct allocation into one host-visible GPU buffer
-// (pointers into the same allocation share it, at their element offsets, so
-// aliasing behaves as on a CUDA device), dispatches, and copies back the
-// allocations the kernel may write. If anything prevents a faithful GPU run (no
+// A launch uses each distinct allocation in place where the device imports host
+// memory; otherwise it copies it into one host-visible GPU buffer (pointers into the
+// same allocation share it, at their element offsets, so aliasing behaves as on a
+// CUDA device), dispatches, and copies back the allocations the kernel may write —
+// or, for the runtime's launches, keeps them resident in device memory (residencyActive). If anything prevents a faithful GPU run (no
 // device, a block shape over the device limits, an unknown or misaligned
 // pointer, a kernel outside the GPU subset) launch() returns false WITHOUT
 // touching host memory, and the caller runs the kernel on the CPU.
@@ -66,13 +67,25 @@ public:
     // far, process-wide: used in place / copied in and out. Texture texels are snapshots
     // and count as neither.
     static void bufferStats(uint64_t& imported, uint64_t& copied);
+    // Resident device memory: on a device without host import, launches given a
+    // ResidentFilter keep the allocations it accepts in device-local GPU memory between
+    // launches, under CUDA's rule (vgre/core/device_residency.h); VGRE_VULKAN_RESIDENT=0
+    // turns it off. residencyActive() says whether launches use it; residencyStats()
+    // counts allocation uploads and downloads so far and the allocations held now.
+    static bool residencyActive();
+    static void residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident);
+    using ResidentFilter = std::function<bool(const void* base)>;
 
     ~VulkanKernel();
 
     // Run on the GPU. Returns true when the kernel ran and host memory holds the
     // results; false (with `why`) when it did not run and nothing was modified.
+    // `resident` (optional) names the allocations that may stay resident on the GPU
+    // (the runtime's own, not managed memory); without it every allocation is copied
+    // in and out (or used in place), as for callers that read results directly.
     bool launch(const Extent& grid, const Extent& block, void* const* args, int numArgs,
-                const RangeResolver& resolve, std::string* why = nullptr);
+                const RangeResolver& resolve, std::string* why = nullptr,
+                const ResidentFilter& resident = nullptr);
 
     int numParams() const;
 

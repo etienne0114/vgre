@@ -17,6 +17,7 @@
  * so many of these are thin wrappers around existing memory and array ops.
  */
 
+#include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/core/memory_manager.h"
 #include "vgre/core/runtime_engine.h"
@@ -105,6 +106,7 @@ cudaError_t cudaMalloc3D(struct cudaPitchedPtr *pitchedDevPtr,
 // ── cudaMemcpy3D (synchronous) ────────────────────────────────────────────────
 
 cudaError_t cudaMemcpy3D(const struct cudaMemcpy3DParms *p) {
+  VGRE_HOST_ACCESS();
     if (!p) return cudaErrorInvalidValue;
 
     // Resolve source and destination pointers.
@@ -169,6 +171,7 @@ cudaError_t cudaMemcpy3D(const struct cudaMemcpy3DParms *p) {
 
 cudaError_t cudaMemcpy3DAsync(const struct cudaMemcpy3DParms *p,
                                cudaStream_t /*stream*/) {
+  VGRE_HOST_ACCESS();
     // In the CPU model, every operation completes synchronously.
     return cudaMemcpy3D(p);
 }
@@ -177,6 +180,7 @@ cudaError_t cudaMemcpy3DAsync(const struct cudaMemcpy3DParms *p,
 
 cudaError_t cudaHostGetDevicePointer(void **pDevice, void *pHost,
                                       unsigned int /*flags*/) {
+  VGRE_HOST_ACCESS();
     if (!pDevice || !pHost) return cudaErrorInvalidValue;
     // VGRE CPU model: host and device share virtual address space.
     *pDevice = pHost;
@@ -186,6 +190,7 @@ cudaError_t cudaHostGetDevicePointer(void **pDevice, void *pHost,
 // ── cudaHostGetFlags ──────────────────────────────────────────────────────────
 
 cudaError_t cudaHostGetFlags(unsigned int *pFlags, void *pHost) {
+  VGRE_HOST_ACCESS();
     if (!pFlags || !pHost) return cudaErrorInvalidValue;
     std::lock_guard<std::mutex> lock(g_hostFlagsMutex);
     auto it = g_hostFlags.find(pHost);
@@ -204,6 +209,7 @@ cudaError_t cudaArrayGetInfo(struct cudaChannelFormatDesc *desc,
                               struct cudaExtent *extent,
                               unsigned int *flags,
                               cudaArray_t array) {
+  VGRE_HOST_ACCESS();
     if (!array) return cudaErrorInvalidValue;
     auto id = cudaArrayToId(array);
 
@@ -265,6 +271,7 @@ cudaError_t cudaArrayGetInfo(struct cudaChannelFormatDesc *desc,
 cudaError_t cudaMemcpyToArray(cudaArray_t dst, size_t wOffset, size_t hOffset,
                                const void *src, size_t count,
                                int kind) {
+  VGRE_HOST_ACCESS();
     return CUDAInterceptor::instance().memcpyToArray(
         cudaArrayToId(dst),
         wOffset, hOffset, src, count,
@@ -276,6 +283,7 @@ cudaError_t cudaMemcpyToArray(cudaArray_t dst, size_t wOffset, size_t hOffset,
 cudaError_t cudaMemcpyFromArray(void *dst, cudaArray_const_t src,
                                  size_t wOffset, size_t hOffset,
                                  size_t count, int kind) {
+  VGRE_HOST_ACCESS();
     return CUDAInterceptor::instance().memcpyFromArray(
         dst,
         cudaArrayToId(src),
@@ -288,6 +296,7 @@ cudaError_t cudaMemcpyFromArray(void *dst, cudaArray_const_t src,
 cudaError_t cudaMemcpy2DToArray(cudaArray_t dst, size_t wOffset, size_t hOffset,
                                  const void *src, size_t spitch,
                                  size_t width, size_t height, int /*kind*/) {
+  VGRE_HOST_ACCESS();
     if (!dst || !src || width == 0 || height == 0) return cudaErrorInvalidValue;
 
     auto id = cudaArrayToId(dst);
@@ -322,6 +331,7 @@ cudaError_t cudaMemcpy2DFromArray(void *dst, size_t dpitch,
                                    cudaArray_const_t src,
                                    size_t wOffset, size_t hOffset,
                                    size_t width, size_t height, int /*kind*/) {
+  VGRE_HOST_ACCESS();
     if (!dst || !src || width == 0 || height == 0) return cudaErrorInvalidValue;
 
     auto id = cudaArrayToId(src);
@@ -356,6 +366,7 @@ cudaError_t cudaMemcpyToArrayAsync(cudaArray_t dst, size_t wOffset,
                                     size_t hOffset, const void *src,
                                     size_t count, int kind,
                                     cudaStream_t /*stream*/) {
+  VGRE_HOST_ACCESS();
     return cudaMemcpyToArray(dst, wOffset, hOffset, src, count, kind);
 }
 
@@ -363,6 +374,7 @@ cudaError_t cudaMemcpyFromArrayAsync(void *dst, cudaArray_const_t src,
                                       size_t wOffset, size_t hOffset,
                                       size_t count, int kind,
                                       cudaStream_t /*stream*/) {
+  VGRE_HOST_ACCESS();
     return cudaMemcpyFromArray(dst, src, wOffset, hOffset, count, kind);
 }
 
@@ -371,6 +383,7 @@ cudaError_t cudaMemcpy2DToArrayAsync(cudaArray_t dst, size_t wOffset,
                                       size_t spitch, size_t width,
                                       size_t height, int kind,
                                       cudaStream_t /*stream*/) {
+  VGRE_HOST_ACCESS();
     return cudaMemcpy2DToArray(dst, wOffset, hOffset, src, spitch, width, height, kind);
 }
 
@@ -379,6 +392,7 @@ cudaError_t cudaMemcpy2DFromArrayAsync(void *dst, size_t dpitch,
                                         size_t hOffset, size_t width,
                                         size_t height, int kind,
                                         cudaStream_t /*stream*/) {
+  VGRE_HOST_ACCESS();
     return cudaMemcpy2DFromArray(dst, dpitch, src, wOffset, hOffset, width, height, kind);
 }
 
