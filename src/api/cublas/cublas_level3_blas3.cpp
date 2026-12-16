@@ -231,7 +231,7 @@ cublasStatus_t cublasStrmmStridedBatched(cublasHandle_t handle,
     float *C, int ldc, long long int strideC,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle || !A || !B || !C || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const float *Ab = A + b * strideA;
@@ -256,7 +256,7 @@ cublasStatus_t cublasDtrmmStridedBatched(cublasHandle_t handle,
     double *C, int ldc, long long int strideC,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle || !A || !B || !C || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const double *Ab = A + b * strideA;
@@ -312,7 +312,7 @@ cublasStatus_t cublasStrsvStridedBatched(cublasHandle_t handle,
     int n, const float *A, int lda, long long int strideA,
     float *x, int incx, long long int strideX, int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, x);
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         auto s = cublasStrsv_v2(handle, uplo, trans, diag, n,
@@ -327,7 +327,7 @@ cublasStatus_t cublasDtrsvStridedBatched(cublasHandle_t handle,
     int n, const double *A, int lda, long long int strideA,
     double *x, int incx, long long int strideX, int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, x);
     if (!handle || batchCount <= 0 || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         auto s = cublasDtrsv_v2(handle, uplo, trans, diag, n,
@@ -351,7 +351,7 @@ cublasStatus_t cublasStrsmStridedBatched(cublasHandle_t handle,
     float *B, int ldb, long long int strideB,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !A || !B || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const float *Ab = A + b * strideA;
@@ -370,7 +370,7 @@ cublasStatus_t cublasDtrsmStridedBatched(cublasHandle_t handle,
     double *B, int ldb, long long int strideB,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !A || !B || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const double *Ab = A + b * strideA;

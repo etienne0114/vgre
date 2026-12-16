@@ -15,6 +15,9 @@
 //                            GPU-written data comes back, and the GPU copies are
 //                            re-uploaded before their next use
 //   hostRange(p, n, write)   only [p, p + n) (cudaMemcpy, cudaMemset)
+//   hostPointers(p...)       only the allocations these pointer arguments point into
+//                            (library calls whose every operand is a pointer argument:
+//                            a pointer to const is read, any other one may be written)
 //   release(p, n)            the allocation at [p, p + n) was freed or newly made
 //
 // The hooks do nothing until the tier has something resident, so hosts without such a
@@ -24,6 +27,8 @@
 
 #include <atomic>
 #include <cstddef>
+#include <initializer_list>
+#include <type_traits>
 
 namespace vgre {
 namespace core {
@@ -56,12 +61,32 @@ inline void hostRange(const void* p, size_t n, bool write) {
 inline void release(const void* p, size_t n) {
     if (anyInstalled()) callRelease(p, n);
 }
+
+// A pointer argument: the allocation it points into (a tier syncs whole allocations, and
+// a CUDA pointer never leaves its allocation) is read, and written unless it is const.
+// Arrays of pointers name memory the call reads through them: those calls use
+// hostAccess(), and a pointer to a pointer does not compile here.
+template <typename T>
+inline void hostPointer(T* p) {
+    static_assert(!std::is_pointer<typename std::remove_cv<T>::type>::value,
+                  "a pointer array reaches allocations this hook cannot see: use VGRE_HOST_ACCESS()");
+    if (p) callRange(p, 1, !std::is_const<T>::value);
+}
+template <typename... T>
+inline void hostPointers(T*... ps) {
+    if (!anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostPointer(ps), 0)...};
+}
 }  // namespace residency
 }  // namespace core
 }  // namespace vgre
 
 // First statement of every API entry point that may touch device memory on the host
-// (tests/unit/test_device_residency_hooks.cpp checks they all have it).
+// (tests/unit/test_api_host_access_hooks.cpp checks they all have it).
 #define VGRE_HOST_ACCESS() ::vgre::core::residency::hostAccess()
+// The same for an entry point whose operands are all among its pointer arguments, which
+// it names (in any order; the test checks every pointer parameter is named): only their
+// allocations are synced, the rest stays on the GPU.
+#define VGRE_HOST_ARGS(...) ::vgre::core::residency::hostPointers(__VA_ARGS__)
 
 #endif  // VGRE_CORE_DEVICE_RESIDENCY_H

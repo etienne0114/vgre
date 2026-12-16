@@ -351,7 +351,7 @@ cublasStatus_t cublasSgemm_v2(
     const float* beta,
     float* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || !alpha || !beta)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -386,7 +386,7 @@ cublasStatus_t cublasDgemm_v2(
     const double* beta,
     double* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || !alpha || !beta)
         return CUBLAS_STATUS_INVALID_VALUE;
 
@@ -417,7 +417,7 @@ cublasStatus_t cublasStrsm_v2(cublasHandle_t handle,
     int m, int n, const float* alpha,
     const float* A, int lda, float* B, int ldb)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !alpha || !A || !B) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -442,7 +442,7 @@ cublasStatus_t cublasDtrsm_v2(cublasHandle_t handle,
     int m, int n, const double* alpha,
     const double* A, int lda, double* B, int ldb)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !alpha || !A || !B) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -467,7 +467,7 @@ cublasStatus_t cublasSsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const float* alpha, const float* A, int lda,
     const float* beta, float* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle || !alpha || !A || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -503,7 +503,7 @@ cublasStatus_t cublasDsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo,
     const double* alpha, const double* A, int lda,
     const double* beta, double* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle || !alpha || !A || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool t = (trans != CUBLAS_OP_N);
@@ -541,7 +541,7 @@ cublasStatus_t cublasStrmm_v2(cublasHandle_t handle,
     int m, int n, const float* alpha,
     const float* A, int lda, float* B, int ldb)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !alpha || !A || !B) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -638,7 +638,7 @@ cublasStatus_t cublasDtrmm_v2(cublasHandle_t handle,
     int m, int n, const double* alpha,
     const double* A, int lda, double* B, int ldb)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B);
     if (!handle || !alpha || !A || !B) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -736,7 +736,7 @@ cublasStatus_t cublasSsymm_v2(cublasHandle_t handle,
     const float* A, int lda, const float* B, int ldb,
     const float* beta, float* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -757,7 +757,7 @@ cublasStatus_t cublasDsymm_v2(cublasHandle_t handle,
     const double* A, int lda, const double* B, int ldb,
     const double* beta, double* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool left = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -782,7 +782,7 @@ cublasStatus_t cublasCHemm_v2(cublasHandle_t handle,
                              const cuComplex* B, int ldb,
     const cuComplex* beta,  cuComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool left  = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -819,7 +819,7 @@ cublasStatus_t cublasZHemm_v2(cublasHandle_t handle,
                                   const cuDoubleComplex* B, int ldb,
     const cuDoubleComplex* beta,  cuDoubleComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool left  = (side == CUBLAS_SIDE_LEFT);
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
@@ -852,13 +852,13 @@ cublasStatus_t cublasZHemm_v2(cublasHandle_t handle,
 cublasStatus_t cublasCHemm(cublasHandle_t h, cublasSideMode_t si, cublasFillMode_t up,
     int m, int n, const cuComplex* al, const cuComplex* A, int lda,
     const cuComplex* B, int ldb, const cuComplex* be, cuComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, B, be, C);
     return cublasCHemm_v2(h, si, up, m, n, al, A, lda, B, ldb, be, C, ldc);
 }
 cublasStatus_t cublasZHemm(cublasHandle_t h, cublasSideMode_t si, cublasFillMode_t up,
     int m, int n, const cuDoubleComplex* al, const cuDoubleComplex* A, int lda,
     const cuDoubleComplex* B, int ldb, const cuDoubleComplex* be, cuDoubleComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, B, be, C);
     return cublasZHemm_v2(h, si, up, m, n, al, A, lda, B, ldb, be, C, ldc);
 }
 
@@ -871,7 +871,7 @@ cublasStatus_t cublasCHerk_v2(cublasHandle_t handle,
     const float* alpha, const cuComplex* A, int lda,
     const float* beta,  cuComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle || !alpha || !A || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool conj_trans = (trans != CUBLAS_OP_N);
@@ -907,7 +907,7 @@ cublasStatus_t cublasZHerk_v2(cublasHandle_t handle,
     const double* alpha, const cuDoubleComplex* A, int lda,
     const double* beta,  cuDoubleComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle || !alpha || !A || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool conj_trans = (trans != CUBLAS_OP_N);
@@ -933,13 +933,13 @@ cublasStatus_t cublasZHerk_v2(cublasHandle_t handle,
 cublasStatus_t cublasCHerk(cublasHandle_t h, cublasFillMode_t up, cublasOperation_t t,
     int n, int k, const float* al, const cuComplex* A, int lda,
     const float* be, cuComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, be, C);
     return cublasCHerk_v2(h, up, t, n, k, al, A, lda, be, C, ldc);
 }
 cublasStatus_t cublasZHerk(cublasHandle_t h, cublasFillMode_t up, cublasOperation_t t,
     int n, int k, const double* al, const cuDoubleComplex* A, int lda,
     const double* be, cuDoubleComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, be, C);
     return cublasZHerk_v2(h, up, t, n, k, al, A, lda, be, C, ldc);
 }
 
@@ -953,7 +953,7 @@ cublasStatus_t cublasCHer2k_v2(cublasHandle_t handle,
                              const cuComplex* B, int ldb,
     const float* beta, cuComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool ct = (trans != CUBLAS_OP_N);
@@ -988,7 +988,7 @@ cublasStatus_t cublasZHer2k_v2(cublasHandle_t handle,
                                   const cuDoubleComplex* B, int ldb,
     const double* beta, cuDoubleComplex* C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !alpha || !A || !B || !beta || !C) return CUBLAS_STATUS_INVALID_VALUE;
     bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
     bool ct = (trans != CUBLAS_OP_N);
@@ -1016,13 +1016,13 @@ cublasStatus_t cublasZHer2k_v2(cublasHandle_t handle,
 cublasStatus_t cublasCHer2k(cublasHandle_t h, cublasFillMode_t up, cublasOperation_t t,
     int n, int k, const cuComplex* al, const cuComplex* A, int lda,
     const cuComplex* B, int ldb, const float* be, cuComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, B, be, C);
     return cublasCHer2k_v2(h, up, t, n, k, al, A, lda, B, ldb, be, C, ldc);
 }
 cublasStatus_t cublasZHer2k(cublasHandle_t h, cublasFillMode_t up, cublasOperation_t t,
     int n, int k, const cuDoubleComplex* al, const cuDoubleComplex* A, int lda,
     const cuDoubleComplex* B, int ldb, const double* be, cuDoubleComplex* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(al, A, B, be, C);
     return cublasZHer2k_v2(h, up, t, n, k, al, A, lda, B, ldb, be, C, ldc);
 }
 
@@ -1072,7 +1072,7 @@ cublasStatus_t cublasSgemmStridedBatched(
     float* C, int ldc, long long int strideC,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     bool tA = (transa != CUBLAS_OP_N);
@@ -1135,7 +1135,7 @@ cublasStatus_t cublasDgemmStridedBatched(
     double* C, int ldc, long long int strideC,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     bool tA = (transa != CUBLAS_OP_N);
@@ -1162,14 +1162,14 @@ cublasStatus_t cublasDgemmStridedBatched(
 cublasStatus_t cublasSgemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb,
     int m,int n,int k, const float* a, const float* A, int lda,
     const float* B, int ldb, const float* b, float* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(a, A, B, b, C);
     return cublasSgemm_v2(h,ta,tb,m,n,k,a,A,lda,B,ldb,b,C,ldc);
 }
 
 cublasStatus_t cublasDgemm(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb,
     int m,int n,int k, const double* a, const double* A, int lda,
     const double* B, int ldb, const double* b, double* C, int ldc) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(a, A, B, b, C);
     return cublasDgemm_v2(h,ta,tb,m,n,k,a,A,lda,B,ldb,b,C,ldc);
 }
 
@@ -1181,7 +1181,7 @@ static cublasLogCallback g_cublasLogCallback = nullptr;
 
 cublasStatus_t cublasLoggerConfigure(int logIsOn, int logStderr, int logFileSize,
                                      const char *logFile) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(logFile);
     (void)logIsOn; (void)logStderr; (void)logFileSize; (void)logFile;
     // VGRE CPU reference: no-op; logging is not critical for correctness.
     return CUBLAS_STATUS_SUCCESS;
@@ -1211,7 +1211,7 @@ cublasStatus_t cublasSdgmm_v2(cublasHandle_t handle, cublasSideMode_t mode,
     int m, int n, const float *A, int lda, const float *x, int incx,
     float *C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, x, C);
     if (!handle || !A || !x || !C || m <= 0 || n <= 0 || lda < m || ldc < m || incx == 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (mode == CUBLAS_SIDE_LEFT) {
@@ -1234,7 +1234,7 @@ cublasStatus_t cublasDdgmm_v2(cublasHandle_t handle, cublasSideMode_t mode,
     int m, int n, const double *A, int lda, const double *x, int incx,
     double *C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, x, C);
     if (!handle || !A || !x || !C || m <= 0 || n <= 0 || lda < m || ldc < m || incx == 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     if (mode == CUBLAS_SIDE_LEFT) {
@@ -1255,12 +1255,12 @@ cublasStatus_t cublasDdgmm_v2(cublasHandle_t handle, cublasSideMode_t mode,
 cublasStatus_t cublasSdgmm(cublasHandle_t h, cublasSideMode_t m,
     int rows, int cols, const float *A, int lda, const float *x, int incx,
     float *C, int ldc)
-{ VGRE_HOST_ACCESS(); return cublasSdgmm_v2(h, m, rows, cols, A, lda, x, incx, C, ldc); }
+{ VGRE_HOST_ARGS(A, x, C); return cublasSdgmm_v2(h, m, rows, cols, A, lda, x, incx, C, ldc); }
 
 cublasStatus_t cublasDdgmm(cublasHandle_t h, cublasSideMode_t m,
     int rows, int cols, const double *A, int lda, const double *x, int incx,
     double *C, int ldc)
-{ VGRE_HOST_ACCESS(); return cublasDdgmm_v2(h, m, rows, cols, A, lda, x, incx, C, ldc); }
+{ VGRE_HOST_ARGS(A, x, C); return cublasDdgmm_v2(h, m, rows, cols, A, lda, x, incx, C, ldc); }
 
 // ── General matrix addition / transposition (geam) — QUEUE-43 ────────────────
 // C = alpha * op(A) + beta * op(B),  C is m×n column-major (ldc >= m).
@@ -1276,7 +1276,7 @@ cublasStatus_t cublasSgeam_v2(cublasHandle_t handle,
     const float *beta,  const float *B, int ldb,
     float *C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle || !alpha || !A || !beta || !B || !C ||
         m <= 0 || n <= 0 || ldc < m) return CUBLAS_STATUS_INVALID_VALUE;
     if (transa == 0 /*OP_N*/ && lda < m) return CUBLAS_STATUS_INVALID_VALUE;
@@ -1300,7 +1300,7 @@ cublasStatus_t cublasDgeam_v2(cublasHandle_t handle,
     const double *beta,  const double *B, int ldb,
     double *C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle || !alpha || !A || !beta || !B || !C ||
         m <= 0 || n <= 0 || ldc < m) return CUBLAS_STATUS_INVALID_VALUE;
     if (transa == 0 && lda < m) return CUBLAS_STATUS_INVALID_VALUE;
@@ -1321,13 +1321,13 @@ cublasStatus_t cublasSgeam(cublasHandle_t h,
     cublasOperation_t ta, cublasOperation_t tb, int m, int n,
     const float *al, const float *A, int lda,
     const float *be, const float *B, int ldb, float *C, int ldc)
-{ VGRE_HOST_ACCESS(); return cublasSgeam_v2(h, ta, tb, m, n, al, A, lda, be, B, ldb, C, ldc); }
+{ VGRE_HOST_ARGS(al, A, be, B, C); return cublasSgeam_v2(h, ta, tb, m, n, al, A, lda, be, B, ldb, C, ldc); }
 
 cublasStatus_t cublasDgeam(cublasHandle_t h,
     cublasOperation_t ta, cublasOperation_t tb, int m, int n,
     const double *al, const double *A, int lda,
     const double *be, const double *B, int ldb, double *C, int ldc)
-{ VGRE_HOST_ACCESS(); return cublasDgeam_v2(h, ta, tb, m, n, al, A, lda, be, B, ldb, C, ldc); }
+{ VGRE_HOST_ARGS(al, A, be, B, C); return cublasDgeam_v2(h, ta, tb, m, n, al, A, lda, be, B, ldb, C, ldc); }
 
 } // extern "C"
 

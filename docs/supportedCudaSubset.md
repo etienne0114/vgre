@@ -291,8 +291,9 @@ and send host changes to the GPU before its next launch. A program that derefere
 `cudaMalloc` pointer on the host (undefined on CUDA) reads stale data there; use managed memory
 (never resident) or set `VGRE_VULKAN_RESIDENT=0`. A chain of launches uploads each input once
 and downloads only what the program copies back (`test_vulkan_residency`, run with host import
-off so every Vulkan device takes this path). Graph launches and library calls bring everything
-back and re-upload it afterwards.
+off so every Vulkan device takes this path). cuBLAS calls sync only the allocations their pointer
+arguments point into (other GPU-written data stays on the GPU); graph launches, the pointer-array
+batched cuBLAS calls and the other libraries bring everything back and re-upload it afterwards.
 
 `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris

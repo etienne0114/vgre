@@ -22,14 +22,14 @@ cublasStatus_t cublasDestroy_v2(cublasHandle_t handle) {
 }
 
 cublasStatus_t cublasGetVersion_v2(cublasHandle_t /*handle*/, int* version) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(version);
     if (version) *version = 12000;
     return CUBLAS_STATUS_SUCCESS;
 }
 
 // ── Stream / math mode (stored in handle, applied on synchronize) ────────────
 cublasStatus_t cublasSetStream_v2(cublasHandle_t handle, void* stream) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(stream);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     static_cast<cublasContext*>(handle)->stream = stream;
     return CUBLAS_STATUS_SUCCESS;
@@ -47,7 +47,7 @@ cublasStatus_t cublasSetMathMode(cublasHandle_t handle, int mode) {
     return CUBLAS_STATUS_SUCCESS;
 }
 cublasStatus_t cublasGetMathMode(cublasHandle_t handle, int* mode) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(mode);
     if (!handle || !mode) return CUBLAS_STATUS_INVALID_VALUE;
     *mode = static_cast<int>(static_cast<cublasContext*>(handle)->mathMode);
     return CUBLAS_STATUS_SUCCESS;
@@ -61,7 +61,7 @@ cublasStatus_t cublasSetPointerMode(cublasHandle_t handle, int mode) {
     return CUBLAS_STATUS_SUCCESS;
 }
 cublasStatus_t cublasGetPointerMode(cublasHandle_t handle, int* mode) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(mode);
     if (!handle || !mode) return CUBLAS_STATUS_INVALID_VALUE;
     *mode = static_cast<int>(static_cast<cublasContext*>(handle)->pointerMode);
     return CUBLAS_STATUS_SUCCESS;
@@ -75,7 +75,7 @@ cublasStatus_t cublasSetAtomicsMode(cublasHandle_t handle, int mode) {
     return CUBLAS_STATUS_SUCCESS;
 }
 cublasStatus_t cublasGetAtomicsMode(cublasHandle_t handle, int* mode) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(mode);
     if (!handle || !mode) return CUBLAS_STATUS_INVALID_VALUE;
     *mode = static_cast<int>(static_cast<cublasContext*>(handle)->atomicsMode);
     return CUBLAS_STATUS_SUCCESS;
@@ -89,7 +89,7 @@ cublasStatus_t cublasGetAtomicsMode(cublasHandle_t handle, int* mode) {
 // temporary storage proportional to the problem size.
 cublasStatus_t cublasSetWorkspace_v2(cublasHandle_t handle,
                                       void *workspace, size_t workspaceSizeInBytes) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(workspace);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (workspace == nullptr && workspaceSizeInBytes != 0)
         return CUBLAS_STATUS_INVALID_VALUE;
@@ -101,7 +101,7 @@ cublasStatus_t cublasSetWorkspace_v2(cublasHandle_t handle,
 
 // cublasGetWorkspaceSize: returns the workspace buffer size currently bound to handle.
 cublasStatus_t cublasGetWorkspaceSize(cublasHandle_t handle, size_t *workspaceSizeInBytes) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(workspaceSizeInBytes);
     if (!handle)               return CUBLAS_STATUS_NOT_INITIALIZED;
     if (!workspaceSizeInBytes) return CUBLAS_STATUS_INVALID_VALUE;
     *workspaceSizeInBytes = static_cast<cublasContext*>(handle)->workspaceSizeInBytes;
@@ -112,7 +112,7 @@ cublasStatus_t cublasGetWorkspaceSize(cublasHandle_t handle, size_t *workspaceSi
 cublasStatus_t cublasSsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n,
     const float* alpha, const float* x, int incx, float* A, int lda)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, A);
     if (!handle || !alpha || !x || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_ssyr(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -139,7 +139,7 @@ cublasStatus_t cublasSsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 cublasStatus_t cublasDsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n,
     const double* alpha, const double* x, int incx, double* A, int lda)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, A);
     if (!handle || !alpha || !x || !A) return CUBLAS_STATUS_INVALID_VALUE;
 #if HAVE_CBLAS
     cblas_dsyr(CblasRowMajor, cublasToCblasUplo(uplo), n,
@@ -170,7 +170,7 @@ cublasStatus_t cublasDestroy(cublasHandle_t h)  { VGRE_HOST_ACCESS(); return cub
 
 // Unversioned alias — some frameworks call cublasGetVersion without _v2 suffix
 cublasStatus_t cublasGetVersion(cublasHandle_t h, int* version) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(version);
     return cublasGetVersion_v2(h, version);
 }
 
@@ -180,7 +180,7 @@ cublasStatus_t cublasGetVersion(cublasHandle_t h, int* version) {
 // memory so we perform a strided copy respecting lda/ldb layout differences.
 cublasStatus_t cublasSetVector(int n, int elemSize, const void* x, int incx,
                                 void* y, int incy) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     if (!x || !y || elemSize <= 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
     const char* src = static_cast<const char*>(x);
     char*       dst = static_cast<char*>(y);
@@ -193,7 +193,7 @@ cublasStatus_t cublasSetVector(int n, int elemSize, const void* x, int incx,
 
 cublasStatus_t cublasGetVector(int n, int elemSize, const void* x, int incx,
                                 void* y, int incy) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     return cublasSetVector(n, elemSize, x, incx, y, incy);
 }
 
@@ -204,7 +204,7 @@ cublasStatus_t cublasGetVector(int n, int elemSize, const void* x, int incx,
 cublasStatus_t cublasSetMatrix(int rows, int cols, int elemSize,
                                 const void* A, int lda,
                                 void* devA, int ldb) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, devA);
     if (!A || !devA || elemSize <= 0 || rows < 0 || cols < 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     const char* src = static_cast<const char*>(A);
@@ -221,7 +221,7 @@ cublasStatus_t cublasSetMatrix(int rows, int cols, int elemSize,
 cublasStatus_t cublasGetMatrix(int rows, int cols, int elemSize,
                                 const void* devA, int lda,
                                 void* B, int ldb) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(devA, B);
     if (!devA || !B || elemSize <= 0 || rows < 0 || cols < 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     const char* src = static_cast<const char*>(devA);

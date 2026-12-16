@@ -204,6 +204,30 @@ int main() {
     for (float& v : want) v *= alpha;
     CHECK(saxpy(1.0f, dx, dy), "launch after cuBLAS"); step(1.0f);
     CHECK(same(d2h(dy), want, "cuBLAS"), "cuBLAS in between");
+
+    // 6b. A cuBLAS call syncs only its operands' allocations: z, GPU-written and not an
+    //     operand, stays on the GPU, and x (clean) is not uploaded again.
+    CHECK(saxpy(1.0f, dx, dy), "launch"); step(1.0f);
+    CHECK(saxpy(-1.0f, dx, dz), "launch on z");
+    for (int i = 0; i < N; ++i) wantZ[(size_t)i] = -hx[(size_t)i] + wantZ[(size_t)i];
+    uint64_t upL0, downL0, heldL0;
+    stats(upL0, downL0, heldL0);
+    CHECK(cublasSscal_v2(h, N, &alpha, static_cast<float*>(dy), 1) == 0, "cublasSscal on y");
+    for (float& v : want) v *= alpha;
+    uint64_t upL1, downL1, heldL1;
+    stats(upL1, downL1, heldL1);
+    CHECK(downL1 - downL0 == 1, "the cuBLAS call brings back only y");
+    CHECK(saxpy(1.0f, dx, dy), "launch after cuBLAS"); step(1.0f);
+    CHECK(saxpy(2.0f, dx, dz), "launch on z after cuBLAS");
+    for (int i = 0; i < N; ++i) wantZ[(size_t)i] = 2.0f * hx[(size_t)i] + wantZ[(size_t)i];
+    uint64_t upL2, downL2, heldL2;
+    stats(upL2, downL2, heldL2);
+    std::printf("cuBLAS call between launches: %llu downloads, then %llu uploads\n",
+                (unsigned long long)(downL1 - downL0), (unsigned long long)(upL2 - upL1));
+    CHECK(upL2 - upL1 == 1, "only y is uploaded again");
+    CHECK(downL2 == downL1, "z stayed on the GPU");
+    CHECK(same(d2h(dy), want, "cuBLAS operand"), "cuBLAS operand");
+    CHECK(same(d2h(dz), wantZ, "untouched z"), "z not an operand");
     cublasDestroy_v2(h);
 
     // 7. A Vulkan-tier kernel between Metal launches: each GPU tier's results reach the other.

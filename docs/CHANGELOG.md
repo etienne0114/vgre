@@ -4,6 +4,22 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-16 — cuBLAS calls sync only their operands
+
+- `VGRE_HOST_ARGS(p...)` (`vgre/core/device_residency.h`): an entry point whose operands are
+  all pointer arguments names them, and only the allocations they point into are synced with
+  the GPU tiers' resident copies (a pointer to const is read; any other is read and written).
+  201 cuBLAS entry points use it — level 1/2/3, packed and banded, `geam`/`dgmm`, strided
+  batched and the `*Ex` calls, real and complex — so a cuBLAS call between kernel launches no
+  longer brings every GPU-written allocation back and re-uploads all of them. The pointer-array
+  batched calls (`cublasSgemmBatched`, `cublasGemmBatchedEx`, …) keep `VGRE_HOST_ACCESS()`;
+  a pointer to a pointer does not compile in `VGRE_HOST_ARGS`.
+- `ApiHostAccessHooks` accepts `VGRE_HOST_ARGS` only when it names every pointer parameter and
+  none is an array of pointers. `test_vulkan_residency` and `test_metal_residency`: a
+  `cublasSscal` on `y` while `z` holds GPU results brings back only `y` (1 download, then 1
+  upload); `z` stays on the GPU. Mutations caught: `cublasSscal` back to the full hook, the
+  write flag dropped (stale `y` on the GPU), `C` left out of `cublasSgemm`'s list.
+
 ## 2026-12-16 — Metal-resident device memory
 
 - The Metal tier keeps the runtime's `cudaMalloc` allocations in shared-storage Metal buffers

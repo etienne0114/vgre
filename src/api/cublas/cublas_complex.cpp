@@ -14,7 +14,7 @@ extern "C" {
 cublasStatus_t cublasCcopy_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, cuComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     if (!handle || n < 0 || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     for (int i = 0; i < n; ++i)
         y[i * incy] = x[i * incx];
@@ -24,7 +24,7 @@ cublasStatus_t cublasCcopy_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasZcopy_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, cuDoubleComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     if (!handle || n < 0 || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     for (int i = 0; i < n; ++i)
         y[i * incy] = x[i * incx];
@@ -35,7 +35,7 @@ cublasStatus_t cublasZcopy_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasCswap_v2(cublasHandle_t handle, int n,
     cuComplex* x, int incx, cuComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     if (!handle || n < 0 || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     for (int i = 0; i < n; ++i) {
         cuComplex tmp = x[i * incx];
@@ -48,7 +48,7 @@ cublasStatus_t cublasCswap_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasZswap_v2(cublasHandle_t handle, int n,
     cuDoubleComplex* x, int incx, cuDoubleComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y);
     if (!handle || n < 0 || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     for (int i = 0; i < n; ++i) {
         cuDoubleComplex tmp = x[i * incx];
@@ -62,7 +62,7 @@ cublasStatus_t cublasZswap_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasCscal_v2(cublasHandle_t handle, int n,
     const cuComplex* alpha, cuComplex* x, int incx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x);
     if (!handle || n < 0 || !alpha || !x) return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -73,7 +73,7 @@ cublasStatus_t cublasCscal_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasZscal_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* alpha, cuDoubleComplex* x, int incx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x);
     if (!handle || n < 0 || !alpha || !x) return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -84,7 +84,7 @@ cublasStatus_t cublasZscal_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasCsscal_v2(cublasHandle_t handle, int n,
     const float* alpha, cuComplex* x, int incx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x);
     if (!handle || n < 0 || !alpha || !x) return CUBLAS_STATUS_INVALID_VALUE;
     float a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -95,7 +95,7 @@ cublasStatus_t cublasCsscal_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasZdscal_v2(cublasHandle_t handle, int n,
     const double* alpha, cuDoubleComplex* x, int incx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x);
     if (!handle || n < 0 || !alpha || !x) return CUBLAS_STATUS_INVALID_VALUE;
     double a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -108,7 +108,7 @@ cublasStatus_t cublasCaxpy_v2(cublasHandle_t handle, int n,
     const cuComplex* alpha, const cuComplex* x, int incx,
     cuComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, y);
     if (!handle || n < 0 || !alpha || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -120,7 +120,7 @@ cublasStatus_t cublasZaxpy_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* alpha, const cuDoubleComplex* x, int incx,
     cuDoubleComplex* y, int incy)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, y);
     if (!handle || n < 0 || !alpha || !x || !y) return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex a = *alpha;
     for (int i = 0; i < n; ++i)
@@ -133,7 +133,7 @@ cublasStatus_t cublasCdotu_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, const cuComplex* y, int incy,
     cuComplex* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     if (!handle || n < 0 || !x || !y || !result) return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex acc = make_cuComplex(0.f, 0.f);
     for (int i = 0; i < n; ++i)
@@ -146,7 +146,7 @@ cublasStatus_t cublasZdotu_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, const cuDoubleComplex* y, int incy,
     cuDoubleComplex* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     if (!handle || n < 0 || !x || !y || !result) return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex acc = make_cuDoubleComplex(0.0, 0.0);
     for (int i = 0; i < n; ++i)
@@ -160,7 +160,7 @@ cublasStatus_t cublasCdotc_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, const cuComplex* y, int incy,
     cuComplex* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     if (!handle || n < 0 || !x || !y || !result) return CUBLAS_STATUS_INVALID_VALUE;
     cuComplex acc = make_cuComplex(0.f, 0.f);
     for (int i = 0; i < n; ++i)
@@ -173,7 +173,7 @@ cublasStatus_t cublasZdotc_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, const cuDoubleComplex* y, int incy,
     cuDoubleComplex* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     if (!handle || n < 0 || !x || !y || !result) return CUBLAS_STATUS_INVALID_VALUE;
     cuDoubleComplex acc = make_cuDoubleComplex(0.0, 0.0);
     for (int i = 0; i < n; ++i)
@@ -186,7 +186,7 @@ cublasStatus_t cublasZdotc_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasScnrm2_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, float* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     float sum = 0.f;
     for (int i = 0; i < n; ++i) {
@@ -200,7 +200,7 @@ cublasStatus_t cublasScnrm2_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasDznrm2_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, double* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     double sum = 0.0;
     for (int i = 0; i < n; ++i) {
@@ -215,7 +215,7 @@ cublasStatus_t cublasDznrm2_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasIcamax_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, int* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     if (n == 0) { *result = 0; return CUBLAS_STATUS_SUCCESS; }
     int idx = 0;
@@ -231,7 +231,7 @@ cublasStatus_t cublasIcamax_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasIzamax_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, int* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     if (n == 0) { *result = 0; return CUBLAS_STATUS_SUCCESS; }
     int idx = 0;
@@ -248,7 +248,7 @@ cublasStatus_t cublasIzamax_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasScasum_v2(cublasHandle_t handle, int n,
     const cuComplex* x, int incx, float* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     float sum = 0.f;
     for (int i = 0; i < n; ++i) {
@@ -262,7 +262,7 @@ cublasStatus_t cublasScasum_v2(cublasHandle_t handle, int n,
 cublasStatus_t cublasDzasum_v2(cublasHandle_t handle, int n,
     const cuDoubleComplex* x, int incx, double* result)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     if (!handle || n < 0 || !x || !result) return CUBLAS_STATUS_INVALID_VALUE;
     double sum = 0.0;
     for (int i = 0; i < n; ++i) {
@@ -278,7 +278,7 @@ cublasStatus_t cublasCrot_v2(cublasHandle_t handle, int n,
     cuComplex* x, int incx, cuComplex* y, int incy,
     const float* c, const cuComplex* s)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, c, s);
     if (!handle || n < 0 || !x || !y || !c || !s) return CUBLAS_STATUS_INVALID_VALUE;
     float cs = *c;
     cuComplex sn = *s;
@@ -295,7 +295,7 @@ cublasStatus_t cublasZrot_v2(cublasHandle_t handle, int n,
     cuDoubleComplex* x, int incx, cuDoubleComplex* y, int incy,
     const double* c, const cuDoubleComplex* s)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, c, s);
     if (!handle || n < 0 || !x || !y || !c || !s) return CUBLAS_STATUS_INVALID_VALUE;
     double cs = *c;
     cuDoubleComplex sn = *s;

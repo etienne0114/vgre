@@ -110,7 +110,12 @@ GPU until something on the host needs it. The hooks of `vgre/core/device_residen
 that: `MemoryManager`'s copies and the memsets sync or invalidate just their range,
 allocation and free drop the GPU copy, and CPU-tier launches, graph launches and every other
 API entry point (`VGRE_HOST_ACCESS()`, checked over the sources by `ApiHostAccessHooks`)
-bring GPU-written data back and mark the rest for re-upload. Managed memory never stays
+bring GPU-written data back and mark the rest for re-upload. cuBLAS calls whose operands are
+all pointer arguments (201 entry points: every level-1/2/3, strided-batched and `*Ex` call;
+the pointer-array batched calls keep the full hook) start with `VGRE_HOST_ARGS(...)` instead,
+naming each pointer parameter: only the allocations they point into are synced, a pointer to
+const only read. `ApiHostAccessHooks` checks every pointer parameter is named, and a pointer
+to a pointer does not compile there. Managed memory never stays
 resident; `VGRE_VULKAN_RESIDENT=0` turns residency off. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
 through two in-tree expert kernels in the active weight format, with routing and the gated

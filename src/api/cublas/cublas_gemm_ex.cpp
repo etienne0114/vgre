@@ -26,7 +26,7 @@ cublasStatus_t cublasHgemm(
     const void* beta,   // __half*
     void*       C, int ldc)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || !alpha || !beta)
         return CUBLAS_STATUS_INVALID_VALUE;
     auto half_to_float = [](uint16_t h) -> float {
@@ -91,7 +91,7 @@ cublasStatus_t cublasGemmEx(cublasHandle_t handle,
     void *C, int Ctype, int ldc,
     int computeType, int algo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     (void)algo; (void)computeType;
     if (!handle || !A || !B || !C || !alpha || !beta)
         return CUBLAS_STATUS_INVALID_VALUE;
@@ -440,7 +440,7 @@ cublasStatus_t cublasGemmStridedBatchedEx(cublasHandle_t handle,
     void *C, int Ctype, int ldc, long long strideC,
     int batchCount, int computeType, int algo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     // Byte size per element, keyed on GEMEX type enum.
     // Complex types have two components (re+im interleaved), so each complex
     // element is exactly twice the size of the corresponding real element:
@@ -510,7 +510,7 @@ cublasStatus_t cublasHgemmStridedBatched(cublasHandle_t handle,
     void *C, int ldc, long long strideC,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle || !A || !B || !C || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         const void* Ab = static_cast<const char*>(A) + b * strideA * 2; // 2 bytes per FP16
@@ -626,7 +626,7 @@ cublasStatus_t cublasAxpyEx(cublasHandle_t /*handle*/, int n,
     const void* x, int xType, int incx,
     void* y, int yType, int incy,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, y);
     (void)executionType;
     if (!alpha || !x || !y || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     double a = read_scalar_ex(alpha, alphaType);
@@ -643,7 +643,7 @@ cublasStatus_t cublasDotEx(cublasHandle_t /*handle*/, int n,
     const void* y, int yType, int incy,
     void* result, int resultType,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     (void)executionType;
     if (!x || !y || !result || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     double acc = 0.0;
@@ -658,7 +658,7 @@ cublasStatus_t cublasDotcEx(cublasHandle_t handle, int n,
     const void* y, int yType, int incy,
     void* result, int resultType,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, result);
     // For real types, dotc == dotu
     return cublasDotEx(handle, n, x, xType, incx, y, yType, incy, result, resultType, executionType);
 }
@@ -667,7 +667,7 @@ cublasStatus_t cublasNrm2Ex(cublasHandle_t /*handle*/, int n,
     const void* x, int xType, int incx,
     void* result, int resultType,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, result);
     (void)executionType;
     if (!x || !result || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     double acc = 0.0;
@@ -683,7 +683,7 @@ cublasStatus_t cublasScalEx(cublasHandle_t /*handle*/, int n,
     const void* alpha, int alphaType,
     void* x, int xType, int incx,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x);
     (void)executionType;
     if (!alpha || !x || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     double a = read_scalar_ex(alpha, alphaType);
@@ -698,7 +698,7 @@ cublasStatus_t cublasRotEx(cublasHandle_t /*handle*/, int n,
     const void* c, int csType,
     const void* s, int ssType,
     int executionType) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, y, c, s);
     (void)executionType;
     if (!x || !y || !c || !s || n <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     double cv = read_scalar_ex(c, csType);

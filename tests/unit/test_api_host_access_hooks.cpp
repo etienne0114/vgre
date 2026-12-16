@@ -1,6 +1,8 @@
 // Every CUDA-runtime / driver / library / C API entry point that may touch device memory
 // on the host must start with VGRE_HOST_ACCESS(), so data the GPU tier keeps resident
-// (vgre/core/device_residency.h) is brought back — and re-uploaded later — around it.
+// (vgre/core/device_residency.h) is brought back — and re-uploaded later — around it, or
+// with VGRE_HOST_ARGS(...) naming every one of its pointer parameters (then only their
+// allocations are synced): allowed only when it has no array-of-pointers parameter.
 // This test reads the sources and fails on any exported function definition without it,
 // so a new entry point cannot silently read stale device memory on a discrete GPU.
 //
@@ -11,6 +13,7 @@
 #undef NDEBUG
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -43,6 +46,51 @@ static const std::regex kExempt(
     R"(|vgre_(?:set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
     R"()$)");
 
+// The parameters of a parameter list (comments dropped), split at top-level commas.
+static std::vector<std::string> splitParams(std::string p) {
+    p = std::regex_replace(p, std::regex(R"(/\*[\s\S]*?\*/|//[^\n]*)"), " ");
+    std::vector<std::string> out;
+    std::string cur;
+    int depth = 0;
+    for (char c : p) {
+        if (c == '(' || c == '<' || c == '[') ++depth;
+        if (c == ')' || c == '>' || c == ']') --depth;
+        if (c == ',' && depth == 0) { out.push_back(cur); cur.clear(); } else cur += c;
+    }
+    out.push_back(cur);
+    return out;
+}
+
+// VGRE_HOST_ARGS(...) at src[j]: "" when it names every pointer parameter of `params` and
+// none of them is an array of pointers, else the reason.
+static std::string checkHostArgs(const std::string& src, size_t j, const std::string& params) {
+    const size_t open = j + std::strlen("VGRE_HOST_ARGS(");
+    const size_t close = src.find(')', open);
+    if (close == std::string::npos) return "an unterminated VGRE_HOST_ARGS";
+    std::vector<std::string> named;
+    for (std::string a : splitParams(src.substr(open, close - open))) {
+        a.erase(std::remove_if(a.begin(), a.end(), [](unsigned char c) { return std::isspace(c); }), a.end());
+        named.push_back(a);
+    }
+    for (const std::string& raw : splitParams(params)) {
+        std::string p = raw;
+        if (p.find_first_not_of(" \t\r\n") == std::string::npos || std::regex_match(p, std::regex(R"(\s*void\s*)")))
+            continue;
+        const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
+        if (!pointer) continue;
+        if (std::count(p.begin(), p.end(), '*') > 1 || p.find('[') != std::string::npos)
+            return "a pointer-array parameter (" + p + ") needs VGRE_HOST_ACCESS()";
+        static const std::regex kIdent(R"([A-Za-z_]\w*)");
+        std::string last;
+        for (auto it = std::sregex_iterator(p.begin(), p.end(), kIdent);
+             it != std::sregex_iterator(); ++it)
+            last = it->str();
+        if (std::find(named.begin(), named.end(), last) == named.end())
+            return "pointer parameter '" + last + "' is not named in VGRE_HOST_ARGS";
+    }
+    return "";
+}
+
 static bool startsWithAny(const std::string& line) {
     if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#' || line[0] == '/') return false;
     if (line.rfind("static", 0) == 0 || line.rfind("inline", 0) == 0) return false;
@@ -62,7 +110,7 @@ int main(int argc, char** argv) {
     }
     for (const char* f : kExtra) rels.push_back(f);
     std::sort(rels.begin(), rels.end());
-    int defs = 0, exempt = 0, missing = 0, files = 0;
+    int defs = 0, exempt = 0, missing = 0, files = 0, precise = 0;
     for (const std::string& relS : rels) {
         const char* rel = relS.c_str();
         const std::string path = std::string(VGRE_SOURCE_DIR) + "/" + rel;
@@ -106,7 +154,15 @@ int main(int argc, char** argv) {
                             if (src.compare(j, 2, "/*") == 0) { j = src.find("*/", j) + 2; continue; }
                             break;
                         }
-                        if (src.compare(j, 19, "VGRE_HOST_ACCESS();") != 0) {
+                        const size_t open = lineStart + (size_t)m.position(0) + (size_t)m.length(0);
+                        if (src.compare(j, 15, "VGRE_HOST_ARGS(") == 0) {
+                            ++precise;
+                            const std::string why = checkHostArgs(src, j, src.substr(open, i - open));
+                            if (!why.empty()) {
+                                std::printf("FAIL: %s: %s: %s\n", rel, name.c_str(), why.c_str());
+                                ++missing;
+                            }
+                        } else if (src.compare(j, 19, "VGRE_HOST_ACCESS();") != 0) {
                             std::printf("FAIL: %s: %s does not start with VGRE_HOST_ACCESS()\n", rel, name.c_str());
                             ++missing;
                         }
@@ -116,7 +172,8 @@ int main(int argc, char** argv) {
             lineStart = lineEnd + 1;
         }
     }
-    std::printf("%d files, %d API definitions, %d exempt, %d missing the hook\n", files, defs, exempt, missing);
+    std::printf("%d files, %d API definitions, %d exempt, %d with VGRE_HOST_ARGS, %d missing the hook\n", files, defs,
+                exempt, precise, missing);
     if (defs < 1000) { std::printf("FAIL: expected over 1000 API definitions (did the scan break?)\n"); return 1; }
     if (missing) return 1;
     std::printf("PASS: every API entry point that may touch device memory starts with VGRE_HOST_ACCESS()\n");
