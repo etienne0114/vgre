@@ -24,6 +24,12 @@ static std::mutex          g_spvecMutex;
 static std::unordered_map<uintptr_t, SpVec> g_spVecs;
 static uintptr_t           g_nextSpVec = 1;
 
+void spVecArrays(uintptr_t id, std::vector<const void*>& out) {
+    std::lock_guard<std::mutex> lk(g_spvecMutex);
+    auto it = g_spVecs.find(id);
+    if (it != g_spVecs.end()) out.insert(out.end(), {it->second.indices, it->second.values});
+}
+
 // Retrieve index with base adjustment
 static inline int64_t spvecIdx(const SpVec &v, int64_t i) {
     int64_t raw;
@@ -117,7 +123,7 @@ cusparseStatus_t cusparseSpVV_bufferSize(
     cusparseSpVVAlg_t alg,
     size_t *bufferSize)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize, result, vgre_sp::in(vecX), vgre_sp::in(vecY));
     (void)handle; (void)opX; (void)vecX; (void)vecY;
     (void)result; (void)computeType; (void)alg;
     if (bufferSize) *bufferSize = 0;
@@ -134,7 +140,7 @@ cusparseStatus_t cusparseSpVV(
     cusparseSpVVAlg_t alg,
     void *buf)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(result, buf, vgre_sp::in(vecXd), vgre_sp::in(vecYd));
     (void)handle; (void)opX; (void)alg; (void)buf;
     if (!vecXd || !vecYd || !result) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -175,7 +181,7 @@ cusparseStatus_t cusparseAxpby(
     cusparseAxpbyAlg_t alg,
     void *buf)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, buf, vgre_sp::in(vecXd), vgre_sp::out(vecYd));
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd || !alpha || !beta) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -215,7 +221,7 @@ cusparseStatus_t cusparseGather(
     cusparseGatherAlg_t alg,
     void *buf)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(buf, vgre_sp::in(vecYd), vgre_sp::out(vecXd));
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -250,7 +256,7 @@ cusparseStatus_t cusparseScatter(
     cusparseScatterAlg_t alg,
     void *buf)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(buf, vgre_sp::in(vecXd), vgre_sp::out(vecYd));
     (void)handle; (void)alg; (void)buf;
     if (!vecXd || !vecYd) return CUSPARSE_STATUS_INVALID_VALUE;
 
@@ -289,7 +295,7 @@ cusparseStatus_t cusparseRot(
     cudaDataType_t yType,
     cusparseRotAlg_t alg)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(c_coeff, s_coeff, vgre_sp::out(vecXd), vgre_sp::out(vecYd));
     (void)handle; (void)alg;
     if (!vecXd || !vecYd || !c_coeff || !s_coeff) return CUSPARSE_STATUS_INVALID_VALUE;
 

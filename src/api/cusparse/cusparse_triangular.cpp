@@ -33,7 +33,7 @@ cusparseStatus_t cusparseSpSV_bufferSize(cusparseHandle_t /*h*/,
                                           cusparseDnVecDescr_t /*vecX*/, cusparseDnVecDescr_t /*vecY*/,
                                           cudaDataType_t /*ct*/, cusparseSpSVAlg_t /*alg*/,
                                           cusparseSpSVDescr_t /*d*/, size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -73,7 +73,7 @@ cusparseStatus_t cusparseSpSV_solve(cusparseHandle_t /*h*/,
                                      cusparseDnVecDescr_t vecX, cusparseDnVecDescr_t vecY,
                                      cudaDataType_t computeType, cusparseSpSVAlg_t /*alg*/,
                                      cusparseSpSVDescr_t /*descr*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(vecX), vgre_sp::out(vecY));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto xIt = g_dnVecs.find(reinterpret_cast<uintptr_t>(vecX));
@@ -457,7 +457,7 @@ cusparseStatus_t cusparseSpSM_bufferSize(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t /*matB*/, cusparseDnMatDescr_t /*matX*/,
     cudaDataType_t /*ct*/, cusparseSpSMAlg_t /*alg*/,
     cusparseSpSMDescr_t /*descr*/, size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -483,7 +483,7 @@ cusparseStatus_t cusparseSpSM_solve(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t matB, cusparseDnMatDescr_t matX,
     cudaDataType_t computeType, cusparseSpSMAlg_t /*alg*/,
     cusparseSpSMDescr_t /*descr*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matX));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));

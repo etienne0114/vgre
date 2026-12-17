@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-17 — cuSPARSE's generic API syncs only its descriptors' arrays
+
+- `VGRE_SPARSE_OPERANDS(...)` (`src/api/cusparse/cusparse_state.h`): a generic-API call lists
+  its pointer arguments and its matrix / vector descriptors as `vgre_sp::in(d)` (read) or
+  `vgre_sp::out(d)` (may be written); each descriptor's device arrays (the sparse formats'
+  offsets, indices and values as the descriptor holds them, dense values, sparse-vector
+  indices and values) are synced and
+  nothing else. 24 calls use it: SpMV, SpMM (CSR, BSR, batched), SDDMM, SpGEMM and SpGEMMreuse,
+  SparseToDense / DenseToSparse, SpVV, Axpby, Gather, Scatter, Rot, SpSV and SpSM solve. A
+  descriptor passed bare does not compile.
+- A parameter without a name cannot be used by the body, so it cannot reach memory:
+  `ApiHostAccessHooks` skips such parameters, and 82 more entry points (buffer-size queries and
+  calls with unused pointer parameters) moved from the full hook to `VGRE_HOST_ARGS`. In all,
+  415 entry points sync only their operands. cuSPARSE's SpGEMM / SpSV / SpSM algorithm
+  descriptors are allowed: VGRE keeps their state in host vectors and flags.
+- `test_vulkan_residency` / `test_metal_residency`: `cusparseSpMV` with a diagonal CSR matrix
+  whose values are a GPU-written allocation, writing into another GPU-written allocation, gives
+  the right result and leaves an unrelated allocation on the GPU. Mutations caught: SpMV back to
+  the full hook, matrix arrays not synced, the output marked read-only, `vecX` dropped from the
+  list (rejected by the source check).
+
 ## 2026-12-16 — Every library's pointer-operand calls sync only their operands
 
 - `VGRE_HOST_ARGS` now covers 309 entry points: the 201 cuBLAS calls and 108 cuDNN (activation,

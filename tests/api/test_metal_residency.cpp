@@ -16,6 +16,7 @@
 #include "vgre/compiler/frontend/vulkan_kernel.h"
 #include "vgre/core/runtime_engine.h"
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,18 @@ int cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
 int cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
 int cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int format, int dataType, int n, int c, int h, int w);
 int cudnnScaleTensor(cudnnHandle_t handle, cudnnTensorDescriptor_t yDesc, void* y, const void* alpha);
+typedef void* cusparseHandle_t;
+typedef void* cusparseSpMatDescr_t;
+typedef void* cusparseDnVecDescr_t;
+int cusparseCreate(cusparseHandle_t* handle);
+int cusparseDestroy(cusparseHandle_t handle);
+int cusparseCreateCsr(cusparseSpMatDescr_t* d, int64_t rows, int64_t cols, int64_t nnz, void* rowOffsets, void* colInd,
+                      void* values, int rowType, int colType, int base, int valueType);
+int cusparseDestroySpMat(cusparseSpMatDescr_t d);
+int cusparseCreateDnVec(cusparseDnVecDescr_t* d, int64_t size, void* values, int valueType);
+int cusparseDestroyDnVec(cusparseDnVecDescr_t d);
+int cusparseSpMV(cusparseHandle_t h, int op, const void* alpha, cusparseSpMatDescr_t a, cusparseDnVecDescr_t x,
+                 const void* beta, cusparseDnVecDescr_t y, int computeType, int alg, void* buffer);
 }
 
 namespace fe = vgre::compiler::frontend;
@@ -260,6 +273,59 @@ int main() {
         CHECK(downR1 - downR0 == 1, "z was still on the GPU after the cuDNN call");
         cudnnDestroyTensorDescriptor(desc);
         cudnnDestroy(dnn);
+    }
+
+    // 6f. A cuSPARSE generic-API call syncs the arrays its descriptors name: the matrix's
+    //     values (y, GPU-written) come back, the output (o, GPU-written) is written and
+    //     re-uploaded, and z stays on the GPU.
+    {
+        void *dR = nullptr, *dC = nullptr, *dO = nullptr;
+        CHECK(vgre_malloc(&dR, (N + 1) * sizeof(int)) == VGRE_SUCCESS && vgre_malloc(&dC, N * sizeof(int)) == VGRE_SUCCESS &&
+                  vgre_malloc(&dO, kBytes) == VGRE_SUCCESS, "malloc CSR arrays");
+        std::vector<int> rows(N + 1), cols(N);
+        for (int i = 0; i <= N; ++i) rows[(size_t)i] = i;
+        for (int i = 0; i < N; ++i) cols[(size_t)i] = i;
+        CHECK(vgre_memcpy(dR, rows.data(), rows.size() * sizeof(int), VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS &&
+                  vgre_memcpy(dC, cols.data(), cols.size() * sizeof(int), VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS,
+              "CSR H2D");
+        h2d(dO, std::vector<float>(N, 0.0f));
+        cusparseHandle_t sp = nullptr;
+        cusparseSpMatDescr_t A = nullptr;   // diag(y)
+        cusparseDnVecDescr_t X = nullptr, O = nullptr;
+        CHECK(cusparseCreate(&sp) == 0 &&
+                  cusparseCreateCsr(&A, N, N, N, dR, dC, dy, 2 /* 32I */, 2, 0 /* base 0 */, 0 /* R_32F */) == 0 &&
+                  cusparseCreateDnVec(&X, N, dx, 0) == 0 && cusparseCreateDnVec(&O, N, dO, 0) == 0,
+              "cuSPARSE handle and descriptors");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, dy), "launch on y (the matrix values)"); step(1.0f);
+        CHECK(saxpy(1.0f, dx, dO), "launch on o");
+        const float one = 1.0f;
+        CHECK(cusparseSpMV(sp, 0, &one, A, X, &one, O, 0, 0, nullptr) == 0, "cusparseSpMV");
+        CHECK(saxpy(1.0f, dx, dO), "launch on o after cuSPARSE");
+        const std::vector<float> got = d2h(dO);
+        bool ok = true;
+        for (int i = 0; i < N && ok; ++i) {
+            const float w = want[(size_t)i] * hx[(size_t)i] + hx[(size_t)i] + hx[(size_t)i];
+            if (std::fabs(got[(size_t)i] - w) > 1e-5f * (1.0f + std::fabs(w))) {
+                std::printf("  SpMV: element %d is %g, expected %g\n", i, got[(size_t)i], w);
+                ok = false;
+            }
+        }
+        CHECK(ok, "SpMV through descriptors of GPU-written allocations");
+        uint64_t upS0, downS0, heldS0;
+        stats(upS0, downS0, heldS0);
+        CHECK(same(d2h(dz), wantZ, "z after cuSPARSE"), "z after cuSPARSE");
+        uint64_t upS1, downS1, heldS1;
+        stats(upS1, downS1, heldS1);
+        CHECK(downS1 - downS0 == 1, "z was still on the GPU after the cuSPARSE call");
+        cusparseDestroyDnVec(O);
+        cusparseDestroyDnVec(X);
+        cusparseDestroySpMat(A);
+        cusparseDestroy(sp);
+        vgre_free(dO);
+        vgre_free(dC);
+        vgre_free(dR);
     }
 
     // 6c. A graph — kernel, memset, kernel, D2H copy — replayed: each node syncs what it

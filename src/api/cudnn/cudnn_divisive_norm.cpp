@@ -33,7 +33,7 @@ cudnnStatus_t cudnnDivisiveNormalizationForward(
     cudnnTensorDescriptor_t yDesc,
     void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, means, y);
     if (!xDesc || !yDesc || !x || !y)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -118,7 +118,7 @@ cudnnStatus_t cudnnDivisiveNormalizationBackward(
     cudnnTensorDescriptor_t dxDesc,
     void* dx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(x, means, dy, dx);
     if (!xDesc || !dxDesc || !x || !dy || !dx)
         return CUDNN_STATUS_INVALID_VALUE;
 

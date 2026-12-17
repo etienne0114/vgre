@@ -292,13 +292,14 @@ and send host changes to the GPU before its next launch. A program that derefere
 (never resident) or set `VGRE_VULKAN_RESIDENT=0`. A chain of launches uploads each input once
 and downloads only what the program copies back (`test_vulkan_residency`, run with host import
 off so every Vulkan device takes this path). Library calls whose operands are all pointer arguments
-(cuBLAS, and cuDNN / cuSOLVER / cuFFT / cuRAND / legacy cuSPARSE calls of that shape) sync only
-the allocations those arguments point into (other GPU-written data stays on the GPU), and a graph launch syncs per node,
+(cuBLAS, and cuDNN / cuSOLVER / cuFFT / cuRAND / legacy cuSPARSE calls of that shape) and
+cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) sync only
+the allocations they use (other GPU-written data stays on the GPU), and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
 callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
-through pointer arrays or handles (batched pointer-array calls, cuSPARSE's generic API, cuDNN's
-RNN / dropout / attention / backend APIs, cublasLt, NCCL, cufftXt) bring everything back and
-re-upload it afterwards.
+through pointer arrays or other handles (batched pointer-array calls, cuDNN's RNN / dropout /
+attention / backend APIs, cublasLt, NCCL, cufftXt) bring everything back and re-upload it
+afterwards.
 
 `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris

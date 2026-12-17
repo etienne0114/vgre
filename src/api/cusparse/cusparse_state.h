@@ -5,11 +5,13 @@
 #include "vgre/api/cusparse_shim.h"
 #include "vgre/common/openmp_helper.h"
 #include "vgre/compiler/cpu_cuda_fp16.h"
+#include "vgre/core/device_residency.h"
 
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -114,4 +116,61 @@ inline int64_t getIdx(const void *arr, cusparseIndexType_t t, int64_t i) {
     return static_cast<const int32_t*>(arr)[i];
 }
 
+// ── GPU-resident memory (vgre/core/device_residency.h) ────────────────────────
+// A generic-API call's operands: its pointer arguments and the device arrays its
+// descriptors refer to. VGRE_SPARSE_OPERANDS(alpha, in(matA), in(vecX), out(vecY), ...)
+// syncs exactly those allocations (`in`: read; `out`: may be written, so also read).
+// ApiHostAccessHooks checks every named pointer and descriptor parameter is listed.
+enum class DescrKind { SpMat, DnVec, DnMat, SpVec };
+struct Operand { DescrKind kind; uintptr_t id; bool write; };
+inline Operand operand(cusparseSpMatDescr_t d, bool w) { return {DescrKind::SpMat, reinterpret_cast<uintptr_t>(d), w}; }
+inline Operand operand(cusparseDnVecDescr_t d, bool w) { return {DescrKind::DnVec, reinterpret_cast<uintptr_t>(d), w}; }
+inline Operand operand(cusparseDnMatDescr_t d, bool w) { return {DescrKind::DnMat, reinterpret_cast<uintptr_t>(d), w}; }
+inline Operand operand(cusparseSpVecDescr_t d, bool w) { return {DescrKind::SpVec, reinterpret_cast<uintptr_t>(d), w}; }
+template <typename D> Operand in(D d) { return operand(d, false); }
+template <typename D> Operand out(D d) { return operand(d, true); }
+
+// The device arrays of a sparse vector (defined with its map in cusparse_spvec.cpp).
+void spVecArrays(uintptr_t id, std::vector<const void*>& out);
+
+inline void hostOperand(const Operand& o) {
+    std::vector<const void*> arrays;
+    if (o.kind == DescrKind::SpVec) {
+        spVecArrays(o.id, arrays);
+    } else {
+        std::lock_guard<std::mutex> lk(g_descrMutex);
+        if (o.kind == DescrKind::SpMat) {
+            if (auto it = g_csrMats.find(o.id); it != g_csrMats.end())
+                arrays.insert(arrays.end(), {it->second.rowOffsets, it->second.colInd, it->second.values});
+            if (auto it = g_ellMats.find(o.id); it != g_ellMats.end())
+                arrays.insert(arrays.end(), {it->second.colInd, it->second.values});
+            if (auto it = g_bsrMats.find(o.id); it != g_bsrMats.end())
+                arrays.insert(arrays.end(), {it->second.bsrRowPtr, it->second.bsrColInd, it->second.values});
+        } else if (o.kind == DescrKind::DnVec) {
+            if (auto it = g_dnVecs.find(o.id); it != g_dnVecs.end()) arrays.push_back(it->second.values);
+        } else if (auto it = g_dnMats.find(o.id); it != g_dnMats.end()) {
+            arrays.push_back(it->second.values);
+        }
+    }
+    for (const void* a : arrays)
+        if (a) ::vgre::core::residency::callRange(a, 1, o.write);
+}
+template <typename T>
+inline void hostOperand(T* p) {
+    // a descriptor passed bare would be taken for a data pointer: wrap it in in() / out()
+    static_assert(!std::is_same<typename std::remove_cv<T>::type, cusparseSpMatDescr>::value &&
+                      !std::is_same<typename std::remove_cv<T>::type, cusparseDnVecDescr>::value &&
+                      !std::is_same<typename std::remove_cv<T>::type, cusparseDnMatDescr>::value &&
+                      !std::is_same<typename std::remove_cv<T>::type, cusparseSpVecDescr>::value,
+                  "name a cuSPARSE descriptor as vgre_sp::in(d) or vgre_sp::out(d)");
+    ::vgre::core::residency::hostPointer(p);
+}
+template <typename... A>
+inline void hostOperands(const A&... a) {
+    if (!::vgre::core::residency::anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostOperand(a), 0)...};
+}
+
 } // namespace vgre_sp
+
+#define VGRE_SPARSE_OPERANDS(...) ::vgre_sp::hostOperands(__VA_ARGS__)

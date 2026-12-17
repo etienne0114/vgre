@@ -79,7 +79,7 @@ cudnnStatus_t cudnnReduceTensor(
     const void* beta,
     cudnnTensorDescriptor_t cDesc, void* C)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!reduceDesc || !aDesc || !cDesc || !A || !C || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

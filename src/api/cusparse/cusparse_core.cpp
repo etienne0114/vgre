@@ -391,7 +391,7 @@ cusparseStatus_t cusparseSpMV_bufferSize(cusparseHandle_t /*h*/, cusparseOperati
                                           cusparseDnVecDescr_t /*vecX*/, const void * /*beta*/,
                                           cusparseDnVecDescr_t /*vecY*/, cudaDataType_t /*ct*/,
                                           size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -403,7 +403,7 @@ cusparseStatus_t cusparseSpMM_bufferSize(cusparseHandle_t /*h*/, cusparseOperati
                                           const void * /*beta*/, cusparseDnMatDescr_t /*matC*/,
                                           cudaDataType_t /*ct*/, cusparseSpMMAlg_t /*alg*/,
                                           size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -414,7 +414,7 @@ cusparseStatus_t cusparseSpMV(cusparseHandle_t /*h*/, cusparseOperation_t opA,
                               cusparseDnVecDescr_t vecX, const void *beta,
                               cusparseDnVecDescr_t vecY, cudaDataType_t computeType,
                               void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(vecX), vgre_sp::out(vecY));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     uintptr_t matId = reinterpret_cast<uintptr_t>(matA);
     auto xIt = g_dnVecs.find(reinterpret_cast<uintptr_t>(vecX));
@@ -551,7 +551,7 @@ cusparseStatus_t cusparseSpMM(cusparseHandle_t /*h*/, cusparseOperation_t opA,
                               const void *beta, cusparseDnMatDescr_t matC,
                               cudaDataType_t computeType,
                               cusparseSpMMAlg_t alg, void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     // All cuSPARSE SpMM algorithm tokens differ only in GPU scheduling strategy.
     // The CPU emulation uses the same row-by-row accumulation for every variant.
     (void)alg;
@@ -792,7 +792,7 @@ cusparseStatus_t cusparseCreateCoo(cusparseSpMatDescr_t *spMatDescr,
 
 // ── Stream (no-op in CPU model) ───────────────────────────────────────────────
 cusparseStatus_t cusparseSetStream(cusparseHandle_t /*h*/, void * /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 cusparseStatus_t cusparseGetStream(cusparseHandle_t /*h*/, void **stream) {
@@ -1046,7 +1046,7 @@ cusparseStatus_t cusparseSpMV_bsr(cusparseHandle_t /*h*/, cusparseOperation_t /*
                                    cusparseDnVecDescr_t vecX, const void *beta,
                                    cusparseDnVecDescr_t vecY, cudaDataType_t computeType,
                                    void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(vecX), vgre_sp::out(vecY));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto bIt = g_bsrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto xIt = g_dnVecs.find(reinterpret_cast<uintptr_t>(vecX));
@@ -1132,7 +1132,7 @@ cusparseStatus_t cusparseSpMM_bsr(cusparseHandle_t /*h*/, cusparseOperation_t /*
                                    cusparseDnMatDescr_t matB,
                                    const void *beta, cusparseDnMatDescr_t matC,
                                    cudaDataType_t computeType, void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto bsrIt = g_bsrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt   = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -1188,7 +1188,7 @@ cusparseStatus_t cusparseSpMM_batched_bufferSize(cusparseHandle_t /*h*/,
         cusparseDnMatDescr_t /*matB*/, const void* /*beta*/,
         cusparseDnMatDescr_t /*matC*/, cudaDataType_t /*ct*/,
         int /*batchCount*/, size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1210,7 +1210,7 @@ cusparseStatus_t cusparseSpMM_batched(cusparseHandle_t h,
         cusparseDnMatDescr_t matC, cudaDataType_t computeType,
         int batchCount, int64_t bStride, int64_t cStride,
         void *buffer) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, buffer, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     // For each batch, adjust B and C pointers and call single-batch SpMM
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -1270,7 +1270,7 @@ cusparseStatus_t cusparseSDDMM_bufferSize(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t /*matB*/, const void * /*beta*/,
     cusparseSpMatDescr_t /*matC*/, cudaDataType_t /*ct*/,
     cusparseSDDMMAlg_t /*alg*/, size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1281,7 +1281,7 @@ cusparseStatus_t cusparseSDDMM_preprocess(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t /*matB*/, const void * /*beta*/,
     cusparseSpMatDescr_t /*matC*/, cudaDataType_t /*ct*/,
     cusparseSDDMMAlg_t /*alg*/, void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 
@@ -1291,7 +1291,7 @@ cusparseStatus_t cusparseSDDMM(cusparseHandle_t /*h*/,
     cusparseDnMatDescr_t matB, const void *beta,
     cusparseSpMatDescr_t matC, cudaDataType_t computeType,
     cusparseSDDMMAlg_t /*alg*/, void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));

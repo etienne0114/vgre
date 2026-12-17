@@ -67,45 +67,79 @@ static std::vector<std::string> splitParams(std::string p) {
 //  - files whose calls reach device memory through handles (cuDNN's backend, graph, RNN,
 //    attention and dropout APIs, cufftXt) keep VGRE_HOST_ACCESS();
 //  - so do calls taking a handle that holds device pointers (cuSPARSE's generic-API
-//    descriptors, cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
+//    descriptors — not its SpGEMM / SpSV / SpSM algorithm descriptors, whose state VGRE
+//    keeps in host vectors and flags (cusparse_state.h, SpGEMMState), cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
 //    descriptors, NCCL communicators, cufftXt descriptors);
 //  - and every pointer parameter must point to plain values (numbers, complex, half; void
 //    for data) — a pointer to a struct or a handle may lead to more device memory.
 static const std::regex kArgsExcludedFile(
     R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cudnn_dropout|cudnn_rnn|cufft_xt)\.cpp$)");
 static const std::regex kHoldsPointers(
-    R"(\b(cusparse(?!MatDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt\w*|ncclComm_t)\b)");
+    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt\w*|ncclComm_t)\b)");
 static const std::regex kValuePointee(
     R"(^(void|bool|char|short|int|long|long long|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal)$)");
 
-// VGRE_HOST_ARGS(...) at src[j]: "" when it names every pointer parameter of `params`, all
-// of them point to plain values and no parameter is a handle holding device pointers, else
-// the reason.
+// cuSPARSE's generic-API descriptors: the data they refer to is synced by naming them as
+// vgre_sp::in(d) / vgre_sp::out(d) in VGRE_SPARSE_OPERANDS (cuSPARSE files only).
+static const std::regex kSparseData(R"(\bcusparse(Const)?(SpMat|DnVec|DnMat|SpVec)Descr_t\b)");
+static const std::regex kSparseFile(R"(.*/src/api/cusparse/[^/]*\.cpp$|^src/api/cusparse/[^/]*\.cpp$)");
+
+// A parameter's name, or "" when it has none (a commented-out name: the body cannot use
+// it, so the call cannot reach memory through it).
+static std::string paramName(const std::string& p) {
+    static const std::regex kIdent(R"([A-Za-z_]\w*)");
+    static const std::regex kTypeWord(
+        R"(const|volatile|struct|signed|unsigned|void|bool|char|short|int|long|float|double|size_t)");
+    const size_t star = p.find_last_of("*&");
+    const std::string tail = star == std::string::npos ? p : p.substr(star + 1);
+    std::vector<std::string> ids;
+    for (auto it = std::sregex_iterator(tail.begin(), tail.end(), kIdent); it != std::sregex_iterator(); ++it)
+        if (!std::regex_match(it->str(), kTypeWord)) ids.push_back(it->str());
+    if (star != std::string::npos) return ids.empty() ? "" : ids.back();
+    return ids.size() >= 2 ? ids.back() : "";   // a non-pointer: a type, then its name
+}
+
+// VGRE_HOST_ARGS(...) / VGRE_SPARSE_OPERANDS(...) at src[j]: "" when it names every named
+// pointer parameter of `params` (each pointing to plain values), every named cuSPARSE data
+// descriptor as in(d) / out(d) (VGRE_SPARSE_OPERANDS only), and no named parameter is any
+// other handle holding device pointers; else the reason.
 static std::string checkHostArgs(const std::string& rel, const std::string& src, size_t j,
-                                 const std::string& params) {
+                                 const std::string& params, bool sparse) {
     if (std::regex_match(rel, kArgsExcludedFile)) return "this file's calls reach device memory through handles";
-    const size_t open = j + std::strlen("VGRE_HOST_ARGS(");
-    const size_t close = src.find(')', open);
-    if (close == std::string::npos) return "an unterminated VGRE_HOST_ARGS";
+    if (sparse && !std::regex_match(rel, kSparseFile)) return "VGRE_SPARSE_OPERANDS outside cuSPARSE";
+    const char* macro = sparse ? "VGRE_SPARSE_OPERANDS(" : "VGRE_HOST_ARGS(";
+    const size_t open = j + std::strlen(macro);
+    int depth = 1;
+    size_t close = open;
+    for (; close < src.size() && depth; ++close) {
+        if (src[close] == '(') ++depth;
+        if (src[close] == ')') --depth;
+    }
+    if (depth) return std::string("an unterminated ") + macro;
     std::vector<std::string> named;
-    for (std::string a : splitParams(src.substr(open, close - open))) {
+    for (std::string a : splitParams(src.substr(open, close - 1 - open))) {
         a.erase(std::remove_if(a.begin(), a.end(), [](unsigned char c) { return std::isspace(c); }), a.end());
         named.push_back(a);
     }
+    auto has = [&](const std::string& n) { return std::find(named.begin(), named.end(), n) != named.end(); };
     for (const std::string& raw : splitParams(params)) {
         std::string p = raw;
         if (p.find_first_not_of(" \t\r\n") == std::string::npos || std::regex_match(p, std::regex(R"(\s*void\s*)")))
             continue;
+        const std::string name = paramName(p);
+        if (name.empty()) continue;   // unnamed: unused
+        if (std::regex_search(p, kSparseData)) {
+            if (!sparse) return "a handle holding device pointers (" + p + ")";
+            if (std::count(p.begin(), p.end(), '*')) return "a pointer to a descriptor (" + p + ") needs VGRE_HOST_ACCESS()";
+            if (!has("vgre_sp::in(" + name + ")") && !has("vgre_sp::out(" + name + ")"))
+                return "descriptor '" + name + "' is not named as vgre_sp::in/out in VGRE_SPARSE_OPERANDS";
+            continue;
+        }
         if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;
         if (std::count(p.begin(), p.end(), '*') > 1 || p.find('[') != std::string::npos)
             return "a pointer-array parameter (" + p + ") needs VGRE_HOST_ACCESS()";
-        static const std::regex kIdent(R"([A-Za-z_]\w*)");
-        std::string last;
-        for (auto it = std::sregex_iterator(p.begin(), p.end(), kIdent);
-             it != std::sregex_iterator(); ++it)
-            last = it->str();
         std::string pointee = p.substr(0, p.rfind('*'));
         pointee = std::regex_replace(pointee, std::regex(R"(\b(const|volatile|struct|signed|unsigned)\b)"), " ");
         {
@@ -115,9 +149,8 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
             pointee = joined.empty() ? "int" : joined;
         }
         if (!std::regex_match(pointee, kValuePointee))
-            return "pointer parameter '" + last + "' points to " + pointee + ", not plain values";
-        if (std::find(named.begin(), named.end(), last) == named.end())
-            return "pointer parameter '" + last + "' is not named in VGRE_HOST_ARGS";
+            return "pointer parameter '" + name + "' points to " + pointee + ", not plain values";
+        if (!has(name)) return "pointer parameter '" + name + "' is not named in " + std::string(macro) + ")";
     }
     return "";
 }
@@ -186,9 +219,10 @@ int main(int argc, char** argv) {
                             break;
                         }
                         const size_t open = lineStart + (size_t)m.position(0) + (size_t)m.length(0);
-                        if (src.compare(j, 15, "VGRE_HOST_ARGS(") == 0) {
+                        const bool sparseOps = src.compare(j, 21, "VGRE_SPARSE_OPERANDS(") == 0;
+                        if (sparseOps || src.compare(j, 15, "VGRE_HOST_ARGS(") == 0) {
                             ++precise;
-                            const std::string why = checkHostArgs(relS, src, j, src.substr(open, i - open));
+                            const std::string why = checkHostArgs(relS, src, j, src.substr(open, i - open), sparseOps);
                             if (!why.empty()) {
                                 std::printf("FAIL: %s: %s: %s\n", rel, name.c_str(), why.c_str());
                                 ++missing;
@@ -203,7 +237,7 @@ int main(int argc, char** argv) {
             lineStart = lineEnd + 1;
         }
     }
-    std::printf("%d files, %d API definitions, %d exempt, %d with VGRE_HOST_ARGS, %d missing the hook\n", files, defs,
+    std::printf("%d files, %d API definitions, %d exempt, %d with VGRE_HOST_ARGS / VGRE_SPARSE_OPERANDS, %d missing the hook\n", files, defs,
                 exempt, precise, missing);
     if (defs < 1000) { std::printf("FAIL: expected over 1000 API definitions (did the scan break?)\n"); return 1; }
     if (missing) return 1;

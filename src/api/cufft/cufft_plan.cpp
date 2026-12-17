@@ -133,7 +133,7 @@ cufftResult_t cufftGetStream(cufftHandle plan, void **stream) {
 }
 
 cufftResult_t cufftSetWorkArea(cufftHandle plan, void * /*workArea*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     // CPU runtime manages workspace internally — user-supplied buffer is ignored.

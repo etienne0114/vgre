@@ -138,7 +138,7 @@ cudnnStatus_t cudnnConvolutionForward(
     const void* beta,
     cudnnTensorDescriptor_t yDesc, void* y)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, w, beta, y);
     if (!xDesc || !wDesc || !convDesc || !yDesc || !x || !w || !y || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -314,7 +314,7 @@ cudnnStatus_t cudnnConvolutionBackwardData(
     const void* beta,
     cudnnTensorDescriptor_t dxDesc, void* dx)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, w, dy, beta, dx);
     if (!wDesc || !dyDesc || !convDesc || !dxDesc || !w || !dy || !dx || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -401,7 +401,7 @@ cudnnStatus_t cudnnConvolutionBackwardFilter(
     const void* beta,
     cudnnFilterDescriptor_t dwDesc, void* dw)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, x, dy, beta, dw);
     if (!xDesc || !dyDesc || !convDesc || !dwDesc || !x || !dy || !dw || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
 

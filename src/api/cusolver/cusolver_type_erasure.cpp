@@ -61,7 +61,7 @@ cusolverStatus_t cusolverDnXgetrf_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(workspaceInBytesOnDevice, workspaceInBytesOnHost);
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -88,7 +88,7 @@ cusolverStatus_t cusolverDnXgetrf(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, devIpiv, bufferOnDevice, devInfo);
     if (!A) return CUSOLVER_STATUS_INVALID_VALUE;
     // devIpiv is int64_t* in the X API; typed variants use int*.  Allocate a
     // temporary int array and copy back when done.
@@ -149,7 +149,7 @@ cusolverStatus_t cusolverDnXpotrf(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, bufferOnDevice, devInfo);
     if (!A) return CUSOLVER_STATUS_INVALID_VALUE;
     char uplo = fillModeToChar(fillMode);
     if (isFloat32(dataTypeA)) {
@@ -177,7 +177,7 @@ cusolverStatus_t cusolverDnXgesvd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(workspaceInBytesOnDevice, workspaceInBytesOnHost);
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     (void)jobu; (void)jobvt;
     int lwork = 0;
@@ -208,7 +208,7 @@ cusolverStatus_t cusolverDnXgesvd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, S, U, Vt, bufferOnDevice, devInfo);
     if (!A || !S) return CUSOLVER_STATUS_INVALID_VALUE;
     if (isFloat32(dataTypeA)) {
         int lwork = (int)(bufferOnDeviceBytes / sizeof(float));
@@ -240,7 +240,7 @@ cusolverStatus_t cusolverDnXsygvd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, workspaceInBytesOnDevice, workspaceInBytesOnHost);
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -361,7 +361,7 @@ cusolverStatus_t cusolverDnXsygvd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, B, W, bufferOnDevice, devInfo);
     if (!A || !B || !W) return CUSOLVER_STATUS_INVALID_VALUE;
     (void)itype;
 
@@ -418,7 +418,7 @@ cusolverStatus_t cusolverDnXsyevd_bufferSize(
     size_t* workspaceInBytesOnDevice,
     size_t* workspaceInBytesOnHost)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, workspaceInBytesOnDevice, workspaceInBytesOnHost);
     if (!workspaceInBytesOnDevice || !workspaceInBytesOnHost) return CUSOLVER_STATUS_INVALID_VALUE;
     int lwork = 0;
     cusolverStatus_t st;
@@ -444,7 +444,7 @@ cusolverStatus_t cusolverDnXsyevd(
     void* /*bufferOnHost*/,  size_t /*bufferOnHostBytes*/,
     int* devInfo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(A, W, bufferOnDevice, devInfo);
     if (!A || !W) return CUSOLVER_STATUS_INVALID_VALUE;
     if (isFloat32(dataTypeA)) {
         int lwork = (int)(bufferOnDeviceBytes / sizeof(float));

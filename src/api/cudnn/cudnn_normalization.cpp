@@ -31,7 +31,7 @@ cudnnStatus_t cudnnNormalizationForwardInference(
     const cudnnTensorDescriptor_t yDesc, void *y,
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, estimatedMean, estimatedVariance, z, y);
     if (!xDesc || !yDesc || !x || !y || !normScale || !normBias || !alpha || !beta)
         return CUDNN_STATUS_INVALID_VALUE;
     if (mode != CUDNN_NORM_PER_ACTIVATION && mode != CUDNN_NORM_PER_CHANNEL &&
@@ -172,7 +172,7 @@ cudnnStatus_t cudnnNormalizationForwardTraining(
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/,
     void * /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance, y);
     if (!xDesc || !yDesc || !x || !y || !normScale || !normBias)
         return CUDNN_STATUS_INVALID_VALUE;
     auto *t = reinterpret_cast<TensorDesc*>(xDesc);
@@ -287,7 +287,7 @@ cudnnStatus_t cudnnNormalizationBackward(
     void * /*workspace*/, size_t /*workspaceSizeInBytes*/,
     void * /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, normScale, normBias, resultBnScaleDiff, resultBnBiasDiff, savedMean, savedInvVariance);
     if (!xDesc || !dyDesc || !dxDesc || !x || !dy || !dx || !normScale)
         return CUDNN_STATUS_INVALID_VALUE;
     auto *t = reinterpret_cast<TensorDesc*>(xDesc);

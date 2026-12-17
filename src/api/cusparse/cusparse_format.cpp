@@ -119,7 +119,7 @@ cusparseStatus_t cusparseSparseToDense_bufferSize(cusparseHandle_t /*h*/,
                                                    cusparseDnMatDescr_t /*matB*/,
                                                    cusparseSparseToDenseAlg_t /*alg*/,
                                                    size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -129,7 +129,7 @@ cusparseStatus_t cusparseSparseToDense(cusparseHandle_t /*h*/,
                                         cusparseDnMatDescr_t matB,
                                         cusparseSparseToDenseAlg_t /*alg*/,
                                         void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -178,7 +178,7 @@ cusparseStatus_t cusparseDenseToSparse_bufferSize(cusparseHandle_t /*h*/,
                                                    cusparseSpMatDescr_t /*matB*/,
                                                    cusparseDenseToSparseAlg_t /*alg*/,
                                                    size_t *bufferSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(bufferSize);
     if (bufferSize) *bufferSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -188,7 +188,7 @@ cusparseStatus_t cusparseDenseToSparse_analysis(cusparseHandle_t /*h*/,
                                                  cusparseSpMatDescr_t matB,
                                                  cusparseDenseToSparseAlg_t /*alg*/,
                                                  void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -220,7 +220,7 @@ cusparseStatus_t cusparseDenseToSparse_compress(cusparseHandle_t /*h*/,
                                                  cusparseSpMatDescr_t matB,
                                                  cusparseDenseToSparseAlg_t /*alg*/,
                                                  void * /*buffer*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB));
     std::lock_guard<std::mutex> lk(g_descrMutex);
     auto aIt = g_dnMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matB));

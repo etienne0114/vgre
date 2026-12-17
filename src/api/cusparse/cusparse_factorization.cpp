@@ -593,7 +593,7 @@ cusparseStatus_t cusparseSpGEMM_workEstimation(cusparseHandle_t /*h*/,
         cusparseSpMatDescr_t matC, cudaDataType_t /*ct*/,
         cusparseSpGEMMAlg_t /*alg*/, cusparseSpGEMMDescr_t spgemmDescr,
         size_t *bufferSize1, void * /*externalBuffer1*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize1, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     std::lock_guard<std::mutex> lkD(g_descrMutex);
     auto aIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matA));
     auto bIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matB));
@@ -661,7 +661,7 @@ cusparseStatus_t cusparseSpGEMM_compute(cusparseHandle_t /*h*/,
         cusparseSpMatDescr_t matC, cudaDataType_t computeType,
         cusparseSpGEMMAlg_t /*alg*/, cusparseSpGEMMDescr_t spgemmDescr,
         size_t *bufferSize2, void * /*externalBuffer2*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize2, alpha, beta, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     if (bufferSize2) *bufferSize2 = 0;
 
     std::lock_guard<std::mutex> lkD(g_descrMutex);
@@ -769,7 +769,7 @@ cusparseStatus_t cusparseSpGEMM_copy(cusparseHandle_t /*h*/,
         cusparseSpMatDescr_t /*matB*/, const void *beta,
         cusparseSpMatDescr_t matC, cudaDataType_t computeType,
         cusparseSpGEMMAlg_t /*alg*/, cusparseSpGEMMDescr_t spgemmDescr) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(beta, vgre_sp::out(matC));
     std::lock_guard<std::mutex> lkD(g_descrMutex);
     auto cIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matC));
     if (cIt == g_csrMats.end()) return CUSPARSE_STATUS_INVALID_VALUE;
@@ -879,7 +879,7 @@ cusparseStatus_t cusparseSpGEMMreuse_workEstimation(
         cusparseSpMatDescr_t matC, cusparseSpGEMMAlg_t alg,
         cusparseSpGEMMDescr_t spgemmDescr,
         size_t *bufferSize1, void *externalBuffer1) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize1, externalBuffer1, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     // Reuse the one-shot symbolic phase; it ignores alpha/beta/computeType.
     float dummy = 0.0f;
     return cusparseSpGEMM_workEstimation(h, opA, opB, &dummy, matA, matB, &dummy,
@@ -897,7 +897,7 @@ cusparseStatus_t cusparseSpGEMMreuse_nnz(
         size_t *bufferSize2, void * /*externalBuffer2*/,
         size_t *bufferSize3, void * /*externalBuffer3*/,
         size_t *bufferSize4, void * /*externalBuffer4*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize4, bufferSize3, bufferSize2, vgre_sp::out(matC));
     std::lock_guard<std::mutex> lkG(g_spgemmMutex);
     auto stIt = g_spgemmStates.find(reinterpret_cast<uintptr_t>(spgemmDescr));
     if (stIt == g_spgemmStates.end() || !stIt->second.symbolicDone) {
@@ -931,7 +931,7 @@ cusparseStatus_t cusparseSpGEMMreuse_copy(
         cusparseSpMatDescr_t matC, cusparseSpGEMMAlg_t /*alg*/,
         cusparseSpGEMMDescr_t spgemmDescr,
         size_t *bufferSize5, void * /*externalBuffer5*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(bufferSize5, vgre_sp::out(matC));
     if (bufferSize5) *bufferSize5 = 0;
     std::lock_guard<std::mutex> lkD(g_descrMutex);
     auto cIt = g_csrMats.find(reinterpret_cast<uintptr_t>(matC));
@@ -956,7 +956,7 @@ cusparseStatus_t cusparseSpGEMMreuse_compute(
         const void *alpha, cusparseSpMatDescr_t matA, cusparseSpMatDescr_t matB,
         const void *beta, cusparseSpMatDescr_t matC, cudaDataType_t computeType,
         cusparseSpGEMMAlg_t alg, cusparseSpGEMMDescr_t spgemmDescr) {
-  VGRE_HOST_ACCESS();
+  VGRE_SPARSE_OPERANDS(alpha, beta, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     // Resolve C and snapshot its current values (needed only for beta != 0).
     std::vector<double> oldRe, oldIm;
     bool wantBeta = false;
@@ -1068,7 +1068,7 @@ cusparseStatus_t cusparseScsrilu02_bufferSize(cusparseHandle_t /*h*/, int /*m*/,
         const cusparseSpMatDescr_t /*descr*/, float * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csrilu02Info_t /*info*/, int *pBufSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(pBufSize);
     if (pBufSize) *pBufSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1076,7 +1076,7 @@ cusparseStatus_t cusparseDcsrilu02_bufferSize(cusparseHandle_t /*h*/, int /*m*/,
         const cusparseSpMatDescr_t /*descr*/, double * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csrilu02Info_t /*info*/, int *pBufSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(pBufSize);
     if (pBufSize) *pBufSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1084,14 +1084,14 @@ cusparseStatus_t cusparseScsrilu02_analysis(cusparseHandle_t /*h*/, int /*m*/, i
         const cusparseSpMatDescr_t /*d*/, const float * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csrilu02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 cusparseStatus_t cusparseDcsrilu02_analysis(cusparseHandle_t /*h*/, int /*m*/, int /*nnz*/,
         const cusparseSpMatDescr_t /*d*/, const double * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csrilu02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 // cusparseScsrilu02 / cusparseDcsrilu02 implement ILU(0) — zero fill-in,
@@ -1103,7 +1103,7 @@ cusparseStatus_t cusparseScsrilu02(cusparseHandle_t /*h*/, int m, int nnz,
         const cusparseSpMatDescr_t /*d*/,
         float *csrVal, const int *rowPtr, const int *colInd,
         csrilu02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(csrVal, rowPtr, colInd);
     // ILU(0): zero-fill in-place factorization preserving original sparsity.
     // Complexity: O(nnz * max_row_len). No pivoting — preserves sparsity invariant.
     cusparseStatus_t factSt = ilu0_csr<float>(m, nnz, csrVal, rowPtr, colInd, 0);
@@ -1114,7 +1114,7 @@ cusparseStatus_t cusparseDcsrilu02(cusparseHandle_t /*h*/, int m, int nnz,
         const cusparseSpMatDescr_t /*d*/,
         double *csrVal, const int *rowPtr, const int *colInd,
         csrilu02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(csrVal, rowPtr, colInd);
     cusparseStatus_t factSt = ilu0_csr<double>(m, nnz, csrVal, rowPtr, colInd, 0);
     if (factSt != CUSPARSE_STATUS_SUCCESS) return factSt;
     return ilu0_residual_check<double>(m, csrVal, rowPtr, colInd);
@@ -1136,7 +1136,7 @@ cusparseStatus_t cusparseScsric02_bufferSize(cusparseHandle_t /*h*/, int /*m*/, 
         const cusparseSpMatDescr_t /*d*/, float * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csric02Info_t /*info*/, int *pBufSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(pBufSize);
     if (pBufSize) *pBufSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1144,7 +1144,7 @@ cusparseStatus_t cusparseDcsric02_bufferSize(cusparseHandle_t /*h*/, int /*m*/, 
         const cusparseSpMatDescr_t /*d*/, double * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csric02Info_t /*info*/, int *pBufSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(pBufSize);
     if (pBufSize) *pBufSize = 0;
     return CUSPARSE_STATUS_SUCCESS;
 }
@@ -1152,28 +1152,28 @@ cusparseStatus_t cusparseScsric02_analysis(cusparseHandle_t /*h*/, int /*m*/, in
         const cusparseSpMatDescr_t /*d*/, const float * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csric02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 cusparseStatus_t cusparseDcsric02_analysis(cusparseHandle_t /*h*/, int /*m*/, int /*nnz*/,
         const cusparseSpMatDescr_t /*d*/, const double * /*val*/,
         const int * /*rowPtr*/, const int * /*colInd*/,
         csric02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     return CUSPARSE_STATUS_SUCCESS;
 }
 cusparseStatus_t cusparseScsric02(cusparseHandle_t /*h*/, int m, int nnz,
         const cusparseSpMatDescr_t /*d*/,
         float *csrVal, const int *rowPtr, const int *colInd,
         csric02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(csrVal, rowPtr, colInd);
     return ic0_csr<float>(m, nnz, csrVal, rowPtr, colInd, 0);
 }
 cusparseStatus_t cusparseDcsric02(cusparseHandle_t /*h*/, int m, int nnz,
         const cusparseSpMatDescr_t /*d*/,
         double *csrVal, const int *rowPtr, const int *colInd,
         csric02Info_t /*info*/, int /*policy*/, void * /*buf*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(csrVal, rowPtr, colInd);
     return ic0_csr<double>(m, nnz, csrVal, rowPtr, colInd, 0);
 }
 

@@ -375,7 +375,7 @@ cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
     void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
     void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, beta, x, z, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
     if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)
@@ -440,7 +440,7 @@ cudnnStatus_t cudnnBatchNormalizationBackwardEx(
     void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
     void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, scale, bias, dScale, dBias, savedMean, savedInvVariance);
     if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
         bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)

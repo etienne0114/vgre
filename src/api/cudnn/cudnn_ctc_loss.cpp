@@ -159,7 +159,7 @@ cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int blankLabel,
 
 cudnnStatus_t cudnnGetCTCLossDescriptorEx(void* ctcDesc, int* blankLabel,
                                           int* /*gradMode*/, int* /*paddingMode*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc, blankLabel);
     if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
     *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
     return CUDNN_STATUS_SUCCESS;
@@ -175,7 +175,7 @@ cudnnStatus_t cudnnGetCTCLossWorkspaceSize(
     void* ctcDesc,
     size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(ctcDesc, sizeInBytes);
     if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
     // Workspace is not used in our reference implementation (allocs internally)
     *sizeInBytes = 0;
@@ -196,7 +196,7 @@ cudnnStatus_t cudnnCTCLoss(
     const void* gradientsDesc,
     void* gradients)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(probsDesc, probs, labels, labelLengths, inputLengths, ctcDesc, costs, gradientsDesc, gradients);
     if (!probsDesc || !probs || !labels || !labelLengths || !inputLengths ||
         !ctcDesc || !costs || !gradientsDesc || !gradients)
         return CUDNN_STATUS_INVALID_VALUE;
