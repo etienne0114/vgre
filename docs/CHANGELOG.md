@@ -4,6 +4,22 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-17 — cublasLtMatmul syncs only its operands and its descriptor's pointers
+
+- `VGRE_LT_OPERANDS(...)` (`src/api/cublaslt/cublaslt_state.h`): `cublasLtMatmul` lists its
+  pointer arguments and its matmul descriptor as `vgre_lt::desc(d)`. The descriptor's bias and
+  A / B / C / D scale pointers are synced for reading, its amax and epilogue-aux pointers as
+  written; nothing else. Matrix layouts and preferences hold no pointers. A descriptor passed
+  bare does not compile. 416 entry points now sync only their operands.
+- `ApiHostAccessHooks` takes its operand macros from one table (`VGRE_SPARSE_OPERANDS`,
+  `VGRE_LT_OPERANDS`) and requires every named descriptor of the macro's kind to be wrapped.
+- `test_cublaslt` installs a recording hook set (the interface the Vulkan and Metal tiers use)
+  and checks a matmul with bias, epilogue-aux, amax and A-scale pointers syncs each operand in
+  the right direction, never syncs everything, leaves an unrelated buffer alone and still gives
+  the right result. (cublasLt is built only into `libvgre_cudart`, so the GPU residency tests
+  cannot call it.) Mutations caught: the full hook back, descriptor reads skipped, aux / amax
+  marked read-only, `D` or the descriptor dropped from the list (also rejected by the source check).
+
 ## 2026-12-17 — cuSPARSE's generic API syncs only its descriptors' arrays
 
 - `VGRE_SPARSE_OPERANDS(...)` (`src/api/cusparse/cusparse_state.h`): a generic-API call lists

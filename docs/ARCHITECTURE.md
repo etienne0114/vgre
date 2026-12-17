@@ -118,12 +118,14 @@ all pointer arguments (cuBLAS, cuDNN, cuSOLVER, cuFFT, cuRAND and legacy cuSPARS
 cannot be used): only the allocations they point into are synced, a pointer to const only read.
 cuSPARSE's generic API starts with `VGRE_SPARSE_OPERANDS(...)`, which also names each sparse /
 dense matrix and vector descriptor as `vgre_sp::in(d)` or `vgre_sp::out(d)` and syncs the device
-arrays it refers to. 415 entry points sync this way. `ApiHostAccessHooks` enforces where that is
+arrays it refers to; `cublasLtMatmul` starts with `VGRE_LT_OPERANDS(...)`, naming its matmul
+descriptor as `vgre_lt::desc(d)` so the bias, scale, amax and epilogue-aux pointers it holds are
+synced. 416 entry points sync this way. `ApiHostAccessHooks` enforces where that is
 allowed: every named pointer parameter listed and pointing to plain values (numbers, complex,
-half; `void` for data), every named cuSPARSE data descriptor listed, no other handle that holds
-device pointers (cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt,
-NCCL, cufftXt), and none in the files whose calls reach memory through handles; a pointer to a
-pointer, or a bare descriptor in `VGRE_SPARSE_OPERANDS`, does not compile. Managed memory never stays
+half; `void` for data), every named cuSPARSE data descriptor and cublasLt matmul descriptor listed, no other handle that holds
+device pointers (cuDNN dropout / RNN / attention / backend / fused-op descriptors, other cublasLt
+handles, NCCL, cufftXt), and none in the files whose calls reach memory through handles; a pointer to a
+pointer, or a bare descriptor in an operand macro, does not compile. Managed memory never stays
 resident; `VGRE_VULKAN_RESIDENT=0` turns residency off. The model's routed MoE experts can run on this tier too
 (`GPT::set_expert_backend`, `src/xla/model/moe_vulkan.cpp`): all routed rows of a layer go
 through two in-tree expert kernels in the active weight format, with routing and the gated

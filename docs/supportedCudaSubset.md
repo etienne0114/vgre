@@ -293,12 +293,13 @@ and send host changes to the GPU before its next launch. A program that derefere
 and downloads only what the program copies back (`test_vulkan_residency`, run with host import
 off so every Vulkan device takes this path). Library calls whose operands are all pointer arguments
 (cuBLAS, and cuDNN / cuSOLVER / cuFFT / cuRAND / legacy cuSPARSE calls of that shape) and
-cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) sync only
+cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) and
+`cublasLtMatmul` (plus the bias / scale / amax / aux pointers in its descriptor) sync only
 the allocations they use (other GPU-written data stays on the GPU), and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
 callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
 through pointer arrays or other handles (batched pointer-array calls, cuDNN's RNN / dropout /
-attention / backend APIs, cublasLt, NCCL, cufftXt) bring everything back and re-upload it
+attention / backend APIs, NCCL, cufftXt) bring everything back and re-upload it
 afterwards.
 
 `test_vulkan_backend` compares every case

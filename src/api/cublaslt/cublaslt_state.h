@@ -3,11 +3,13 @@
 #pragma once
 
 #include "vgre/api/cublaslt_shim.h"
+#include "vgre/core/device_residency.h"
 
 #include <cstdint>
 #include <cstring>
 #include <list>
 #include <mutex>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -113,4 +115,42 @@ inline void freeHandle(uintptr_t h) {
     g_handles.erase(h);
 }
 
+// ── GPU-resident memory (vgre/core/device_residency.h) ────────────────────────
+// cublasLtMatmul's operands: its pointer arguments and the pointers its matmul descriptor
+// carries — bias and the A/B/C/D scales are read, the amax and epilogue-aux outputs may be
+// written (a backward epilogue reads its aux input: syncing it as written covers that).
+// VGRE_LT_OPERANDS(alpha, A, ..., vgre_lt::desc(matmulDesc)) syncs exactly those
+// allocations; ApiHostAccessHooks checks every named pointer and the descriptor are listed.
+struct DescOperand { uintptr_t id; };
+inline DescOperand desc(cublasLtMatmulDesc_t d) { return {reinterpret_cast<uintptr_t>(d)}; }
+inline void hostOperand(const DescOperand& o) {
+    const void* reads[5] = {};
+    const void* writes[2] = {};
+    {
+        std::lock_guard<std::mutex> lk(g_ltMutex);
+        auto it = g_matmulDescs.find(o.id);
+        if (it == g_matmulDescs.end()) return;
+        const MatmulDesc& d = it->second;
+        reads[0] = d.biasPtr; reads[1] = d.aScalePtr; reads[2] = d.bScalePtr;
+        reads[3] = d.cScalePtr; reads[4] = d.dScalePtr;
+        writes[0] = d.amaxDPtr; writes[1] = d.epilogueAuxPtr;
+    }
+    for (const void* p : reads) if (p) ::vgre::core::residency::callRange(p, 1, false);
+    for (const void* p : writes) if (p) ::vgre::core::residency::callRange(p, 1, true);
+}
+template <typename T>
+inline void hostOperand(T* p) {
+    static_assert(!std::is_same<typename std::remove_cv<T>::type,
+                                typename std::remove_pointer<cublasLtMatmulDesc_t>::type>::value,
+                  "name a matmul descriptor as vgre_lt::desc(d)");
+    ::vgre::core::residency::hostPointer(p);
+}
+template <typename... A>
+inline void hostOperands(const A&... a) {
+    if (!::vgre::core::residency::anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostOperand(a), 0)...};
+}
+
 } // namespace vgre_lt
+
+#define VGRE_LT_OPERANDS(...) ::vgre_lt::hostOperands(__VA_ARGS__)

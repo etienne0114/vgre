@@ -2,7 +2,9 @@
 // FP16 compute path, descriptor lifecycle.
 
 #include "vgre/api/cublaslt_shim.h"
+#include "vgre/core/device_residency.h"   // the tier interface the operand sync calls
 #include "vgre/core/math/fp_quant_gemm.h"   // Track 17 — FP8 codecs for input/reference
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
@@ -413,6 +415,76 @@ int test_fp4_matmul() {
     return 0;
 }
 
+// ── 14. GPU-resident operands ────────────────────────────────────────────────
+// A GPU tier keeps device memory resident and syncs an allocation only when a host-side
+// call reaches it. cublasLtMatmul names its operands (VGRE_LT_OPERANDS): its pointer
+// arguments and the pointers its descriptor carries. A recording hook set (the same
+// interface the Vulkan and Metal tiers install) checks each operand is synced with the
+// right direction, that the call never falls back to syncing everything, and that an
+// unrelated allocation is left alone. Runs last: hook sets cannot be uninstalled.
+namespace {
+struct Synced { const void* p; bool write; };
+std::vector<Synced> g_synced;
+int g_syncAll = 0;
+void recAll() { ++g_syncAll; }
+void recRange(const void* p, size_t, bool write) { g_synced.push_back({p, write}); }
+void recRelease(const void*, size_t) {}
+const vgre::core::residency::Hooks kRecorder = {recAll, recRange, recRelease};
+int syncedAs(const void* p) {   // -1 not synced, 0 read, 1 written
+    int r = -1;
+    for (const Synced& s : g_synced) if (s.p == p) r = std::max(r, s.write ? 1 : 0);
+    return r;
+}
+}  // namespace
+
+int test_resident_operands() {
+    vgre::core::residency::install(&kRecorder);
+    cublasLtHandle_t h = nullptr;
+    cublasLtCreate(&h);
+    cublasLtMatmulDesc_t desc = nullptr;
+    cublasLtMatrixLayout_t lay = nullptr;
+    cublasLtMatmulDescCreate(&desc, CUBLAS_COMPUTE_32F, CUDA_R_32F);
+    cublasLtMatrixLayoutCreate(&lay, CUDA_R_32F, 2, 2, 2);
+
+    float bias[2] = {10.f, 20.f}, aux[4] = {}, amax = 0.f, aScale = 1.f, unrelated[4] = {};
+    const void* biasPtr = bias;
+    void* auxPtr = aux;
+    void* amaxPtr = &amax;
+    const void* aScalePtr = &aScale;
+    cublasLtEpilogue_t ep = CUBLASLT_EPILOGUE_RELU_BIAS;
+    cublasLtMatmulDescSetAttribute(desc, CUBLASLT_MATMUL_DESC_EPILOGUE, &ep, sizeof(ep));
+    cublasLtMatmulDescSetAttribute(desc, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &biasPtr, sizeof(void*));
+    cublasLtMatmulDescSetAttribute(desc, CUBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER, &auxPtr, sizeof(void*));
+    cublasLtMatmulDescSetAttribute(desc, CUBLASLT_MATMUL_DESC_AMAX_D, &amaxPtr, sizeof(void*));
+    cublasLtMatmulDescSetAttribute(desc, CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &aScalePtr, sizeof(void*));
+
+    float A[] = {1.f, 0.f, 0.f, 1.f}, B[] = {1.f, 0.f, 0.f, 1.f}, C[4] = {}, D[4] = {};
+    float alpha = 1.0f, beta = 0.0f;
+    g_synced.clear();
+    g_syncAll = 0;
+    if (cublasLtMatmul(h, desc, &alpha, A, lay, B, lay, &beta, C, lay, D, lay, nullptr, nullptr, 0, nullptr) !=
+        CUBLAS_STATUS_SUCCESS) FAIL("resident operands: matmul");
+    if (g_syncAll != 0) FAIL("resident operands: cublasLtMatmul synced everything");
+    if (syncedAs(A) != 0 || syncedAs(B) != 0) FAIL("resident operands: A/B not synced for reading");
+    if (syncedAs(&alpha) != 0 || syncedAs(&beta) != 0) FAIL("resident operands: alpha/beta not synced");
+    if (syncedAs(D) != 1) FAIL("resident operands: D not synced as written");
+    if (syncedAs(C) < 0) FAIL("resident operands: C not synced");
+    if (syncedAs(bias) != 0) FAIL("resident operands: descriptor's bias not synced for reading");
+    if (syncedAs(&aScale) != 0) FAIL("resident operands: descriptor's A scale not synced for reading");
+    if (syncedAs(aux) != 1) FAIL("resident operands: descriptor's epilogue aux not synced as written");
+    if (syncedAs(&amax) != 1) FAIL("resident operands: descriptor's amax not synced as written");
+    if (syncedAs(unrelated) != -1) FAIL("resident operands: an unrelated allocation was synced");
+    // C = I + bias per row, ReLU keeps it: col-major {11, 20, 10, 21}.
+    if (!NEAR(D[0], 11.f, 1e-4) || !NEAR(D[1], 20.f, 1e-4) || !NEAR(D[2], 10.f, 1e-4) || !NEAR(D[3], 21.f, 1e-4))
+        FAIL("resident operands: result");
+
+    cublasLtMatmulDescDestroy(desc);
+    cublasLtMatrixLayoutDestroy(lay);
+    cublasLtDestroy(h);
+    PASS("cublasLtMatmul syncs exactly its operands and descriptor pointers");
+    return 0;
+}
+
 int main() {
     std::cout << "=== cuBLASLt Shim Functional Tests ===\n";
     int rc = 0;
@@ -429,6 +501,7 @@ int main() {
     rc |= test_algo_heuristics_plural();
     rc |= test_fp8_matmul();
     rc |= test_fp4_matmul();
+    rc |= test_resident_operands();   // last: installs a hook set
     if (rc == 0) std::cout << "\nAll cuBLASLt tests passed!\n";
     return rc;
 }

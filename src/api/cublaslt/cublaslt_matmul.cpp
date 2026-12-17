@@ -112,7 +112,7 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t /*lightHandle*/,
                               void *D, cublasLtMatrixLayout_t Ddesc,
                               const void * /*algo*/, void * /*workspace*/,
                               size_t /*workspaceSizeInBytes*/, void * /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_LT_OPERANDS(alpha, A, B, beta, C, D, vgre_lt::desc(matmulDesc));
     if (!matmulDesc || !alpha || !A || !B || !C) return CUBLAS_STATUS_INVALID_VALUE;
 
     std::lock_guard<std::mutex> lk(g_ltMutex);
