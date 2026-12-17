@@ -29,6 +29,9 @@ typedef void* cublasHandle_t;
 int cublasCreate_v2(cublasHandle_t* handle);
 int cublasDestroy_v2(cublasHandle_t handle);
 int cublasSscal_v2(cublasHandle_t handle, int n, const float* alpha, float* x, int incx);
+int cublasSgemmBatched(cublasHandle_t handle, int transa, int transb, int m, int n, int k, const float* alpha,
+                       const float* const Aarray[], int lda, const float* const Barray[], int ldb, const float* beta,
+                       float* const Carray[], int ldc, int batchCount);
 typedef void* cudnnHandle_t;
 typedef void* cudnnTensorDescriptor_t;
 int cudnnCreate(cudnnHandle_t* handle);
@@ -326,6 +329,67 @@ int main() {
         vgre_free(dO);
         vgre_free(dC);
         vgre_free(dR);
+    }
+
+    // 6g. A batched cuBLAS call syncs the pointer arrays (here device memory themselves)
+    //     and the allocations their entries point into: N 1x1 GEMMs o[i] += y[i] * x[i]
+    //     with y and o GPU-written give the right result, and z stays on the GPU.
+    {
+        void *dO = nullptr, *dA = nullptr, *dB = nullptr, *dC = nullptr;
+        const size_t ptrBytes = N * sizeof(float*);
+        CHECK(vgre_malloc(&dO, kBytes) == VGRE_SUCCESS && vgre_malloc(&dA, ptrBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&dB, ptrBytes) == VGRE_SUCCESS && vgre_malloc(&dC, ptrBytes) == VGRE_SUCCESS,
+              "malloc batched operands");
+        std::vector<const float*> pa(N), pb(N);
+        std::vector<float*> pc(N);
+        for (int i = 0; i < N; ++i) {
+            pa[(size_t)i] = static_cast<const float*>(dy) + i;
+            pb[(size_t)i] = static_cast<const float*>(dx) + i;
+            pc[(size_t)i] = static_cast<float*>(dO) + i;
+        }
+        CHECK(vgre_memcpy(dA, pa.data(), ptrBytes, VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS &&
+                  vgre_memcpy(dB, pb.data(), ptrBytes, VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS &&
+                  vgre_memcpy(dC, pc.data(), ptrBytes, VGRE_MEMCPY_HOST_TO_DEVICE) == VGRE_SUCCESS,
+              "pointer arrays H2D");
+        h2d(dO, std::vector<float>(N, 0.0f));
+        cublasHandle_t bh = nullptr;
+        CHECK(cublasCreate_v2(&bh) == 0, "cublasCreate for the batched call");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, dy), "launch on y (the A matrices)"); step(1.0f);
+        CHECK(saxpy(1.0f, dx, dO), "launch on o (the C matrices)");
+        const float one = 1.0f;
+        uint64_t upB0, downB0, heldB0;
+        stats(upB0, downB0, heldB0);
+        CHECK(cublasSgemmBatched(bh, 0, 0, 1, 1, 1, &one, static_cast<const float* const*>(dA), 1,
+                                 static_cast<const float* const*>(dB), 1, &one, static_cast<float* const*>(dC), 1,
+                                 N) == 0,
+              "cublasSgemmBatched");
+        uint64_t upB1, downB1, heldB1;
+        stats(upB1, downB1, heldB1);
+        CHECK(downB1 - downB0 == 2, "the batched call brings back only y and o");
+        CHECK(saxpy(1.0f, dx, dO), "launch on o after the batched call");
+        const std::vector<float> got = d2h(dO);
+        bool ok = true;
+        for (int i = 0; i < N && ok; ++i) {
+            const float w = want[(size_t)i] * hx[(size_t)i] + hx[(size_t)i] + hx[(size_t)i];
+            if (std::fabs(got[(size_t)i] - w) > 1e-5f * (1.0f + std::fabs(w))) {
+                std::printf("  batched GEMM: element %d is %g, expected %g\n", i, got[(size_t)i], w);
+                ok = false;
+            }
+        }
+        CHECK(ok, "batched GEMM through pointer arrays to GPU-written allocations");
+        uint64_t upB2, downB2, heldB2;
+        stats(upB2, downB2, heldB2);
+        CHECK(same(d2h(dz), wantZ, "z after the batched call"), "z after the batched call");
+        uint64_t upB3, downB3, heldB3;
+        stats(upB3, downB3, heldB3);
+        CHECK(downB3 - downB2 == 1, "z was still on the GPU after the batched call");
+        cublasDestroy_v2(bh);
+        vgre_free(dC);
+        vgre_free(dB);
+        vgre_free(dA);
+        vgre_free(dO);
     }
 
     // 6c. A graph — kernel, memset, kernel, D2H copy — replayed: each node syncs what it

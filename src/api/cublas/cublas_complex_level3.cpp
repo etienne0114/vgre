@@ -723,7 +723,7 @@ cublasStatus_t cublasCgemmBatched(
     cuComplex* const Carray[], int ldc,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle || !Aarray || !Barray || !Carray || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
@@ -778,7 +778,7 @@ cublasStatus_t cublasZgemmBatched(
     cuDoubleComplex* const Carray[], int ldc,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle || !Aarray || !Barray || !Carray || !alpha || !beta || batchCount <= 0)
         return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {

@@ -4,6 +4,25 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-17 — Batched calls sync only what their pointer arrays point to
+
+- `VGRE_PTR_ARRAY(array, count)` inside `VGRE_HOST_ARGS` (`vgre/core/device_residency.h`): the
+  pointer array itself is synced for reading first (it may be device memory), then the
+  allocation each entry points into, written unless the entries point to const; a run of
+  identical entries is synced once. 35 more entry points use it: cuBLAS `gemmBatched` (S / D /
+  C / Z / H / `Ex`), `cublasGemmGroupedBatchedEx` (the arrays' length is the sum of the group
+  sizes), `trsm` / `syrk` / `syr2k` / `trmm` / `symm` / `trsv` / `hemm` / `herk` / `her2k`
+  `Batched`, and cuSOLVER `geqrf` / `potrf` / `getrf` / `getrs` `Batched`. 451 entry points now
+  sync only their operands.
+- `ApiHostAccessHooks` requires every pointer-array parameter to be listed as
+  `VGRE_PTR_ARRAY(name, count)` with entries pointing to plain values; a plain pointer to a
+  pointer still does not compile.
+- `test_vulkan_residency` / `test_metal_residency`: `cublasSgemmBatched` with its three pointer
+  arrays in device memory and entries pointing into GPU-written allocations gives the right
+  result, brings back only those two allocations and leaves an unrelated one on the GPU.
+  Mutations caught: the full hook back, entries not synced, entries marked read-only, `Carray`
+  dropped from the list (rejected by the source check).
+
 ## 2026-12-17 — cublasLtMatmul syncs only its operands and its descriptor's pointers
 
 - `VGRE_LT_OPERANDS(...)` (`src/api/cublaslt/cublaslt_state.h`): `cublasLtMatmul` lists its

@@ -543,7 +543,7 @@ cusolverStatus_t cusolverDnSgeqrfBatched(cusolverDnHandle_t /*handle*/,
                                           float **Aarray, int lda,
                                           float **TauArray,
                                           int *info, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!Aarray || !TauArray || !info || m <= 0 || n <= 0 || lda < m || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -569,7 +569,7 @@ cusolverStatus_t cusolverDnDgeqrfBatched(cusolverDnHandle_t /*handle*/,
                                           double **Aarray, int lda,
                                           double **TauArray,
                                           int *info, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!Aarray || !TauArray || !info || m <= 0 || n <= 0 || lda < m || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -1067,7 +1067,7 @@ cusolverStatus_t cusolverSpDcsreigvsi(cusolverSpHandle_t /*h*/, int m, int nnz,
 cusolverStatus_t cusolverDnSpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, float **Aarray, int lda,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnSpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1078,7 +1078,7 @@ cusolverStatus_t cusolverDnSpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnDpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, double **Aarray, int lda,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnDpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1096,7 +1096,7 @@ cusolverStatus_t cusolverDnDpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnCpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, float **Aarray, int lda,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnCpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1113,7 +1113,7 @@ cusolverStatus_t cusolverDnCpotrfBatched(cusolverDnHandle_t h, char uplo,
 cusolverStatus_t cusolverDnZpotrfBatched(cusolverDnHandle_t h, char uplo,
                                           int n, double **Aarray, int lda,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     if (!Aarray || !infoArray || n <= 0 || batchSize <= 0) return CUSOLVER_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchSize; ++b) {
         cusolverStatus_t s = cusolverDnZpotrf(h, uplo, n, Aarray[b], lda, nullptr, 0, &infoArray[b]);
@@ -1133,7 +1133,7 @@ cusolverStatus_t cusolverDnSgetrfBatched(cusolverDnHandle_t /*handle*/,
                                           float **Aarray, int lda,
                                           int *PivotArray,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), PivotArray, infoArray);
     if (!Aarray || !infoArray || n <= 0 || lda < n || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<int> local_piv;
@@ -1152,7 +1152,7 @@ cusolverStatus_t cusolverDnDgetrfBatched(cusolverDnHandle_t /*handle*/,
                                           double **Aarray, int lda,
                                           int *PivotArray,
                                           int *infoArray, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), PivotArray, infoArray);
     if (!Aarray || !infoArray || n <= 0 || lda < n || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     std::vector<int> local_piv;
@@ -1175,7 +1175,7 @@ cusolverStatus_t cusolverDnSgetrsBatched(cusolverDnHandle_t h, int trans,
                                           const int *devIpivArray,
                                           float **Barray, int ldb,
                                           int *info, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpivArray, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!Aarray || !Barray || !devIpivArray || !info || n <= 0 || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;
@@ -1194,7 +1194,7 @@ cusolverStatus_t cusolverDnDgetrsBatched(cusolverDnHandle_t h, int trans,
                                           const int *devIpivArray,
                                           double **Barray, int ldb,
                                           int *info, int batchSize) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpivArray, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!Aarray || !Barray || !devIpivArray || !info || n <= 0 || batchSize <= 0)
         return CUSOLVER_STATUS_INVALID_VALUE;
     *info = 0;

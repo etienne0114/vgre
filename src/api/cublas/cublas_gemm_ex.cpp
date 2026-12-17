@@ -419,7 +419,7 @@ cublasStatus_t cublasGemmBatchedEx(cublasHandle_t handle,
     void **Carray, int Ctype, int ldc,
     int batchCount, int computeType, int algo)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     for (int b = 0; b < batchCount; ++b) {
         cublasStatus_t r = cublasGemmEx(handle, transa, transb, m, n, k,
             alpha, Aarray[b], Atype, lda, Barray[b], Btype, ldb,
@@ -488,7 +488,7 @@ cublasStatus_t cublasHgemmBatched(cublasHandle_t handle,
     void *const *Carray, int ldc,
     int batchCount)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle || batchCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     for (int b = 0; b < batchCount; ++b) {
         if (!Aarray[b] || !Barray[b] || !Carray[b]) return CUBLAS_STATUS_INVALID_VALUE;
@@ -523,6 +523,16 @@ cublasStatus_t cublasHgemmStridedBatched(cublasHandle_t handle,
     return CUBLAS_STATUS_SUCCESS;
 }
 
+// The number of GEMMs a grouped call runs: the sum of its group sizes (the length of its
+// A / B / C pointer arrays). The size array is read here, so it is synced first.
+static long long groupedTotal(int groupCount, const int* groupSize_array) {
+    if (groupCount <= 0 || !groupSize_array) return 0;
+    vgre::core::residency::hostRange(groupSize_array, static_cast<size_t>(groupCount) * sizeof(int), false);
+    long long total = 0;
+    for (int g = 0; g < groupCount; ++g) total += groupSize_array[g] > 0 ? groupSize_array[g] : 0;
+    return total;
+}
+
 // cublasGemmGroupedBatchedEx: execute a list of grouped GEMMs where each
 // group can have different dimensions and batch sizes.
 cublasStatus_t cublasGemmGroupedBatchedEx(
@@ -545,7 +555,11 @@ cublasStatus_t cublasGemmGroupedBatchedEx(
     const int* groupSize_array,
     int computeType)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(transa_array, transb_array, m_array, n_array, k_array, VGRE_PTR_ARRAY(alpha_array, groupCount),
+                 VGRE_PTR_ARRAY(Aarray, groupedTotal(groupCount, groupSize_array)), lda_array,
+                 VGRE_PTR_ARRAY(Barray, groupedTotal(groupCount, groupSize_array)), ldb_array,
+                 VGRE_PTR_ARRAY(beta_array, groupCount),
+                 VGRE_PTR_ARRAY(Carray, groupedTotal(groupCount, groupSize_array)), ldc_array, groupSize_array);
     if (!handle || groupCount <= 0) return CUBLAS_STATUS_INVALID_VALUE;
     if (!transa_array || !transb_array || !m_array || !n_array || !k_array)
         return CUBLAS_STATUS_INVALID_VALUE;

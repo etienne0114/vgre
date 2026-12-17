@@ -77,7 +77,7 @@ static const std::regex kArgsExcludedFile(
 static const std::regex kHoldsPointers(
     R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
 static const std::regex kValuePointee(
-    R"(^(void|bool|char|short|int|long|long long|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal)$)");
+    R"(^(void|bool|char|short|int|long|long long|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t)$)");
 
 // A library's operand macro: its calls list their pointer arguments and their data
 // descriptors wrapped (the wrapper syncs the device memory the descriptor refers to).
@@ -153,9 +153,16 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
         if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;
-        if (std::count(p.begin(), p.end(), '*') > 1 || p.find('[') != std::string::npos)
-            return "a pointer-array parameter (" + p + ") needs VGRE_HOST_ACCESS()";
-        std::string pointee = p.substr(0, p.rfind('*'));
+        // An array of pointers (T** / T* const* / T* const name[]): named with its length as
+        // VGRE_PTR_ARRAY(name, count); its entries must point to plain values.
+        const long stars = std::count(p.begin(), p.end(), '*') + (p.find('[') != std::string::npos ? 1 : 0);
+        if (stars > 2) return "a pointer to a pointer array (" + p + ") needs VGRE_HOST_ACCESS()";
+        const bool array = stars == 2;
+        if (array && om) return "pointer array '" + name + "' in " + std::string(om->macro) + ") (use VGRE_HOST_ARGS)";
+        // The pointee: the type before the first '*', or before the name of `T name[]`.
+        std::string pointee = p.find('*') != std::string::npos
+                                  ? p.substr(0, p.find('*'))
+                                  : p.substr(0, p.rfind(name, p.find('[')));
         pointee = std::regex_replace(pointee, std::regex(R"(\b(const|volatile|struct|signed|unsigned)\b)"), " ");
         {
             std::istringstream words(pointee);
@@ -165,6 +172,12 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
         }
         if (!std::regex_match(pointee, kValuePointee))
             return "pointer parameter '" + name + "' points to " + pointee + ", not plain values";
+        if (array) {
+            bool listed = false;
+            for (const std::string& n : named) listed |= n.rfind("VGRE_PTR_ARRAY(" + name + ",", 0) == 0;
+            if (!listed) return "pointer array '" + name + "' is not named as VGRE_PTR_ARRAY(" + name + ", count)";
+            continue;
+        }
         if (!has(name)) return "pointer parameter '" + name + "' is not named in " + std::string(macro) + ")";
     }
     return "";

@@ -64,18 +64,42 @@ inline void release(const void* p, size_t n) {
 
 // A pointer argument: the allocation it points into (a tier syncs whole allocations, and
 // a CUDA pointer never leaves its allocation) is read, and written unless it is const.
-// Arrays of pointers name memory the call reads through them: those calls use
-// hostAccess(), and a pointer to a pointer does not compile here.
+// A pointer to a pointer does not compile here: an array of pointers is named with its
+// length as VGRE_PTR_ARRAY(array, count).
 template <typename T>
 inline void hostPointer(T* p) {
     static_assert(!std::is_pointer<typename std::remove_cv<T>::type>::value,
-                  "a pointer array reaches allocations this hook cannot see: use VGRE_HOST_ACCESS()");
+                  "name an array of pointers as VGRE_PTR_ARRAY(array, count)");
     if (p) callRange(p, 1, !std::is_const<T>::value);
 }
-template <typename... T>
-inline void hostPointers(T*... ps) {
+// An array of `n` pointers (a batched call's per-item matrices): the array itself may be
+// device memory, so it is synced for reading first; then the allocation each entry points
+// into is read, and written unless the entries point to const. Batches laid out in one
+// allocation repeat it: a run of identical entries is synced once.
+template <typename T>
+struct PointerArray {
+    T* const* ptrs;
+    long long n;
+};
+template <typename T>
+inline PointerArray<T> pointerArray(T* const* ptrs, long long n) { return {ptrs, n}; }
+template <typename T>
+inline void hostPointer(const PointerArray<T>& a) {
+    static_assert(!std::is_pointer<typename std::remove_cv<T>::type>::value,
+                  "an array of pointers to pointers reaches allocations this hook cannot see");
+    if (!a.ptrs || a.n <= 0) return;
+    callRange(a.ptrs, static_cast<size_t>(a.n) * sizeof(T*), false);
+    const void* last = nullptr;
+    for (long long i = 0; i < a.n; ++i) {
+        const void* p = a.ptrs[i];
+        if (p && p != last) callRange(p, 1, !std::is_const<T>::value);
+        last = p;
+    }
+}
+template <typename... A>
+inline void hostPointers(const A&... args) {
     if (!anyInstalled()) return;
-    (void)std::initializer_list<int>{(hostPointer(ps), 0)...};
+    (void)std::initializer_list<int>{(hostPointer(args), 0)...};
 }
 }  // namespace residency
 }  // namespace core
@@ -88,5 +112,7 @@ inline void hostPointers(T*... ps) {
 // it names (in any order; the test checks every pointer parameter is named): only their
 // allocations are synced, the rest stays on the GPU.
 #define VGRE_HOST_ARGS(...) ::vgre::core::residency::hostPointers(__VA_ARGS__)
+// Inside VGRE_HOST_ARGS: an array of `count` pointers (see residency::PointerArray).
+#define VGRE_PTR_ARRAY(array, count) ::vgre::core::residency::pointerArray((array), (count))
 
 #endif  // VGRE_CORE_DEVICE_RESIDENCY_H
