@@ -308,6 +308,26 @@ struct X64 {
     // r = r shifted by imm: ext 6 = pslld, 4 = psrad (arithmetic), 2 = psrld (logical)
     void shiftImm(int ext, int r, uint8_t imm) { pfx66(r); u8(0x72); u8((uint8_t)(0xC0 | (ext << 3) | r)); u8(imm); }
     void cvtdq2ps(int r) { pfx(0); u8(0x5B); u8((uint8_t)(0xC0 | (r << 3) | r)); }   // int lanes → float, MXCSR rounding (= cvtsi2ss)
+    // r = (int)trunc(r) per lane, 0x80000000 when out of range or NaN (= cvttss2si per lane)
+    void cvttps2dq(int r) {
+        if (pw == 16) evex(1, 2, 0);
+        else if (pw == 8) { u8(0xC5); u8(0xFE); }
+        else { u8(0xF3); u8(0x0F); }
+        u8(0x5B); u8((uint8_t)(0xC0 | (r << 3) | r));
+    }
+    // dst <<= src / dst >>= src (arithmetic) per lane, by each lane's count: vpsllvd 47 /
+    // vpsravd 46 (AVX2 at 8 lanes, AVX-512F at 16; SSE has no per-lane count). A count
+    // above 31 gives 0 / the sign, unlike the scalar shift's 5-bit mask: callers mask it.
+    void shiftVar(uint8_t opc, int dst, int src) { pfx66_38(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // r = the 32-bit elements at [base + idx*4] for each lane whose mask lane m has its sign
+    // bit set; the other lanes keep r and read nothing (vgatherdps 92 / vpgatherdd 90 — AVX2
+    // with a vector mask, consumed; AVX-512F through k1). Indices are signed dwords, as the
+    // scalar code sign-extends a C int index. r, idx and m must differ.
+    void gather(bool isInt, int r, int base, int idx, int m) {
+        if (pw == 16) { vecToK(m); evex(2, 1, 0, 1); }
+        else { u8(0xC4); u8(0xE2); u8((uint8_t)(((~m & 15) << 3) | 4 | 1)); }
+        u8(isInt ? 0x90 : 0x92); u8((uint8_t)((r << 3) | 4)); u8((uint8_t)(0x80 | (idx << 3) | base));
+    }
     void movdEsiP(int r) {   // xmm r = esi
         if (pw >= 8) { u8(0xC5); u8(0xF9); } else { u8(0x66); u8(0x0F); }
         u8(0x6E); u8((uint8_t)(0xC0 | (r << 3) | 6));

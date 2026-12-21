@@ -182,7 +182,9 @@ Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is 
 or int locals, float/int loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
 `row * W + col`), literals, the thread index, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
 `fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
-shifts, comparisons and `min`/`max`, int→float casts, and `if`/`else` (lane masks, with
+shifts (per-lane counts on AVX2 / AVX-512, masked to 5 bits like the scalar shift), comparisons
+and `min`/`max`, int→float and saturating float→int casts, loads at any per-lane int index
+(AVX2 / AVX-512 gathers under the lane mask, so inactive lanes read nothing), and `if`/`else` (lane masks, with
 masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
 threads would), and `for` loops (the loop
 variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous; a

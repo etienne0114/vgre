@@ -4,6 +4,35 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-17 — Native JIT lanes: float→int casts, per-lane shift counts, gathers
+
+- Kernels with these constructs no longer drop to one thread per pass on x86-64. Each form
+  is the per-lane twin of the scalar code:
+  - **`(int)` of a float:** `cvttps2dq`, then lanes ≥ 2^31 are flipped to `INT_MAX` and NaN
+    lanes cleared (the scalar code's saturation). Every width, SSE included.
+  - **Shifts by a per-lane count:** `vpsllvd` / `vpsravd` on AVX2 / AVX-512, with the count
+    masked to 5 bits as `shl` / `sar cl` masks it.
+  - **Loads at any per-lane int index:** `vgatherdps` / `vpgatherdd` on AVX2 / AVX-512,
+    reading only the lanes of the enclosing `if` / loop mask. Uniform indices under a mask
+    that may be empty also gather now, so they vectorize instead of staying scalar.
+- New encodings are checked against llvm-mc in `vectorEncodingSelfTest` (SSE / AVX2 /
+  AVX-512, with the AVX-512 forms still not executed locally).
+- `test_cuda_native`:
+  - The int fuzzer generates the three forms.
+  - The lane table expects them vectorized.
+  - A new edge-case check compares the vector and scalar loops bit for bit on shift counts
+    ≥ 32, casts of NaN / ±inf / values past ±2^31, and masked gathers whose inactive lanes'
+    indices are far outside the data.
+  - Mutations caught: gather scale wrong, NaN or `INT_MAX` fix dropped (the quant suite's
+    saturating reference also fails), count not masked, `>>` logical, gather mask ignored
+    (segfault).
+- Measured on the Alder Lake laptop, 8 AVX2 lanes vs the scalar loop (best of 7, noisy
+  between runs), 4M elements:
+  - embedding-style gather 1.40×;
+  - float→int quantize 1.42×;
+  - 4-bit unpack by per-lane shift 2.08×.
+  At 64K elements the gains are 1.55–2.04×.
+
 ## 2026-12-17 — Batched calls sync only what their pointer arrays point to
 
 - `VGRE_PTR_ARRAY(array, count)` inside `VGRE_HOST_ARGS` (`vgre/core/device_residency.h`): the

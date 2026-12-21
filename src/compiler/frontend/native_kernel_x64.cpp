@@ -885,10 +885,23 @@ struct Lowerer {
             vload(r, off != nullptr);
             return;
         }
-        if (!uniformInt(*e.args[1]) || (vmaskSlot && !vmaskNonEmpty)) { vfail(); return; }   // (it could read past the data)
-        emitInt(*e.args[1], 0); asm_.movsxdRaxEax();
+        if (uniformInt(*e.args[1]) && !(vmaskSlot && !vmaskNonEmpty)) {
+            emitInt(*e.args[1], 0); asm_.movsxdRaxEax();
+            asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+            asm_.broadcastLoadIdxRax(r, 1);
+            return;
+        }
+        // Any other int index (or a uniform one under a mask that may be empty, where a
+        // broadcast could read past the data): a gather of each lane's element, reading
+        // only the lanes of the enclosing mask (AVX2 / AVX-512; SSE has no gather).
+        if (asm_.pw < 8 || !isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
+        ivexpr(*e.args[1], r + 1);
+        if (!vok) return;
+        if (vmaskSlot) asm_.movupsLoadSlot(r + 2, vmaskSlot);
+        else asm_.intOp(0x76, r + 2, r + 2);   // every lane
+        asm_.intOp(0xEF, r, r);                // lanes outside the mask read nothing and stay 0
         asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
-        asm_.broadcastLoadIdxRax(r, 1);
+        asm_.gather(wantInt, r, 1, r + 1, r + 2);
     }
     // Register r = the lanes at [rcx + (rax or rsi)*4]; masked inside an `if`.
     void vload(int r, bool idxRax) {
@@ -985,8 +998,9 @@ struct Lowerer {
     // Every lane of a 32-bit int expression into vector register r — the per-lane twin
     // of emitInt for: literals, the thread index (col + lane), int locals and params,
     // int* loads at col (+ off), unary + - ~, + - * & | ^ (wrapping), shifts by a
-    // literal count (masked to 5 bits, as the CPU masks cl), signed comparisons → 0/1,
-    // int min/max. Division, modulo and float→int casts stay scalar.
+    // literal count, or by a per-lane count on AVX2 / AVX-512 (both masked to 5 bits, as the
+    // CPU masks cl), signed comparisons → 0/1, int min/max, saturating float→int casts.
+    // Division and modulo stay scalar.
     void ivexpr(const Expr& e, int r) {
         if (!vok) return;
         if (r >= kVecRegs) { vfail(); return; }
@@ -1029,16 +1043,34 @@ struct Lowerer {
                 return;
             }
             case Expr::Cast:
-                if (e.castType.base != Type::Int || e.castType.ptr != 0 || !isIntExpr(*e.args[0])) { vfail(); return; }
-                ivexpr(*e.args[0], r); return;
+                if (e.castType.base != Type::Int || e.castType.ptr != 0) { vfail(); return; }
+                if (isIntExpr(*e.args[0])) { ivexpr(*e.args[0], r); return; }
+                // (int) of a float, as emitSatF2I per lane: cvttps2dq gives 0x80000000 out
+                // of range; lanes with x >= 2^31 (ordered) flip it to INT_MAX, NaN lanes → 0.
+                if (r + 2 >= kVecRegs) { vfail(); return; }
+                vexpr(*e.args[0], r + 1);
+                if (!vok) return;
+                asm_.movapsP(r, r + 1); asm_.cvttps2dq(r);
+                vconst(0x4F000000u, r + 2); asm_.cmpps(r + 2, r + 1, 2);   // 2^31 <= x
+                asm_.arithPs(0x57, r, r + 2);                               // 0x80000000 ^ ~0 = INT_MAX
+                asm_.cmpps(r + 1, r + 1, 7);                                // x is not NaN
+                asm_.arithPs(0x54, r, r + 1);
+                return;
             case Expr::Binary: {
                 if (e.args.size() != 2) { vfail(); return; }
                 const std::string& o = e.str;
                 if (o == "<<" || o == ">>") {
                     const Expr& c = *e.args[1];
-                    if (c.kind != Expr::IntLit || c.wide || c.u32) { vfail(); return; }
-                    ivexpr(*e.args[0], r);
-                    asm_.shiftImm(o == "<<" ? 6 : 4, r, (uint8_t)(c.ival & 31));
+                    if (c.kind == Expr::IntLit) {
+                        if (c.wide || c.u32) { vfail(); return; }
+                        ivexpr(*e.args[0], r);
+                        asm_.shiftImm(o == "<<" ? 6 : 4, r, (uint8_t)(c.ival & 31));
+                        return;
+                    }
+                    if (asm_.pw < 8 || !isIntExpr(c) || r + 2 >= kVecRegs) { vfail(); return; }
+                    ivexpr(*e.args[0], r); ivexpr(c, r + 1);
+                    vconst(31u, r + 2); asm_.intOp(0xDB, r + 1, r + 2);   // count & 31, as shl/sar cl
+                    asm_.shiftVar(o == "<<" ? 0x47 : 0x46, r, r + 1);     // signed >> is arithmetic
                     return;
                 }
                 const bool cmp = o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=";
@@ -1643,6 +1675,11 @@ static const EncCase kEncCases[] = {
         {16, [](X64& a) { a.shiftImm(4, 3, 7); }, "62F1654872E307", "vpsrad zmm3, zmm3, 7"},
         {16, [](X64& a) { a.shiftImm(2, 3, 7); }, "62F1654872D307", "vpsrld zmm3, zmm3, 7"},
         {16, [](X64& a) { a.cvtdq2ps(3); }, "62F17C485BDB", "vcvtdq2ps zmm3, zmm3"},
+        {16, [](X64& a) { a.cvttps2dq(3); }, "62F17E485BDB", "vcvttps2dq zmm3, zmm3"},
+        {16, [](X64& a) { a.shiftVar(0x47, 3, 5); }, "62F2654847DD", "vpsllvd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.shiftVar(0x46, 3, 5); }, "62F2654846DD", "vpsravd zmm3, zmm3, zmm5"},
+        {16, [](X64& a) { a.gather(false, 3, 1, 4, 5); }, "62F27E4839CD62F27D49921CA1", "vpmovd2m k1, zmm5; vgatherdps zmm3 {k1}, [rcx + 4*zmm4]"},
+        {16, [](X64& a) { a.gather(true, 3, 1, 4, 5); }, "62F27E4839CD62F27D49901CA1", "vpmovd2m k1, zmm5; vpgatherdd zmm3 {k1}, [rcx + 4*zmm4]"},
         {16, [](X64& a) { a.movdEsiP(3); }, "C5F96EDE", "vmovd xmm3, esi"},
         {16, [](X64& a) { a.movupsLoadRax(3); }, "62F17C481018", "vmovups zmm3, [rax]"},
         { 8, [](X64& a) { a.movupsLoadIdx(3, 1); }, "C5FC101CB1", "vmovups ymm3, [rcx+rsi*4]"},
@@ -1677,6 +1714,11 @@ static const EncCase kEncCases[] = {
         { 8, [](X64& a) { a.intOp(0x66, 3, 5); }, "C5E566DD", "vpcmpgtd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.intOp(0x76, 3, 5); }, "C5E576DD", "vpcmpeqd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.intOp38(0x40, 3, 5); }, "C4E26540DD", "vpmulld ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.cvttps2dq(3); }, "C5FE5BDB", "vcvttps2dq ymm3, ymm3"},
+        { 8, [](X64& a) { a.shiftVar(0x47, 3, 5); }, "C4E26547DD", "vpsllvd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.shiftVar(0x46, 3, 5); }, "C4E26546DD", "vpsravd ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.gather(false, 3, 1, 4, 5); }, "C4E255921CA1", "vgatherdps ymm3, [rcx + 4*ymm4], ymm5"},
+        { 8, [](X64& a) { a.gather(true, 3, 1, 4, 5); }, "C4E255901CA1", "vpgatherdd ymm3, [rcx + 4*ymm4], ymm5"},
         { 8, [](X64& a) { a.intOp38(0x39, 3, 5); }, "C4E26539DD", "vpminsd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.intOp38(0x3D, 3, 5); }, "C4E2653DDD", "vpmaxsd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.shiftImm(6, 3, 7); }, "C5E572F307", "vpslld ymm3, ymm3, 7"},
@@ -1720,6 +1762,7 @@ static const EncCase kEncCases[] = {
         { 4, [](X64& a) { a.shiftImm(4, 3, 7); }, "660F72E307", "psrad xmm3, 7"},
         { 4, [](X64& a) { a.shiftImm(2, 3, 7); }, "660F72D307", "psrld xmm3, 7"},
         { 4, [](X64& a) { a.cvtdq2ps(3); }, "0F5BDB", "cvtdq2ps xmm3, xmm3"},
+        { 4, [](X64& a) { a.cvttps2dq(3); }, "F30F5BDB", "cvttps2dq xmm3, xmm3"},
         { 4, [](X64& a) { a.movdEsiP(3); }, "660F6EDE", "movd xmm3, esi"},
         { 4, [](X64& a) { a.movupsLoadRax(3); }, "0F1018", "movups xmm3, [rax]"},
 

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <cstdlib>
 #include <string>
@@ -252,6 +253,16 @@ static std::string genIV(int d, int nloc) {
     if (k == 3) { static const char* c[] = {"<", "<=", ">", ">=", "==", "!="}; return "(" + genIV(d - 1, nloc) + " " + c[rnd() % 6] + " " + genIV(d - 1, nloc) + ")"; }
     if (k == 4) return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " << " : " >> ") + std::to_string(rnd() % 32) + ")";
     if (k == 5 && rnd() % 4 == 0) return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " / " : " % ") + genIV(d - 1, nloc) + ")";
+    // Saturating float→int casts (out-of-range, infinite and 0/0 NaN values included),
+    // shifts by a per-lane count (kept in [0, 31], where C and the CPU agree) and gathers
+    // at a per-lane index — vectorized on AVX2 / AVX-512 (casts on SSE too).
+    if (k == 6 && rnd() % 3 == 0) {
+        if (rnd() & 1) return "((int)((float)" + genIV(d - 1, nloc) + " * " + ((rnd() & 1) ? "1.75f" : "-3.5e-3f") + "))";
+        return "((int)((float)" + genIV(d - 1, nloc) + " / (float)" + genIV(d - 1, nloc) + "))";
+    }
+    if (k == 7 && rnd() % 3 == 0)
+        return "(" + genIV(d - 1, nloc) + ((rnd() & 1) ? " << (" : " >> (") + genIV(d - 1, nloc) + " & 31))";
+    if (k == 8 && rnd() % 3 == 0) return std::string((rnd() & 1) ? "x[" : "y[") + "(" + genIV(d - 1, nloc) + ") & 31]";
     static const char* ops[] = {"+", "-", "*", "&", "|", "^"};
     return "(" + genIV(d - 1, nloc) + " " + ops[rnd() % 6] + " " + genIV(d - 1, nloc) + ")";
 }
@@ -1184,10 +1195,13 @@ int main() {
             {"out[i] = (x[i] <= 0.5f) + max(x[i], y[i]) - min(a, y[i]);", 4},
             {"out[i] = expf(x[i]);", 1},              // libm call: scalar
             {"out[i] = x[i] + (float)i;", 4},          // the thread index as a value: col + lane
-            {"out[i] = (float)((int)x[i]);", 1},       // float→int (saturating): scalar
+            {"out[i] = (float)((int)x[i]);", 4},       // float→int, saturating per lane
+            {"out[i] = (float)((n << (i & 7)) >> (i & 3));", 8},   // shifts by a per-lane count (AVX2 and up)
+            {"out[i] = x[(i * 7) & 31] + y[n - 1 - (i & 3)];", 8},  // gathers (AVX2 and up)
+            {"if (x[i] > 0.0f) out[i] = y[(int)x[i] & 31];", 8},   // a gather under a mask
             {"out[i] = (float)(n / (i + 1));", 1},     // int division: scalar
             {"int t = (i << 3) ^ n; t += min(i, n); out[i] = (float)t * a;", 4},   // int lanes
-            {"out[i] = x[(i + 1) % n];", 1},          // gather: scalar
+            {"out[i] = x[(i + 1) % n];", 1},          // gather at a modulo index: the modulo is scalar
             {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 4},   // a loop with the same trip count in every lane
             {"float s = 0.0f; for (int j = 0; j < i; ++j) s += x[j]; out[i] = s;", 8},   // trip count varies by lane: masked loop
             {"float s = 0.0f; for (int j = 0; j < n; ++j) s += x[j] * y[i + j]; out[i] = s;", 4},   // x[j] broadcast, y[i + j] contiguous
@@ -1212,6 +1226,52 @@ int main() {
             auto sk = NativeKernel::compileSource(k, "fz", err);
             setVec(1);
             if (!sk || sk->lanes() != 1) { std::printf("FAIL: VGRE_NATIVE_VECTOR=0 must give a scalar kernel\n"); return 1; }
+        }
+        // Edge cases the fuzzers keep away from, vector loop vs scalar loop bit for bit: shift
+        // counts of 32 and more (both loops mask them to 5 bits, as the CPU masks cl), float→int
+        // casts of NaN, ±inf and values past ±2^31 (saturating), and gathers under a mask whose
+        // inactive lanes' indices point far outside the data (they must read nothing).
+        {
+            struct Edge { const char* body; bool needsAvx2; };
+            const Edge edges[] = {
+                {"out[i] = (float)((n << (i + 27)) ^ (-n >> (i + 29)) ^ (n << (i * 5)));", true},
+                {"out[i] = (float)(int)(x[i] * 1.0e10f) + (float)(int)(x[i] / 0.0f) + (float)(int)x[i];", false},
+                {"if (i < 1) out[i] = y[i * 100000000];", true},
+                {"if (i < 2 && x[i] < 1.0e30f) out[i] = y[(i - 1) * 100000000 + 50];", true},
+            };
+            for (const Edge& ed : edges) {
+                const std::string k = std::string("extern \"C\" __global__ void fz(float a, float b, const float* x, const float* y, float* out, int n) {"
+                                                  " int i = blockIdx.x*blockDim.x+threadIdx.x; if (i < n) { ") + ed.body + " } }";
+                auto vk = NativeKernel::compileSource(k, "fz", err);
+                setVec(0);
+                auto sk = NativeKernel::compileSource(k, "fz", err);
+                setVec(1);
+                if (!vk || !sk) { std::printf("FAIL: edge kernel did not compile: %s\n  %s\n", err.c_str(), ed.body); return 1; }
+                if (vk->lanes() != (ed.needsAvx2 && VW < 8 ? 1 : VW)) {
+                    std::printf("FAIL: edge kernel '%s' runs %d lanes, expected %d\n", ed.body, vk->lanes(), ed.needsAvx2 && VW < 8 ? 1 : VW);
+                    return 1;
+                }
+                const int n = 77, blk = 32, grd = (n + blk - 1) / blk;
+                std::vector<float> x(n), y(n), ov(n, 7.f), os(n, 7.f);
+                for (int i = 0; i < n; ++i) { x[(size_t)i] = i % 4 == 0 ? special(i) : (float)(i - 30) * 1.3e8f; y[(size_t)i] = (float)i + 0.5f; }
+                // The masked gathers read y[0] and y[50] only: x[0] is NaN, so lane 0 of the second is inactive.
+                x[0] = std::numeric_limits<float>::quiet_NaN();
+                float a = 1.f, b = 2.f;
+                const float* xp = x.data(); const float* yp = y.data();
+                float* ovp = ov.data(); float* osp = os.data();
+                int nn = n;
+                void* av[] = {&a, &b, &xp, &yp, &ovp, &nn};
+                void* as[] = {&a, &b, &xp, &yp, &osp, &nn};
+                Extent g{(uint32_t)grd, 1, 1}, bl{(uint32_t)blk, 1, 1};
+                if (!vk->launch(g, bl, av, 6) || !sk->launch(g, bl, as, 6)) { std::printf("FAIL: edge kernel launch\n"); return 1; }
+                for (int i = 0; i < n; ++i)
+                    if (std::memcmp(&ov[(size_t)i], &os[(size_t)i], 4)) {
+                        std::printf("FAIL: edge kernel '%s' (%d lanes): element %d is %.9g, scalar %.9g\n", ed.body, vk->lanes(), i,
+                                    (double)ov[(size_t)i], (double)os[(size_t)i]);
+                        return 1;
+                    }
+            }
+            std::printf("native vector edge cases (shift counts >= 32, saturating casts, masked gathers): %d lanes == scalar\n", VW);
         }
         // Bitwise differential: vector vs scalar native code over random expressions.
         int vboth = 0, vvec = 0, vvec4 = 0, vfall = 0, vmis = 0;
