@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — Native JIT lanes: libm calls
+
+- A libm call no longer drops a kernel to one thread per pass. This covers `expf`, `logf`,
+  `sinf`, `cosf`, `floorf`, `ceilf`, `exp2f`, `log2f`, `tanhf`, `erff` and `powf`.
+- The vector loop calls the very function the scalar code calls, once per lane, so results stay
+  bit-identical. The rest of the body runs in lanes.
+  - The live vector registers and the argument lanes go to vector slots.
+  - Each lane is passed as a double in xmm0 (xmm1 for `pow`), in the scalar code's call frame,
+    below the slot area. `vzeroupper` comes first.
+  - Results are written back over the argument lanes and reloaded.
+- `test_cuda_native`:
+  - The float vector fuzzer's kernels vectorize 590 of 600 (548 before), bit-identical to the
+    scalar loop, in both ABIs.
+  - The lane table expects `expf` and a `tanhf` / `powf` / `logf` / `erff` body vectorized.
+  - Mutations caught by the trig / pow checks against the compiled tier: lanes swapped, live
+    registers not saved, `pow`'s exponent taken from lane 0. Dropping the call frame crashes.
+- Measured on the Alder Lake laptop, 8 AVX2 lanes vs the scalar loop, 4M elements:
+  - `expf` 2.07×;
+  - GELU with `tanhf` 1.75×.
+  At 64K elements the gains are 1.34× and 1.55×.
+
 ## 2026-12-21 — Native JIT lanes: integer division and modulo
 
 - `/` and `%` on int lanes no longer drop a kernel to one thread per pass (2-D index math such as

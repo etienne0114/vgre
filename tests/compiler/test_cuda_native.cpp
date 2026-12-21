@@ -1193,7 +1193,8 @@ int main() {
             {"float t = x[i] - b; t *= t; t += sqrtf(fabsf(y[i])); out[i] = t / a;", 4},
             {"out[i] = (x[i] > y[i]) ? fmaxf(x[i], a) : fminf(y[i], -b);", 4},
             {"out[i] = (x[i] <= 0.5f) + max(x[i], y[i]) - min(a, y[i]);", 4},
-            {"out[i] = expf(x[i]);", 1},              // libm call: scalar
+            {"out[i] = expf(x[i]);", 4},              // libm call: once per lane, the same function
+            {"float t = tanhf(x[i] * a) + powf(fabsf(y[i]), b); out[i] = logf(fabsf(t) + 1.0f) * erff(t);", 4},
             {"out[i] = x[i] + (float)i;", 4},          // the thread index as a value: col + lane
             {"out[i] = (float)((int)x[i]);", 4},       // float→int, saturating per lane
             {"out[i] = (float)((n << (i & 7)) >> (i & 3));", 8},   // shifts by a per-lane count (AVX2 and up)

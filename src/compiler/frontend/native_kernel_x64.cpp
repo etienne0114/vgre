@@ -964,6 +964,13 @@ struct Lowerer {
                     asm_.arithPs(0x54, a, keep); asm_.arithPs(0x55, keep, m); asm_.arithPs(0x56, a, keep);
                     return;
                 }
+                if (e.args.size() == 1) {
+                    if (const uint64_t fp = libmDoubleUnary(e.str, asm_.win64)) { vlibm(fp, e.args[0].get(), nullptr, r); return; }
+                }
+                if (e.args.size() == 2 && (e.str == "powf" || e.str == "pow")) {
+                    vlibm(libmDoubleBinary(e.str, asm_.win64), e.args[0].get(), e.args[1].get(), r);
+                    return;
+                }
                 vfail(); return;
             }
             case Expr::Binary: {
@@ -994,6 +1001,37 @@ struct Lowerer {
             }
             default: vfail(); return;
         }
+    }
+    // Register r = (float)fn((double)a [, (double)b]) per lane, calling the very libm function
+    // the scalar code calls (so bit-identical), once per lane: the live registers below r and
+    // the argument lanes go to vector slots, each lane is converted, passed in xmm0 (xmm1),
+    // and its result written back over its argument, then everything is reloaded. The calls
+    // run in the scalar code's call frame, below the vector loop's slot area; vzeroupper
+    // first, so the SSE code in libm pays no AVX transition. Every lane calls, inactive ones
+    // too: the functions are pure, as the C math they stand for.
+    void vlibm(uint64_t fp, const Expr* a, const Expr* b, int r) {
+        if (!fp || r + 1 >= kVecRegs) { vfail(); return; }
+        vexpr(*a, r);
+        if (b) vexpr(*b, r + 1);
+        if (!vok) return;
+        std::vector<int> save;
+        for (int j = 0; j < r; ++j) save.push_back(vallocSlot());
+        const int at = vallocSlot(), bt = b ? vallocSlot() : 0;
+        if (!vok) return;
+        for (int j = 0; j < r; ++j) asm_.movupsStoreSlot(j, save[(size_t)j]);
+        asm_.movupsStoreSlot(r, at);
+        if (b) asm_.movupsStoreSlot(r + 1, bt);
+        if (asm_.pw >= 8) asm_.vzeroupper();
+        for (int k = 0; k < asm_.pw; ++k) {
+            if (b) { asm_.reloadXmm(1, bt - 4 * k); asm_.cvtss2sd(1, 1); }
+            asm_.reloadXmm(0, at - 4 * k); asm_.cvtss2sd(0, 0);
+            asm_.subRsp152(); asm_.saveArgsIdx();
+            asm_.movabsRax(fp); asm_.callRax();
+            asm_.restoreArgsIdx(); asm_.addRsp152();
+            asm_.cvtsd2ss(0, 0); asm_.spillXmm(0, at - 4 * k);
+        }
+        asm_.movupsLoadSlot(r, at);
+        for (int j = 0; j < r; ++j) asm_.movupsLoadSlot(j, save[(size_t)j]);
     }
     // Every lane of a 32-bit int expression into vector register r — the per-lane twin
     // of emitInt for: literals, the thread index (col + lane), int locals and params,
