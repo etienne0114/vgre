@@ -111,6 +111,8 @@ int main() {
     CHECK(launches1 - launches0 == 3, "the chain ran on the Metal GPU");
     CHECK(up1 == up0 && down1 == down0, "nothing was copied");
     CHECK(nc1 - nc0 == (kept ? 2u : 6u), kept ? "x and y wrapped once" : "x and y wrapped by every launch");
+    // per launch, every buffer made is an allocation's own pages (none is a copy)
+    CHECK(bufs1 - bufs0 == (kept ? 0u : nc1 - nc0), "no per-launch copies");
     CHECK(same(d2h(dy), want, "chain"), "chain result");
 
     // 2. Host writes between launches reach the GPU: a partial H2D copy and a memset.

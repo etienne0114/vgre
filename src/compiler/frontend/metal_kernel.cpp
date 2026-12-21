@@ -442,6 +442,7 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
                 owned.push_back(b);
                 bufs[j] = b;
                 a.inPlace = true;
+                ++g_noCopy;
                 continue;
             }
             a.slack = 0;
