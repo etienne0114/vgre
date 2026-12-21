@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — Native JIT lanes: integer division and modulo
+
+- `/` and `%` on int lanes no longer drop a kernel to one thread per pass (2-D index math such as
+  `row = i / W; col = i % W`). `X64::idivLanes` widens each half of the lanes to double, divides,
+  truncates (`cvttpd2dq`) and joins the halves, in place, at every width (SSE2, AVX, AVX-512).
+  - The quotient is exact for 32-bit operands: the rounding error, under 2^-21/|b|, never reaches
+    the 1/|b| that separates a non-integer quotient from an integer.
+  - The scalar code's guards hold per lane: a zero divisor gives 0, `INT_MIN / -1` is `INT_MIN`
+    and `INT_MIN % -1` is 0. `%` is `a - q*b`, with `a` kept in a vector spill slot.
+- An int operation whose operands are the same in every lane (`n / w`) is computed once per pass
+  by the scalar code and broadcast, so it costs one vector register however deep it is.
+- `+ * & | ^` evaluate the operand needing more registers first (Sethi–Ullman order; they
+  commute on wrapping ints), so the six-register budget fits nested index arithmetic.
+- `test_cuda_native`:
+  - The int fuzzer's kernels now all vectorize (500 of 500, up from 472).
+  - The lane table expects division, a transpose index and an index that only fits when its
+    operands are reordered.
+  - The edge-case check divides `INT_MIN`, `INT_MAX` and other values by 0, -1 and other
+    divisors, comparing vector and scalar loops bit for bit.
+  - Mutations caught: zero-divisor guard dropped, `%` adding, dividend not saved, low-half
+    divide dropped (encoding check), no operand reordering (lane table).
+- Measured on the Alder Lake laptop, 8 AVX2 lanes vs the scalar loop, 4M elements:
+  - transpose through `i / w`, `i % w` and a gather 1.57× (it stayed scalar before the reordering
+    and broadcast changes);
+  - `w[i] / 37 + w[i] % 11` 1.78×.
+
 ## 2026-12-17 — Native JIT lanes: float→int casts, per-lane shift counts, gathers
 
 - Kernels with these constructs no longer drop to one thread per pass on x86-64. Each form

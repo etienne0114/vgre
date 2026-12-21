@@ -183,7 +183,9 @@ or int locals, float/int loads and stores at `col` or `col + <offset fixed for t
 `row * W + col`), literals, the thread index, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
 `fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
 shifts (per-lane counts on AVX2 / AVX-512, masked to 5 bits like the scalar shift), comparisons
-and `min`/`max`, int→float and saturating float→int casts, loads at any per-lane int index
+and `min`/`max`, int `/` and `%` (each half of the lanes divided in double and truncated: exact
+for 32-bit operands; a zero divisor gives 0 as in the scalar code; operations on values the same
+in every lane are computed once and broadcast), int→float and saturating float→int casts, loads at any per-lane int index
 (AVX2 / AVX-512 gathers under the lane mask, so inactive lanes read nothing), and `if`/`else` (lane masks, with
 masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
 threads would), and `for` loops (the loop

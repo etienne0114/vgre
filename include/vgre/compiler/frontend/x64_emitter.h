@@ -319,6 +319,41 @@ struct X64 {
     // vpsravd 46 (AVX2 at 8 lanes, AVX-512F at 16; SSE has no per-lane count). A count
     // above 31 gives 0 / the sign, unlike the scalar shift's 5-bit mask: callers mask it.
     void shiftVar(uint8_t opc, int dst, int src) { pfx66_38(dst); u8(opc); u8((uint8_t)(0xC0 | (dst << 3) | src)); }
+    // trunc(a / b) per 32-bit int lane, computed in double: exact for 32-bit operands
+    // (the rounding error, under 2^-21/|b|, never reaches the 1/|b| that separates a
+    // non-integer quotient from an integer), and 0x80000000 where the quotient is out of
+    // range, infinite or NaN (b == 0; INT_MIN / -1, which is INT_MIN as the scalar `neg`
+    // gives). Each half of the lanes is widened, divided, truncated, and the halves are
+    // joined again, in place: a = trunc(a / b). a, b, t, u must all differ.
+    void idivLanes(int a, int b, int t, int u) {
+        auto rm = [&](int reg, int r) { u8((uint8_t)(0xC0 | (reg << 3) | r)); };
+        auto evexW1 = [&](int vvvv) { u8(0x62); u8(0xF1); u8((uint8_t)(0x80 | ((~vvvv & 15) << 3) | 4 | 1)); u8(0x48); };
+        auto cvtLo = [&](int d, int s) {   // the low half's ints → doubles
+            if (pw == 16) evex(1, 2, 0); else if (pw == 8) { u8(0xC5); u8(0xFE); } else { u8(0xF3); u8(0x0F); }
+            u8(0xE6); rm(d, s);
+        };
+        auto hi = [&](int d, int s) {      // the high half of s into the low half of d
+            if (pw == 16) { evex(3, 1, 0); u8(0x3B); rm(s, d); u8(1); }
+            else if (pw == 8) { u8(0xC4); u8(0xE3); u8(0x7D); u8(0x39); rm(s, d); u8(1); }
+            else { u8(0x66); u8(0x0F); u8(0x70); rm(d, s); u8(0x4E); }
+        };
+        auto div = [&](int d, int s) {     // d /= s (packed double)
+            if (pw == 16) evexW1(d); else if (pw == 8) { u8(0xC5); u8((uint8_t)(0x80 | ((~d & 15) << 3) | 4 | 1)); } else { u8(0x66); u8(0x0F); }
+            u8(0x5E); rm(d, s);
+        };
+        auto cvtt = [&](int d) {           // doubles → truncated ints in the low half (upper zeroed)
+            if (pw == 16) evexW1(0); else if (pw == 8) { u8(0xC5); u8(0xFD); } else { u8(0x66); u8(0x0F); }
+            u8(0xE6); rm(d, d);
+        };
+        auto join = [&](int d, int s) {    // d's high half = s's low half
+            if (pw == 16) { evex(3, 1, d); u8(0x3A); rm(d, s); u8(1); }
+            else if (pw == 8) { u8(0xC4); u8(0xE3); u8((uint8_t)(((~d & 15) << 3) | 4 | 1)); u8(0x38); rm(d, s); u8(1); }
+            else { u8(0x66); u8(0x0F); u8(0x6C); rm(d, s); }
+        };
+        hi(t, a); cvtLo(t, t); hi(u, b); cvtLo(u, u); div(t, u); cvtt(t);   // the high half's quotients
+        cvtLo(a, a); cvtLo(u, b); div(a, u); cvtt(a);                       // the low half's, over a
+        join(a, t);
+    }
     // r = the 32-bit elements at [base + idx*4] for each lane whose mask lane m has its sign
     // bit set; the other lanes keep r and read nothing (vgatherdps 92 / vpgatherdd 90 — AVX2
     // with a vector mask, consumed; AVX-512F through k1). Indices are signed dwords, as the

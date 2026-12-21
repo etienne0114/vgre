@@ -999,11 +999,21 @@ struct Lowerer {
     // of emitInt for: literals, the thread index (col + lane), int locals and params,
     // int* loads at col (+ off), unary + - ~, + - * & | ^ (wrapping), shifts by a
     // literal count, or by a per-lane count on AVX2 / AVX-512 (both masked to 5 bits, as the
-    // CPU masks cl), signed comparisons → 0/1, int min/max, saturating float→int casts.
-    // Division and modulo stay scalar.
+    // CPU masks cl), signed comparisons → 0/1, int min/max, saturating float→int casts,
+    // and division / modulo with the scalar code's guards (b == 0 → 0; a / -1 = -a wrapping).
     void ivexpr(const Expr& e, int r) {
         if (!vok) return;
         if (r >= kVecRegs) { vfail(); return; }
+        // An operation whose operands are the same in every lane (params, the row index,
+        // uniform loop counters, literals; never a load): the scalar code computes it once
+        // per pass and every lane takes the value, so it needs one vector register however
+        // deep it is (`n / w` inside a gather index).
+        if (e.kind == Expr::Binary && uniformInt(e)) {
+            emitInt(e, 0);
+            if (!ok) { vfail(); return; }
+            asm_.movdP(r); asm_.broadcastLane0(r);
+            return;
+        }
         switch (e.kind) {
             case Expr::IntLit:
                 if (e.wide || e.u32) { vfail(); return; }
@@ -1073,6 +1083,21 @@ struct Lowerer {
                     asm_.shiftVar(o == "<<" ? 0x47 : 0x46, r, r + 1);     // signed >> is arithmetic
                     return;
                 }
+                if (o == "/" || o == "%") {   // through double per lane (X64::idivLanes)
+                    if (r + 3 >= kVecRegs || (o == "%" && !vHasSse41())) { vfail(); return; }
+                    ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+                    const int keep = o == "%" ? vallocSlot() : 0;   // a, for a - q*b
+                    if (!vok) return;
+                    if (keep) asm_.movupsStoreSlot(r, keep);
+                    asm_.idivLanes(r, r + 1, r + 2, r + 3);                       // r = q = trunc(a / b)
+                    if (keep) {
+                        asm_.intOp38(0x40, r, r + 1);                             // q*b
+                        asm_.movupsLoadSlot(r + 2, keep); asm_.intOp(0xFA, r + 2, r); asm_.movapsP(r, r + 2);   // a - q*b
+                    }
+                    asm_.intOp(0xEF, r + 2, r + 2); asm_.intOp(0x76, r + 2, r + 1);   // b == 0
+                    asm_.arithPs(0x55, r + 2, r); asm_.movapsP(r, r + 2);              // → 0, as the scalar guard
+                    return;
+                }
                 const bool cmp = o == "<" || o == "<=" || o == ">" || o == ">=" || o == "==" || o == "!=";
                 if (cmp) {
                     if (!isIntExpr(*e.args[0]) || !isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
@@ -1084,7 +1109,10 @@ struct Lowerer {
                 const uint8_t opc = o == "+" ? 0xFE : o == "-" ? 0xFA : o == "&" ? 0xDB : o == "|" ? 0xEB : o == "^" ? 0xEF : 0;
                 const bool mul = o == "*";
                 if ((!opc && !mul) || (mul && !vHasSse41()) || r + 1 >= kVecRegs) { vfail(); return; }
-                ivexpr(*e.args[0], r); ivexpr(*e.args[1], r + 1);
+                // + * & | ^ commute (wrapping ints): the operand that needs more registers
+                // goes first, so the other is evaluated with one register fewer taken.
+                const bool swapIn = o != "-" && ivneed(*e.args[1]) > ivneed(*e.args[0]);
+                ivexpr(*e.args[swapIn ? 1 : 0], r); ivexpr(*e.args[swapIn ? 0 : 1], r + 1);
                 if (mul) asm_.intOp38(0x40, r, r + 1); else asm_.intOp(opc, r, r + 1);
                 return;
             }
@@ -1099,6 +1127,28 @@ struct Lowerer {
         }
     }
 
+    // How many vector registers, from the target up, ivexpr uses for e (an estimate that
+    // only orders the operands of commutative operations; ivexpr itself checks the budget).
+    int ivneed(const Expr& e) const {
+        if (e.kind == Expr::Binary && uniformInt(e)) return 1;
+        const auto two = [&](int base) {
+            return std::max({base, ivneed(*e.args[0]), 1 + ivneed(*e.args[1])});
+        };
+        switch (e.kind) {
+            case Expr::Ident: return e.str == idxVar ? 2 : 1;
+            case Expr::Index: return e.args.size() == 2 ? std::max(3, 1 + ivneed(*e.args[1])) : 1;
+            case Expr::Unary: return e.args.size() == 1 ? std::max(2, ivneed(*e.args[0])) : 1;
+            case Expr::Cast: return 3;
+            case Expr::Binary:
+                if (e.args.size() != 2) return 1;
+                if (e.str == "/" || e.str == "%") return two(4);
+                if (e.str == "<<" || e.str == ">>" || e.str == "<" || e.str == "<=" || e.str == ">" ||
+                    e.str == ">=" || e.str == "==" || e.str == "!=") return two(3);
+                return two(2);
+            case Expr::Call: return e.args.size() == 2 ? two(2) : 1;
+            default: return 1;
+        }
+    }
     // Int comparison of int operands: a mask in r that is either the comparison or, when
     // this returns true, its negation (<=, >=, != are the negations of >, <, ==).
     bool ivcmp(const Expr& e, int r) {
@@ -1675,6 +1725,9 @@ static const EncCase kEncCases[] = {
         {16, [](X64& a) { a.shiftImm(4, 3, 7); }, "62F1654872E307", "vpsrad zmm3, zmm3, 7"},
         {16, [](X64& a) { a.shiftImm(2, 3, 7); }, "62F1654872D307", "vpsrld zmm3, zmm3, 7"},
         {16, [](X64& a) { a.cvtdq2ps(3); }, "62F17C485BDB", "vcvtdq2ps zmm3, zmm3"},
+        {16, [](X64& a) { a.idivLanes(2, 1, 3, 4); },
+         "62F37D483BD30162F17E48E6DB62F37D483BCC0162F17E48E6E462F1E5485EDC62F1FD48E6DB62F17E48E6D262F17E48E6E162F1ED485ED462F1FD48E6D262F36D483AD301",
+         "vextracti32x8 ymm3, zmm2, 1; vcvtdq2pd zmm3, ymm3; vextracti32x8 ymm4, zmm1, 1; vcvtdq2pd zmm4, ymm4; vdivpd zmm3, zmm3, zmm4; vcvttpd2dq ymm3, zmm3; vcvtdq2pd zmm2, ymm2; vcvtdq2pd zmm4, ymm1; vdivpd zmm2, zmm2, zmm4; vcvttpd2dq ymm2, zmm2; vinserti32x8 zmm2, zmm2, ymm3, 1"},
         {16, [](X64& a) { a.cvttps2dq(3); }, "62F17E485BDB", "vcvttps2dq zmm3, zmm3"},
         {16, [](X64& a) { a.shiftVar(0x47, 3, 5); }, "62F2654847DD", "vpsllvd zmm3, zmm3, zmm5"},
         {16, [](X64& a) { a.shiftVar(0x46, 3, 5); }, "62F2654846DD", "vpsravd zmm3, zmm3, zmm5"},
@@ -1714,6 +1767,9 @@ static const EncCase kEncCases[] = {
         { 8, [](X64& a) { a.intOp(0x66, 3, 5); }, "C5E566DD", "vpcmpgtd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.intOp(0x76, 3, 5); }, "C5E576DD", "vpcmpeqd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.intOp38(0x40, 3, 5); }, "C4E26540DD", "vpmulld ymm3, ymm3, ymm5"},
+        { 8, [](X64& a) { a.idivLanes(2, 1, 3, 4); },
+         "C4E37D39D301C5FEE6DBC4E37D39CC01C5FEE6E4C5E55EDCC5FDE6DBC5FEE6D2C5FEE6E1C5ED5ED4C5FDE6D2C4E36D38D301",
+         "vextracti128 xmm3, ymm2, 1; vcvtdq2pd ymm3, xmm3; vextracti128 xmm4, ymm1, 1; vcvtdq2pd ymm4, xmm4; vdivpd ymm3, ymm3, ymm4; vcvttpd2dq xmm3, ymm3; vcvtdq2pd ymm2, xmm2; vcvtdq2pd ymm4, xmm1; vdivpd ymm2, ymm2, ymm4; vcvttpd2dq xmm2, ymm2; vinserti128 ymm2, ymm2, xmm3, 1"},
         { 8, [](X64& a) { a.cvttps2dq(3); }, "C5FE5BDB", "vcvttps2dq ymm3, ymm3"},
         { 8, [](X64& a) { a.shiftVar(0x47, 3, 5); }, "C4E26547DD", "vpsllvd ymm3, ymm3, ymm5"},
         { 8, [](X64& a) { a.shiftVar(0x46, 3, 5); }, "C4E26546DD", "vpsravd ymm3, ymm3, ymm5"},
@@ -1762,6 +1818,9 @@ static const EncCase kEncCases[] = {
         { 4, [](X64& a) { a.shiftImm(4, 3, 7); }, "660F72E307", "psrad xmm3, 7"},
         { 4, [](X64& a) { a.shiftImm(2, 3, 7); }, "660F72D307", "psrld xmm3, 7"},
         { 4, [](X64& a) { a.cvtdq2ps(3); }, "0F5BDB", "cvtdq2ps xmm3, xmm3"},
+        { 4, [](X64& a) { a.idivLanes(2, 1, 3, 4); },
+         "660F70DA4EF30FE6DB660F70E14EF30FE6E4660F5EDC660FE6DBF30FE6D2F30FE6E1660F5ED4660FE6D2660F6CD3",
+         "pshufd xmm3, xmm2, 0x4e; cvtdq2pd xmm3, xmm3; pshufd xmm4, xmm1, 0x4e; cvtdq2pd xmm4, xmm4; divpd xmm3, xmm4; cvttpd2dq xmm3, xmm3; cvtdq2pd xmm2, xmm2; cvtdq2pd xmm4, xmm1; divpd xmm2, xmm4; cvttpd2dq xmm2, xmm2; punpcklqdq xmm2, xmm3"},
         { 4, [](X64& a) { a.cvttps2dq(3); }, "F30F5BDB", "cvttps2dq xmm3, xmm3"},
         { 4, [](X64& a) { a.movdEsiP(3); }, "660F6EDE", "movd xmm3, esi"},
         { 4, [](X64& a) { a.movupsLoadRax(3); }, "0F1018", "movups xmm3, [rax]"},
