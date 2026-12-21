@@ -88,6 +88,9 @@ int main() {
     for (int i = 0; i < N; ++i) { hx[(size_t)i] = 0.25f * (float)(i % 97); hy[(size_t)i] = 3.0f - (float)(i % 13); }
     void *dx = nullptr, *dy = nullptr;
     CHECK(vgre_malloc(&dx, kBytes) == VGRE_SUCCESS && vgre_malloc(&dy, kBytes) == VGRE_SUCCESS, "malloc");
+    // At least one of them starts inside a page (not 4 KiB aligned, so not aligned to any
+    // page size), so the launches exercise the offset of an allocation in its first page.
+    CHECK(((uintptr_t)dx | (uintptr_t)dy) % 4096 != 0, "an allocation starts inside a page");
     h2d(dx, hx);
     h2d(dy, hy);
     std::vector<float> want = hy;
