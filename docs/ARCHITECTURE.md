@@ -101,7 +101,10 @@ pages (merged where they overlap) are imported as device memory and each buffer 
 alignment boundary at or below its allocation, the pointers' push-constant element offsets (a
 surface's first-byte word) skipping the slack, so nothing is copied; buffers whose slack is
 not whole elements, texture snapshots, and every buffer on devices without the extension (or
-with `VGRE_VULKAN_HOST_IMPORT=0`) are copied to host-visible GPU memory and back. On such
+with `VGRE_VULKAN_HOST_IMPORT=0`) are copied to host-visible GPU memory and back. A GPU error
+after the dispatch was submitted with an imported allocation it writes leaves that memory
+possibly changed, so the launch fails (`ERR_LAUNCH_FAILURE`,
+`VulkanKernel::lastFailureWroteInPlace`) instead of running again on a CPU tier. On such
 devices (discrete GPUs) the runtime's launches keep `cudaMalloc` allocations resident in
 device-local memory between launches instead, under CUDA's rule that the host reaches device
 memory only through the API: an allocation is uploaded (through a staging buffer, by transfer

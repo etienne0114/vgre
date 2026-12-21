@@ -67,6 +67,11 @@ public:
     // far, process-wide: used in place / copied in and out. Texture texels are snapshots
     // and count as neither.
     static void bufferStats(uint64_t& imported, uint64_t& copied);
+    // After a launch on this thread returned false: true when the GPU ran (part of) it on
+    // imported host allocations it may have written — host memory no longer holds its
+    // inputs, so the caller reports a launch failure rather than running the kernel on
+    // another tier.
+    static bool lastFailureWroteInPlace();
     // Resident device memory: on a device without host import, launches given a
     // ResidentFilter keep the allocations it accepts in device-local GPU memory between
     // launches, under CUDA's rule (vgre/core/device_residency.h); VGRE_VULKAN_RESIDENT=0

@@ -1029,6 +1029,8 @@ void VulkanKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64
 bool VulkanKernel::residencyActive() { return residencyEnabled(device()); }
 
 static std::atomic<uint64_t> g_hostImported{0}, g_hostCopied{0};
+static thread_local bool t_failWroteInPlace = false;   // the last failed launch may have written imported memory
+bool VulkanKernel::lastFailureWroteInPlace() { return t_failWroteInPlace; }
 bool VulkanKernel::int64Emulated() {
     Device& d = device();
     return d.ok && emulate64(d.apple, d.int64);
@@ -1128,6 +1130,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
                           const RangeResolver& resolve, std::string* why, const ResidentFilter& resident) {
     std::string reason;
     auto decline = [&](const std::string& r) { if (why) *why = r; return false; };
+    t_failWroteInPlace = false;
     Device& d = device();
     if (!d.ok) return decline("no Vulkan device");
     if (numArgs != numParams()) return decline("argument count mismatch");
@@ -1341,6 +1344,7 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
     VkCommandBuffer cmd = nullptr;
     VkFence fence = 0;
     bool ok = false;
+    bool submitted = false;   // the command buffer went to the queue
     // Zero copy (VK_EXT_external_memory_host): the host pages holding the buffers are
     // imported as device memory — one import per run of overlapping page ranges, so
     // allocations sharing a page share it — and each buffer is bound inside its import at
@@ -1583,6 +1587,9 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
+        // From here the GPU may run (part of) the kernel: what it writes to imported host
+        // allocations lands in host memory, so a failure cannot be retried on another tier.
+        submitted = true;
         if (d.vkQueueSubmit(d.queue, 1, &si, fence) != VK_SUCCESS) { reason = "vkQueueSubmit failed"; break; }
         if (d.vkWaitForFences(d.device, 1, &fence, 1, ~0ull) != VK_SUCCESS) {
             reason = "the GPU did not complete the dispatch";
@@ -1603,6 +1610,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
                                       : (it->second.state == ResState::GpuNewer ? ResState::GpuNewer : ResState::HostNewer);
         }
     cleanup();
+    if (!ok && submitted)
+        for (const Buf& b : bufs) t_failWroteInPlace |= b.imported && b.written;
     if (!ok) return decline(reason);
     if (printfWords) emitPrintfRecords(sk, printfWords, printfCount);
     return true;

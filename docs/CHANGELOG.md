@@ -19,7 +19,13 @@ Chronological record of notable changes. The current state of the project is in
 - A GPU error after a launch wrote memory in place leaves that memory changed, so the launch
   can no longer run again on the CPU tier from its inputs. `MetalKernel::lastFailureWroteInPlace`
   reports it and the engine fails the launch with `ERR_LAUNCH_FAILURE`, as CUDA does. The
-  Vulkan tier's host-import path still reruns on the CPU after such an error.
+  Vulkan tier's host-import path does the same (`VulkanKernel::lastFailureWroteInPlace`: the
+  dispatch was submitted and an imported allocation it writes may have changed); a failed
+  Vulkan launch that wrote nothing in place still falls back to the next tier. Neither failure
+  path has been run: no test can make a GPU fail on demand without resetting it.
+- On the CI Apple GPU, mutation branches of the zero-copy code (pointer offset dropped or doubled,
+  per-launch wrapping off) failed `MetalNoCopy` / `MetalNoCopyPerLaunch`. A length not rounded
+  to whole pages survived: that GPU accepts it.
 - `test_metal_no_copy` (macOS CI GPU; run kept in place and, as `MetalNoCopyPerLaunch`, wrapped
   per launch) covers:
   - a three-launch chain with no uploads or downloads;

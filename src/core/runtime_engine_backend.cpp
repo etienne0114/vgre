@@ -338,6 +338,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     const auto start = std::chrono::steady_clock::now();
     VGREResult result = VGREResult::ERR_NOT_SUPPORTED;
     bool ranOnGpu = false;
+    bool gpuFailed = false;   // a GPU launch that cannot be retried elsewhere
     // automatic selection: which tier this launch size runs on, and what to measure
     int bucket = 0;
     const bool chooser = bk->vulkan && bk->autoSelect;
@@ -376,7 +377,13 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
         std::string why;
         ranOnGpu = bk->vulkan->launch(g, b, args, bk->numArgs, resolve, &why, residentOk);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
-        else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
+        else if (fe::VulkanKernel::lastFailureWroteInPlace()) {
+            // It ran on imported host memory and failed part-way: as CUDA does, the launch
+            // fails (running it again on the CPU would start from inputs it may have changed).
+            gpuFailed = true;
+            result = VGREResult::ERR_LAUNCH_FAILURE;
+            VGRE_LOG_ERROR("RuntimeEngine", "kernel '" + kernelName + "' failed on the GPU: " + why);
+        } else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
         if (chooser) {   // a declined launch counts as never faster (until probed again)
             const double ns = (double)std::chrono::duration_cast<std::chrono::nanoseconds>(
                                   std::chrono::steady_clock::now() - g0).count();
@@ -384,8 +391,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             bk->autoStats[bucket].record(vgre::core::TierChooser::Gpu, ns, !ranOnGpu);
         }
     }
-    bool gpuFailed = false;   // a GPU launch that cannot be retried elsewhere
-    if (!ranOnGpu && bk->metal) {
+    if (!ranOnGpu && !gpuFailed && bk->metal) {
         auto resolve = [this](const void *p, const void *&base, size_t &bytes) {
             for (const auto &mm : deviceMemManagers_) {
                 void *b = nullptr;
