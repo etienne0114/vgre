@@ -182,6 +182,25 @@ id wrapPages(const void* base, size_t bytes, size_t& slack) {
                         (NSUInteger)(end - start), (NSUInteger)0, (id) nullptr);
 }
 
+// The lock words of 64-bit atomics (msl_codegen: vgre_rmw64): kMslLockWords zeroed 32-bit
+// words in one shared-storage buffer, made on first use and bound by every launch that needs
+// them. A kernel always releases a lock in the iteration it took it, so the words are zero
+// between launches — except after a GPU error, which zeroes them again (clearLockWords).
+std::mutex g_lockMu;
+id g_lockWords = nullptr;
+id lockWords() {
+    std::lock_guard<std::mutex> lock(g_lockMu);
+    if (!g_lockWords) {
+        g_lockWords = rt().msg<id>(rt().device, "newBufferWithLength:options:", (NSUInteger)(kMslLockWords * 4u), (NSUInteger)0);
+        if (g_lockWords) std::memset(rt().msg<void*>(g_lockWords, "contents"), 0, kMslLockWords * 4u);
+    }
+    return g_lockWords;
+}
+void clearLockWords() {
+    std::lock_guard<std::mutex> lock(g_lockMu);
+    if (g_lockWords) std::memset(rt().msg<void*>(g_lockWords, "contents"), 0, kMslLockWords * 4u);
+}
+
 // Bring a GPU-written allocation back to the host.
 void syncDown(uintptr_t base, Resident& r) {
     if (r.inPlace || r.state != ResState::GpuNewer) return;
@@ -477,6 +496,16 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
     }
     r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)argBlock.data(), (NSUInteger)argBlock.size(),
                 (NSUInteger)mk.argBuffer);
+    if (mk.lockBuffer >= 0) {
+        id locks = lockWords();
+        if (!locks) {
+            r.msg<void>(enc, "endEncoding");
+            releaseOwned();
+            r.release(placeholder);
+            return decline("no Metal buffer for the 64-bit atomics' locks");
+        }
+        r.msg<void>(enc, "setBuffer:offset:atIndex:", locks, (NSUInteger)0, (NSUInteger)mk.lockBuffer);
+    }
     if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
     const MTLSize g{grid.x, grid.y, grid.z}, t{block.x, block.y, block.z};
     r.msg<void>(enc, "dispatchThreadgroups:threadsPerThreadgroup:", g, t);
@@ -496,6 +525,7 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         // The kernel ran (in part): what it wrote in place is in host memory already, so the
         // caller must not run it again elsewhere on those inputs (lastFailureWroteInPlace).
         for (const Alloc& a : allocs) t_failWroteInPlace |= a.inPlace && a.write;
+        if (mk.lockBuffer >= 0) clearLockWords();   // a lock the failed kernel held stays free
         const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
         releaseOwned();
         r.release(placeholder);

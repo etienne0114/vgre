@@ -23,6 +23,7 @@
 #include <cstring>
 #include <functional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,11 @@ static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
 static std::vector<uint32_t> packHalves(const std::vector<uint16_t>& v) {
     std::vector<uint32_t> w((v.size() + 1) / 2, 0);
     std::memcpy(w.data(), v.data(), v.size() * 2);
+    return w;
+}
+static std::vector<uint32_t> words64(const std::vector<uint64_t>& v) {
+    std::vector<uint32_t> w(2 * v.size());
+    std::memcpy(w.data(), v.data(), v.size() * 8);
     return w;
 }
 static void setEnv(const char* name, const char* value) {
@@ -754,6 +760,121 @@ extern "C" __global__ void halfconv(__half* ho, float* fo, int* io, HR* rec, con
         c.halfNan = {true};   // the copies of NaN bit patterns
         g_cases.push_back(c);
     }
+    {   // 64-bit atomics (the Vulkan tier's cases): add carrying into the high word, signed
+        // min/max, and/or/xor and compare-and-swap on device memory — statements and locked
+        // read-modify-writes in one kernel, so all run under the lock
+        Case c;
+        c.name = "i64atomic";
+        c.src = R"(
+extern "C" __global__ void i64atomic(unsigned long long* cnt, long long* mm, unsigned long long* olds,
+                                     const long long* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  long long x = a[i];
+  atomicAdd(&cnt[0], (unsigned long long)(x & 0xffff) << 24);
+  atomicMax(&mm[0], x);
+  atomicMin(&mm[1], x);
+  atomicOr(&cnt[1], 1ull << (x & 63));
+  atomicAnd(&cnt[2], ~(1ull << ((x >> 6) & 63)));
+  atomicXor(&cnt[3], (unsigned long long)x);
+  if (i == 0) olds[0] = atomicCAS(&olds[1], 0x500000005ull, (unsigned long long)x);
+  if (i == 1) olds[2] = atomicCAS(&olds[3], 5ull, 9ull);
+})";
+        const int n = 6000;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)((n + 127) / 128), 1, 1};
+        std::mt19937_64 r64(12);
+        std::vector<uint64_t> a(n);
+        for (auto& x : a) x = r64();
+        c.bufs = {words64({0, 0, ~0ull, 0}), words64({0x8000000000000000ull, 0x7fffffffffffffffull}),
+                  words64({0, 0x500000005ull, 0, 0x100000005ull}), words64(a)};
+        c.isFloat = {false, false, false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, 2, 3, -1};
+        g_cases.push_back(c);
+    }
+    {   // 64-bit add/sub/and/or/xor statements as two 32-bit atomics (carries and borrows
+        // into the high word): device memory and a 64-bit struct member, then __shared__
+        const int n = 5000, blocks = (n + 127) / 128;
+        std::mt19937_64 r64(21);
+        std::vector<uint64_t> a(n);
+        for (int i = 0; i < n; ++i) a[(size_t)i] = i % 4 == 0 ? ~0ull - (r64() & 0xffff) : r64();   // carries in every word
+        Case c;
+        c.name = "i64split";
+        c.src = R"(
+struct Acc { int tag; unsigned long long v; };
+extern "C" __global__ void i64split(unsigned long long* g, long long* s, Acc* st, const long long* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  long long x = a[i];
+  atomicAdd(&g[0], (unsigned long long)x);
+  atomicAdd(&g[1], (unsigned long long)(x & 0xffffffff));
+  atomicAdd(&g[1], ((unsigned long long)x >> 32) << 32);   // low word 0: no carry
+  atomicSub(&g[2], (unsigned long long)x >> 3);
+  atomicOr(&g[3], 1ull << (x & 63));
+  atomicAnd(&g[4], ~(1ull << ((x >> 6) & 63)));
+  atomicXor(&g[5], (unsigned long long)x);
+  atomicAdd(&s[i & 3], x >> 7);
+  atomicSub(&s[4 + (i & 1)], x);
+  atomicAdd(&st[i & 1].v, (unsigned long long)x);
+})";
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        c.bufs = {words64({1, 0xffffffffull, 5, 0, ~0ull, 0}), words64({0, ~0ull, 7, 0, 0, 0}),
+                  words64({3, 0xfffffffffull, 4, 0}), words64(a)};
+        c.order = {0, 1, 2, 3, -1};
+        c.isFloat.assign(c.bufs.size(), false);
+        c.scalars = {scalar(n)};
+        g_cases.push_back(c);
+        c.name = "si64split";
+        c.src = R"(
+extern "C" __global__ void si64split(unsigned long long* out, const long long* a, int n) {
+  __shared__ unsigned long long acc[4];
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t < 4) acc[t] = t == 2 ? ~0ull : 0x00000000ffffffffull * t;
+  __syncthreads();
+  if (i < n) {
+    atomicAdd(&acc[0], (unsigned long long)a[i]);
+    atomicSub(&acc[1], (unsigned long long)a[i] >> 1);
+    atomicAnd(&acc[2], ~(1ull << (a[i] & 63)));
+    atomicXor(&acc[3], (unsigned long long)a[i]);
+  }
+  __syncthreads();
+  if (t < 4) out[4 * blockIdx.x + t] = acc[t];
+})";
+        c.bufs = {std::vector<uint32_t>((size_t)2 * 4 * blocks, 0), words64(a)};
+        c.order = {0, 1, -1};
+        c.isFloat.assign(c.bufs.size(), false);
+        g_cases.push_back(c);
+    }
+    {   // 64-bit atomics on __shared__ memory, locked per threadgroup
+        Case c;
+        c.name = "si64atomic";
+        c.src = R"(
+extern "C" __global__ void si64atomic(unsigned long long* out, const long long* a, int n) {
+  __shared__ unsigned long long sum;
+  __shared__ long long hi[2];
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t == 0) { sum = 0; hi[0] = -9000000000000000000LL; hi[1] = 9000000000000000000LL; }
+  __syncthreads();
+  if (i < n) {
+    atomicAdd(&sum, (unsigned long long)(a[i] & 0xfffff) << 30);
+    atomicMax(&hi[0], a[i]);
+    atomicMin(hi + 1, a[i]);
+  }
+  __syncthreads();
+  if (t == 0) { out[3 * blockIdx.x] = sum; out[3 * blockIdx.x + 1] = hi[0]; out[3 * blockIdx.x + 2] = hi[1]; }
+})";
+        const int n = 4000, blocks = (n + 127) / 128;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        std::mt19937_64 r64(13);
+        std::vector<uint64_t> a(n);
+        for (auto& x : a) x = r64();
+        c.bufs = {std::vector<uint32_t>((size_t)2 * 3 * blocks, 0), words64(a)};
+        c.isFloat = {false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, -1};
+        g_cases.push_back(c);
+    }
     {   // two pointers into one allocation (the output follows the input in one buffer)
         Case c;
         c.name = "alias";
@@ -794,12 +915,35 @@ int main() {
          "extern \"C\" __global__ void d(int* o) { o[0] = f(o[0]); }", "recursion"},
         {"__device__ void h(int* o) { __shared__ int s[4]; s[0] = 1; o[0] = s[0]; }\n"
          "extern \"C\" __global__ void d(int* o) { h(o); }", "__shared__ in a __device__ helper"},
-        {"extern \"C\" __global__ void d(unsigned long long* o) { atomicAdd(o, 1ull); }", "64-bit atomics"},
     };
     for (const Out& o : outside) {
         std::string msl, err;
         const bool ok = fe::MetalKernel::translate(o.src, "d", msl, err);
         CHECK(!ok && err.find(o.why) != std::string::npos, std::string("rejects ") + o.why + ": " + err);
+    }
+
+    {   // 64-bit atomics: statements split into 32-bit atomics without locks; a locked one
+        // binds the lock buffer; a kernel with both runs every one under the lock
+        struct T { const char* src; bool split, locked; };
+        const T forms[] = {
+            {"extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); }", true, false},
+            {"extern \"C\" __global__ void k(unsigned long long* o) { atomicMax(o, 1ull); }", false, true},
+            {"extern \"C\" __global__ void k(unsigned long long* o) { o[1] = atomicAdd(o, 1ull); }", false, true},
+            {"extern \"C\" __global__ void k(unsigned long long* o) { atomicAdd(o, 1ull); atomicMax(o, 5ull); }", false, true},
+        };
+        for (const T& f : forms) {
+            std::string msl, err;
+            const bool ok = fe::MetalKernel::translate(f.src, "k", msl, err);
+            const size_t body = msl.find("kernel void vgre_k(");
+            const std::string k = body == std::string::npos ? std::string() : msl.substr(body);
+            const bool split = k.find("vgre_split64(") != std::string::npos;
+            const bool locked = k.find("vgre_rmw64(") != std::string::npos && k.find("vgre_locks") != std::string::npos;
+            CHECK(ok && split == f.split && locked == f.locked, std::string("64-bit atomic form: ") + f.src + " " + err);
+        }
+        std::string msl, err;
+        CHECK(!fe::MetalKernel::translate("extern \"C\" __global__ void k(unsigned long long* o) { atomicInc(o, 1ull); }", "k",
+                                         msl, err) && err.find("64-bit value") != std::string::npos,
+              "atomicInc on a 64-bit value is rejected: " + err);
     }
 
     if (!device) {
@@ -834,6 +978,79 @@ int main() {
         }
     }
 
+    {   // 64-bit atomics whose old values are used, under contention (the Vulkan tier's
+        // i64lock): tickets, a compare-and-swap loop across the word boundary, an exchange
+        // chain, max/min returning previous extremes, __shared__ tickets — by invariants
+        const char* src = R"(
+extern "C" __global__ void i64lock(unsigned long long* c, unsigned* slots, long long* mm, long long* olds,
+                                   const long long* v, int n) {
+  __shared__ unsigned long long sh;
+  int t = threadIdx.x; int i = blockIdx.x * blockDim.x + t;
+  if (t == 0) sh = 0x500000005ull;
+  __syncthreads();
+  if (i < n) {
+    unsigned long long k = atomicAdd(&c[0], 0x100000001ull);
+    slots[(unsigned)k] = (unsigned)(k >> 32) == (unsigned)k ? 1u : 2u;
+    unsigned long long old = c[1], seen;
+    while ((seen = atomicCAS(&c[1], old, old + 0xffffffffull)) != old) old = seen;
+    unsigned long long prev = atomicExch(&c[2], ((unsigned long long)(i + 1) << 32) | (unsigned)(i + 1));
+    slots[n + (unsigned)prev] = (unsigned)(prev >> 32) == (unsigned)prev ? 1u : 2u;
+    olds[2 * i] = atomicMax(&mm[0], v[i]);
+    olds[2 * i + 1] = atomicMin(&mm[1], v[i]);
+    unsigned long long r = atomicAdd(&sh, 0x100000001ull) - 0x500000005ull;
+    slots[2 * n + 1 + i] = (unsigned)(r >> 32) == (unsigned)r ? (unsigned)r : 0xffffffffu;
+  }
+})";
+        std::string err;
+        auto gk = fe::MetalKernel::compileSource(src, "i64lock", err);
+        CHECK(gk != nullptr, "i64lock: the Metal compiler accepts the kernel: " + err);
+        if (gk) {
+            const int n = 3000, B = 128;
+            std::mt19937_64 r64(31);
+            std::vector<uint64_t> v(n);
+            for (auto& x : v) x = r64();
+            const uint64_t c1 = 0x00000003fffffff0ull;
+            std::vector<uint32_t> c = words64({0, c1, 0}), slots(3 * n + 1, 0),
+                                  mm = words64({0x8000000000000000ull, 0x7fffffffffffffffull}), olds(4 * n, 0), vw = words64(v);
+            Arena arena;
+            for (auto* b : {&c, &slots, &mm, &olds, &vw}) arena.add(b->data(), b->size() * 4);
+            void *pc = c.data(), *ps = slots.data(), *pm = mm.data(), *po = olds.data(), *pv = vw.data();
+            int nn = n;
+            void* args[] = {&pc, &ps, &pm, &po, &pv, &nn};
+            std::string why;
+            CHECK(gk->launch({(uint32_t)((n + B - 1) / B), 1, 1}, {(uint32_t)B, 1, 1}, args, 6, 0, arena.resolver(), &why),
+                  "i64lock: Metal launch: " + why);
+            auto w64 = [](const std::vector<uint32_t>& w, size_t k) { return (uint64_t)w[2 * k] | (uint64_t)w[2 * k + 1] << 32; };
+            bool tickets = w64(c, 0) == (uint64_t)n * 0x100000001ull;
+            for (int k = 0; k < n; ++k) tickets &= slots[(size_t)k] == 1;
+            const bool cas = w64(c, 1) == c1 + (uint64_t)n * 0xffffffffull;
+            const uint64_t last = w64(c, 2);
+            bool exch = (last >> 32) == (last & 0xffffffffu) && (last & 0xffffffffu) >= 1 && (last & 0xffffffffu) <= (uint64_t)n;
+            for (int k = 0; k <= n; ++k) exch &= slots[(size_t)(n + k)] == ((uint64_t)k == (last & 0xffffffffu) ? 0u : 1u);
+            int64_t mx = INT64_MIN, mn = INT64_MAX;
+            for (uint64_t x : v) { mx = std::max(mx, (int64_t)x); mn = std::min(mn, (int64_t)x); }
+            bool ext = (int64_t)w64(mm, 0) == mx && (int64_t)w64(mm, 1) == mn;
+            std::set<int64_t> vals(v.begin(), v.end());
+            vals.insert(INT64_MIN);
+            vals.insert(INT64_MAX);
+            for (int k = 0; k < n; ++k)
+                ext &= vals.count((int64_t)w64(olds, 2 * (size_t)k)) && vals.count((int64_t)w64(olds, 2 * (size_t)k + 1));
+            bool shared = true;
+            for (int b = 0; b * B < n; ++b) {
+                const int cnt = std::min(B, n - b * B);
+                std::vector<int> seen((size_t)cnt, 0);
+                for (int k = 0; k < cnt; ++k) {
+                    const uint32_t r = slots[(size_t)(2 * n + 1 + b * B + k)];
+                    if (r < (uint32_t)cnt) ++seen[r]; else shared = false;
+                }
+                for (int x : seen) shared &= x == 1;
+            }
+            std::printf("i64lock      tickets %s, CAS loop %s, exchange chain %s, max/min %s, shared tickets %s\n",
+                        tickets ? "ok" : "WRONG", cas ? "ok" : "WRONG", exch ? "ok" : "WRONG", ext ? "ok" : "WRONG",
+                        shared ? "ok" : "WRONG");
+            CHECK(tickets && cas && exch && ext && shared, "i64lock: 64-bit atomics with used old values are atomic");
+        }
+    }
     {   // the engine route: VGRE_EXEC_BACKEND=metal
         setEnv("VGRE_EXEC_BACKEND", "metal");
         CHECK(vgre_init() == VGRE_SUCCESS, "vgre_init");

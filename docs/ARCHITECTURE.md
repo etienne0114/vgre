@@ -173,8 +173,9 @@ and write in place — kept between the runtime's launches (dropped when the all
 and made per launch otherwise. A GPU error after a launch wrote memory in place cannot leave it
 untouched: the launch then fails (`ERR_LAUNCH_FAILURE`, as CUDA reports it) instead of running
 again on the CPU tier. `VGRE_METAL_NO_COPY=0` restores the copies. `__half` runs
-through the CPU tiers' binary16 codec written in MSL. `double`, 64-bit
-atomics, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
+through the CPU tiers' binary16 codec written in MSL; 64-bit atomics run on 32-bit words (split
+statements, otherwise a per-address spin lock in a runtime-bound lock buffer, one SIMD-group lane
+at a time). `double`, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
 tiers.
 
 **Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and

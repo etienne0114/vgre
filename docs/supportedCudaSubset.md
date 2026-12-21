@@ -325,6 +325,14 @@ kernel or launch the Metal tier declines. The Metal subset:
   launch, `__syncthreads()`.
 - `atomicAdd`/`Sub`/`Min`/`Max`/`And`/`Or`/`Xor`/`Exch`/`CAS`/`Inc`/`Dec` on 32-bit integers in
   global and shared memory, `atomicAdd`/`atomicExch` on floats (`_block` / `_system` variants too).
+- 64-bit integer atomics (`atomicAdd`/`Sub`/`Min`/`Max`/`And`/`Or`/`Xor`/`Exch`/`CAS` on
+  `long long` / `unsigned long long`, struct members included) in global and shared memory, on
+  the value's two 32-bit words: a statement whose value is unused adds, subtracts, ands, ors or
+  xors them as two 32-bit atomics (the carry or borrow passed to the high word); every other one
+  runs under a spin lock (a word of a lock buffer the runtime binds, hashed from the address, or
+  per threadgroup for shared memory) that one lane of a SIMD-group at a time takes and releases
+  in a single loop iteration, so no lane waits on its own SIMD-group. A kernel with both kinds
+  runs every one under the lock.
 - Warp intrinsics as SIMD-group functions: `__shfl_sync` / `_up` / `_down` / `_xor` (with a
   width), `__ballot_sync`, `__any_sync`, `__all_sync`, `__reduce_{add,min,max,and,or,xor}_sync`,
   `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are).
@@ -345,7 +353,7 @@ kernel or launch the Metal tier declines. The Metal subset:
   precise math, then rounded to half). Atomics on `__half` stay on the CPU tiers (which lack
   them too). A copied NaN keeps its payload on the GPU, as on CUDA; the CPU tiers quieten it.
 
-Kernels with `double` (types or unsuffixed literals), 64-bit atomics,
+Kernels with `double` (types or unsuffixed literals),
 `__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 

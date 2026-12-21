@@ -80,7 +80,12 @@ Type common(Type a, Type b) {
 
 class Gen {
 public:
-    explicit Gen(const Module& m) : m_(m) {}
+    explicit Gen(const Module& m, bool lockAll64 = false) : m_(m), lockAll64_(lockAll64) {}
+    // 64-bit atomics: split statements into two 32-bit atomics / ran some under a lock. A
+    // kernel with both is generated again with every one under the lock (a split update is
+    // not atomic with respect to a locked read-modify-write of the same word).
+    bool usedSplit64() const { return usedSplit64_; }
+    bool usedLocked64() const { return usedLocked64_; }
 
     void run(const Kernel& k, MslKernel& out) {
         if (!k.isGlobal) reject("'" + k.name + "' is not a __global__ kernel");
@@ -132,12 +137,18 @@ public:
             sig += "device uchar* vgre_b" + std::to_string(i) + " [[buffer(" + std::to_string(i) + ")]], ";
         sig += "constant uchar* vgre_args [[buffer(" + std::to_string(kMslArgBuffer) + ")]], ";
         if (dynShared_) sig += "threadgroup uchar* vgre_dynsmem [[threadgroup(0)]], ";
+        if (usedLocked64_) {   // the lock words of locked 64-bit atomics: the next buffer index
+            if (buffers >= kMslArgBuffer) reject("no buffer index left for the 64-bit atomics' locks");
+            out.lockBuffer = buffers;
+            sig += "device atomic_uint* vgre_locks [[buffer(" + std::to_string(buffers) + ")]], ";
+        }
         sig += "uint3 vgre_tid [[thread_position_in_threadgroup]], uint3 vgre_bid [[threadgroup_position_in_grid]], "
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
         out.source = prelude() + structs_ + makers_ + protos_ + bodies_ + sig + " {\n" +
-                     "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane};\n" +
+                     "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
+                     (usedLocked64_ ? "vgre_locks" : "nullptr") + "};\n" +
                      hoisted_ + decls + body + "}\n";
         out.entry = "vgre_k";
         out.dynamicShared = dynShared_;
@@ -154,6 +165,9 @@ private:
     bool dynShared_ = false;
     bool warp_ = false;   // uses warp intrinsics (SIMD-group functions)
     int sharedCount_ = 0;
+    const bool lockAll64_ = false;
+    bool usedSplit64_ = false, usedLocked64_ = false;
+    const Expr* discarded_ = nullptr;   // the expression of the current expression statement
     Type retType_;
 
     static std::string prelude() {
@@ -161,7 +175,8 @@ private:
             "#include <metal_stdlib>\n"
             "#include <metal_atomic>\n"
             "using namespace metal;\n"
-            "struct vgre_ctx { uint3 threadIdx; uint3 blockIdx; uint3 blockDim; uint3 gridDim; uint lane; };\n"
+            "struct vgre_ctx { uint3 threadIdx; uint3 blockIdx; uint3 blockDim; uint3 gridDim; uint lane;"
+            " device atomic_uint* locks; };\n"
             // CUDA's shuffles over `w`-lane segments of a 32-lane SIMD-group: a source lane
             // outside the caller's segment leaves the caller's own value (PTX shfl.sync)
             "template <typename T> inline T vgre_shfl(T v, uint src, uint w, uint lane) {\n"
@@ -206,7 +221,8 @@ private:
             "    return old;\n"
             "}\n"
             "inline int vgre_ffs(int x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n"
-            "inline int vgre_ffsll(long x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n" + std::string(halfPrelude());
+            "inline int vgre_ffsll(long x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n" + std::string(halfPrelude()) +
+            atomic64Prelude();
     }
 
 public:
@@ -257,6 +273,88 @@ public:
             "template <typename P> inline vgre_half vgre_hpost(P p, float d) {\n"
             "    vgre_half o = *p;\n"
             "    *p = vgre_f2h(vgre_h2f(o) + d);\n"
+            "    return o;\n"
+            "}\n";
+    }
+
+    // 64-bit atomics (Metal has none to rely on across Apple GPUs), on the value's two 32-bit
+    // words (little-endian: low first):
+    //  * add / sub / and / or / xor whose value is unused: two 32-bit atomics, the carry or
+    //    borrow passed to the high word (vgre_split64);
+    //  * every other one: a read-modify-write under a spin lock, a word of the lock buffer
+    //    (hashed from the address in device memory; per threadgroup for threadgroup memory).
+    //    Only the lowest active lane of a SIMD-group tries at a time, and it takes, uses and
+    //    releases the lock in the same loop iteration, so a lane never waits on a lane of
+    //    its own SIMD-group (Apple GPUs give those no forward-progress guarantee). The old
+    //    value is one snapshot, so min, max, exchange, compare-and-swap and used old values
+    //    are exact. Per-thread memory needs no lock (vgre_plain64).
+    static std::string atomic64Prelude() {
+        return
+            "inline ulong vgre_op64(uint op, ulong o, ulong v, ulong nv, bool sgn) {\n"
+            "    switch (op) {\n"
+            "        case 0: return o + v;\n"
+            "        case 1: return o - v;\n"
+            "        case 2: return (sgn ? as_type<long>(v) < as_type<long>(o) : v < o) ? v : o;\n"
+            "        case 3: return (sgn ? as_type<long>(o) < as_type<long>(v) : o < v) ? v : o;\n"
+            "        case 4: return o & v;\n"
+            "        case 5: return o | v;\n"
+            "        case 6: return o ^ v;\n"
+            "        case 7: return v;\n"
+            "        default: return o == v ? nv : o;\n"
+            "    }\n"
+            "}\n"
+            "inline uint vgre_lock_dev(thread const vgre_ctx& ctx, device const uchar* p) {\n"
+            "    return uint(ulong(p - (device const uchar*)ctx.locks) >> 3) & " + std::to_string(kMslGlobalLocks - 1) + "u;\n"
+            "}\n"
+            "inline uint vgre_lock_grp(thread const vgre_ctx& ctx) {\n"
+            "    uint h = ctx.blockIdx.x + ctx.blockIdx.y * 0x9E3779B1u + ctx.blockIdx.z * 0x85EBCA77u;\n"
+            "    h ^= h >> 15;\n"
+            "    return " + std::to_string(kMslGlobalLocks) + "u + (h & " + std::to_string(kMslGroupLocks - 1) + "u);\n"
+            "}\n"
+            "template <typename W> inline ulong vgre_rmw64(thread const vgre_ctx& ctx, uint li, W w, uint op, ulong v,"
+            " ulong nv, bool sgn) {\n"
+            "    device atomic_uint* lk = ctx.locks + li;\n"
+            "    ulong old = 0;\n"
+            "    bool done = false;\n"
+            "    while (!done) {\n"
+            "        const ulong m = ulong(static_cast<simd_vote::vote_t>(simd_ballot(true)));\n"
+            "        if (ulong(ctz(m)) == ulong(ctx.lane)) {\n"
+            "            uint e = 0u;\n"
+            "            if (atomic_compare_exchange_weak_explicit(lk, &e, 1u, memory_order_relaxed, memory_order_relaxed)) {\n"
+            "                old = ulong(atomic_load_explicit(w, memory_order_relaxed)) |\n"
+            "                      (ulong(atomic_load_explicit(w + 1, memory_order_relaxed)) << 32);\n"
+            "                const ulong n = vgre_op64(op, old, v, nv, sgn);\n"
+            "                atomic_store_explicit(w, uint(n), memory_order_relaxed);\n"
+            "                atomic_store_explicit(w + 1, uint(n >> 32), memory_order_relaxed);\n"
+            "                atomic_store_explicit(lk, 0u, memory_order_relaxed);\n"
+            "                done = true;\n"
+            "            }\n"
+            "        }\n"
+            "    }\n"
+            "    return old;\n"
+            "}\n"
+            "template <typename W> inline void vgre_split64(W w, uint op, ulong v) {\n"
+            "    const uint lo = uint(v), hi = uint(v >> 32);\n"
+            "    if (op == 0) {\n"
+            "        const uint o = atomic_fetch_add_explicit(w, lo, memory_order_relaxed);\n"
+            "        atomic_fetch_add_explicit(w + 1, hi + (o + lo < o ? 1u : 0u), memory_order_relaxed);\n"
+            "    } else if (op == 1) {\n"
+            "        const uint o = atomic_fetch_sub_explicit(w, lo, memory_order_relaxed);\n"
+            "        atomic_fetch_sub_explicit(w + 1, hi + (o < lo ? 1u : 0u), memory_order_relaxed);\n"
+            "    } else if (op == 4) {\n"
+            "        atomic_fetch_and_explicit(w, lo, memory_order_relaxed);\n"
+            "        atomic_fetch_and_explicit(w + 1, hi, memory_order_relaxed);\n"
+            "    } else if (op == 5) {\n"
+            "        atomic_fetch_or_explicit(w, lo, memory_order_relaxed);\n"
+            "        atomic_fetch_or_explicit(w + 1, hi, memory_order_relaxed);\n"
+            "    } else {\n"
+            "        atomic_fetch_xor_explicit(w, lo, memory_order_relaxed);\n"
+            "        atomic_fetch_xor_explicit(w + 1, hi, memory_order_relaxed);\n"
+            "    }\n"
+            "}\n"
+            "inline ulong vgre_plain64(thread ulong* p, uint op, ulong v, ulong nv, bool sgn) {\n"
+            "    const ulong o = *p;\n"
+            "    *p = vgre_op64(op, o, v, nv, sgn);\n"
             "    return o;\n"
             "}\n";
     }
@@ -627,6 +725,42 @@ private:
         return std::string("(") + spName(e.sp) + (u ? " atomic_uint*)(" : " atomic_int*)(") + p.s + ")";
     }
 
+    bool atomic64(const Expr& e, const std::string& an, const std::vector<R>& v, const EI& pe, R& r) {
+        static const std::map<std::string, uint32_t> kOps = {
+            {"atomicAdd", 0}, {"atomicSub", 1}, {"atomicMin", 2}, {"atomicMax", 3}, {"atomicAnd", 4},
+            {"atomicOr", 5}, {"atomicXor", 6}, {"atomicExch", 7}, {"atomicCAS", 8}};
+        auto it = kOps.find(an);
+        if (it == kOps.end()) reject("'" + e.str + "' on a 64-bit value");
+        const uint32_t op = it->second;
+        arity(e, op == 8 ? 3 : 2);
+        if (pe.t.isConst) reject("an atomic on const memory");
+        Type elem = pe.t;
+        elem.ptr = 0;
+        elem.isConst = false;
+        const std::string T = elem.isUnsigned ? "ulong" : "long";
+        auto bits = [&](const R& x) { return "as_type<ulong>((" + T + ")(" + x.s + "))"; };
+        const std::string val = bits(v[1]), nv = op == 8 ? bits(v[2]) : std::string("0ul");
+        const std::string sgn = elem.isUnsigned ? "false" : "true";
+        const std::string tail = std::to_string(op) + "u, " + val + ", " + nv + ", " + sgn + ")";
+        r.e.t = elem;
+        if (pe.sp == Sp::Thread) {   // per-thread memory: no other thread sees it
+            r.s = "as_type<" + T + ">(vgre_plain64((thread ulong*)(" + v[0].s + "), " + tail + ")";
+            return true;
+        }
+        const std::string words = std::string("(") + spName(pe.sp) + " atomic_uint*)(" + v[0].s + ")";
+        if (!lockAll64_ && discarded_ == &e && (op <= 1 || (op >= 4 && op <= 6))) {
+            usedSplit64_ = true;
+            r.s = "vgre_split64(" + words + ", " + std::to_string(op) + "u, " + val + ")";
+            r.e.t = mk(Type::Void);
+            return true;
+        }
+        usedLocked64_ = true;
+        const std::string li = pe.sp == Sp::Device
+            ? "vgre_lock_dev(ctx, (device const uchar*)(" + v[0].s + "))" : std::string("vgre_lock_grp(ctx)");
+        r.s = "as_type<" + T + ">(vgre_rmw64(ctx, " + li + ", " + words + ", " + tail + ")";
+        return true;
+    }
+
     bool builtin(const Expr& e, R& r) {
         const std::string& n = e.str;
         // atomics (the _block / _system scopes are the same on one GPU)
@@ -643,6 +777,10 @@ private:
                 {"atomicXor", "atomic_fetch_xor_explicit"}, {"atomicExch", "atomic_exchange_explicit"}};
             auto v = args(e);
             Type elem;
+            {
+                const EI pe = decay(v[0].e);
+                if (pe.t.ptr == 1 && pe.t.base == Type::Long) return atomic64(e, an, v, pe, r);
+            }
             if (an == "atomicCAS") {
                 arity(e, 3);
                 const std::string p = atomicPtr(v[0], elem, false);
@@ -1126,7 +1264,12 @@ private:
                 return;
             }
             case Stmt::ExprStmt:
-                if (s.expr) out += ind(d) + bare(expr(*s.expr).s) + ";\n";
+                if (s.expr) {
+                    discarded_ = s.expr.get();   // an atomic here has its value unused
+                    const std::string t = bare(expr(*s.expr).s);
+                    discarded_ = nullptr;
+                    out += ind(d) + t + ";\n";
+                }
                 return;
             case Stmt::If:
                 out += ind(d) + "if (" + cond(*s.expr) + ")\n";
@@ -1208,6 +1351,11 @@ bool emitMsl(const Module& m, const Kernel& k, MslKernel& out, std::string& err)
     try {
         Gen g(m);
         g.run(k, out);
+        if (g.usedSplit64() && g.usedLocked64()) {   // both kinds: every 64-bit atomic under the lock
+            out = MslKernel{};
+            Gen all(m, /*lockAll64=*/true);
+            all.run(k, out);
+        }
         return true;
     } catch (const Reject& r) {
         err = std::string("outside the Metal subset: ") + r.what();

@@ -4,6 +4,31 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal tier: 64-bit atomics
+
+- 64-bit integer atomics (`atomicAdd`/`Sub`/`Min`/`Max`/`And`/`Or`/`Xor`/`Exch`/`CAS` on
+  `long long` / `unsigned long long`) run on the Metal tier, in device and threadgroup memory
+  and on struct members. They work as on the Vulkan tier where 64-bit integers are emulated,
+  on the value's two 32-bit words:
+  - an add / sub / and / or / xor whose value is unused is two 32-bit atomics, with the carry
+    or borrow passed to the high word;
+  - every other one runs under a spin lock. A word of a lock buffer (4096 hashed from the
+    device address, 1024 per threadgroup) is taken and released in one loop iteration, and
+    only the lowest active lane of a SIMD-group tries each time, so no lane waits on its own
+    SIMD-group. The old value is one snapshot.
+  - A kernel with both kinds is generated with every one under the lock.
+- The runtime binds the lock buffer (zeroed words shared by every launch; zeroed again after a
+  GPU error) at the index after the kernel's pointer buffers.
+- Checked locally:
+  - the generated helpers, compiled as C++ with shims, on 8 threads × 200,000 operations: a
+    split add with carries, locked tickets, a signed max and a compare-and-swap loop are
+    exact; removing the carry or the lock acquisition fails them;
+  - translation checks that statements split, that min/max and used old values lock, and that
+    a mixed kernel locks everything.
+- `test_metal_backend` gains the Vulkan tier's 64-bit atomic cases on the CI Apple GPU:
+  - `i64atomic`, `i64split`, `si64split` and `si64atomic`, compared with the compiled tier;
+  - `i64lock`, used old values under contention, checked by its invariants.
+
 ## 2026-12-22 — LLVM JIT: block-shared `__shared__` memory and `__half` operators
 
 CI's CPU-only LLVM builds run kernels on the LLVM JIT by default (a hardware GPU routes them

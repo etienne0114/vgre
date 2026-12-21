@@ -12,11 +12,13 @@
 //   * structs (user structs and CUDA vector types) keep the front-end's byte layout
 //     through explicit padding, checked by static_assert at compile time;
 //   * atomics map to MSL's relaxed atomics (float add / exchange and
-//     compare-and-swap through compare-exchange loops on the bits);
+//     compare-and-swap through compare-exchange loops on the bits); 64-bit atomics run
+//     on the value's two 32-bit words — add/sub/and/or/xor statements as two atomics,
+//     every other one under a spin lock (see atomic64Prelude in msl_codegen.cpp);
 //   * math functions use MSL's precise (non fast-math) variants.
 //   * warp intrinsics (shuffles, votes, ballots, reductions, __syncwarp) map to
 //     SIMD-group functions — Apple GPUs run 32-wide SIMD-groups.
-// Anything outside this subset — double, __half, 64-bit atomics, __match_*_sync /
+// Anything outside this subset — double, __match_*_sync /
 // __activemask, printf, textures, recursion — is rejected with a reason, and the
 // kernel stays on the CPU tiers.
 #ifndef VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
@@ -50,10 +52,16 @@ struct MslKernel {
     int argBuffer = 30;          // buffer index of the argument block
     bool dynamicShared = false;  // uses `extern __shared__` (threadgroup memory index 0)
     bool warp = false;           // uses warp intrinsics: needs 32-wide SIMD-groups
+    int lockBuffer = -1;         // buffer index of the 64-bit atomics' lock words (kMslLockWords
+                                 // zeroed 32-bit words, shared by every launch), or -1
 };
 
 // The argument block's buffer index; pointer parameters take indices 0, 1, … below it.
 constexpr int kMslArgBuffer = 30;
+// Lock words for 64-bit atomics: kMslGlobalLocks hashed from device addresses, then
+// kMslGroupLocks hashed from the threadgroup (threadgroup memory).
+constexpr unsigned kMslGlobalLocks = 4096, kMslGroupLocks = 1024;
+constexpr unsigned kMslLockWords = kMslGlobalLocks + kMslGroupLocks;
 
 bool emitMsl(const Module& m, const Kernel& k, MslKernel& out, std::string& err);
 
