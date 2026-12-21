@@ -1197,15 +1197,15 @@ int main() {
             {"float t = tanhf(x[i] * a) + powf(fabsf(y[i]), b); out[i] = logf(fabsf(t) + 1.0f) * erff(t);", 4},
             {"out[i] = x[i] + (float)i;", 4},          // the thread index as a value: col + lane
             {"out[i] = (float)((int)x[i]);", 4},       // float→int, saturating per lane
-            {"out[i] = (float)((n << (i & 7)) >> (i & 3));", 8},   // shifts by a per-lane count (AVX2 and up)
-            {"out[i] = x[(i * 7) & 31] + y[n - 1 - (i & 3)];", 8},  // gathers (AVX2 and up)
+            {"out[i] = (float)((n << (i & 7)) >> (i & 3));", 4},   // shifts by a per-lane count (per lane on SSE)
+            {"out[i] = x[(i * 7) & 31] + y[n - 1 - (i & 3)];", 4},  // gathers (one load per lane on SSE)
             {"if (x[i] > 0.0f) out[i] = y[(int)x[i] & 31];", 8},   // a gather under a mask
             {"out[i] = (float)(n / (i + 1));", 4},     // int division, per lane through double
-            {"int r = i / 7; int c = i % 7; out[i] = x[r * 7 + c] * (float)(c - r);", 8},   // 2-D index math, then a gather
+            {"int r = i / 7; int c = i % 7; out[i] = x[r * 7 + c] * (float)(c - r);", 4},   // 2-D index math, then a gather
             {"int t = (i << 3) ^ n; t += min(i, n); out[i] = (float)t * a;", 4},   // int lanes
-            {"out[i] = x[(i + 1) % n];", 8},          // a gather at a modulo index
-            {"out[i] = x[(i % 7) * (n / 7 + 1) + i / 7];", 8},   // transpose index: `n / 7 + 1` computed once, broadcast
-            {"out[i] = x[i + (i / 3) * (i % 5)];", 8},   // the deeper operand of `+` evaluated first, or it runs out of registers
+            {"out[i] = x[(i + 1) % n];", 4},          // a gather at a modulo index
+            {"out[i] = x[(i % 7) * (n / 7 + 1) + i / 7];", 4},   // transpose index: `n / 7 + 1` computed once, broadcast
+            {"out[i] = x[i + (i / 3) * (i % 5)];", 4},   // the deeper operand of `+` evaluated first, or it runs out of registers
             {"float s = 0.0f; for (int j = 0; j < 3; ++j) s += x[i]; out[i] = s;", 4},   // a loop with the same trip count in every lane
             {"float s = 0.0f; for (int j = 0; j < i; ++j) s += x[j]; out[i] = s;", 8},   // trip count varies by lane: masked loop
             {"float s = 0.0f; for (int j = 0; j < n; ++j) s += x[j] * y[i + j]; out[i] = s;", 4},   // x[j] broadcast, y[i + j] contiguous
@@ -1238,7 +1238,7 @@ int main() {
         {
             struct Edge { const char* body; bool needsAvx2; };
             const Edge edges[] = {
-                {"out[i] = (float)((n << (i + 27)) ^ (-n >> (i + 29)) ^ (n << (i * 5)));", true},
+                {"out[i] = (float)((n << (i + 27)) ^ (-n >> (i + 29)) ^ (n << (i * 5)));", false},
                 {"out[i] = (float)(int)(x[i] * 1.0e10f) + (float)(int)(x[i] / 0.0f) + (float)(int)x[i];", false},
                 {"if (i < 1) out[i] = y[i * 100000000];", true},
                 // division and modulo by 0, -1 and others, of INT_MIN / INT_MAX and ordinary values

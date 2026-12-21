@@ -893,8 +893,24 @@ struct Lowerer {
         }
         // Any other int index (or a uniform one under a mask that may be empty, where a
         // broadcast could read past the data): a gather of each lane's element, reading
-        // only the lanes of the enclosing mask (AVX2 / AVX-512; SSE has no gather).
-        if (asm_.pw < 8 || !isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
+        // only the lanes of the enclosing mask (AVX2 / AVX-512). SSE has no gather: there
+        // the index lanes go to a slot and each lane is one scalar load (with no mask active
+        // — 4-lane code runs no masked bodies — every lane is a thread that performs it).
+        if (asm_.pw < 8) {
+            if (vmaskSlot || !isIntExpr(*e.args[1]) || r + 1 >= kVecRegs) { vfail(); return; }
+            ivexpr(*e.args[1], r + 1);
+            const int idx = vallocSlot(), res = vallocSlot();
+            if (!vok) return;
+            asm_.movupsStoreSlot(r + 1, idx);
+            asm_.movArg(1, paramIndex(e.args[0]->str)); asm_.deref(1);
+            for (int k = 0; k < 4; ++k) {
+                asm_.movEaxFromSlot(idx - 4 * k); asm_.movsxdRaxEax();   // the lane's C int index
+                asm_.movEaxLoadIdxRax(1); asm_.spillEax(res - 4 * k);     // its element's bits
+            }
+            asm_.movupsLoadSlot(r, res);
+            return;
+        }
+        if (!isIntExpr(*e.args[1]) || r + 2 >= kVecRegs) { vfail(); return; }
         ivexpr(*e.args[1], r + 1);
         if (!vok) return;
         if (vmaskSlot) asm_.movupsLoadSlot(r + 2, vmaskSlot);
@@ -1115,8 +1131,21 @@ struct Lowerer {
                         asm_.shiftImm(o == "<<" ? 6 : 4, r, (uint8_t)(c.ival & 31));
                         return;
                     }
-                    if (asm_.pw < 8 || !isIntExpr(c) || r + 2 >= kVecRegs) { vfail(); return; }
+                    if (!isIntExpr(c) || r + 2 >= kVecRegs) { vfail(); return; }
                     ivexpr(*e.args[0], r); ivexpr(c, r + 1);
+                    if (asm_.pw < 8) {   // SSE has no per-lane count: each lane by `shl` / `sar eax, cl`
+                        const int va = vallocSlot(), vc = vallocSlot();
+                        if (!vok) return;
+                        asm_.movupsStoreSlot(r, va); asm_.movupsStoreSlot(r + 1, vc);
+                        for (int k = 0; k < 4; ++k) {
+                            asm_.movEaxFromSlot(vc - 4 * k); asm_.movEcxEax();
+                            asm_.movEaxFromSlot(va - 4 * k);
+                            if (o == "<<") asm_.shlEaxCl(); else asm_.sarEaxCl();   // count masked by the CPU, as in the scalar code
+                            asm_.spillEax(va - 4 * k);
+                        }
+                        asm_.movupsLoadSlot(r, va);
+                        return;
+                    }
                     vconst(31u, r + 2); asm_.intOp(0xDB, r + 1, r + 2);   // count & 31, as shl/sar cl
                     asm_.shiftVar(o == "<<" ? 0x47 : 0x46, r, r + 1);     // signed >> is arithmetic
                     return;

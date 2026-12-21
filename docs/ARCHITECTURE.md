@@ -182,12 +182,13 @@ Win64 shape on every x86-64 lane through `ms_abi` calls. Where a kernel body is 
 or int locals, float/int loads and stores at `col` or `col + <offset fixed for the call>` (e.g.
 `row * W + col`), literals, the thread index, `+ - * /`, unary `-`, `sqrtf`, `fabsf`,
 `fminf`/`fmaxf`, comparisons and `?:` on floats, wrapping int `+ - * & | ^ ~`, literal
-shifts (per-lane counts on AVX2 / AVX-512, masked to 5 bits like the scalar shift), comparisons
+shifts (per-lane counts masked to 5 bits like the scalar shift; one `shl` / `sar` per lane on SSE), comparisons
 and `min`/`max`, int `/` and `%` (each half of the lanes divided in double and truncated: exact
 for 32-bit operands; a zero divisor gives 0 as in the scalar code; operations on values the same
 in every lane are computed once and broadcast), int→float and saturating float→int casts, libm calls (the scalar code's libm function called once
 per lane, its argument and result lanes in vector slots), loads at any per-lane int index
-(AVX2 / AVX-512 gathers under the lane mask, so inactive lanes read nothing), and `if`/`else` (lane masks, with
+(AVX2 / AVX-512 gathers under the lane mask, so inactive lanes read nothing; one scalar load
+per lane on SSE, where no mask is active), and `if`/`else` (lane masks, with
 masked AVX loads/stores so short-circuit `&&`/`||` and branches touch only the memory their
 threads would), and `for` loops (the loop
 variable is a scalar; `w[j]` loads broadcast one element, `x[i + j]` loads stay contiguous; a

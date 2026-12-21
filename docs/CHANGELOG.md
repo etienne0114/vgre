@@ -4,6 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — Native JIT lanes: gathers and per-lane shifts on SSE
+
+- On SSE-only hosts (4 lanes; for example x86-64 code under Rosetta 2) gathers and shifts by a
+  per-lane count no longer keep a kernel scalar. The lanes go to vector slots and each lane is one
+  scalar `mov eax, [base + idx*4]` or `shl` / `sar eax, cl` (the CPU masks the count, as in the
+  scalar code), then the result lanes are reloaded. 4-lane code runs no masked bodies, so every
+  lane is a thread that performs the load.
+- `test_cuda_native` with 4 lanes forced: the int fuzzer's kernels all vectorize (500 of 500, up
+  from 440); the lane table expects gathers, transpose and per-lane-shift bodies at 4 lanes; the
+  edge-case check compares shift counts of 32 and more at 4 lanes too. Mutations caught: lane 0's
+  index or count used for every lane, lanes reversed, `>>` as `<<`.
+
 ## 2026-12-21 — Native JIT lanes: libm calls
 
 - A libm call no longer drops a kernel to one thread per pass. This covers `expf`, `logf`,
