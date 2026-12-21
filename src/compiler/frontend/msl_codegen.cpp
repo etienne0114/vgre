@@ -71,7 +71,8 @@ Type common(Type a, Type b) {
     a = promote(a); b = promote(b);
     if (a.ptr || b.ptr || a.base == Type::Struct || b.base == Type::Struct)
         reject("arithmetic on a struct or pointer operand");
-    if (a.base == Type::Float || b.base == Type::Float) return mk(Type::Float);
+    if (a.base == Type::Float || b.base == Type::Float || a.base == Type::Half || b.base == Type::Half)
+        return mk(Type::Float);
     if (a.base == Type::Long || b.base == Type::Long)
         return mk(Type::Long, (a.base == Type::Long && a.isUnsigned) || (b.base == Type::Long && b.isUnsigned));
     return mk(Type::Int, a.isUnsigned || b.isUnsigned);
@@ -205,9 +206,62 @@ private:
             "    return old;\n"
             "}\n"
             "inline int vgre_ffs(int x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n"
-            "inline int vgre_ffsll(long x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n";
+            "inline int vgre_ffsll(long x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n" + std::string(halfPrelude());
     }
 
+public:
+    // __half: a binary16 value in a struct of its bits, so that only these functions convert
+    // it (a missed conversion fails the Metal compiler instead of computing something else);
+    // the CPU tiers' codec (xla/half.h) — round to nearest even, subnormals, overflow to
+    // infinity, NaN → quiet with its sign — in integer operations, bit-exact on every GPU.
+    static const char* halfPrelude() {
+        return
+            "struct vgre_half { ushort b; };\n"
+            "inline float vgre_h2f(vgre_half h) {\n"
+            "    uint s = uint(h.b & 0x8000u) << 16, e = (uint(h.b) >> 10) & 0x1fu, m = uint(h.b) & 0x3ffu;\n"
+            "    if (e == 0u) {\n"
+            "        if (m == 0u) return as_type<float>(s);\n"
+            "        uint k = 11u - (32u - clz(m));\n"
+            "        return as_type<float>(s | ((113u - k) << 23) | (((m << k) & 0x3ffu) << 13));\n"
+            "    }\n"
+            "    if (e == 31u) return as_type<float>(s | 0x7f800000u | (m << 13));\n"
+            "    return as_type<float>(s | ((e + 112u) << 23) | (m << 13));\n"
+            "}\n"
+            "inline vgre_half vgre_f2h(float f) {\n"
+            "    uint x = as_type<uint>(f);\n"
+            "    uint s = (x >> 16) & 0x8000u, E = (x >> 23) & 0xffu, man = x & 0x7fffffu;\n"
+            "    vgre_half r;\n"
+            "    int e = int(E) - 127;\n"
+            "    if (E == 0xffu) r.b = ushort(s | 0x7c00u | (man != 0u ? 0x200u : 0u));\n"
+            "    else if (e > 15) r.b = ushort(s | 0x7c00u);\n"
+            "    else if (e < -25) r.b = ushort(s);\n"
+            "    else {\n"
+            "        uint m = man | 0x800000u;\n"
+            "        uint sh = e >= -14 ? 13u : uint(13 - 14 - e);\n"
+            "        uint q = m >> sh, rem = m & ((1u << sh) - 1u), hf = 1u << (sh - 1u);\n"
+            "        if (rem > hf || (rem == hf && (q & 1u) != 0u)) ++q;\n"
+            "        if (e >= -14) {\n"
+            "            uint he = uint(e + 15);\n"
+            "            if ((q & 0x800u) != 0u) { q >>= 1; ++he; }\n"
+            "            r.b = he >= 31u ? ushort(s | 0x7c00u) : ushort(s | (he << 10) | (q & 0x3ffu));\n"
+            "        } else r.b = ushort(s | q);\n"
+            "    }\n"
+            "    return r;\n"
+            "}\n"
+            // compound assignments and ++/-- of a __half lvalue: its address taken once
+            "template <typename P> inline vgre_half vgre_hop(P p, int op, float v) {\n"
+            "    float a = vgre_h2f(*p);\n"
+            "    *p = vgre_f2h(op == 0 ? a + v : op == 1 ? a - v : op == 2 ? a * v : a / v);\n"
+            "    return *p;\n"
+            "}\n"
+            "template <typename P> inline vgre_half vgre_hpost(P p, float d) {\n"
+            "    vgre_half o = *p;\n"
+            "    *p = vgre_f2h(vgre_h2f(o) + d);\n"
+            "    return o;\n"
+            "}\n";
+    }
+
+private:
     // ── types ────────────────────────────────────────────────────────────────
     std::string scalarName(const Type& t) {
         switch (t.base) {
@@ -219,7 +273,7 @@ private:
             case Type::Long:  return t.isUnsigned ? "ulong" : "long";
             case Type::Float: return "float";
             case Type::Double: reject("double (Metal has no 64-bit floating point)");
-            case Type::Half:  reject("__half is not in the Metal tier's subset");
+            case Type::Half:  return "vgre_half";
             case Type::Struct: ensureStruct(t.structName); return "S_" + sanitize(t.structName);
         }
         reject("unknown type");
@@ -241,7 +295,7 @@ private:
             ensureStruct(t.structName);
             return (size_t)d->size;
         }
-        scalarName(t);   // rejects double / half
+        scalarName(t);   // rejects double
         return (size_t)t.elemBytes();
     }
 
@@ -291,6 +345,25 @@ private:
         if (e.dims) reject("an array used as a value");
         if (e.dim3) reject("threadIdx/blockIdx/blockDim/gridDim used as a value");
         return e.t;
+    }
+
+    static bool isHalf(const Type& t) { return t.base == Type::Half && t.ptr == 0; }
+    static bool isHalfValue(const EI& e) { return !e.dims && !e.dim3 && isHalf(e.t); }
+    // A value used in arithmetic: a __half is the float it holds.
+    static R arith(R v) {
+        if (!isHalfValue(v.e)) return v;
+        v.s = "vgre_h2f(" + v.s + ")";
+        v.e.t = mk(Type::Float);
+        return v;
+    }
+    // The text of `v` converted to `to` where it is stored, passed or returned: to a
+    // __half rounded by the codec, from one through its float.
+    std::string conv(const R& v, const Type& to) {
+        if (to.ptr || to.base == Type::Struct || isPtrLike(v.e)) return v.s;
+        const Type from = valueType(v.e);
+        if (isHalf(to)) return isHalf(from) ? v.s : "vgre_f2h(" + asFloat(v) + ")";
+        if (isHalf(from)) return "vgre_h2f(" + v.s + ")";
+        return v.s;
     }
 
     R intLit(const Expr& e) {
@@ -396,10 +469,17 @@ private:
         if (op == "pre++" || op == "pre--" || op == "post++" || op == "post--") {
             valueType(a.e);
             const std::string o = op.substr(op.size() - 2);
+            if (isHalf(a.e.t)) {   // through its float, rounded back
+                const std::string d = o == "++" ? "1.0f" : "-1.0f";
+                r.s = op[1] == 'r' ? "vgre_hop(&(" + a.s + "), 0, " + d + ")" : "vgre_hpost(&(" + a.s + "), " + d + ")";
+                r.e = a.e;
+                return r;
+            }
             r.s = op[1] == 'r' ? "(" + o + a.s + ")" : "(" + a.s + o + ")";
             r.e = a.e;
             return r;
         }
+        a = arith(a);
         const Type t = valueType(a.e);
         if (op == "!") { r.s = "(!" + a.s + ")"; r.e.t = mk(Type::Bool); return r; }
         if (op == "-" || op == "+" || op == "~") {
@@ -413,8 +493,8 @@ private:
 
     R binary(const Expr& e) {
         const std::string& op = e.str;
-        R a = expr(*e.args[0]);
-        R b = expr(*e.args[1]);
+        R a = arith(expr(*e.args[0]));
+        R b = arith(expr(*e.args[1]));
         R r;
         r.s = "(" + a.s + " " + op + " " + b.s + ")";
         if (op == "&&" || op == "||" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
@@ -449,8 +529,17 @@ private:
         R v = expr(*e.args[1]);
         if (l.e.dims || l.e.dim3) reject("assignment to an array or built-in index");
         R r;
-        r.s = "(" + l.s + " " + e.str + " " + v.s + ")";
         r.e = l.e;
+        if (isHalf(l.e.t)) {
+            if (e.str == "=") { r.s = "(" + l.s + " = " + conv(v, l.e.t) + ")"; return r; }
+            static const std::map<std::string, int> kOp = {{"+=", 0}, {"-=", 1}, {"*=", 2}, {"/=", 3}};
+            auto it = kOp.find(e.str);
+            if (it == kOp.end()) reject("operator " + e.str + " on a __half");
+            r.s = "vgre_hop(&(" + l.s + "), " + std::to_string(it->second) + ", " + asFloat(arith(v)) + ")";
+            return r;
+        }
+        if (!isPtrLike(v.e)) v = arith(v);
+        r.s = "(" + l.s + " " + e.str + " " + v.s + ")";
         return r;
     }
 
@@ -472,6 +561,13 @@ private:
             if (t.base != from.base || t.structName != from.structName) reject("a struct conversion");
             return a;
         }
+        if (isHalf(t)) {
+            r.s = conv(a, t);
+            r.e.t = t;
+            r.e.t.isConst = false;
+            return r;
+        }
+        a = arith(a);
         r.s = "((" + typeName(t, Sp::Thread) + ")(" + a.s + "))";
         r.e.t = t;
         r.e.t.isConst = false;
@@ -479,9 +575,9 @@ private:
     }
 
     R ternary(const Expr& e) {
-        R c = expr(*e.args[0]);
-        R a = expr(*e.args[1]);
-        R b = expr(*e.args[2]);
+        R c = arith(expr(*e.args[0]));
+        R a = arith(expr(*e.args[1]));
+        R b = arith(expr(*e.args[2]));
         R r;
         r.s = "(" + c.s + " ? " + a.s + " : " + b.s + ")";
         if (isPtrLike(a.e)) { r.e = decay(a.e); return r; }
@@ -499,6 +595,11 @@ private:
     // ── calls ────────────────────────────────────────────────────────────────
     std::vector<R> args(const Expr& e) {
         std::vector<R> v;
+        for (const auto& a : e.args) v.push_back(arith(expr(*a)));
+        return v;
+    }
+    std::vector<R> rawArgs(const Expr& e) {
+        std::vector<R> v;
         for (const auto& a : e.args) v.push_back(expr(*a));
         return v;
     }
@@ -508,6 +609,7 @@ private:
     std::string asFloat(const R& a) {
         const Type t = valueType(a.e);
         if (t.ptr || t.base == Type::Struct) reject("a pointer or struct where a float is expected");
+        if (isHalf(t)) return "vgre_h2f(" + a.s + ")";
         return t.base == Type::Float ? a.s : "float(" + a.s + ")";
     }
 
@@ -587,6 +689,7 @@ private:
             r.e.t = mk(Type::Void);
             return true;
         }
+        if (halfBuiltin(e, r)) return true;
         // float math: f-suffixed and unsuffixed spellings, and the __ fast intrinsics
         struct M { const char* msl; int n; };
         static const std::map<std::string, M> kMath = {
@@ -693,6 +796,68 @@ private:
         return false;
     }
 
+    // The __half intrinsics the CPU tiers offer: computed in float (MSL's precise math,
+    // fast math off) and rounded to half by the codec, as the CPU tiers and the Vulkan tier.
+    bool halfBuiltin(const Expr& e, R& r) {
+        const std::string& n = e.str;
+        auto H = [&](const std::string& f) { r.s = "vgre_f2h(" + f + ")"; r.e.t = mk(Type::Half); return true; };
+        auto F = [](float k) {
+            char b[48];
+            std::snprintf(b, sizeof b, "%.9gf", (double)k);
+            return std::string(b);
+        };
+        if (n == "__float2half" || n == "__float2half_rn") { arity(e, 1); return H(asFloat(args(e)[0])); }
+        if (n == "__half2float") {
+            arity(e, 1);
+            r.s = asFloat(args(e)[0]);
+            r.e.t = mk(Type::Float);
+            return true;
+        }
+        static const std::map<std::string, std::string> kBin = {
+            {"__hadd", "+"}, {"__hsub", "-"}, {"__hmul", "*"}, {"__hdiv", "/"}};
+        if (auto it = kBin.find(n); it != kBin.end()) {
+            arity(e, 2);
+            auto v = args(e);
+            return H("(" + asFloat(v[0]) + " " + it->second + " " + asFloat(v[1]) + ")");
+        }
+        if (n == "__hmax" || n == "__hmin") {
+            arity(e, 2);
+            auto v = args(e);
+            return H(std::string(n == "__hmax" ? "fmax(" : "fmin(") + asFloat(v[0]) + ", " + asFloat(v[1]) + ")");
+        }
+        static const std::map<std::string, std::string> kCmp = {
+            {"__heq", "=="}, {"__hne", "!="}, {"__hlt", "<"}, {"__hle", "<="}, {"__hgt", ">"}, {"__hge", ">="}};
+        if (auto it = kCmp.find(n); it != kCmp.end()) {
+            arity(e, 2);
+            auto v = args(e);
+            r.s = "(" + asFloat(v[0]) + " " + it->second + " " + asFloat(v[1]) + ")";
+            r.e.t = mk(Type::Bool);
+            return true;
+        }
+        if (n == "__hfma") {
+            arity(e, 3);
+            auto v = args(e);
+            return H("fma(" + asFloat(v[0]) + ", " + asFloat(v[1]) + ", " + asFloat(v[2]) + ")");
+        }
+        static const std::map<std::string, std::string> kOne = {
+            {"hsqrt", "precise::sqrt"}, {"hrsqrt", "precise::rsqrt"}, {"__habs", "fabs"}, {"hceil", "ceil"},
+            {"hfloor", "floor"}, {"htrunc", "trunc"}, {"hrint", "rint"}, {"hexp2", "precise::exp2"},
+            {"hlog2", "precise::log2"}, {"hsin", "precise::sin"}, {"hcos", "precise::cos"}};
+        if (n == "__hneg" || n == "hrcp" || n == "hexp" || n == "hexp10" || n == "hlog" || n == "hlog10" || kOne.count(n)) {
+            arity(e, 1);
+            const std::string x = asFloat(args(e)[0]);
+            if (n == "__hneg") return H("(-" + x + ")");
+            if (n == "hrcp") return H("(1.0f / " + x + ")");
+            // exp(x) = exp2(x · log2 e), log(x) = log2(x) · ln 2, … as the CPU tiers compute them
+            if (n == "hexp" || n == "hexp10")
+                return H("precise::exp2(" + x + " * " + F(n == "hexp" ? 1.4426950408889634f : 3.3219280948873623f) + ")");
+            if (n == "hlog" || n == "hlog10")
+                return H("(precise::log2(" + x + ") * " + F(n == "hlog" ? 0.6931471805599453f : 0.3010299956639812f) + ")");
+            return H(kOne.at(n) + "(" + x + ")");
+        }
+        return false;
+    }
+
     // Warp intrinsics as SIMD-group functions (Apple GPUs run 32-wide SIMD-groups, formed
     // from consecutive linear thread indices like CUDA warps; the host checks the width).
     bool warpBuiltin(const Expr& e, R& r) {
@@ -773,10 +938,10 @@ private:
             s += "    return r;\n}\n";
             makers_ += s;
         }
-        auto v = args(e);
+        auto v = rawArgs(e);
         R r;
         r.s = f + "(";
-        for (size_t i = 0; i < v.size(); ++i) { valueType(v[i].e); r.s += (i ? ", " : "") + v[i].s; }
+        for (size_t i = 0; i < v.size(); ++i) { valueType(v[i].e); r.s += (i ? ", " : "") + conv(v[i], d->members[i].type); }
         r.s += ")";
         r.e.t = mk(Type::Struct);
         r.e.t.structName = sn;
@@ -794,7 +959,7 @@ private:
         if (builtin(e, r)) return r;
         if (const Kernel* f = findHelper(e.str)) {
             if (e.args.size() != f->params.size()) reject("wrong argument count calling '" + e.str + "'");
-            auto v = args(e);
+            auto v = rawArgs(e);
             std::vector<Sp> spaces;
             for (size_t i = 0; i < v.size(); ++i) {
                 if (f->params[i].type.ptr) {
@@ -805,7 +970,7 @@ private:
                 }
             }
             r.s = instantiate(*f, spaces) + "(ctx";
-            for (auto& a : v) r.s += ", " + a.s;
+            for (size_t i = 0; i < v.size(); ++i) r.s += ", " + conv(v[i], f->params[i].type);
             r.s += ")";
             r.e.t = f->returnType;
             return r;
@@ -922,7 +1087,7 @@ private:
         if (s.expr) {
             R init = expr(*s.expr);
             valueType(init.e);
-            d += " = " + init.s;
+            d += " = " + conv(init, s.type);
         }
         declare(s.name, Var{vn, s.type, 0, Sp::Thread});
         return d;
@@ -949,7 +1114,7 @@ private:
 
     std::string cond(const Expr& e) {
         R c = expr(e);
-        if (!isPtrLike(c.e)) valueType(c.e);
+        if (!isPtrLike(c.e)) { valueType(c.e); c = arith(c); }
         return bare(c.s);
     }
 
@@ -997,7 +1162,8 @@ private:
             case Stmt::Switch: {
                 R v = expr(*s.expr);
                 const Type t = valueType(v.e);
-                if (t.ptr || t.base == Type::Struct || t.base == Type::Float) reject("switch on a non-integer");
+                if (t.ptr || t.base == Type::Struct || t.base == Type::Float || t.base == Type::Half)
+                    reject("switch on a non-integer");
                 out += ind(d) + "switch (" + v.s + ")\n";
                 scoped(s.body, out, d + 1);
                 return;
@@ -1022,7 +1188,7 @@ private:
                     if (retType_.base == Type::Void && !retType_.ptr) reject("returning a value from a void function");
                     R v = expr(*s.expr);
                     valueType(v.e);
-                    out += ind(d) + "return " + v.s + ";\n";
+                    out += ind(d) + "return " + conv(v, retType_) + ";\n";
                 } else {
                     out += ind(d) + "return;\n";
                 }

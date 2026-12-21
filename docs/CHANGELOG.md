@@ -4,6 +4,28 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — Metal tier: `__half`
+
+- Kernels with `__half` now run on the Metal tier, as on the CPU tiers:
+  - binary16 values in memory, parameters, `__shared__` arrays and struct members;
+  - arithmetic and comparisons on their float value;
+  - every store, assignment (`+=`, `-=`, `*=`, `/=`, `++`, `--` too), cast, argument and return
+    rounded to half;
+  - the CPU tiers' `__half` intrinsics, transcendental ones computed with MSL's precise float
+    functions and rounded.
+- In MSL a `__half` is a struct holding its bits, converted only by `vgre_h2f` / `vgre_f2h`, the
+  CPU tiers' codec (`xla/half.h`: round to nearest even, subnormals, overflow to infinity) in
+  integer operations. A missed conversion fails the Metal compiler instead of computing another
+  value, and the bits do not depend on the GPU's own conversions.
+- Checked locally: the MSL codec text, compiled as C++, matches the CPU codec for all 2^32 floats
+  and all 65536 halves (a tie or subnormal mutation of it fails).
+- `test_metal_backend` gains two GPU-vs-compiled-tier cases:
+  - `half`, the Vulkan tier's `__half` kernel;
+  - `halfconv`, all 65536 bit patterns through copies, widening and narrowing, plus float
+    ties, subnormals, overflow and NaN, compound assignment, a helper's parameter and return,
+    `__shared__` halves and a struct member.
+- These cases only run on the macOS CI runner (no Apple GPU locally).
+
 ## 2026-12-21 — Metal tier: zero copy
 
 - By default the Metal tier hands the GPU each allocation's own pages:

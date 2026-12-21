@@ -314,8 +314,8 @@ through the Objective-C runtime (Metal.framework opened at run time, nothing lin
 Enabled with `VGRE_EXEC_BACKEND=metal`; every kernel also keeps its CPU tier, which runs any
 kernel or launch the Metal tier declines. The Metal subset:
 
-- `bool`, `char`/`short`/`int`/`long long` (signed and unsigned), `float`; pointers to them and
-  to structs; user structs and CUDA vector types (`float4`, `int2`, …) with the front-end's
+- `bool`, `char`/`short`/`int`/`long long` (signed and unsigned), `float`, `__half`; pointers to
+  them and to structs; user structs and CUDA vector types (`float4`, `int2`, …) with the front-end's
   layout, by-value struct parameters, `make_<vector>(…)`.
 - All statements of the front-end (`if`/`for`/`while`/`do`/`switch`/`break`/`continue`/
   `return`), local arrays (multi-dimensional), pointer arithmetic, pointers into one
@@ -334,8 +334,18 @@ kernel or launch the Metal tier declines. The Metal subset:
   `__fdividef`, `isnan`/`isinf`/`isfinite`/`signbit`, `min`/`max`/`abs`; `__popc`, `__clz`,
   `__ffs`, `__brev` (and `ll` forms), `__mulhi`/`__umulhi`/`__mul64hi`/`__umul64hi`, float/int bit
   reinterpretation.
+- `__half` as on the CPU tiers: a binary16 value in memory, parameters, `__shared__` arrays and
+  struct members; arithmetic and comparisons on its float value; every store, assignment
+  (`+=`, `-=`, `*=`, `/=`, `++`, `--` too), cast, argument and return rounds to half by the CPU
+  tiers' codec (round to nearest even, subnormals, overflow to infinity), written in MSL with
+  integer operations so the bits do not depend on the GPU's own conversions; `__float2half`,
+  `__half2float`, `__hadd`/`__hsub`/`__hmul`/`__hdiv`/`__hfma`/`__hneg`/`__habs`/`__hmax`/`__hmin`,
+  the comparisons `__heq`…`__hge`, and `hsqrt`/`hrsqrt`/`hrcp`/`hceil`/`hfloor`/`htrunc`/`hrint`/
+  `hexp`/`hexp2`/`hexp10`/`hlog`/`hlog2`/`hlog10`/`hsin`/`hcos` (computed in float with MSL's
+  precise math, then rounded to half). Atomics on `__half` stay on the CPU tiers (which lack
+  them too).
 
-Kernels with `double` (types or unsuffixed literals), `__half`, 64-bit atomics,
+Kernels with `double` (types or unsuffixed literals), 64-bit atomics,
 `__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 

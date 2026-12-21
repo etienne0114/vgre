@@ -172,7 +172,8 @@ hold it; pointers into it add the allocation's offset in its first page), which 
 and write in place — kept between the runtime's launches (dropped when the allocation is freed)
 and made per launch otherwise. A GPU error after a launch wrote memory in place cannot leave it
 untouched: the launch then fails (`ERR_LAUNCH_FAILURE`, as CUDA reports it) instead of running
-again on the CPU tier. `VGRE_METAL_NO_COPY=0` restores the copies. `double`, `__half`, 64-bit
+again on the CPU tier. `VGRE_METAL_NO_COPY=0` restores the copies. `__half` runs
+through the CPU tiers' binary16 codec written in MSL. `double`, 64-bit
 atomics, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
 tiers.
 

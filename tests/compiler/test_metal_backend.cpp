@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double, warp intrinsics, printf, recursion, __shared__ in
+// kernels outside it (double, __match_*_sync, printf, recursion, __shared__ in
 // a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -13,6 +13,7 @@
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/xla/half.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,12 +45,14 @@ struct Arena {
     }
 };
 
-enum class Cmp { Exact, Tight, Loose };
+enum class Cmp { Exact, Tight, Loose, Half };
 static bool close(float g, float c, Cmp m) {
     if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
     if (g == c) return true;
     if (m == Cmp::Exact) return false;
-    const float tol = m == Cmp::Tight ? 2e-6f : 2e-4f;
+    // Half: one fp16 ulp (2^-10 relative), for values rounded to half after a float
+    // function whose last float bit may differ between the tiers
+    const float tol = m == Cmp::Tight ? 2e-6f : m == Cmp::Loose ? 2e-4f : 1.0e-3f;
     return std::fabs(g - c) <= tol * (1.0f + std::fabs(c));
 }
 
@@ -147,6 +150,11 @@ static std::vector<uint32_t> ints(size_t n, std::mt19937& rng, int lo, int hi) {
     std::vector<uint32_t> v(n);
     for (auto& w : v) w = (uint32_t)U(rng);
     return v;
+}
+static std::vector<uint32_t> packHalves(const std::vector<uint16_t>& v) {
+    std::vector<uint32_t> w((v.size() + 1) / 2, 0);
+    std::memcpy(w.data(), v.data(), v.size() * 2);
+    return w;
 }
 static void setEnv(const char* name, const char* value) {
 #ifdef _WIN32
@@ -603,6 +611,134 @@ extern "C" __global__ void warp_tail(int* out, const int* in) {
         c.bufs = {std::vector<uint32_t>(3 * 48 * 20, 0), ints(48 * 20, rng, -1000, 1000)};
         c.isFloat = {false, false};
         c.order = {0, 1};
+        g_cases.push_back(c);
+    }
+    {   // __half (as the Vulkan tier's test): arithmetic exactly rounded and compared bit for
+        // bit, comparisons, a __half scalar parameter, and the float-function intrinsics
+        // (rounded to half) within one half ulp
+        Case c;
+        c.name = "half";
+        c.src = R"(
+extern "C" __global__ void half(__half* h, float* f, int* c, const __half* a, const __half* b, int n, __half s) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  __half x = a[i], y = b[i];
+  h[i] = __hadd(x, y);
+  h[n + i] = __hmul(__hsub(x, y), s);
+  h[2 * n + i] = __hmax(x, y);
+  h[3 * n + i] = __hneg(__hmin(x, y));
+  h[4 * n + i] = __float2half(__half2float(x) * 3.1f);
+  h[5 * n + i] = hfloor(x);
+  h[6 * n + i] = hrint(__hmul(y, s));
+  h[7 * n + i] = __habs(y);
+  h[8 * n + i] = htrunc(__hmul(x, s));
+  h[9 * n + i] = hceil(y);
+  h[10 * n + i] = __float2half_rn(__half2float(x) * 1e-5f);
+  c[i] = __hlt(x, y) + 2 * __heq(x, y) + 4 * __hge(x, y) + 8 * __hne(x, s) + 16 * __hle(y, s) + 32 * __hgt(x, s);
+  f[i] = __half2float(hsin(x));
+  f[n + i] = __half2float(hcos(y));
+  f[2 * n + i] = __half2float(hexp(y));
+  f[3 * n + i] = __half2float(hexp2(x));
+  f[4 * n + i] = __half2float(hexp10(__hmul(y, s)));
+  f[5 * n + i] = __half2float(hlog(__habs(x)));
+  f[6 * n + i] = __half2float(hlog2(__habs(y)));
+  f[7 * n + i] = __half2float(hlog10(__habs(x)));
+  f[8 * n + i] = __half2float(hsqrt(__habs(x)));
+  f[9 * n + i] = __half2float(hrsqrt(__habs(y)));
+  f[10 * n + i] = __half2float(hrcp(x));
+  f[11 * n + i] = __half2float(__hdiv(x, y));
+  f[12 * n + i] = __half2float(__hfma(x, y, s));
+})";
+        const int n = 2999;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+        // nonzero halves of either sign in [0.125, 4), with some equal pairs
+        auto halves = [&](int seed) {
+            std::mt19937 r((unsigned)seed);
+            std::vector<uint16_t> v(n);
+            for (auto& x : v) x = (uint16_t)(((r() & 1u) << 15) | (0x3000u + r() % 0x1000u));
+            return v;
+        };
+        std::vector<uint16_t> ha = halves(21), hb = halves(22);
+        for (int i = 0; i < n; i += 11) hb[i] = ha[i];
+        c.bufs = {std::vector<uint32_t>((11 * n + 1) / 2, 0x3c003c00u), std::vector<uint32_t>(13 * n, 0),
+                  std::vector<uint32_t>(n, 0), packHalves(ha), packHalves(hb)};
+        c.isFloat = {false, true, false, false, false};
+        c.scalars = {scalar(n), scalar((uint16_t)0xbe00u)};   // s = -1.5
+        c.order = {0, 1, 2, 3, 4, -1, -2};
+        c.cmp = Cmp::Half;
+        g_cases.push_back(c);
+    }
+    {   // __half through every conversion the Metal tier writes: all 65536 bit patterns copied,
+        // widened and narrowed; float → half at ties, subnormals, overflow and NaN; assignment,
+        // compound assignment and ++/--, a helper's parameter and return, __shared__ halves,
+        // a __half struct member, unary minus, comparisons and an int conversion
+        Case c;
+        c.name = "halfconv";
+        c.src = R"(
+struct HR { short s; __half h; };
+__device__ __half twice(__half v, float w) { return v * w; }
+extern "C" __global__ void halfconv(__half* ho, float* fo, int* io, HR* rec, const __half* x, const float* g, __half k, int n) {
+  __shared__ __half sh[64];
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  __half a = x[i];
+  ho[4 * i] = a;
+  float fa = __half2float(a);
+  fo[i] = fa != fa ? 0.0f : fa;
+  ho[4 * i + 1] = __float2half(g[i]);
+  float fs = fa;
+  if (!(fabsf(fs) <= 60000.0f)) fs = 1.5f;
+  __half s = fs;
+  __half t = x[(i * 7919 + 13) % n];
+  float ft = __half2float(t);
+  if (!(fabsf(ft) <= 60000.0f) || ft == 0.0f) ft = -0.75f;
+  t = ft;
+  __half c = s;
+  c += t; c *= 0.75f; c -= 1; c /= t; ++c; c--;
+  ho[4 * i + 2] = c;
+  sh[threadIdx.x] = twice(s, 0.5f);
+  __syncthreads();
+  __half nb = sh[(threadIdx.x + 1) & 63];
+  ho[4 * i + 3] = -nb + s * k;
+  io[i] = (int)s + (s < t) * 100000 + (int)(s > 0) * 1000000 + (c == c ? 0 : 7);
+  HR r = rec[i];
+  r.h = r.h + s;
+  r.s = (short)(r.h > 0) + r.s;
+  rec[i] = r;
+})";
+        const int n = 65536;
+        c.block = {64, 1, 1};
+        c.grid = {(uint32_t)(n / 64), 1, 1};
+        std::vector<uint16_t> all(n);
+        for (int i = 0; i < n; ++i) all[(size_t)i] = (uint16_t)i;
+        // floats to narrow: exact ties between neighbouring halves (round to even), random
+        // bit patterns (NaN, infinities, overflow, float subnormals) and values in the half
+        // subnormal range
+        std::vector<uint32_t> gf(n);
+        std::mt19937 r2(5);
+        for (int i = 0; i < n; ++i) {
+            const uint16_t hbits = (uint16_t)i;
+            if (i % 3 == 0 && (hbits & 0x7c00u) != 0x7c00u && (hbits & 0x7fffu) != 0x7bffu) {
+                const float lo = vgre::xla::f16_to_f32(hbits), hi = vgre::xla::f16_to_f32((uint16_t)(hbits + 1));
+                const float mid = (float)(((double)lo + (double)hi) / 2.0);   // exact in float
+                std::memcpy(&gf[(size_t)i], &mid, 4);
+            } else if (i % 3 == 1) {
+                gf[(size_t)i] = r2();
+            } else {
+                const float v = std::ldexp((float)(r2() % 4096) - 2048.0f, -36);
+                std::memcpy(&gf[(size_t)i], &v, 4);
+            }
+        }
+        std::vector<uint32_t> recs(n);   // { short s; finite __half h }
+        for (auto& w : recs) {
+            uint32_t h = r2() & 0xffffu;
+            if ((h & 0x7c00u) == 0x7c00u) h &= 0xbfffu;
+            w = (r2() & 0xffffu) | (h << 16);
+        }
+        c.bufs = {std::vector<uint32_t>(2 * n, 0), std::vector<uint32_t>(n, 0), std::vector<uint32_t>(n, 0), recs,
+                  packHalves(all), gf};
+        c.isFloat = {false, false, false, false, false, false};
+        c.scalars = {scalar((uint16_t)0x3d00u), scalar(n)};   // k = 1.25
+        c.order = {0, 1, 2, 3, 4, 5, -1, -2};
         g_cases.push_back(c);
     }
     {   // two pointers into one allocation (the output follows the input in one buffer)
