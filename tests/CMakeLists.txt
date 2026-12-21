@@ -1514,6 +1514,15 @@ add_executable(test_cuda_half_coerce compiler/test_cuda_half_coerce.cpp)
 target_link_libraries(test_cuda_half_coerce PRIVATE vgre Threads::Threads)
 add_test(NAME CudaHalfCoerce COMMAND test_cuda_half_coerce)
 set_tests_properties(CudaHalfCoerce PROPERTIES TIMEOUT 30)
+# __half / narrow-int / float updates (assignment, compound, ++, --) on each CPU tier and the
+# default, against a host reference built on the CPU codec.
+add_executable(test_cuda_half_update compiler/test_cuda_half_update.cpp)
+target_link_libraries(test_cuda_half_update PRIVATE vgre Threads::Threads)
+add_test(NAME CudaHalfUpdate COMMAND test_cuda_half_update)
+foreach(_tier compiled interp ssa)
+  add_test(NAME CudaHalfUpdate_${_tier} COMMAND test_cuda_half_update)
+  set_tests_properties(CudaHalfUpdate_${_tier} PROPERTIES ENVIRONMENT "VGRE_EXEC_BACKEND=${_tier}")
+endforeach()
 
 add_executable(test_cuda_device_inline compiler/test_cuda_device_inline.cpp)
 target_link_libraries(test_cuda_device_inline PRIVATE vgre Threads::Threads)

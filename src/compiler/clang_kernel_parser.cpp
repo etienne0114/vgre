@@ -210,8 +210,35 @@ unsigned __ballot_sync(unsigned mask, int pred);
 int __all_sync(unsigned mask, int pred);
 int __any_sync(unsigned mask, int pred);
 
-// Minimal half-precision stubs (avoid heavy cuda_fp16.h)
-struct __half { unsigned short __x; };
+// Half precision: the declarations cuda_fp16.hpp gives (conversions, operators, compound
+// assignment, ++/--, intrinsics) without its bodies — enough for the AST of any __half kernel.
+struct __half {
+    unsigned short __x;
+    __half() = default;
+    __half(float); __half(double); __half(int); __half(unsigned int); __half(short);
+    __half(unsigned short); __half(long long); __half(unsigned long long);
+    operator float() const;
+};
+__half operator+(const __half&, const __half&); __half operator-(const __half&, const __half&);
+__half operator*(const __half&, const __half&); __half operator/(const __half&, const __half&);
+__half operator-(const __half&); __half operator+(const __half&);
+__half& operator+=(__half&, const __half&); __half& operator-=(__half&, const __half&);
+__half& operator*=(__half&, const __half&); __half& operator/=(__half&, const __half&);
+__half& operator++(__half&); __half operator++(__half&, int);
+__half& operator--(__half&); __half operator--(__half&, int);
+bool operator==(const __half&, const __half&); bool operator!=(const __half&, const __half&);
+bool operator<(const __half&, const __half&); bool operator<=(const __half&, const __half&);
+bool operator>(const __half&, const __half&); bool operator>=(const __half&, const __half&);
+__half __float2half(float); __half __float2half_rn(float); float __half2float(__half);
+__half __hadd(__half, __half); __half __hsub(__half, __half); __half __hmul(__half, __half);
+__half __hdiv(__half, __half); __half __hmax(__half, __half); __half __hmin(__half, __half);
+__half __hfma(__half, __half, __half); __half __hneg(__half); __half __habs(__half);
+bool __heq(__half, __half); bool __hne(__half, __half); bool __hlt(__half, __half);
+bool __hle(__half, __half); bool __hgt(__half, __half); bool __hge(__half, __half);
+__half hsqrt(__half); __half hrsqrt(__half); __half hrcp(__half); __half hceil(__half);
+__half hfloor(__half); __half htrunc(__half); __half hrint(__half); __half hexp(__half);
+__half hexp2(__half); __half hexp10(__half); __half hlog(__half); __half hlog2(__half);
+__half hlog10(__half); __half hsin(__half); __half hcos(__half);
 struct __nv_bfloat16 { unsigned short __x; };
 
 // Cooperative groups stub — provides just enough for AST parsing.

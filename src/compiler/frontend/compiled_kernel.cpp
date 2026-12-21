@@ -1368,14 +1368,20 @@ struct Compiler {
         bool inc = e.str.find("++") != std::string::npos;
         bool pre = e.str.compare(0, 3, "pre") == 0;
         int64_t step = 1;                                      // a pointer steps one element
-        if (auto vt = vtype.find(operand.str); vt != vtype.end() && vt->second.isPointer()) {
-            Type pt = vt->second; pt.ptr -= 1;
-            step = strideOf(pt);
+        Type t;
+        t.base = Type::Int;
+        bool typed = false;
+        if (auto vt = vtype.find(operand.str); vt != vtype.end()) {
+            t = vt->second;
+            typed = true;
+            if (t.isPointer()) { Type pt = t; pt.ptr -= 1; step = strideOf(pt); }
         }
-        return [s, inc, pre, step](TS& ts) -> Cell {
+        // The result has the variable's type: a float or __half rounds, a narrow int wraps.
+        return [s, inc, pre, step, t, typed](TS& ts) -> Cell {
             Cell before = ts.regs[s];
             Cell& r = ts.regs[s];
             if (r.isFloat) r.f += inc ? 1.0 : -1.0; else r.i += inc ? step : -step;
+            if (typed && !t.isPointer()) r = coerce(r, t);
             return pre ? r : before;
         };
     }

@@ -233,6 +233,22 @@ struct Codegen {
         return buf;
     }
 
+    static bool isNarrowInt(const Type& t) {
+        return !t.isPointer() && (t.base == Type::Char || t.base == Type::Short);
+    }
+    // A 32-bit integer register wrapped to char / short `t` (into a fresh register).
+    Val narrowTo(const Val& v, const Type& t) {
+        const int bits = t.base == Type::Char ? 8 : 16;
+        const std::string d = fresh(RC::R32);
+        if (t.isUnsigned) {
+            emit("and.b32 " + d + ", " + v.reg + ", " + std::to_string((1u << bits) - 1u) + ";");
+        } else {
+            emit("shl.b32 " + d + ", " + v.reg + ", " + std::to_string(32 - bits) + ";");
+            emit("shr.s32 " + d + ", " + d + ", " + std::to_string(32 - bits) + ";");
+        }
+        return {d, t};
+    }
+
     // Coerce `v` to `want`, emitting the right cvt for any int/float/width change
     // (int32/int64/f32/f64). Pointers pass through unchanged.
     Val coerce(const Val& v, const Type& want) {
@@ -261,6 +277,23 @@ struct Codegen {
 
         const bool vf = v.type.isFloating(), wf = want.isFloating();
         const bool v64 = is64BitScalar(v.type), w64 = is64BitScalar(want);
+        // char / short live in 32-bit registers: a value converted to one wraps to its width
+        // (an unsigned one zero-extends, a signed one sign-extends), as C requires.
+        if (!wf && isNarrowInt(want) &&
+            !(v.type.base == want.base && v.type.isUnsigned == want.isUnsigned && !v.type.isPointer()))
+        {
+            if (!vf) return narrowTo(v64 ? coerce(v, intType()) : v, want);
+            // float → char / short saturates to the type's range (PTX cvt.rzi, as the other
+            // tiers): saturate to int (NaN → 0), then clamp
+            const Val i = coerce(v, intType());
+            const int bits = want.base == Type::Char ? 8 : 16;
+            const long long lo = want.isUnsigned ? 0 : -(1ll << (bits - 1));
+            const long long hi = want.isUnsigned ? (1ll << bits) - 1 : (1ll << (bits - 1)) - 1;
+            const std::string d = fresh(RC::R32);
+            emit("max.s32 " + d + ", " + i.reg + ", " + std::to_string(lo) + ";");
+            emit("min.s32 " + d + ", " + d + ", " + std::to_string(hi) + ";");
+            return {d, want};
+        }
         if (vf == wf && v64 == w64) { Val r = v; r.type = want; return r; }  // same kind+width
         std::string d = fresh(classOf(want));
         if (!vf && !wf) {                                         // int -> int (width)
@@ -804,6 +837,25 @@ struct Codegen {
             emit(std::string(inc ? "add.s64 " : "sub.s64 ") + var.reg + ", " + var.reg + ", " + std::to_string(step) + ";");
             return pre ? var : old;
         }
+        // A __half (16-bit storage) steps through its float value, rounded back (CUDA's
+        // `++h` is `h = __hadd(h, 1)`); adding 1 to its register would step its bits.
+        if (var.type.base == Type::Half) {
+            const Val cur = isScalarShared(var) ? loadSharedScalar(var) : var;
+            Val old;
+            if (!pre && !isScalarShared(var)) {
+                old.type = var.type;
+                old.reg = fresh(classOf(var.type));
+                emit(std::string(movFor(var.type)) + old.reg + ", " + var.reg + ";");
+            }
+            const Val f = h2f(cur);
+            const std::string sum = fresh(classOf(floatType()));
+            emit(std::string(inc ? "add.f32 " : "sub.f32 ") + sum + ", " + f.reg + ", 0f3F800000;");
+            Val nh = f2h({sum, floatType()});
+            nh.type = var.type;
+            if (isScalarShared(var)) { storeSharedScalar(var, nh); return pre ? nh : cur; }
+            emit(std::string(movFor(var.type)) + var.reg + ", " + nh.reg + ";");
+            return pre ? var : old;
+        }
         const std::string one = !var.type.isFloating() ? "1"
                               : (var.type.base == Type::Double ? f64imm(1.0) : "0f3F800000");
         const std::string addsub = std::string(inc ? "add." : "sub.") + arithSuffix(var.type);
@@ -825,6 +877,10 @@ struct Codegen {
             emit(std::string(movFor(var.type)) + old.reg + ", " + var.reg + ";");
         }
         emit(addsub + " " + var.reg + ", " + var.reg + ", " + one + ";");
+        if (isNarrowInt(var.type)) {   // char / short wrap to their width
+            const Val w = narrowTo(var, var.type);
+            emit("mov.b32 " + var.reg + ", " + w.reg + ";");
+        }
         return pre ? var : old;
     }
 

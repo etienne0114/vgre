@@ -676,7 +676,7 @@ extern "C" __global__ void half(__half* h, float* f, int* c, const __half* a, co
         c.name = "halfconv";
         c.src = R"(
 struct HR { short s; __half h; };
-__device__ __half twice(__half v, float w) { return v * w; }
+__device__ __half twice(__half v, float w) { return __half2float(v) * w; }
 extern "C" __global__ void halfconv(__half* ho, float* fo, int* io, HR* rec, const __half* x, const float* g, __half k, int n) {
   __shared__ __half sh[64];
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -699,10 +699,10 @@ extern "C" __global__ void halfconv(__half* ho, float* fo, int* io, HR* rec, con
   __syncthreads();
   __half nb = sh[(threadIdx.x + 1) & 63];
   ho[4 * i + 3] = -nb + s * k;
-  io[i] = (int)s + (s < t) * 100000 + (int)(s > 0) * 1000000 + (c == c ? 0 : 7);
+  io[i] = (int)s + (s < t) * 100000 + (int)(s > __float2half(0.0f)) * 1000000 + (c == c ? 0 : 7);
   HR r = rec[i];
   r.h = r.h + s;
-  r.s = (short)(r.h > 0) + r.s;
+  r.s = (short)(r.h > __float2half(0.0f)) + r.s;
   rec[i] = r;
 })";
         const int n = 65536;

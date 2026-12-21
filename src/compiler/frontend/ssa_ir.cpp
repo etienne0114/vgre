@@ -229,6 +229,11 @@ struct Lowerer {
     }
     void addEdge(int from, int to) { (void)from; fn.preds[to].push_back(from); }
     int emit(Inst in) {
+        // __half values (binary16: arithmetic on their float value, rounded on every store,
+        // cast and assignment) are not modelled on this tier, which would treat them as
+        // 16-bit integers: a kernel that loads, stores, casts or computes one runs on the
+        // compiled tier. (Pointers to __half are only addresses.)
+        if (!in.ty.isPointer() && in.ty.base == Type::Half) { fail("SSA: __half values run on the compiled tier"); }
         if (in.op == Op::Cast && in.ty.isFloating() && in.a.size() == 1) {
             const Type& st = fn.vals[(size_t)in.a[0]].ty;
             if (!st.isPointer() && st.base == Type::Long && st.isUnsigned) return emitU64ToFloat(in.a[0], in.ty);

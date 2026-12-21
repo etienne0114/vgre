@@ -4,6 +4,33 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — CPU tiers: `__half`, `char` and `short` updates
+
+The Metal tier's `halfconv` case, the first run of these forms outside the CPU tiers, disagreed
+with the compiled tier, and the GPU was right. Fixes:
+
+- **PTX interpreter:**
+  - `++`/`--` on a `__half` added 1 to its 16 bits; it now adds 1.0 to its float value and
+    rounds back.
+  - `char` / `short` values were never narrowed in their 32-bit registers (`unsigned char`
+    255 + 1 gave 256, `char` 127 + 1 gave 128, `(unsigned char)x` kept every bit). Every
+    conversion to them, and `++`/`--`, now wraps to the width (zero- or sign-extended), and a
+    float converted to them saturates to their range like the other tiers.
+- **Compiled tier:** `++`/`--` did not narrow the variable to its type, so a `__half` or `float`
+  kept extra precision and a `char` / `short` did not wrap.
+- **SSA tier**, the default on x86-64: `__half` values were treated as 16-bit integers. A float
+  expression stored to `__half` memory (`o[i] = s + t`) wrote the float's low bits, usually 0.
+  Kernels with `__half` values now run on the compiled tier, which models them.
+- **LLVM builds:** the Clang prelude declared `__half` as a bare struct, so a kernel using
+  `__half` operators, conversions or intrinsics failed to register. It now declares what
+  cuda_fp16.hpp gives.
+- New test `CudaHalfUpdate` runs `__half` assignment, compound assignment and `++`/`--`, plus
+  narrow-int wrap-around and float saturation, on the default, compiled, interpreter and SSA
+  tiers against a host reference built on the CPU codec. Removing any of the seven fixes fails
+  it.
+- The Metal test kernels now use forms nvcc accepts: no `__half` mixed with an int or float
+  operand.
+
 ## 2026-12-21 — Metal tier: `__half`
 
 - Kernels with `__half` now run on the Metal tier, as on the CPU tiers:
