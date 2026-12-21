@@ -4,6 +4,40 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — LLVM JIT: block-shared `__shared__` memory and `__half` operators
+
+CI's CPU-only LLVM builds run kernels on the LLVM JIT by default (a hardware GPU routes them
+elsewhere, so this did not show locally). `CudaHalfUpdate` failed there and exposed:
+
+- `__shared__` declarations the JIT's source rewrite does not lay out became per-thread
+  variables, so a thread reading another thread's element after `__syncthreads()` got
+  garbage. This covered `__shared__` scalars, multi-dimensional arrays, and arrays of a type
+  missing from its size table (`__half`, `bool`, CUDA vector types, user structs).
+  - The table now covers `bool`, `__half` and `__half2`, checked by `static_assert` in the
+    generated code, and qualified types (`const T`).
+  - `llvmJitLaysOutShared` tells the runtime when a kernel has any other `__shared__`
+    declaration. Such a kernel runs on the from-scratch tiers.
+  - If such a kernel reaches the JIT anyway, it fails to compile with the reason instead of
+    running per-thread.
+- The JIT's `__half` (`cpu_cuda_fp16.h`) had compound assignment but no `++`/`--` or unary
+  `-`/`+`. They are added as cuda_fp16.hpp defines them (`++h` is `h = __hadd(h, 1)`).
+- The JIT's disk cache key now includes a fingerprint of the headers kernels compile against
+  (the paths and contents of the include tree passed to Clang). Before, editing
+  `cpu_cuda_fp16.h` or any other runtime header left cached kernels in use, compiled against
+  the old definitions. A mutation of `__half` `++` passed with a warm cache until this
+  change.
+- New test `LlvmJitShared`: seven shared shapes, with the LLVM JIT selected in LLVM builds,
+  plus direct checks of `llvmJitLaysOutShared`. `CudaHalfUpdate_llvm` runs the update test on
+  the JIT.
+- An out-of-range float converted to `char`/`short` is undefined in C++. The LLVM JIT follows
+  the host compiler, so `CudaHalfUpdate` checks saturation only on the from-scratch tiers,
+  which define it as saturation.
+- Metal test fixes:
+  - `halfconv` now compares copied NaN halves as equal. The Apple GPU keeps a copied NaN's
+    payload, as CUDA does; the CPU tiers quieten it.
+  - `test_metal_no_copy` uses 4400-byte allocations. macOS's allocator rounded 4000-byte
+    ones up to whole 4096-byte blocks, so none started inside a page.
+
 ## 2026-12-21 — CPU tiers: `__half`, `char` and `short` updates
 
 The Metal tier's `halfconv` case, the first run of these forms outside the CPU tiers, disagreed

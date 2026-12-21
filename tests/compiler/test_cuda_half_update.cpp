@@ -3,7 +3,7 @@
 // assignment, compound assignment, ++ and -- of a __half rounds its float result to half
 // (CUDA's `++h` is `h = __hadd(h, 1)`), a float expression stored to __half memory is
 // rounded, ++ on char / unsigned char / short wraps and on float rounds, and a float
-// converted to char / short saturates to its range. The Metal tier's run of the same forms
+// converted to char / short saturates to its range on the from-scratch tiers. The Metal tier's run of the same forms
 // (test_metal_backend halfconv) exposed that the interpreter stepped a __half's bits and
 // never wrapped char / short values, the compiled tier did not narrow after ++/--, the SSA
 // tier treated __half values as 16-bit integers, and LLVM builds' Clang prelude declared no
@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using vgre::xla::f16_to_f32;
@@ -60,10 +61,20 @@ extern "C" __global__ void nupd(int* o, int n) {
   short sh = (short)(32760 + (i & 15)); sh++;
   unsigned short us = (unsigned short)(i & 3); us--;
   float f = 16777216.0f + (float)(2 * (i & 3)); f++; ++f;
+  o[5 * i] = c; o[5 * i + 1] = uc; o[5 * i + 2] = sh; o[5 * i + 3] = us; o[5 * i + 4] = __float_as_int(f);
+}
+)";
+
+// An out-of-range float converted to char / short is undefined in C++; VGRE's from-scratch
+// tiers saturate it to the type's range (PTX cvt.rzi) so they agree with each other. The
+// LLVM tier compiles the kernel as C++, so this is checked only on an explicit tier.
+static const char* kSat = R"(
+extern "C" __global__ void nsat(int* o, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
   float big = 250.5f + (float)(i & 15);
   unsigned char sa = big; char sb = -big; short sc = big * 200.0f;
-  o[8 * i] = c; o[8 * i + 1] = uc; o[8 * i + 2] = sh; o[8 * i + 3] = us; o[8 * i + 4] = __float_as_int(f);
-  o[8 * i + 5] = sa; o[8 * i + 6] = sb; o[8 * i + 7] = sc;
+  o[3 * i] = sa; o[3 * i + 1] = sb; o[3 * i + 2] = sc;
 }
 )";
 
@@ -131,12 +142,12 @@ int main() {
         uint64_t kid = 0;
         CHECK(vgre_register_kernel("nupd", kNarrow, &kid) == VGRE_SUCCESS, "register nupd");
         void* dout = nullptr;
-        CHECK(vgre_malloc(&dout, 8 * n * 4) == VGRE_SUCCESS, "malloc");
+        CHECK(vgre_malloc(&dout, 5 * n * 4) == VGRE_SUCCESS, "malloc");
         int nn = n;
         void* args[] = {&dout, &nn};
         CHECK(vgre_launch_kernel(kid, grid, block, args, 2, 0, 0) == VGRE_SUCCESS, "launch nupd");
         vgre_synchronize();
-        std::vector<int32_t> o(8 * n);
+        std::vector<int32_t> o(5 * n);
         vgre_memcpy(o.data(), dout, o.size() * 4, VGRE_MEMCPY_DEVICE_TO_HOST);
         int bad = 0;
         for (int i = 0; i < n; ++i) {
@@ -149,18 +160,39 @@ int main() {
             f = f + 1.0f;
             int32_t fb;
             std::memcpy(&fb, &f, 4);
-            // a float converted to a narrow type saturates to its range (PTX cvt.rzi)
-            const float big = 250.5f + (float)(i & 15);
-            const int32_t sa = big >= 255.0f ? 255 : (int32_t)big;
-            const int32_t sb = -big <= -128.0f ? -128 : (int32_t)-big;
-            const int32_t sc = big * 200.0f >= 32767.0f ? 32767 : (int32_t)(big * 200.0f);
-            const int32_t want[8] = {c, uc, sh, us, fb, sa, sb, sc};
-            for (int k = 0; k < 8; ++k)
-                if (o[8 * (size_t)i + (size_t)k] != want[k] && bad++ < 4)
-                    std::printf("  narrow i=%d field %d: want %d got %d\n", i, k, want[k], o[8 * (size_t)i + (size_t)k]);
+            const int32_t want[5] = {c, uc, sh, us, fb};
+            for (int k = 0; k < 5; ++k)
+                if (o[5 * (size_t)i + (size_t)k] != want[k] && bad++ < 4)
+                    std::printf("  narrow i=%d field %d: want %d got %d\n", i, k, want[k], o[5 * (size_t)i + (size_t)k]);
         }
-        std::printf("  %-20s %d/%d wrong\n", "narrow ++, saturation", bad, 8 * n);
+        std::printf("  %-20s %d/%d wrong\n", "narrow ++/--", bad, 5 * n);
         CHECK(bad == 0, "narrow ++/-- wrap and float ++ rounds");
+        vgre_free(dout);
+    }
+
+    const std::string t = tier ? tier : "";
+    if (t == "compiled" || t == "interp" || t == "ssa" || t == "native") {   // float -> char / short saturation
+        uint64_t kid = 0;
+        CHECK(vgre_register_kernel("nsat", kSat, &kid) == VGRE_SUCCESS, "register nsat");
+        void* dout = nullptr;
+        CHECK(vgre_malloc(&dout, 3 * n * 4) == VGRE_SUCCESS, "malloc");
+        int nn = n;
+        void* args[] = {&dout, &nn};
+        CHECK(vgre_launch_kernel(kid, grid, block, args, 2, 0, 0) == VGRE_SUCCESS, "launch nsat");
+        vgre_synchronize();
+        std::vector<int32_t> o(3 * n);
+        vgre_memcpy(o.data(), dout, o.size() * 4, VGRE_MEMCPY_DEVICE_TO_HOST);
+        int bad = 0;
+        for (int i = 0; i < n; ++i) {
+            const float big = 250.5f + (float)(i & 15);
+            const int32_t want[3] = {big >= 255.0f ? 255 : (int32_t)big, -big <= -128.0f ? -128 : (int32_t)-big,
+                                     big * 200.0f >= 32767.0f ? 32767 : (int32_t)(big * 200.0f)};
+            for (int k = 0; k < 3; ++k)
+                if (o[3 * (size_t)i + (size_t)k] != want[k] && bad++ < 4)
+                    std::printf("  saturation i=%d field %d: want %d got %d\n", i, k, want[k], o[3 * (size_t)i + (size_t)k]);
+        }
+        std::printf("  %-20s %d/%d wrong\n", "float saturation", bad, 3 * n);
+        CHECK(bad == 0, "float -> char / short saturates");
         vgre_free(dout);
     }
 

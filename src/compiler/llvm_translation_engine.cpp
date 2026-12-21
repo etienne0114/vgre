@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -657,7 +658,40 @@ static std::string computePtxCacheKey(const std::string& ptx,
     return key;
 }
 
-// Canonical host-architecture tag mixed into every JIT cache key.
+// Fingerprint of the headers JIT kernels compile against (the tree findIncludeDir() passes
+// to Clang: cpu_cuda_env.h, cpu_cuda_fp16.h, …): FNV-1a 64 over each header's relative path
+// and contents, in path order. A cached kernel is only valid for the headers it was built
+// with — without this, a VGRE update that changes their semantics kept serving the code
+// compiled against the old ones.
+static std::string jitHeaderFingerprint() {
+    namespace fs = std::filesystem;
+    const std::string root = vgre::common::findIncludeDir();
+    if (root.empty()) return "none";
+    std::vector<std::string> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const std::string ext = it->path().extension().string();
+        if (ext == ".h" || ext == ".hpp" || ext == ".cuh" || ext == ".inc")
+            files.push_back(fs::relative(it->path(), root, ec).generic_string());
+    }
+    std::sort(files.begin(), files.end());
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](const char* p, size_t n) {
+        for (size_t i = 0; i < n; ++i) { h ^= (unsigned char)p[i]; h *= 1099511628211ull; }
+    };
+    for (const std::string& f : files) {
+        mix(f.data(), f.size() + 1);   // with its terminating NUL as a separator
+        std::ifstream in(root + "/" + f, std::ios::binary);
+        std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        mix(body.data(), body.size());
+    }
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+    return std::to_string(files.size()) + ":" + buf;
+}
+
+// Canonical host-architecture (and runtime-header) tag mixed into every JIT cache key.
 //
 // The disk cache stores host-native machine code (compiled with -march=native /
 // the detected host CPU + features).  Without an arch component in the key, a
@@ -668,7 +702,7 @@ static std::string computePtxCacheKey(const std::string& ptx,
 // life of the process.
 static const std::string& hostArchCacheTag() {
     static const std::string tag = [] {
-        std::string t = "cpu=" + llvm::sys::getHostCPUName().str() + ";feat=";
+        std::string t = "hdr=" + jitHeaderFingerprint() + ";cpu=" + llvm::sys::getHostCPUName().str() + ";feat=";
         llvm::StringMap<bool> feats;
         if (llvm::sys::getHostCPUFeatures(feats)) {
             std::vector<std::string> enabled;

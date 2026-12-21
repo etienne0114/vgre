@@ -343,7 +343,7 @@ kernel or launch the Metal tier declines. The Metal subset:
   the comparisons `__heq`…`__hge`, and `hsqrt`/`hrsqrt`/`hrcp`/`hceil`/`hfloor`/`htrunc`/`hrint`/
   `hexp`/`hexp2`/`hexp10`/`hlog`/`hlog2`/`hlog10`/`hsin`/`hcos` (computed in float with MSL's
   precise math, then rounded to half). Atomics on `__half` stay on the CPU tiers (which lack
-  them too).
+  them too). A copied NaN keeps its payload on the GPU, as on CUDA; the CPU tiers quieten it.
 
 Kernels with `double` (types or unsuffixed literals), 64-bit atomics,
 `__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.

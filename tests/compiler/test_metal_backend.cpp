@@ -68,6 +68,9 @@ struct Case {
     std::vector<std::vector<uint8_t>> scalars;
     size_t shared = 0;
     Cmp cmp = Cmp::Exact;
+    // Buffers of __half pairs compared half by half, any NaN equal to any NaN: a copied NaN
+    // keeps its payload on the GPU (as on CUDA) and is quietened on the CPU tiers.
+    std::vector<bool> halfNan;
     // Expected buffers computed on the host (functions no CPU tier offers); otherwise the
     // compiled tier runs the kernel.
     std::function<void(std::vector<std::vector<uint32_t>>&)> host;
@@ -123,6 +126,15 @@ static void runCase(Case& c, bool device) {
                 std::memcpy(&y, &h[b][i], 4);
                 ok = close(x, y, c.cmp);
                 if (!ok && bad < 3) std::printf("  %s buf%zu[%zu]: gpu=%.9g cpu=%.9g\n", c.name.c_str(), b, i, x, y);
+            } else if (b < c.halfNan.size() && c.halfNan[b]) {
+                auto nanH = [](uint32_t v) { return (v & 0x7c00u) == 0x7c00u && (v & 0x3ffu) != 0; };
+                ok = true;
+                for (int sh = 0; sh < 32; sh += 16) {
+                    const uint32_t x = (g[b][i] >> sh) & 0xffffu, y = (h[b][i] >> sh) & 0xffffu;
+                    ok &= x == y || (nanH(x) && nanH(y));
+                }
+                if (!ok && bad < 3)
+                    std::printf("  %s buf%zu[%zu]: gpu=0x%08x cpu=0x%08x\n", c.name.c_str(), b, i, g[b][i], h[b][i]);
             } else {
                 ok = g[b][i] == h[b][i];
                 if (!ok && bad < 3)
@@ -739,6 +751,7 @@ extern "C" __global__ void halfconv(__half* ho, float* fo, int* io, HR* rec, con
         c.isFloat = {false, false, false, false, false, false};
         c.scalars = {scalar((uint16_t)0x3d00u), scalar(n)};   // k = 1.25
         c.order = {0, 1, 2, 3, 4, 5, -1, -2};
+        c.halfNan = {true};   // the copies of NaN bit patterns
         g_cases.push_back(c);
     }
     {   // two pointers into one allocation (the output follows the input in one buffer)

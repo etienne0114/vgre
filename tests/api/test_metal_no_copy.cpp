@@ -40,7 +40,10 @@ extern "C" __global__ void mnc_saxpy(float a, const float* x, float* y, int n) {
     if (i < n) y[i] = a * x[i] + y[i];
 })";
 
-static const int N = 1000;
+// 4400 bytes: allocators that round blocks to a 512-byte quantum (macOS's small zone) place
+// consecutive ones 4608 bytes apart, so most start inside a page (a 4000-byte one rounds to
+// 4096 and every block lands on a page boundary).
+static const int N = 1100;
 static const size_t kBytes = N * sizeof(float);
 static uint64_t g_saxpy = 0;
 

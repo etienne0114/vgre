@@ -194,6 +194,13 @@ inline __half& operator+=(__half& a, __half b) { a = __hadd(a, b); return a; }
 inline __half& operator-=(__half& a, __half b) { a = __hsub(a, b); return a; }
 inline __half& operator*=(__half& a, __half b) { a = __hmul(a, b); return a; }
 inline __half& operator/=(__half& a, __half b) { a = __hdiv(a, b); return a; }
+// ++h is h = __hadd(h, 1) (cuda_fp16.hpp); unary minus negates, unary plus copies.
+inline __half& operator++(__half& a) { a = __hadd(a, __half(1.0f)); return a; }
+inline __half& operator--(__half& a) { a = __hsub(a, __half(1.0f)); return a; }
+inline __half operator++(__half& a, int) { const __half o = a; ++a; return o; }
+inline __half operator--(__half& a, int) { const __half o = a; --a; return o; }
+inline __half operator-(__half a) { return __hneg(a); }
+inline __half operator+(__half a) { return a; }
 inline bool operator==(__half a, __half b) { return __heq(a, b); }
 inline bool operator!=(__half a, __half b) { return __hne(a, b); }
 inline bool operator< (__half a, __half b) { return __hlt(a, b); }

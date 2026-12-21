@@ -533,6 +533,11 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
     auto bk = makeBackendKernel(name, source);
     if (backendKernelHasAutoGpu(bk)) vulkanBk = std::move(bk);
   }
+  if (!vulkanBk && !isPtxModuleSource(source) && !compiler::llvmJitLaysOutShared(source)) {
+    // __shared__ scalars, multi-dimensional arrays and arrays of struct / vector types are
+    // not block-shared under the LLVM JIT: the from-scratch tiers run such a kernel.
+    vulkanBk = makeBackendKernel(name, source);
+  }
   if (vulkanBk) {
     backendKernels_[id] = std::move(vulkanBk);
   } else if (isPtxModuleSource(source)) {

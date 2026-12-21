@@ -134,6 +134,14 @@ private:
   std::unique_ptr<LLVMState> llvmState_;
 };
 
+// Whether the LLVM JIT lays out every __shared__ declaration of a CUDA-C source: it places
+// `extern __shared__ T name[]` and one-dimensional `__shared__ T name[N]` arrays of the
+// fundamental types, bool, __half, __half2 and __nv_bfloat16 in the block's shared memory.
+// Any other __shared__ declaration (a scalar, a multi-dimensional array, an array of a struct
+// or vector type) would be a per-thread variable there, so the runtime runs such kernels on
+// the from-scratch tiers, and the JIT refuses to compile them.
+bool llvmJitLaysOutShared(const std::string& source);
+
 } // namespace compiler
 } // namespace vgre
 

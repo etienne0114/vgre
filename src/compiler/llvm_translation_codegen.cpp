@@ -150,12 +150,16 @@ bool rewriteExternShared(std::string &source, int &count, size_t baseOffset) {
 namespace {
 size_t typeSizeBytes(const std::string &typeName) {
   const std::string norm = std::regex_replace(typeName, getReTypeQualifiers(), "");
-  const std::string t = std::regex_replace(norm, getReWhitespace(), " ");
+  const std::string t = trim_copy(std::regex_replace(norm, getReWhitespace(), " "));   // "const T" → "T"
 
   if (t == "float")
     return sizeof(float);
-  if (t == "__nv_bfloat16" || t == "vgre_bf16")
+  if (t == "__nv_bfloat16" || t == "vgre_bf16" || t == "__half")
     return 2;
+  if (t == "__half2")
+    return 4;
+  if (t == "bool")
+    return 1;
   if (t == "double")
     return sizeof(double);
   if (t == "int" || t == "signed int")
@@ -234,6 +238,23 @@ bool rewriteStaticShared(std::string &source, size_t &totalBytes) {
   return false;
 }
 } // namespace
+
+bool llvmJitLaysOutShared(const std::string &source) {
+  // Remove what the rewrites place; any __shared__ left would be per-thread.
+  std::string rest = std::regex_replace(source, getReExternShared(), " ");
+  std::string out;
+  size_t last = 0;
+  for (std::sregex_iterator it(rest.begin(), rest.end(), getReStaticShared()), end; it != end; ++it) {
+    const auto &m = *it;
+    if (typeSizeBytes(trim_copy(m[1].str())) == 0) continue;   // stays: not laid out
+    out.append(rest, last, static_cast<size_t>(m.position()) - last);
+    out += " ";
+    last = static_cast<size_t>(m.position() + m.length());
+  }
+  out.append(rest, last, rest.size() - last);
+  static const std::regex *shared = new std::regex(R"(\b__shared__\b)");
+  return !std::regex_search(out, *shared);
+}
 
 // ── Track O: Kernel auto-vectorization hints ─────────────────────────────────
 // Computes the optimal SIMD vectorize_width and interleave_count for the
@@ -337,6 +358,12 @@ std::string LLVMTranslationEngine::generateWrapperSource(const KernelIR &ir) {
 
   // Embed the actual kernel (with shared memory rewrites when present)
   std::string kernelSource = ir.source;
+  if (!llvmJitLaysOutShared(kernelSource))
+    oss << "static_assert(sizeof(char) == 0, \"VGRE LLVM JIT: a __shared__ scalar, multi-dimensional "
+           "array or array of a struct / vector type is not laid out in block shared memory here "
+           "(the runtime runs such kernels on the from-scratch tiers)\");\n";
+  oss << "static_assert(sizeof(__half) == 2 && sizeof(__half2) == 4 && sizeof(bool) == 1, "
+         "\"__shared__ layout table\");\n";
   if (ir.usesSharedMem) {
     size_t staticBytes = 0;
     rewriteStaticShared(kernelSource, staticBytes);
