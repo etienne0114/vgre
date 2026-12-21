@@ -345,6 +345,11 @@ GPU-resident memory: a launch copies in only what the host changed since the GPU
 and what the kernel writes stays in the buffer until `cudaMemcpy`/`cudaMemset`, a CPU-tier
 kernel, a library call, a Vulkan-tier kernel or any other API entry needs it. Managed memory is
 never resident; `VGRE_METAL_RESIDENT=0` copies every allocation in and out per launch instead.
+Zero copy (the default; `VGRE_METAL_NO_COPY=0` turns it off): the GPU uses each allocation's own
+pages as its buffer, so nothing is copied in or out at all, whether the allocation is kept
+between launches or wrapped per launch (`test_metal_no_copy`). A GPU error after such a launch
+wrote memory fails the launch with `cudaErrorLaunchFailure`, as on CUDA, rather than running
+the kernel again on the CPU tier from inputs it may have changed.
 On the macOS CI runner's GPU a chain of three launches makes 2 uploads and no download
 (`test_metal_residency`).
 `test_metal_backend` runs every case on the GPU and on the compiled tier (or a host reference

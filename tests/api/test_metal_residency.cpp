@@ -119,6 +119,7 @@ static bool same(const std::vector<float>& got, const std::vector<float>& want, 
 static void stats(uint64_t& up, uint64_t& down, uint64_t& held) { fe::MetalKernel::residencyStats(up, down, held); }
 
 int main() {
+    setEnv("VGRE_METAL_NO_COPY", "0");   // the copying path: zero copy (test_metal_no_copy) never copies
     std::string dev;
     if (!fe::MetalKernel::deviceAvailable(&dev)) {
         std::printf("SKIP: no Metal device (%s)\n", dev.c_str());

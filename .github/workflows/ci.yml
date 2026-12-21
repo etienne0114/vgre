@@ -498,7 +498,7 @@ jobs:
 
       - name: Metal GPU tier (output printed; Apple GPU without MoltenVK)
         working-directory: build
-        run: ctest -R "MetalBackend|MetalResidency" -V --timeout 300
+        run: ctest -R "MetalBackend|MetalResidency|MetalNoCopy" -V --timeout 300
 
       - name: Intel macOS native code (x86-64 build under Rosetta 2)
         # GitHub has no Intel macOS runners left. Apple Silicon executes x86-64

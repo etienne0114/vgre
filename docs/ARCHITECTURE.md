@@ -163,7 +163,13 @@ GPU error) leaves memory untouched and runs on the kernel's CPU tier. The runtim
 `cudaMalloc` allocations in resident shared-storage buffers instead (CUDA's memcpy rule, the
 same `device_residency.h` hooks as the Vulkan tier: the hooks hold one set per GPU tier and a
 launch on either tier first syncs what the other holds), so a chain of kernels uploads each
-input once and copies nothing back until the host asks. `double`, `__half`, 64-bit
+input once and copies nothing back until the host asks. By default neither copies at all: an
+allocation's own pages become its buffer (`newBufferWithBytesNoCopy` over the whole pages that
+hold it; pointers into it add the allocation's offset in its first page), which Apple GPUs read
+and write in place — kept between the runtime's launches (dropped when the allocation is freed)
+and made per launch otherwise. A GPU error after a launch wrote memory in place cannot leave it
+untouched: the launch then fails (`ERR_LAUNCH_FAILURE`, as CUDA reports it) instead of running
+again on the CPU tier. `VGRE_METAL_NO_COPY=0` restores the copies. `double`, `__half`, 64-bit
 atomics, `__match_*_sync` / `__activemask`, `printf`, textures and recursion stay on the CPU
 tiers.
 

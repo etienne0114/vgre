@@ -3007,6 +3007,14 @@ add_executable(test_metal_residency api/test_metal_residency.cpp)
 target_link_libraries(test_metal_residency PRIVATE vgre Threads::Threads)
 add_test(NAME MetalResidency COMMAND test_metal_residency)
 set_tests_properties(MetalResidency PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+# Zero copy on the Metal tier: allocations kept in place, and wrapped per launch.
+add_executable(test_metal_no_copy api/test_metal_no_copy.cpp)
+target_link_libraries(test_metal_no_copy PRIVATE vgre Threads::Threads)
+add_test(NAME MetalNoCopy COMMAND test_metal_no_copy)
+set_tests_properties(MetalNoCopy PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300)
+add_test(NAME MetalNoCopyPerLaunch COMMAND test_metal_no_copy)
+set_tests_properties(MetalNoCopyPerLaunch PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 300
+                     ENVIRONMENT "VGRE_METAL_RESIDENT=0")
 
 # Automatic GPU selection's tier choice under drifting timings.
 add_executable(test_tier_chooser unit/test_tier_chooser.cpp)

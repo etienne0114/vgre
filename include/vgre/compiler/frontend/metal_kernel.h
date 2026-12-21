@@ -62,6 +62,16 @@ public:
     // held now.
     static bool residencyActive();
     static void residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident);
+    // Zero copy: an allocation's own pages become its Metal buffer (newBufferWithBytesNoCopy
+    // over the whole pages that hold it), so neither the launch nor the residency rule ever
+    // copies it; VGRE_METAL_NO_COPY=0 turns it off (then the copies above). The count is of
+    // allocations given to the GPU in place so far (kept ones once, per-launch ones per launch).
+    static bool noCopyActive();
+    static uint64_t noCopyAllocations();
+    // After a launch on this thread returned false: true when the GPU ran (part of) it with
+    // in-place allocations it may have written — host memory no longer holds its inputs, so
+    // the caller reports a launch failure rather than running the kernel on another tier.
+    static bool lastFailureWroteInPlace();
     using ResidentFilter = std::function<bool(const void* base)>;
 
     ~MetalKernel();

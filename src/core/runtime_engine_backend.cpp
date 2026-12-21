@@ -384,6 +384,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             bk->autoStats[bucket].record(vgre::core::TierChooser::Gpu, ns, !ranOnGpu);
         }
     }
+    bool gpuFailed = false;   // a GPU launch that cannot be retried elsewhere
     if (!ranOnGpu && bk->metal) {
         auto resolve = [this](const void *p, const void *&base, size_t &bytes) {
             for (const auto &mm : deviceMemManagers_) {
@@ -398,12 +399,18 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
                                      fe::Extent{blockDim.x, blockDim.y, blockDim.z}, args, bk->numArgs,
                                      sharedMem, resolve, &why, residentOk);
         if (ranOnGpu) { result = VGREResult::SUCCESS; ++bk->gpuLaunches; }
-        else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
+        else if (fe::MetalKernel::lastFailureWroteInPlace()) {
+            // It ran on memory it used in place and failed part-way: as CUDA does, the launch
+            // fails (running it again on the CPU would start from inputs it may have changed).
+            gpuFailed = true;
+            result = VGREResult::ERR_LAUNCH_FAILURE;
+            VGRE_LOG_ERROR("RuntimeEngine", "kernel '" + kernelName + "' failed on the GPU: " + why);
+        } else VGRE_LOG_DEBUG("RuntimeEngine", "kernel '" + kernelName + "' launch on the CPU tier: " + why);
     }
     // A CPU tier reads and writes device memory on the host: GPU-resident data first.
-    if (!ranOnGpu) VGRE_HOST_ACCESS();
+    if (!ranOnGpu && !gpuFailed) VGRE_HOST_ACCESS();
     const auto c0 = std::chrono::steady_clock::now();
-    if (ranOnGpu) {
+    if (ranOnGpu || gpuFailed) {
     } else if (bk->ssa) {
         fe::Extent g{gridDim.x, gridDim.y, gridDim.z};
         fe::Extent b{blockDim.x, blockDim.y, blockDim.z};

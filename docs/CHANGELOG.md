@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-21 — Metal tier: zero copy
+
+- By default the Metal tier hands the GPU each allocation's own pages:
+  `newBufferWithBytesNoCopy` over the whole pages that hold it, with pointers into it adding the
+  allocation's offset in its first page. Apple GPUs share the host's memory and shared buffers
+  are coherent at command-buffer boundaries, so a launch neither uploads nor downloads anything.
+  - The runtime's allocations are wrapped once and kept between launches; the residency hooks
+    leave them alone, and a free drops the buffer.
+  - Other allocations, and every allocation under `VGRE_METAL_RESIDENT=0`, are wrapped per
+    launch.
+  - Where Metal declines the pages, the copies come back. `VGRE_METAL_NO_COPY=0` turns zero
+    copy off.
+- A GPU error after a launch wrote memory in place leaves that memory changed, so the launch
+  can no longer run again on the CPU tier from its inputs. `MetalKernel::lastFailureWroteInPlace`
+  reports it and the engine fails the launch with `ERR_LAUNCH_FAILURE`, as CUDA does. The
+  Vulkan tier's host-import path still reruns on the CPU after such an error.
+- `test_metal_no_copy` (macOS CI GPU; run kept in place and, as `MetalNoCopyPerLaunch`, wrapped
+  per launch) covers:
+  - a three-launch chain with no uploads or downloads;
+  - a partial H2D copy and a memset between launches;
+  - pointers at an offset;
+  - a freed and re-made allocation.
+  `test_metal_residency` sets `VGRE_METAL_NO_COPY=0` to keep testing the copying path.
+- This change has only been compiled and run on the macOS CI runner (no Apple GPU locally). The
+  Apple-only code was syntax-checked here.
+
 ## 2026-12-21 — Native JIT lanes: gathers and per-lane shifts on SSE
 
 - On SSE-only hosts (4 lanes; for example x86-64 code under Rosetta 2) gathers and shifts by a

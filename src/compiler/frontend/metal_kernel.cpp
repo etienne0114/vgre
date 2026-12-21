@@ -18,6 +18,7 @@
 
 #if defined(__APPLE__)
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 namespace vgre {
@@ -28,6 +29,8 @@ namespace {
 
 std::atomic<uint64_t> g_buffers{0}, g_launches{0};
 std::atomic<uint64_t> g_resUploads{0}, g_resDownloads{0};
+std::atomic<uint64_t> g_noCopy{0};          // allocations given to the GPU in place
+thread_local bool t_failWroteInPlace = false;   // the last failed launch may have written in-place memory
 
 bool translateModule(const Module& m, const std::string& name, MslKernel& mk, std::string& err) {
     const Kernel* k = nullptr;
@@ -131,6 +134,11 @@ struct Resident {
     id buffer = nullptr;
     ResState state = ResState::HostNewer;
     uint64_t used = 0;   // the launch that last bound it (eviction order)
+    // Zero copy: the buffer is the allocation's own pages (wrapPages), so the host and the
+    // GPU see the same bytes and nothing is ever copied; `slack` is the allocation's offset
+    // in its first page.
+    bool inPlace = false;
+    size_t slack = 0;
 };
 struct ResidentStore {
     std::mutex mu;
@@ -153,9 +161,30 @@ bool residencyEnabled() {
 
 void* contentsOf(const Resident& r) { return rt().msg<void*>(r.buffer, "contents"); }
 
+// Zero copy (VGRE_METAL_NO_COPY=0 turns it off): a shared-storage buffer over the whole
+// pages holding [base, base + bytes) — host memory the GPU then uses in place (Apple GPUs
+// share the host's memory; shared buffers are coherent at command-buffer boundaries).
+// newBufferWithBytesNoCopy wants a page-aligned start and a whole number of pages: the
+// pages around a mapped allocation are mapped too. nullptr when Metal declines.
+bool noCopyEnabled() {
+    static const bool off = [] {
+        const char* e = std::getenv("VGRE_METAL_NO_COPY");
+        return e && !std::strcmp(e, "0");
+    }();
+    return rt().ok && !off;
+}
+id wrapPages(const void* base, size_t bytes, size_t& slack) {
+    static const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const uintptr_t b = (uintptr_t)base;
+    const uintptr_t start = b & ~(page - 1), end = (b + std::max<size_t>(bytes, 1) + page - 1) & ~(page - 1);
+    slack = (size_t)(b - start);
+    return rt().msg<id>(rt().device, "newBufferWithBytesNoCopy:length:options:deallocator:", (void*)start,
+                        (NSUInteger)(end - start), (NSUInteger)0, (id) nullptr);
+}
+
 // Bring a GPU-written allocation back to the host.
 void syncDown(uintptr_t base, Resident& r) {
-    if (r.state != ResState::GpuNewer) return;
+    if (r.inPlace || r.state != ResState::GpuNewer) return;
     std::memcpy(reinterpret_cast<void*>(base), contentsOf(r), r.bytes);
     ++g_resDownloads;
     r.state = ResState::Clean;
@@ -186,6 +215,7 @@ void hookAll() {
     if (!g_anyResident.load()) return;
     std::lock_guard<std::mutex> lock(store().mu);
     for (auto& [base, r] : store().byBase) {
+        if (r.inPlace) continue;
         syncDown(base, r);
         r.state = ResState::HostNewer;
     }
@@ -194,6 +224,7 @@ void hookRange(const void* p, size_t n, bool write) {
     if (!g_anyResident.load()) return;
     std::lock_guard<std::mutex> lock(store().mu);
     forOverlapping((uintptr_t)p, n, [&](std::map<uintptr_t, Resident>::iterator it) {
+        if (it->second.inPlace) return;
         syncDown(it->first, it->second);
         if (write) it->second.state = ResState::HostNewer;
     });
@@ -218,6 +249,11 @@ Resident* residentFor(uintptr_t base, size_t bytes, uint64_t launch) {
         core::residency::install(&kHooks);
         Resident r;
         r.bytes = bytes;
+        if (noCopyEnabled() && (r.buffer = wrapPages(reinterpret_cast<const void*>(base), bytes, r.slack))) {
+            r.inPlace = true;
+            r.state = ResState::Clean;
+            ++g_noCopy;
+        }
         for (int attempt = 0; attempt < 2 && !r.buffer; ++attempt) {
             if (attempt) {
                 std::vector<uintptr_t> victims;
@@ -232,7 +268,7 @@ Resident* residentFor(uintptr_t base, size_t bytes, uint64_t launch) {
         g_anyResident.store(true);
     }
     Resident& r = it->second;
-    if (r.state == ResState::HostNewer) {
+    if (!r.inPlace && r.state == ResState::HostNewer) {
         std::memcpy(contentsOf(r), reinterpret_cast<const void*>(base), bytes);
         ++g_resUploads;
         r.state = ResState::Clean;
@@ -322,6 +358,10 @@ std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string& sourc
 
 bool MetalKernel::residencyActive() { return residencyEnabled(); }
 
+bool MetalKernel::noCopyActive() { return noCopyEnabled(); }
+uint64_t MetalKernel::noCopyAllocations() { return g_noCopy.load(); }
+bool MetalKernel::lastFailureWroteInPlace() { return t_failWroteInPlace; }
+
 void MetalKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident) {
     uploads = g_resUploads.load();
     downloads = g_resDownloads.load();
@@ -333,6 +373,7 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
                          size_t sharedBytes, const RangeResolver& resolve, std::string* why,
                          const ResidentFilter& residentOk) {
     auto decline = [&](const std::string& m) { if (why) *why = m; return false; };
+    t_failWroteInPlace = false;
     const Rt& r = rt();
     const MslKernel& mk = impl_->mk;
     if (numArgs != (int)mk.params.size()) return decline("argument count mismatch");
@@ -346,7 +387,11 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         return decline("threadgroup memory beyond the device's " + std::to_string(r.maxThreadgroupMemory) + " bytes");
 
     // Each distinct allocation once; pointers into it carry their byte offsets.
-    struct Alloc { const void* base; size_t bytes; bool write; bool wantResident; Resident* res; };
+    struct Alloc {
+        const void* base; size_t bytes; bool write; bool wantResident; Resident* res;
+        bool inPlace = false;   // this launch's buffer is the allocation's own pages
+        size_t slack = 0;       // its offset in the buffer
+    };
     std::vector<Alloc> allocs;
     std::vector<int> bufOf(mk.params.size(), -1);
     std::vector<uint8_t> argBlock(mk.argBytes, 0);
@@ -387,12 +432,32 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         Alloc& a = allocs[j];
         if (a.wantResident && (a.res = residentFor((uintptr_t)a.base, a.bytes, launchId))) {
             bufs[j] = a.res->buffer;
+            a.inPlace = a.res->inPlace;
+            a.slack = a.res->slack;
             continue;
+        }
+        // Not kept between launches: the allocation's pages for this launch, else a copy.
+        if (noCopyEnabled()) {
+            if (id b = wrapPages(a.base, a.bytes, a.slack)) {
+                owned.push_back(b);
+                bufs[j] = b;
+                a.inPlace = true;
+                continue;
+            }
+            a.slack = 0;
         }
         id b = r.msg<id>(r.device, "newBufferWithBytes:length:options:", a.base, (NSUInteger)a.bytes, (NSUInteger)0);
         if (!b) { releaseOwned(); return decline("no Metal buffer for a " + std::to_string(a.bytes) + "-byte allocation"); }
         owned.push_back(b);
         bufs[j] = b;
+    }
+    // Pointers into an in-place buffer skip the bytes before the allocation in its first page.
+    for (size_t i = 0; i < mk.params.size(); ++i) {
+        if (bufOf[i] < 0 || !allocs[(size_t)bufOf[i]].slack) continue;
+        uint64_t off = 0;
+        std::memcpy(&off, argBlock.data() + mk.params[i].offset, 8);
+        off += allocs[(size_t)bufOf[i]].slack;
+        std::memcpy(argBlock.data() + mk.params[i].offset, &off, 8);
     }
     id placeholder = nullptr;
     id cb = r.msg<id>(r.queue, "commandBuffer");
@@ -427,13 +492,16 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
             a.res->state = ok ? ResState::GpuNewer
                               : (a.res->state == ResState::GpuNewer ? ResState::GpuNewer : ResState::HostNewer);
     if (!ok) {
+        // The kernel ran (in part): what it wrote in place is in host memory already, so the
+        // caller must not run it again elsewhere on those inputs (lastFailureWroteInPlace).
+        for (const Alloc& a : allocs) t_failWroteInPlace |= a.inPlace && a.write;
         const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
         releaseOwned();
         r.release(placeholder);
         return decline(m);
     }
     for (size_t j = 0; j < allocs.size(); ++j)
-        if (allocs[j].write && !allocs[j].res)
+        if (allocs[j].write && !allocs[j].res && !allocs[j].inPlace)
             std::memcpy(const_cast<void*>(allocs[j].base), r.msg<void*>(bufs[j], "contents"), allocs[j].bytes);
     g_buffers += owned.size();
     ++g_launches;
@@ -455,6 +523,9 @@ std::unique_ptr<MetalKernel> MetalKernel::compileSource(const std::string&, cons
 }
 
 bool MetalKernel::residencyActive() { return false; }
+bool MetalKernel::noCopyActive() { return false; }
+uint64_t MetalKernel::noCopyAllocations() { return 0; }
+bool MetalKernel::lastFailureWroteInPlace() { return false; }
 
 void MetalKernel::residencyStats(uint64_t& uploads, uint64_t& downloads, uint64_t& resident) {
     uploads = downloads = resident = 0;
