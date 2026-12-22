@@ -52,7 +52,12 @@ struct EI {
     Sp sp = Sp::Thread;
     bool dim3 = false;   // threadIdx / blockIdx / blockDim / gridDim
 };
-struct R { std::string s; EI e; };
+struct R {
+    std::string s;
+    EI e;
+    bool dlit = false;   // a double literal, `dval` (folded when converted to float)
+    double dval = 0.0;
+};
 
 struct Var { std::string emit; Type t; int dims = 0; Sp sp = Sp::Thread; };
 
@@ -72,6 +77,7 @@ Type common(Type a, Type b) {
     a = promote(a); b = promote(b);
     if (a.ptr || b.ptr || a.base == Type::Struct || b.base == Type::Struct)
         reject("arithmetic on a struct or pointer operand");
+    if (a.base == Type::Double || b.base == Type::Double) return mk(Type::Double);
     if (a.base == Type::Float || b.base == Type::Float || a.base == Type::Half || b.base == Type::Half)
         return mk(Type::Float);
     if (a.base == Type::Long || b.base == Type::Long)
@@ -182,7 +188,8 @@ public:
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
-        out.source = prelude() + (texUsed_ ? std::string(texPrelude()) : std::string()) + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
+        out.source = prelude(dblUsed_) + dblFns_ +
+                     (texUsed_ ? std::string(texPrelude()) : std::string()) + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
                      "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
                      (usedLocked64_ ? "vgre_locks" : "nullptr") + ", " + (out.printfs.empty() ? "nullptr" : "vgre_pf") +
                      "};\n" +
@@ -200,7 +207,10 @@ private:
     std::map<std::string, std::pair<std::string, std::string>> texVars_, surfVars_;
     std::set<std::string> lodParams_, baseParams_, writtenSurfaces_;
     bool texUsed_ = false;
-    std::set<std::string> structDone_, makerDone_;
+    bool dblUsed_ = false;   // double values: the soft-double prelude
+    std::string dblFns_;     // compound assignments of a double to other types
+    std::set<std::string> structDone_, makerDone_, dblFnsDone_;
+    std::map<const Expr*, std::vector<R>> argCache_;   // a call's arguments, generated once
     std::map<std::string, std::pair<bool, std::string>> helpers_;   // key → (finished, emitted name)
     std::vector<std::map<std::string, Var>> scopes_;
     bool inKernel_ = true;
@@ -212,7 +222,7 @@ private:
     const Expr* discarded_ = nullptr;   // the expression of the current expression statement
     Type retType_;
 
-    static std::string prelude() {
+    static std::string prelude(bool dbl) {
         return
             "#include <metal_stdlib>\n"
             "#include <metal_atomic>\n"
@@ -291,7 +301,7 @@ private:
             "}\n"
             "inline int vgre_ffs(int x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n"
             "inline int vgre_ffsll(long x) { return x == 0 ? 0 : int(ctz(x)) + 1; }\n" + std::string(halfPrelude()) +
-            atomic64Prelude();
+            (dbl ? "#define VGRE_DBL 1\n" + dblPrelude() : std::string()) + atomic64Prelude();
     }
 
 public:
@@ -344,6 +354,560 @@ public:
             "    *p = vgre_f2h(vgre_h2f(o) + d);\n"
             "    return o;\n"
             "}\n";
+    }
+
+    // double: binary64 in software (Metal has no 64-bit floating point), a struct of the
+    // value's two 32-bit words so that only these functions compute on it (a missed
+    // conversion fails the Metal compiler). Add, subtract, multiply, divide, square root
+    // and fused multiply-add are correctly rounded (to nearest even) with SoftFloat's
+    // structure, subnormals, infinities and NaNs included, so they are bit-exact with the
+    // CPU tiers' hardware doubles; conversions saturate as the CPU tiers' (NaN -> 0). Every
+    // function computes on 32-bit words only, loops included: Apple's Metal compiler fails
+    // loops carrying 64-bit integers.
+    static std::string dblPrelude() {
+        return std::string(
+R"MSL(// ---- 64-bit integers as two 32-bit words (Apple's Metal compiler fails loops with 64-bit integers)
+struct vgre_dbl { uint lo, hi; };
+struct vgre_w { uint lo, hi; };
+inline vgre_w vgre_wmk(uint hi, uint lo) { vgre_w r; r.lo = lo; r.hi = hi; return r; }
+inline vgre_w vgre_wadd(vgre_w a, vgre_w b) { const uint lo = a.lo + b.lo; return vgre_wmk(a.hi + b.hi + (lo < a.lo ? 1u : 0u), lo); }
+inline vgre_w vgre_wsub(vgre_w a, vgre_w b) { return vgre_wmk(a.hi - b.hi - (a.lo < b.lo ? 1u : 0u), a.lo - b.lo); }
+inline vgre_w vgre_wshl(vgre_w a, uint n) {   // n < 64
+    if (n == 0u) return a;
+    if (n >= 32u) return vgre_wmk(a.lo << (n - 32u), 0u);
+    return vgre_wmk((a.hi << n) | (a.lo >> (32u - n)), a.lo << n);
+}
+inline vgre_w vgre_wshr(vgre_w a, uint n) {   // n < 64
+    if (n == 0u) return a;
+    if (n >= 32u) return vgre_wmk(0u, a.hi >> (n - 32u));
+    return vgre_wmk(a.hi >> n, (a.lo >> n) | (a.hi << (32u - n)));
+}
+inline bool vgre_wz(vgre_w a) { return (a.lo | a.hi) == 0u; }
+inline bool vgre_wlt(vgre_w a, vgre_w b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }
+inline bool vgre_weq(vgre_w a, vgre_w b) { return a.hi == b.hi && a.lo == b.lo; }
+// shift right, ORing the bits shifted out into the lowest bit ("jamming")
+inline vgre_w vgre_wshrjam(vgre_w a, uint n) {
+    if (n == 0u) return a;
+    if (n >= 64u) return vgre_wmk(0u, vgre_wz(a) ? 0u : 1u);
+    vgre_w r = vgre_wshr(a, n);
+    if (!vgre_weq(vgre_wshl(r, n), a)) r.lo |= 1u;
+    return r;
+}
+inline uint vgre_wclz(vgre_w a) { return a.hi != 0u ? clz(a.hi) : 32u + clz(a.lo); }
+inline vgre_w vgre_wmul32(uint a, uint b) { return vgre_wmk(mulhi(a, b), a * b); }
+// 64 x 64 -> 128 bits: the high half returned, the low half in `lo`
+inline vgre_w vgre_wmul(vgre_w a, vgre_w b, thread vgre_w& lo) {
+    const vgre_w p00 = vgre_wmul32(a.lo, b.lo), p01 = vgre_wmul32(a.lo, b.hi);
+    const vgre_w p10 = vgre_wmul32(a.hi, b.lo), p11 = vgre_wmul32(a.hi, b.hi);
+    const vgre_w mid = vgre_wadd(p01, p10);
+    const uint c1 = vgre_wlt(mid, p01) ? 1u : 0u;   // the carry out of mid (2^96)
+    const uint t = p00.hi + mid.lo;
+    lo = vgre_wmk(t, p00.lo);
+    return vgre_wadd(vgre_wadd(p11, vgre_wmk(c1, mid.hi)), vgre_wmk(0u, t < p00.hi ? 1u : 0u));
+}
+
+// ---- binary64 in software, round to nearest even (SoftFloat's structure)
+inline uint vgre_dexp(vgre_dbl a) { return (a.hi >> 20) & 0x7ffu; }
+inline vgre_w vgre_dfrac(vgre_dbl a) { return vgre_wmk(a.hi & 0xfffffu, a.lo); }
+inline bool vgre_dsgn(vgre_dbl a) { return (a.hi >> 31) != 0u; }
+inline bool vgre_disnan(vgre_dbl a) { return vgre_dexp(a) == 0x7ffu && !vgre_wz(vgre_dfrac(a)); }
+inline vgre_dbl vgre_dmk(uint hi, uint lo) { vgre_dbl r; r.lo = lo; r.hi = hi; return r; }
+inline vgre_dbl vgre_dpack(bool s, int e, vgre_w sig) {   // sign, exponent and significand added (a carry raises the exponent)
+    const vgre_w r = vgre_wadd(vgre_wmk((s ? 0x80000000u : 0u) + (uint(e) << 20), 0u), sig);
+    return vgre_dmk(r.hi, r.lo);
+}
+inline vgre_dbl vgre_dinf(bool s) { return vgre_dmk(s ? 0xfff00000u : 0x7ff00000u, 0u); }
+inline vgre_dbl vgre_ddefnan() { return vgre_dmk(0x7ff80000u, 0u); }
+inline vgre_dbl vgre_dnan2(vgre_dbl a, vgre_dbl b) {   // the first NaN operand, quietened
+    const vgre_dbl n = vgre_disnan(a) ? a : b;
+    return vgre_dmk(n.hi | 0x80000u, n.lo);
+}
+// sig: the leading 1 at bit 62, 10 bits below the result's last; e: the biased exponent - 1
+inline vgre_dbl vgre_droundpack(bool s, int e, vgre_w sig) {
+    uint rb = sig.lo & 0x3ffu;
+    if (uint(e) >= 0x7fdu) {
+        if (e < 0) {
+            sig = vgre_wshrjam(sig, uint(-e));
+            e = 0;
+            rb = sig.lo & 0x3ffu;
+        } else if (e > 0x7fd || !vgre_wlt(vgre_wadd(sig, vgre_wmk(0u, 0x200u)), vgre_wmk(0x80000000u, 0u))) {
+            return vgre_dinf(s);
+        }
+    }
+    sig = vgre_wshr(vgre_wadd(sig, vgre_wmk(0u, 0x200u)), 10u);
+    if (rb == 0x200u) sig.lo &= ~1u;
+    if (vgre_wz(sig)) e = 0;
+    return vgre_dpack(s, e, sig);
+}
+inline vgre_dbl vgre_dnormroundpack(bool s, int e, vgre_w sig) {
+    const int sh = int(vgre_wclz(sig)) - 1;
+    e -= sh;
+    if (sh >= 10 && uint(e) < 0x7fdu) return vgre_dpack(s, vgre_wz(sig) ? 0 : e, vgre_wshl(sig, uint(sh - 10)));
+    return vgre_droundpack(s, e, vgre_wshl(sig, uint(sh)));
+}
+inline vgre_dbl vgre_daddmags(vgre_dbl a, vgre_dbl b, bool s) {
+    int ea = int(vgre_dexp(a)), eb = int(vgre_dexp(b));
+    vgre_w sa = vgre_dfrac(a), sb = vgre_dfrac(b);
+    const int d = ea - eb;
+    if (d == 0) {
+        if (ea == 0) return vgre_dpack(s, 0, vgre_wadd(sa, sb));
+        if (ea == 0x7ff) return vgre_wz(sa) && vgre_wz(sb) ? a : vgre_dnan2(a, b);
+        return vgre_droundpack(s, ea, vgre_wshl(vgre_wadd(vgre_wmk(0x200000u, 0u), vgre_wadd(sa, sb)), 9u));
+    }
+    sa = vgre_wshl(sa, 9u);
+    sb = vgre_wshl(sb, 9u);
+    int ez;
+    if (d < 0) {
+        if (eb == 0x7ff) return vgre_wz(sb) ? vgre_dinf(s) : vgre_dnan2(a, b);
+        ez = eb;
+        sa = ea != 0 ? vgre_wadd(sa, vgre_wmk(0x20000000u, 0u)) : vgre_wshl(sa, 1u);
+        sa = vgre_wshrjam(sa, uint(-d));
+    } else {
+        if (ea == 0x7ff) return vgre_wz(sa) ? a : vgre_dnan2(a, b);
+        ez = ea;
+        sb = eb != 0 ? vgre_wadd(sb, vgre_wmk(0x20000000u, 0u)) : vgre_wshl(sb, 1u);
+        sb = vgre_wshrjam(sb, uint(d));
+    }
+    vgre_w sz = vgre_wadd(vgre_wmk(0x20000000u, 0u), vgre_wadd(sa, sb));
+    if (sz.hi < 0x40000000u) { --ez; sz = vgre_wshl(sz, 1u); }
+    return vgre_droundpack(s, ez, sz);
+}
+inline vgre_dbl vgre_dsubmags(vgre_dbl a, vgre_dbl b, bool s) {
+    int ea = int(vgre_dexp(a)), eb = int(vgre_dexp(b));
+    vgre_w sa = vgre_dfrac(a), sb = vgre_dfrac(b);
+    const int d = ea - eb;
+    if (d == 0) {
+        if (ea == 0x7ff) return vgre_wz(sa) && vgre_wz(sb) ? vgre_ddefnan() : vgre_dnan2(a, b);
+        if (vgre_weq(sa, sb)) return vgre_dmk(0u, 0u);
+        if (ea != 0) --ea;
+        vgre_w sd;
+        if (vgre_wlt(sa, sb)) { s = !s; sd = vgre_wsub(sb, sa); } else sd = vgre_wsub(sa, sb);
+        int sh = int(vgre_wclz(sd)) - 11;
+        int ez = ea - sh;
+        if (ez < 0) { sh = ea; ez = 0; }
+        return vgre_dpack(s, ez, vgre_wshl(sd, uint(sh)));
+    }
+    sa = vgre_wshl(sa, 10u);
+    sb = vgre_wshl(sb, 10u);
+    int ez;
+    vgre_w sz;
+    if (d < 0) {
+        s = !s;
+        if (eb == 0x7ff) return vgre_wz(sb) ? vgre_dinf(s) : vgre_dnan2(a, b);
+        sa = ea != 0 ? vgre_wadd(sa, vgre_wmk(0x40000000u, 0u)) : vgre_wadd(sa, sa);
+        sa = vgre_wshrjam(sa, uint(-d));
+        sb.hi |= 0x40000000u;
+        ez = eb;
+        sz = vgre_wsub(sb, sa);
+    } else {
+        if (ea == 0x7ff) return vgre_wz(sa) ? a : vgre_dnan2(a, b);
+        sb = eb != 0 ? vgre_wadd(sb, vgre_wmk(0x40000000u, 0u)) : vgre_wadd(sb, sb);
+        sb = vgre_wshrjam(sb, uint(d));
+        sa.hi |= 0x40000000u;
+        ez = ea;
+        sz = vgre_wsub(sa, sb);
+    }
+    return vgre_dnormroundpack(s, ez - 1, sz);
+}
+inline vgre_dbl vgre_dadd(vgre_dbl a, vgre_dbl b) {
+    const bool s = vgre_dsgn(a);
+    return s == vgre_dsgn(b) ? vgre_daddmags(a, b, s) : vgre_dsubmags(a, b, s);
+}
+inline vgre_dbl vgre_dneg(vgre_dbl a) { return vgre_dmk(a.hi ^ 0x80000000u, a.lo); }
+inline vgre_dbl vgre_dsub(vgre_dbl a, vgre_dbl b) { return vgre_dadd(a, vgre_dneg(b)); }
+// a subnormal's significand normalized: its exponent and the significand (leading 1 at bit 52)
+inline vgre_w vgre_dnormsub(vgre_w sig, thread int& e) {
+    const int sh = int(vgre_wclz(sig)) - 11;
+    e = 1 - sh;
+    return vgre_wshl(sig, uint(sh));
+}
+inline vgre_dbl vgre_dmul(vgre_dbl a, vgre_dbl b) {
+    const bool s = vgre_dsgn(a) != vgre_dsgn(b);
+    int ea = int(vgre_dexp(a)), eb = int(vgre_dexp(b));
+    vgre_w sa = vgre_dfrac(a), sb = vgre_dfrac(b);
+    if (ea == 0x7ff || eb == 0x7ff) {
+        if ((ea == 0x7ff && !vgre_wz(sa)) || (eb == 0x7ff && !vgre_wz(sb))) return vgre_dnan2(a, b);
+        const bool zero = ea == 0x7ff ? (eb == 0 && vgre_wz(sb)) : (ea == 0 && vgre_wz(sa));
+        return zero ? vgre_ddefnan() : vgre_dinf(s);
+    }
+    if (ea == 0) { if (vgre_wz(sa)) return vgre_dmk(s ? 0x80000000u : 0u, 0u); sa = vgre_dnormsub(sa, ea); }
+    if (eb == 0) { if (vgre_wz(sb)) return vgre_dmk(s ? 0x80000000u : 0u, 0u); sb = vgre_dnormsub(sb, eb); }
+    int ez = ea + eb - 0x3ff;
+    sa = vgre_wshl(vgre_wmk(sa.hi | 0x100000u, sa.lo), 10u);
+    sb = vgre_wshl(vgre_wmk(sb.hi | 0x100000u, sb.lo), 11u);
+    vgre_w lo;
+    vgre_w sz = vgre_wmul(sa, sb, lo);
+    if (!vgre_wz(lo)) sz.lo |= 1u;
+    if (sz.hi < 0x40000000u) { --ez; sz = vgre_wshl(sz, 1u); }
+    return vgre_droundpack(s, ez, sz);
+}
+// quotient bits by restoring division (the loop carries 32-bit words only)
+inline vgre_dbl vgre_ddiv(vgre_dbl a, vgre_dbl b) {
+    const bool s = vgre_dsgn(a) != vgre_dsgn(b);
+    int ea = int(vgre_dexp(a)), eb = int(vgre_dexp(b));
+    vgre_w sa = vgre_dfrac(a), sb = vgre_dfrac(b);
+    if (ea == 0x7ff) {
+        if (!vgre_wz(sa)) return vgre_dnan2(a, b);
+        if (eb == 0x7ff) return vgre_wz(sb) ? vgre_ddefnan() : vgre_dnan2(a, b);
+        return vgre_dinf(s);
+    }
+    if (eb == 0x7ff) return vgre_wz(sb) ? vgre_dmk(s ? 0x80000000u : 0u, 0u) : vgre_dnan2(a, b);
+    if (eb == 0) {
+        if (vgre_wz(sb)) return ea == 0 && vgre_wz(sa) ? vgre_ddefnan() : vgre_dinf(s);
+        sb = vgre_dnormsub(sb, eb);
+    }
+    if (ea == 0) { if (vgre_wz(sa)) return vgre_dmk(s ? 0x80000000u : 0u, 0u); sa = vgre_dnormsub(sa, ea); }
+    sa.hi |= 0x100000u;
+    sb.hi |= 0x100000u;
+    int ez = ea - eb + 0x3fe;
+    if (vgre_wlt(sa, sb)) { --ez; sa = vgre_wshl(sa, 1u); }
+    // 63 quotient bits of sa / sb (in [1, 2)): q = floor(sa * 2^62 / sb)
+    uint rh = sa.hi, rl = sa.lo, qh = 0u, ql = 0u;
+    for (int i = 0; i < 63; ++i) {
+        const bool ge = rh > sb.hi || (rh == sb.hi && rl >= sb.lo);
+        if (ge) { const uint nl = rl - sb.lo; rh = rh - sb.hi - (rl < sb.lo ? 1u : 0u); rl = nl; }
+        qh = (qh << 1) | (ql >> 31);
+        ql = (ql << 1) | (ge ? 1u : 0u);
+        rh = (rh << 1) | (rl >> 31);
+        rl <<= 1;
+    }
+    vgre_w q = vgre_wmk(qh, ql);
+    if ((rh | rl) != 0u) q.lo |= 1u;
+    return vgre_droundpack(s, ez, q);
+}
+// square root digit by digit (two radicand bits per step; 32-bit words only)
+inline vgre_dbl vgre_dsqrt(vgre_dbl a) {
+    int ea = int(vgre_dexp(a));
+    vgre_w sa = vgre_dfrac(a);
+    const bool s = vgre_dsgn(a);
+    if (ea == 0x7ff) {
+        if (!vgre_wz(sa)) return vgre_dnan2(a, a);
+        return s ? vgre_ddefnan() : a;
+    }
+    if (ea == 0 && vgre_wz(sa)) return a;   // +-0
+    if (s) return vgre_ddefnan();
+    if (ea == 0) sa = vgre_dnormsub(sa, ea);
+    sa.hi |= 0x100000u;
+    int u = ea - 1075;   // a = sa * 2^u
+    if ((u & 1) != 0) { sa = vgre_wshl(sa, 1u); u -= 1; }
+    // q = floor(sqrt(sa * 2^72)): the radicand's 126 bits, two at a time from the top
+    // radicand bits: sa (<= 54 bits) then 72 zero bits; position 125 ... 0
+    uint r0 = 0u, r1 = 0u, r2 = 0u;   // remainder (96 bits)
+    uint qh = 0u, ql = 0u;
+    for (int i = 0; i < 63; ++i) {
+        const int p = 124 - 2 * i;   // the pair (p + 1, p) of the radicand
+        uint two = 0u;
+        if (p >= 72) {
+            const int b = p - 72;    // bits b+1, b of sa
+            const uint lo2 = b >= 32 ? (sa.hi >> uint(b - 32)) : (sa.lo >> uint(b));
+            const uint hi1 = (b + 1) >= 32 ? (sa.hi >> uint(b + 1 - 32)) : (sa.lo >> uint(b + 1));
+            two = ((hi1 & 1u) << 1) | (lo2 & 1u);
+        }
+        // r = r << 2 | two
+        r2 = (r2 << 2) | (r1 >> 30);
+        r1 = (r1 << 2) | (r0 >> 30);
+        r0 = (r0 << 2) | two;
+        // t = q << 2 | 1 (q < 2^63: t < 2^65)
+        const uint t2 = qh >> 30, t1 = (qh << 2) | (ql >> 30), t0 = (ql << 2) | 1u;
+        const bool ge = r2 > t2 || (r2 == t2 && (r1 > t1 || (r1 == t1 && r0 >= t0)));
+        if (ge) {
+            const uint n0 = r0 - t0, b0 = r0 < t0 ? 1u : 0u;
+            const uint n1 = r1 - t1 - b0, b1 = (r1 < t1 || (r1 == t1 && b0 != 0u)) ? 1u : 0u;
+            r2 = r2 - t2 - b1;
+            r1 = n1;
+            r0 = n0;
+        }
+        qh = (qh << 1) | (ql >> 31);
+        ql = (ql << 1) | (ge ? 1u : 0u);
+    }
+    vgre_w q = vgre_wmk(qh, ql);
+    if ((r0 | r1 | r2) != 0u) q.lo |= 1u;
+    return vgre_droundpack(false, u / 2 + 1048, q);
+}
+)MSL"
+R"MSL(// ---- comparisons (NaN unordered; +0 == -0)
+inline bool vgre_deq(vgre_dbl a, vgre_dbl b) {
+    if (vgre_disnan(a) || vgre_disnan(b)) return false;
+    return (a.hi == b.hi && a.lo == b.lo) || (((a.hi | b.hi) & 0x7fffffffu) == 0u && (a.lo | b.lo) == 0u);
+}
+inline bool vgre_dlt(vgre_dbl a, vgre_dbl b) {
+    if (vgre_disnan(a) || vgre_disnan(b)) return false;
+    const bool sa = vgre_dsgn(a), sb = vgre_dsgn(b);
+    const vgre_w ma = vgre_wmk(a.hi & 0x7fffffffu, a.lo), mb = vgre_wmk(b.hi & 0x7fffffffu, b.lo);
+    if (sa != sb) return sa && !(vgre_wz(ma) && vgre_wz(mb));
+    return sa ? vgre_wlt(mb, ma) : vgre_wlt(ma, mb);
+}
+inline bool vgre_dle(vgre_dbl a, vgre_dbl b) { return vgre_dlt(a, b) || vgre_deq(a, b); }
+inline bool vgre_dnz(vgre_dbl a) { return ((a.hi & 0x7fffffffu) | a.lo) != 0u; }   // NaN is true
+// ---- conversions
+inline vgre_dbl vgre_u2d(uint v) {
+    if (v == 0u) return vgre_dmk(0u, 0u);
+    const uint sh = clz(v) + 21u;   // the leading 1 to bit 52
+    return vgre_dpack(false, int(0x432u - sh), vgre_wshl(vgre_wmk(0u, v), sh));
+}
+inline vgre_dbl vgre_i2d(int v) {
+    const vgre_dbl d = vgre_u2d(v < 0 ? 0u - uint(v) : uint(v));
+    return v < 0 ? vgre_dneg(d) : d;
+}
+inline vgre_dbl vgre_ul2d(ulong v) {
+    const vgre_w w = vgre_wmk(uint(v >> 32), uint(v));
+    if (w.hi >= 0x80000000u) {   // 2^63 and above: SoftFloat's ui64_to_f64 (one bit jammed)
+        return vgre_droundpack(false, 0x43d, vgre_wshrjam(w, 1u));
+    }
+    return vgre_dnormroundpack(false, 0x43c, w);
+}
+inline vgre_dbl vgre_l2d(long v) {
+    const bool s = v < 0;
+    const ulong m = s ? 0ul - ulong(v) : ulong(v);
+    const vgre_dbl d = vgre_ul2d(m);
+    return s ? vgre_dneg(d) : d;
+}
+inline vgre_dbl vgre_f2d(float f) {
+    const uint x = as_type<uint>(f);
+    const bool s = (x >> 31) != 0u;
+    int e = int((x >> 23) & 0xffu);
+    uint m = x & 0x7fffffu;
+    if (e == 0xff) return vgre_dmk((s ? 0x80000000u : 0u) | 0x7ff00000u | (m != 0u ? 0x80000u : 0u) | (m >> 3), m << 29);
+    if (e == 0) {
+        if (m == 0u) return vgre_dmk(s ? 0x80000000u : 0u, 0u);
+        const uint sh = clz(m) - 8u;   // to the implicit bit 23
+        e = 1 - int(sh);
+        m = (m << sh) & 0x7fffffu;
+    }
+    return vgre_dmk((s ? 0x80000000u : 0u) | (uint(e + 0x380) << 20) | (m >> 3), m << 29);
+}
+inline float vgre_d2f(vgre_dbl a) {
+    const bool s = vgre_dsgn(a);
+    const int e = int(vgre_dexp(a));
+    const vgre_w f = vgre_dfrac(a);
+    const uint sb = s ? 0x80000000u : 0u;
+    if (e == 0x7ff) {
+        if (vgre_wz(f)) return as_type<float>(sb | 0x7f800000u);
+        return as_type<float>(sb | 0x7fc00000u | (f.hi << 3) | (f.lo >> 29));
+    }
+    // 30 significand bits, the rest jammed (SoftFloat's f64_to_f32)
+    uint sig = (f.hi << 10) | (f.lo >> 22) | ((f.lo & 0x3fffffu) != 0u ? 1u : 0u);
+    if (e == 0 && sig == 0u) return as_type<float>(sb);
+    sig |= 0x40000000u;
+    int ez = e - 0x381;
+    // round and pack to binary32 (sig: leading 1 at bit 30, 7 round bits)
+    uint rb = sig & 0x7fu;
+    if (uint(ez) >= 0xfdu) {
+        if (ez < 0) {
+            const uint n = uint(-ez);
+            sig = n >= 31u ? (sig != 0u ? 1u : 0u) : (sig >> n) | ((sig << (32u - n)) != 0u ? 1u : 0u);
+            ez = 0;
+            rb = sig & 0x7fu;
+        } else if (ez > 0xfd || sig + 0x40u >= 0x80000000u) {
+            return as_type<float>(sb | 0x7f800000u);
+        }
+    }
+    sig = (sig + 0x40u) >> 7;
+    if (rb == 0x40u) sig &= ~1u;
+    if (sig == 0u) ez = 0;
+    return as_type<float>(sb + (uint(ez) << 23) + sig);
+}
+// toward zero; NaN -> 0; saturated to [lo, hi] (the CPU tiers' float -> int conversion)
+inline vgre_w vgre_dtrunc_mag(vgre_dbl a, thread bool& big) {   // |a| truncated, if below 2^64
+    const int e = int(vgre_dexp(a));
+    big = e >= 0x43f;
+    if (e < 0x3ff || big) return vgre_wmk(0u, 0u);
+    vgre_w m = vgre_dfrac(a);
+    m.hi |= 0x100000u;   // value m * 2^(e - 1075)
+    const int sh = e - 1075;
+    return sh >= 0 ? vgre_wshl(m, uint(sh)) : vgre_wshr(m, uint(-sh));
+}
+inline long vgre_d2l(vgre_dbl a) {
+    if (vgre_disnan(a)) return 0;
+    bool big;
+    const vgre_w m = vgre_dtrunc_mag(a, big);
+    const bool s = vgre_dsgn(a);
+    if (big || m.hi >= 0x80000000u) {
+        return s ? as_type<long>(vgre_wmk(0x80000000u, 0u)) : as_type<long>(vgre_wmk(0x7fffffffu, 0xffffffffu));
+    }
+    const vgre_w r = s ? vgre_wsub(vgre_wmk(0u, 0u), m) : m;
+    return as_type<long>(r);
+}
+inline ulong vgre_d2ul(vgre_dbl a) {
+    if (vgre_disnan(a) || vgre_dsgn(a)) return 0ul;
+    bool big;
+    const vgre_w m = vgre_dtrunc_mag(a, big);
+    if (big) return as_type<ulong>(vgre_wmk(0xffffffffu, 0xffffffffu));
+    return as_type<ulong>(m);
+}
+inline int vgre_d2i(vgre_dbl a, int lo, int hi) {
+    if (vgre_disnan(a)) return 0;
+    bool big;
+    const vgre_w m = vgre_dtrunc_mag(a, big);
+    if (vgre_dsgn(a)) return big || m.hi != 0u || m.lo >= uint(0) - uint(lo) ? lo : -int(m.lo);
+    return big || m.hi != 0u || m.lo >= uint(hi) ? hi : int(m.lo);
+}
+inline uint vgre_d2u(vgre_dbl a, uint hi) {
+    if (vgre_disnan(a) || vgre_dsgn(a)) return 0u;
+    bool big;
+    const vgre_w m = vgre_dtrunc_mag(a, big);
+    return big || m.hi != 0u || m.lo >= hi ? hi : m.lo;
+}
+// ---- rounding to integral values and the other exact functions
+inline vgre_dbl vgre_dtrunc(vgre_dbl a) {
+    const int e = int(vgre_dexp(a));
+    if (e >= 0x433) return a;                       // integral already (or Inf / NaN)
+    if (e < 0x3ff) return vgre_dmk(a.hi & 0x80000000u, 0u);
+    const vgre_w mask = vgre_wshr(vgre_wmk(0xfffffu, 0xffffffffu), uint(e - 0x3ff));
+    return vgre_dmk(a.hi & ~mask.hi, a.lo & ~mask.lo);
+}
+inline bool vgre_dfracnz(vgre_dbl a) { return !vgre_deq(vgre_dtrunc(a), a) && !vgre_disnan(a); }
+inline vgre_dbl vgre_dfloor(vgre_dbl a) {
+    const vgre_dbl t = vgre_dtrunc(a);
+    if (vgre_disnan(a)) return vgre_dnan2(a, a);
+    return vgre_dsgn(a) && !vgre_deq(t, a) ? vgre_dsub(t, vgre_dmk(0x3ff00000u, 0u)) : t;
+}
+inline vgre_dbl vgre_dceil(vgre_dbl a) {
+    const vgre_dbl t = vgre_dtrunc(a);
+    if (vgre_disnan(a)) return vgre_dnan2(a, a);
+    if (!vgre_dsgn(a) && !vgre_deq(t, a)) return vgre_dadd(t, vgre_dmk(0x3ff00000u, 0u));
+    return vgre_dsgn(a) && vgre_wz(vgre_wmk(t.hi & 0x7fffffffu, t.lo)) ? vgre_dmk(0x80000000u, 0u) : t;
+}
+inline vgre_dbl vgre_dround(vgre_dbl a) {   // half away from zero
+    if (vgre_disnan(a)) return vgre_dnan2(a, a);
+    const vgre_dbl t = vgre_dtrunc(a);
+    const vgre_dbl f = vgre_dsub(a, t);   // exact
+    const vgre_dbl half = vgre_dmk(0x3fe00000u, 0u);
+    const vgre_dbl af = vgre_dmk(f.hi & 0x7fffffffu, f.lo);
+    if (vgre_dle(half, af)) return vgre_dadd(t, vgre_dsgn(a) ? vgre_dneg(vgre_dmk(0x3ff00000u, 0u)) : vgre_dmk(0x3ff00000u, 0u));
+    return t;
+}
+inline vgre_dbl vgre_dfabs(vgre_dbl a) { return vgre_dmk(a.hi & 0x7fffffffu, a.lo); }
+inline vgre_dbl vgre_dcopysign(vgre_dbl a, vgre_dbl b) { return vgre_dmk((a.hi & 0x7fffffffu) | (b.hi & 0x80000000u), a.lo); }
+// ---- fused multiply-add: the exact product (128 bits) plus c, rounded once
+struct vgre_q { vgre_w hi, lo; };
+inline vgre_q vgre_qmk(vgre_w hi, vgre_w lo) { vgre_q r; r.hi = hi; r.lo = lo; return r; }
+inline bool vgre_qz(vgre_q a) { return vgre_wz(a.hi) && vgre_wz(a.lo); }
+inline vgre_q vgre_qadd(vgre_q a, vgre_q b) {
+    const vgre_w lo = vgre_wadd(a.lo, b.lo);
+    return vgre_qmk(vgre_wadd(vgre_wadd(a.hi, b.hi), vgre_wmk(0u, vgre_wlt(lo, a.lo) ? 1u : 0u)), lo);
+}
+inline vgre_q vgre_qsub(vgre_q a, vgre_q b) {
+    return vgre_qmk(vgre_wsub(vgre_wsub(a.hi, b.hi), vgre_wmk(0u, vgre_wlt(a.lo, b.lo) ? 1u : 0u)), vgre_wsub(a.lo, b.lo));
+}
+inline bool vgre_qlt(vgre_q a, vgre_q b) { return vgre_wlt(a.hi, b.hi) || (vgre_weq(a.hi, b.hi) && vgre_wlt(a.lo, b.lo)); }
+inline uint vgre_qclz(vgre_q a) { return !vgre_wz(a.hi) ? vgre_wclz(a.hi) : 64u + vgre_wclz(a.lo); }
+inline vgre_q vgre_qshl(vgre_q a, uint n) {   // n < 128
+    if (n == 0u) return a;
+    if (n >= 64u) return vgre_qmk(vgre_wshl(a.lo, n - 64u), vgre_wmk(0u, 0u));
+    return vgre_qmk(vgre_wadd(vgre_wshl(a.hi, n), vgre_wshr(a.lo, 64u - n)), vgre_wshl(a.lo, n));
+}
+inline vgre_q vgre_qshrjam(vgre_q a, uint n) {
+    if (n == 0u) return a;
+    if (n >= 128u) return vgre_qmk(vgre_wmk(0u, 0u), vgre_wmk(0u, vgre_qz(a) ? 0u : 1u));
+    vgre_q r;
+    bool lost;
+    if (n >= 64u) {
+        r = vgre_qmk(vgre_wmk(0u, 0u), vgre_wshr(a.hi, n - 64u));
+        lost = !vgre_wz(a.lo) || !vgre_weq(vgre_wshl(r.lo, n - 64u), a.hi);
+    } else {
+        r = vgre_qmk(vgre_wshr(a.hi, n), vgre_wadd(vgre_wshr(a.lo, n), vgre_wshl(a.hi, 64u - n)));
+        lost = !vgre_weq(vgre_wshl(vgre_wshr(a.lo, n), n), a.lo);
+    }
+    if (lost) r.lo.lo |= 1u;
+    return r;
+}
+// a nonzero q * 2^e rounded: q normalized to its leading 1 at bit 126, the low 64 bits jammed
+inline vgre_dbl vgre_dqround(bool s, vgre_q q, int e) {
+    const int lead = 127 - int(vgre_qclz(q));
+    int k;
+    if (lead > 126) { q = vgre_qshrjam(q, 1u); k = -1; }
+    else { k = 126 - lead; q = vgre_qshl(q, uint(k)); }
+    vgre_w sig = q.hi;
+    if (!vgre_wz(q.lo)) sig.lo |= 1u;
+    return vgre_droundpack(s, e - k + 126 + 1022, sig);
+}
+inline vgre_dbl vgre_dfma(vgre_dbl a, vgre_dbl b, vgre_dbl c) {
+    const bool sp = vgre_dsgn(a) != vgre_dsgn(b), sc = vgre_dsgn(c);
+    int ea = int(vgre_dexp(a)), eb = int(vgre_dexp(b)), ec = int(vgre_dexp(c));
+    vgre_w ma = vgre_dfrac(a), mb = vgre_dfrac(b), mc = vgre_dfrac(c);
+    if (vgre_disnan(a) || vgre_disnan(b)) return vgre_dnan2(a, b);
+    if (vgre_disnan(c)) return vgre_dnan2(c, c);
+    const bool za = ea == 0 && vgre_wz(ma), zb = eb == 0 && vgre_wz(mb);
+    if (ea == 0x7ff || eb == 0x7ff) {   // an infinite product
+        if (za || zb) return vgre_ddefnan();
+        if (ec == 0x7ff && sc != sp) return vgre_ddefnan();
+        return vgre_dinf(sp);
+    }
+    if (ec == 0x7ff) return c;
+    const bool zc = ec == 0 && vgre_wz(mc);
+    if (za || zb) {
+        if (!zc) return c;
+        return vgre_dmk(sp && sc ? 0x80000000u : 0u, 0u);
+    }
+    if (ea == 0) ma = vgre_dnormsub(ma, ea);
+    if (eb == 0) mb = vgre_dnormsub(mb, eb);
+    ma = vgre_wshl(vgre_wmk(ma.hi | 0x100000u, ma.lo), 10u);
+    mb = vgre_wshl(vgre_wmk(mb.hi | 0x100000u, mb.lo), 11u);
+    vgre_w plo;
+    const vgre_w phi = vgre_wmul(ma, mb, plo);
+    vgre_q x = vgre_qmk(phi, plo);           // a * b = x * 2^pe
+    const int pe = ea + eb - 2171;
+    if (zc) return vgre_dqround(sp, x, pe);
+    if (ec == 0) mc = vgre_dnormsub(mc, ec);
+    vgre_q y = vgre_qmk(vgre_wshl(vgre_wmk(mc.hi | 0x100000u, mc.lo), 9u), vgre_wmk(0u, 0u));   // c = y * 2^ce
+    const int ce = ec - 1148;
+    int e;
+    if (pe >= ce) { y = vgre_qshrjam(y, uint(min(pe - ce, 200))); e = pe; }
+    else { x = vgre_qshrjam(x, uint(min(ce - pe, 200))); e = ce; }
+    if (sp == sc) return vgre_dqround(sp, vgre_qadd(x, y), e);
+    if (vgre_qlt(x, y)) return vgre_dqround(sc, vgre_qsub(y, x), e);
+    const vgre_q d = vgre_qsub(x, y);
+    return vgre_qz(d) ? vgre_dmk(0u, 0u) : vgre_dqround(sp, d, e);
+}
+)MSL"
+R"MSL(// ---- the remaining exact functions, the bits, and compound assignment
+inline bool vgre_dtrunc_odd(vgre_dbl t) {   // t integral: is it odd?
+    const int e = int(vgre_dexp(t));
+    if (e < 0x3ff || e > 0x433) return false;
+    const vgre_w m = vgre_wshr(vgre_wmk((t.hi & 0xfffffu) | 0x100000u, t.lo), uint(0x433 - e));
+    return (m.lo & 1u) != 0u;
+}
+inline bool vgre_disinf(vgre_dbl a) { return (a.hi & 0x7fffffffu) == 0x7ff00000u && a.lo == 0u; }
+inline bool vgre_disfinite(vgre_dbl a) { return vgre_dexp(a) != 0x7ffu; }
+inline bool vgre_dsignbit(vgre_dbl a) { return vgre_dsgn(a); }
+// fmin / fmax: a NaN operand gives the other; -0 orders below +0
+inline bool vgre_dbelow(vgre_dbl a, vgre_dbl b) { return vgre_dlt(a, b) || (vgre_deq(a, b) && vgre_dsgn(a) && !vgre_dsgn(b)); }
+inline vgre_dbl vgre_dfmin(vgre_dbl a, vgre_dbl b) {
+    if (vgre_disnan(a)) return vgre_disnan(b) ? vgre_dnan2(a, b) : b;
+    if (vgre_disnan(b)) return a;
+    return vgre_dbelow(b, a) ? b : a;
+}
+inline vgre_dbl vgre_dfmax(vgre_dbl a, vgre_dbl b) {
+    if (vgre_disnan(a)) return vgre_disnan(b) ? vgre_dnan2(a, b) : b;
+    if (vgre_disnan(b)) return a;
+    return vgre_dbelow(a, b) ? b : a;
+}
+inline vgre_dbl vgre_dfdim(vgre_dbl a, vgre_dbl b) {
+    if (vgre_disnan(a) || vgre_disnan(b)) return vgre_dnan2(a, b);
+    return vgre_dlt(b, a) ? vgre_dsub(a, b) : vgre_dmk(0u, 0u);
+}
+inline vgre_dbl vgre_drint(vgre_dbl a) {   // to nearest, ties to even
+    if (vgre_disnan(a)) return vgre_dnan2(a, a);
+    const vgre_dbl t = vgre_dtrunc(a);
+    const vgre_dbl af = vgre_dfabs(vgre_dsub(a, t));
+    const vgre_dbl half = vgre_dmk(0x3fe00000u, 0u), one = vgre_dmk(vgre_dsgn(a) ? 0xbff00000u : 0x3ff00000u, 0u);
+    if (vgre_dlt(half, af) || (vgre_deq(half, af) && (vgre_dtrunc_odd(t)))) return vgre_dadd(t, one);
+    return t;
+}
+inline vgre_dbl vgre_dbits(uint2 w) { return vgre_dmk(w.y, w.x); }
+inline uint2 vgre_dvec(vgre_dbl a) { return uint2(a.lo, a.hi); }
+inline vgre_dbl vgre_dbin(int op, vgre_dbl a, vgre_dbl b) {
+    return op == 0 ? vgre_dadd(a, b) : op == 1 ? vgre_dsub(a, b) : op == 2 ? vgre_dmul(a, b) : vgre_ddiv(a, b);
+}
+template <typename P> inline vgre_dbl vgre_dop(P p, int op, vgre_dbl v) { *p = vgre_dbin(op, *p, v); return *p; }
+template <typename P> inline vgre_dbl vgre_dpost(P p, vgre_dbl d) { const vgre_dbl o = *p; *p = vgre_dadd(o, d); return o; }
+inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an atomic on per-thread memory
+    const vgre_dbl o = *p;
+    *p = op == 9u ? vgre_dadd(o, v) : v;
+    return o;
+}
+)MSL");
     }
 
     // 64-bit atomics (Metal has none to rely on across Apple GPUs), on the value's two 32-bit
@@ -399,6 +963,9 @@ public:
             "        case 5: return o | v;\n"
             "        case 6: return o ^ v;\n"
             "        case 7: return v;\n"
+            "#ifdef VGRE_DBL\n"
+            "        case 9: return vgre_dvec(vgre_dadd(vgre_dbits(o), vgre_dbits(v)));   // atomicAdd on a double\n"
+            "#endif\n"
             "        default: return (o.x == v.x && o.y == v.y) ? nv : o;\n"
             "    }\n"
             "}\n"
@@ -474,7 +1041,7 @@ private:
             case Type::Int:   return t.isUnsigned ? "uint" : "int";
             case Type::Long:  return t.isUnsigned ? "ulong" : "long";
             case Type::Float: return "float";
-            case Type::Double: reject("double (Metal has no 64-bit floating point)");
+            case Type::Double: dblUsed_ = true; return "vgre_dbl";
             case Type::Half:  return "vgre_half";
             case Type::Struct: ensureStruct(t.structName); return "S_" + sanitize(t.structName);
         }
@@ -497,7 +1064,7 @@ private:
             ensureStruct(t.structName);
             return (size_t)d->size;
         }
-        scalarName(t);   // rejects double
+        scalarName(t);
         return (size_t)t.elemBytes();
     }
 
@@ -563,9 +1130,75 @@ private:
     std::string conv(const R& v, const Type& to) {
         if (to.ptr || to.base == Type::Struct || isPtrLike(v.e)) return v.s;
         const Type from = valueType(v.e);
+        if (isDbl(to)) return toDbl(v);
+        if (isDbl(from)) return fromDbl(v, to);
         if (isHalf(to)) return isHalf(from) ? v.s : "vgre_f2h(" + asFloat(v) + ")";
         if (isHalf(from)) return "vgre_h2f(" + v.s + ")";
         return v.s;
+    }
+
+    static bool isDbl(const Type& t) { return t.base == Type::Double && t.ptr == 0; }
+    static bool isDblValue(const EI& e) { return !e.dims && !e.dim3 && isDbl(e.t); }
+    // A scalar value as a double: the soft-double conversions (exact but for 64-bit
+    // integers, rounded to nearest even).
+    std::string toDbl(const R& v) {
+        const Type t = valueType(v.e);
+        if (t.ptr || t.base == Type::Struct) reject("a pointer or struct where a double is expected");
+        dblUsed_ = true;
+        switch (t.base) {
+            case Type::Double: return v.s;
+            case Type::Float:  return "vgre_f2d(" + v.s + ")";
+            case Type::Half:   return "vgre_f2d(vgre_h2f(" + v.s + "))";
+            case Type::Long:   return t.isUnsigned ? "vgre_ul2d((ulong)(" + v.s + "))" : "vgre_l2d((long)(" + v.s + "))";
+            case Type::Int:    if (t.isUnsigned) return "vgre_u2d((uint)(" + v.s + "))"; break;
+            default: break;
+        }
+        return "vgre_i2d((int)(" + v.s + "))";   // bool, char, short (either signedness), int
+    }
+    // A double converted to `to` as the CPU tiers convert it: toward zero, saturated to the
+    // type's range, NaN -> 0; to __half through float.
+    std::string fromDbl(const R& v, const Type& to) {
+        if (to.ptr || to.base == Type::Struct) reject("a double where a pointer or struct is expected");
+        const std::string& x = v.s;
+        switch (to.base) {
+            case Type::Double: return x;
+            case Type::Float:
+                if (v.dlit && std::isfinite((float)v.dval)) return floatText((float)v.dval);
+                return "vgre_d2f(" + x + ")";
+            case Type::Half:  return "vgre_f2h(vgre_d2f(" + x + "))";
+            case Type::Bool:  return "vgre_dnz(" + x + ")";
+            case Type::Long:  return to.isUnsigned ? "vgre_d2ul(" + x + ")" : "vgre_d2l(" + x + ")";
+            case Type::Int:
+                return to.isUnsigned ? "vgre_d2u(" + x + ", 0xffffffffu)" : "vgre_d2i(" + x + ", -2147483647 - 1, 2147483647)";
+            case Type::Short:
+                return to.isUnsigned ? "((ushort)vgre_d2u(" + x + ", 65535u))" : "((short)vgre_d2i(" + x + ", -32768, 32767))";
+            case Type::Char:
+                return to.isUnsigned ? "((uchar)vgre_d2u(" + x + ", 255u))" : "((char)vgre_d2i(" + x + ", -128, 127))";
+            default: break;
+        }
+        reject("a conversion from double");
+    }
+    // A scalar used as a condition: a double is true when nonzero (NaN included).
+    std::string truth(const R& v) { return isDblValue(v.e) ? "vgre_dnz(" + v.s + ")" : v.s; }
+    static std::string floatText(float f) {
+        char b[64];
+        std::snprintf(b, sizeof b, "%.9g", (double)f);
+        std::string s = b;
+        if (s.find_first_of(".eE") == std::string::npos) s += ".0";
+        return "(" + s + "f)";
+    }
+    R dblConst(double d) {
+        uint64_t u;
+        std::memcpy(&u, &d, 8);
+        char b[64];
+        std::snprintf(b, sizeof b, "vgre_dmk(0x%08xu, 0x%08xu)", (unsigned)(u >> 32), (unsigned)(u & 0xffffffffu));
+        dblUsed_ = true;
+        R r;
+        r.s = b;
+        r.e.t = mk(Type::Double);
+        r.dlit = true;
+        r.dval = d;
+        return r;
     }
 
     R intLit(const Expr& e) {
@@ -581,15 +1214,11 @@ private:
     }
 
     R floatLit(const Expr& e) {
-        if (e.wide) reject("a double literal (Metal has no 64-bit floating point; write it with an f suffix)");
+        if (e.wide) return dblConst(e.fval);
         const float f = (float)e.fval;
         if (!std::isfinite(f)) reject("a non-finite float literal");
-        char b[64];
-        std::snprintf(b, sizeof b, "%.9g", (double)f);
-        std::string s = b;
-        if (s.find_first_of(".eE") == std::string::npos) s += ".0";
         R r;
-        r.s = "(" + s + "f)";
+        r.s = floatText(f);
         r.e.t = mk(Type::Float);
         return r;
     }
@@ -671,6 +1300,12 @@ private:
         if (op == "pre++" || op == "pre--" || op == "post++" || op == "post--") {
             valueType(a.e);
             const std::string o = op.substr(op.size() - 2);
+            if (isDbl(a.e.t)) {
+                const R one = dblConst(o == "++" ? 1.0 : -1.0);
+                r.s = op[1] == 'r' ? "vgre_dop(&(" + a.s + "), 0, " + one.s + ")" : "vgre_dpost(&(" + a.s + "), " + one.s + ")";
+                r.e = a.e;
+                return r;
+            }
             if (isHalf(a.e.t)) {   // through its float, rounded back
                 const std::string d = o == "++" ? "1.0f" : "-1.0f";
                 r.s = op[1] == 'r' ? "vgre_hop(&(" + a.s + "), 0, " + d + ")" : "vgre_hpost(&(" + a.s + "), " + d + ")";
@@ -683,7 +1318,16 @@ private:
         }
         a = arith(a);
         const Type t = valueType(a.e);
-        if (op == "!") { r.s = "(!" + a.s + ")"; r.e.t = mk(Type::Bool); return r; }
+        if (op == "!") { r.s = "(!" + truth(a) + ")"; r.e.t = mk(Type::Bool); return r; }
+        if (isDbl(t) && (op == "-" || op == "+")) {
+            if (op == "+") return a;
+            if (a.dlit) return dblConst(-a.dval);
+            r.s = "vgre_dneg(" + a.s + ")";
+            r.e.t = t;
+            r.e.t.isConst = false;
+            return r;
+        }
+        if (isDbl(t)) reject("operator ~ on a double");
         if (op == "-" || op == "+" || op == "~") {
             if (t.ptr || t.base == Type::Struct) reject("unary " + op + " on a pointer or struct");
             r.s = "(" + op + a.s + ")";
@@ -698,6 +1342,7 @@ private:
         R a = arith(expr(*e.args[0]));
         R b = arith(expr(*e.args[1]));
         R r;
+        if (isDblValue(a.e) || isDblValue(b.e)) return dblBinary(op, a, b);
         r.s = "(" + a.s + " " + op + " " + b.s + ")";
         if (op == "&&" || op == "||" || op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=") {
             if (!isPtrLike(a.e)) valueType(a.e);
@@ -726,12 +1371,67 @@ private:
         return r;
     }
 
+    // An operator with a double operand: computed in double, as C's usual conversions say.
+    R dblBinary(const std::string& op, const R& a, const R& b) {
+        R r;
+        if (op == "&&" || op == "||") {
+            if (!isPtrLike(a.e)) valueType(a.e);
+            if (!isPtrLike(b.e)) valueType(b.e);
+            r.s = "(" + truth(a) + " " + op + " " + truth(b) + ")";
+            r.e.t = mk(Type::Bool);
+            return r;
+        }
+        if (isPtrLike(a.e) || isPtrLike(b.e)) reject("operator " + op + " on a pointer and a double");
+        const std::string x = toDbl(a), y = toDbl(b);
+        static const std::map<std::string, std::string> kCmp = {
+            {"==", "vgre_deq(X, Y)"}, {"!=", "(!vgre_deq(X, Y))"}, {"<", "vgre_dlt(X, Y)"},
+            {"<=", "vgre_dle(X, Y)"}, {">", "vgre_dlt(Y, X)"}, {">=", "vgre_dle(Y, X)"},
+            {"+", "vgre_dadd(X, Y)"}, {"-", "vgre_dsub(X, Y)"}, {"*", "vgre_dmul(X, Y)"}, {"/", "vgre_ddiv(X, Y)"}};
+        auto it = kCmp.find(op);
+        if (it == kCmp.end()) reject("operator " + op + " on a double");
+        std::string f = it->second;
+        f.replace(f.find('X'), 1, x);
+        f.replace(f.find('Y'), 1, y);
+        r.s = f;
+        r.e.t = op.size() == 1 && op != "<" && op != ">" ? mk(Type::Double) : mk(Type::Bool);
+        return r;
+    }
+
     R assign(const Expr& e) {
         R l = expr(*e.args[0]);
         R v = expr(*e.args[1]);
         if (l.e.dims || l.e.dim3) reject("assignment to an array or built-in index");
         R r;
         r.e = l.e;
+        static const std::map<std::string, int> kDOp = {{"+=", 0}, {"-=", 1}, {"*=", 2}, {"/=", 3}};
+        if (!isPtrLike(v.e) && (isDbl(l.e.t) || isDblValue(arith(v).e)) && e.str != "=") {
+            auto it = kDOp.find(e.str);
+            if (it == kDOp.end()) reject("operator " + e.str + " with a double");
+            const std::string val = toDbl(arith(v)), op = std::to_string(it->second);
+            if (isDbl(l.e.t)) { r.s = "vgre_dop(&(" + l.s + "), " + op + ", " + val + ")"; return r; }
+            // another type: converted to double, computed, converted back
+            Type lt = valueType(l.e);
+            if (lt.ptr || lt.base == Type::Struct) reject("operator " + e.str + " on a pointer or struct with a double");
+            lt.isConst = false;
+            const std::string tn = scalarName(lt), f = "vgre_dcx_" + sanitize(tn);
+            if (dblFnsDone_.insert(f).second) {
+                R cur;
+                cur.s = "(*p)";
+                cur.e.t = lt;
+                R res;
+                res.s = "vgre_dbin(op, " + toDbl(cur) + ", v)";
+                res.e.t = mk(Type::Double);
+                dblFns_ += "template <typename P> inline " + tn + " " + f + "(P p, int op, vgre_dbl v) {\n"
+                           "    *p = " + fromDbl(res, lt) + ";\n    return *p;\n}\n";
+            }
+            r.s = f + "(&(" + l.s + "), " + op + ", " + val + ")";
+            return r;
+        }
+        if (isDbl(l.e.t) || (!isPtrLike(v.e) && isDblValue(v.e))) {
+            if (e.str != "=") reject("operator " + e.str + " with a double");
+            r.s = "(" + l.s + " = " + conv(v, l.e.t) + ")";
+            return r;
+        }
         if (isHalf(l.e.t)) {
             if (e.str == "=") { r.s = "(" + l.s + " = " + conv(v, l.e.t) + ")"; return r; }
             static const std::map<std::string, int> kOp = {{"+=", 0}, {"-=", 1}, {"*=", 2}, {"/=", 3}};
@@ -763,10 +1463,11 @@ private:
             if (t.base != from.base || t.structName != from.structName) reject("a struct conversion");
             return a;
         }
-        if (isHalf(t)) {
-            r.s = conv(a, t);
+        if (isHalf(t) || isDbl(t) || isDbl(from)) {
+            r.s = conv(arith(a), t);
             r.e.t = t;
             r.e.t.isConst = false;
+            if (isDbl(t) && a.dlit) { r.dlit = true; r.dval = a.dval; }
             return r;
         }
         a = arith(a);
@@ -781,7 +1482,12 @@ private:
         R a = arith(expr(*e.args[1]));
         R b = arith(expr(*e.args[2]));
         R r;
-        r.s = "(" + c.s + " ? " + a.s + " : " + b.s + ")";
+        if (!isPtrLike(a.e) && !isPtrLike(b.e) && (isDblValue(a.e) || isDblValue(b.e))) {
+            r.s = "(" + truth(c) + " ? " + toDbl(a) + " : " + toDbl(b) + ")";
+            r.e.t = mk(Type::Double);
+            return r;
+        }
+        r.s = "(" + truth(c) + " ? " + a.s + " : " + b.s + ")";
         if (isPtrLike(a.e)) { r.e = decay(a.e); return r; }
         if (isPtrLike(b.e)) { r.e = decay(b.e); return r; }
         const Type ta = valueType(a.e), tb = valueType(b.e);
@@ -796,6 +1502,11 @@ private:
 
     // ── calls ────────────────────────────────────────────────────────────────
     std::vector<R> args(const Expr& e) {
+        if (auto it = argCache_.find(&e); it != argCache_.end()) {
+            std::vector<R> v = std::move(it->second);
+            argCache_.erase(it);
+            return v;
+        }
         std::vector<R> v;
         for (const auto& a : e.args) v.push_back(arith(expr(*a)));
         return v;
@@ -812,6 +1523,7 @@ private:
         const Type t = valueType(a.e);
         if (t.ptr || t.base == Type::Struct) reject("a pointer or struct where a float is expected");
         if (isHalf(t)) return "vgre_h2f(" + a.s + ")";
+        if (isDbl(t)) return fromDbl(a, mk(Type::Float));
         return t.base == Type::Float ? a.s : "float(" + a.s + ")";
     }
 
@@ -823,6 +1535,7 @@ private:
         elem.ptr = 0;
         elem.isConst = false;
         if (elem.base == Type::Long) reject("64-bit atomics (not in the Metal subset)");
+        if (elem.base == Type::Double) reject("an atomic on a double");
         if (elem.base == Type::Float && !bits) reject("this atomic on a float");
         if (elem.base != Type::Int && elem.base != Type::Float) reject("an atomic on an 8/16-bit or struct value");
         const bool u = bits || elem.isUnsigned;
@@ -865,6 +1578,27 @@ private:
         return true;
     }
 
+    // atomicAdd / atomicExch on a double: under the 64-bit atomics' lock, the soft-double add
+    // on the value's words (an exchange is the words themselves).
+    bool atomicDbl(const Expr& e, const std::string& an, const std::vector<R>& v, const EI& pe, R& r) {
+        if (an != "atomicAdd" && an != "atomicExch") reject("'" + e.str + "' on a double");
+        arity(e, 2);
+        if (pe.t.isConst) reject("an atomic on const memory");
+        const std::string val = toDbl(v[1]), op = an == "atomicAdd" ? "9u" : "7u";
+        r.e.t = mk(Type::Double);
+        if (pe.sp == Sp::Thread) {   // per-thread memory: no other thread sees it
+            r.s = "vgre_dplain((thread vgre_dbl*)(" + v[0].s + "), " + op + ", " + val + ")";
+            return true;
+        }
+        usedLocked64_ = true;
+        const std::string words = std::string("(") + spName(pe.sp) + " atomic_uint*)(" + v[0].s + ")";
+        const std::string li = pe.sp == Sp::Device
+            ? "vgre_lock_dev(ctx, (device const uchar*)(" + v[0].s + "))" : std::string("vgre_lock_grp(ctx)");
+        r.s = "vgre_dbits(vgre_rmw64w(ctx.locks + " + li + ", " + words + ", " + op + ", vgre_dvec(" + val +
+              "), uint2(0u), false))";
+        return true;
+    }
+
     bool builtin(const Expr& e, R& r) {
         const std::string& n = e.str;
         // atomics (the _block / _system scopes are the same on one GPU)
@@ -884,6 +1618,7 @@ private:
             {
                 const EI pe = decay(v[0].e);
                 if (pe.t.ptr == 1 && pe.t.base == Type::Long) return atomic64(e, an, v, pe, r);
+                if (pe.t.ptr == 1 && pe.t.base == Type::Double) return atomicDbl(e, an, v, pe, r);
             }
             if (an == "atomicCAS") {
                 arity(e, 3);
@@ -935,6 +1670,7 @@ private:
             return true;
         }
         if (halfBuiltin(e, r)) return true;
+        if (dblBuiltin(e, r)) return true;
         // float math: f-suffixed and unsuffixed spellings, and the __ fast intrinsics
         struct M { const char* msl; int n; };
         static const std::map<std::string, M> kMath = {
@@ -1039,6 +1775,58 @@ private:
             return true;
         }
         return false;
+    }
+
+    // double math: an unsuffixed math function with a double argument is the double one.
+    // The correctly rounded and exact functions run in the soft double; the others (exp,
+    // sin, pow, ...) are rejected, so the kernel runs on the CPU tiers.
+    bool dblBuiltin(const Expr& e, R& r) {
+        const std::string& n = e.str;
+        if (n == "__double_as_longlong") {
+            arity(e, 1);
+            r.s = "as_type<long>(vgre_dvec(" + toDbl(args(e)[0]) + "))";
+            r.e.t = mk(Type::Long);
+            return true;
+        }
+        if (n == "__longlong_as_double") {
+            arity(e, 1);
+            const R v = args(e)[0];
+            const Type t = valueType(v.e);
+            if (t.ptr || t.base == Type::Struct) reject("__longlong_as_double of a pointer or struct");
+            dblUsed_ = true;
+            r.s = "vgre_dbits(as_type<uint2>((long)(" + v.s + ")))";
+            r.e.t = mk(Type::Double);
+            return true;
+        }
+        static const std::map<std::string, std::pair<const char*, int>> kDbl = {
+            {"sqrt", {"vgre_dsqrt", 1}}, {"fabs", {"vgre_dfabs", 1}}, {"floor", {"vgre_dfloor", 1}},
+            {"ceil", {"vgre_dceil", 1}}, {"trunc", {"vgre_dtrunc", 1}}, {"round", {"vgre_dround", 1}},
+            {"rint", {"vgre_drint", 1}}, {"fmin", {"vgre_dfmin", 2}}, {"fmax", {"vgre_dfmax", 2}},
+            {"fma", {"vgre_dfma", 3}}, {"copysign", {"vgre_dcopysign", 2}}, {"fdim", {"vgre_dfdim", 2}},
+            {"min", {"vgre_dfmin", 2}}, {"max", {"vgre_dfmax", 2}}, {"abs", {"vgre_dfabs", 1}},
+            {"isnan", {"vgre_disnan", -1}}, {"isinf", {"vgre_disinf", -1}}, {"isfinite", {"vgre_disfinite", -1}},
+            {"signbit", {"vgre_dsignbit", -1}}};
+        static const std::set<std::string> kRejected = {
+            "rsqrt", "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "pow", "sin", "cos", "tan",
+            "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "fmod", "erf",
+            "erfc", "cbrt", "hypot", "remainder", "lgamma", "tgamma", "sincos", "sinpi", "cospi", "rcbrt"};
+        auto it = kDbl.find(n);
+        if (it == kDbl.end() && !kRejected.count(n)) return false;
+        auto v = args(e);
+        bool anyDbl = false;
+        for (const auto& a : v) anyDbl |= isDblValue(a.e);
+        if (!anyDbl) {   // the float function, given these arguments
+            argCache_[&e] = std::move(v);
+            return false;
+        }
+        if (it == kDbl.end()) reject("double " + n + " (only the correctly rounded double functions run on Metal)");
+        const int ar = it->second.second;
+        arity(e, ar < 0 ? 1 : (size_t)ar);
+        r.s = std::string(it->second.first) + "(";
+        for (size_t i = 0; i < v.size(); ++i) r.s += (i ? ", " : "") + toDbl(v[i]);
+        r.s += ")";
+        r.e.t = ar < 0 ? mk(Type::Bool) : mk(Type::Double);
+        return true;
     }
 
     // The __half intrinsics the CPU tiers offer: computed in float (MSL's precise math,
@@ -1557,6 +2345,15 @@ private:
             auto word = [&](const std::string& w) {
                 words += "        atomic_store_explicit(r + " + std::to_string(++nw) + ", " + w + ", memory_order_relaxed);\n";
             };
+            if (isDbl(t)) {
+                pc.kinds.push_back(6);
+                pt = "vgre_dbl";
+                word(an + ".lo");
+                word(an + ".hi");
+                params += ", " + pt + " " + an;
+                call += ", " + v.s;
+                continue;
+            }
             if (t.base == Type::Float) {
                 pc.kinds.push_back(4);
                 pt = "float";
@@ -1614,11 +2411,24 @@ private:
         if (n == "__shfl_sync" || n == "__shfl_up_sync" || n == "__shfl_down_sync" || n == "__shfl_xor_sync") {
             if (e.args.size() != 3 && e.args.size() != 4) reject("'" + n + "' takes 3 or 4 arguments");
             auto v = args(e);
-            const Type t = scalar32(v[1]);
             const std::string w = e.args.size() == 4 ? "(uint)(" + v[3].s + ")" : std::string("32u");
             const std::string f = n == "__shfl_sync" ? "vgre_shfl" : n == "__shfl_up_sync" ? "vgre_shfl_up"
                                 : n == "__shfl_down_sync" ? "vgre_shfl_down" : "vgre_shfl_xor";
-            r.s = f + "((" + scalarName(t) + ")(" + v[1].s + "), (uint)(" + v[2].s + "), " + w + ", ctx.lane)";
+            const std::string tail = ", (uint)(" + v[2].s + "), " + w + ", ctx.lane)";
+            Type t = valueType(v[1].e);
+            t.isConst = false;
+            if (isDbl(t)) {   // a double as its two words
+                r.s = "vgre_dbits(" + f + "(vgre_dvec(" + v[1].s + ")" + tail + ")";
+                r.e.t = t;
+                return true;
+            }
+            if (t.base == Type::Long && !t.ptr) {
+                r.s = "as_type<" + scalarName(t) + ">(" + f + "(as_type<uint2>((" + scalarName(t) + ")(" + v[1].s + "))" + tail + ")";
+                r.e.t = t;
+                return true;
+            }
+            t = scalar32(v[1]);
+            r.s = f + "((" + scalarName(t) + ")(" + v[1].s + ")" + tail;
             r.e.t = t;
             return true;
         }
@@ -1647,10 +2457,11 @@ private:
             arity(e, all ? 3 : 2);
             auto v = args(e);
             Type t = valueType(v[1].e);
-            if (t.ptr || (t.base != Type::Int && t.base != Type::Float && t.base != Type::Long))
-                reject("'" + n + "' on a value that is not a 32-bit int, float or 64-bit int");
+            if (t.ptr || (t.base != Type::Int && t.base != Type::Float && t.base != Type::Long && t.base != Type::Double))
+                reject("'" + n + "' on a value that is not a 32-bit int, float or 64-bit int or double");
             t.isConst = false;
-            const std::string bits = std::string(t.base == Type::Long ? "as_type<uint2>" : "as_type<uint>") +
+            const std::string bits = t.base == Type::Double ? "vgre_dvec(" + v[1].s + ")"
+                                   : std::string(t.base == Type::Long ? "as_type<uint2>" : "as_type<uint>") +
                                      "((" + scalarName(t) + ")(" + v[1].s + "))";
             if (all) {
                 const Type pt = valueType(v[2].e);
@@ -1880,7 +2691,7 @@ private:
     std::string cond(const Expr& e) {
         R c = expr(e);
         if (!isPtrLike(c.e)) { valueType(c.e); c = arith(c); }
-        return bare(c.s);
+        return bare(truth(c));
     }
 
     void stmt(const Stmt& s, std::string& out, int d) {
@@ -1932,7 +2743,7 @@ private:
             case Stmt::Switch: {
                 R v = expr(*s.expr);
                 const Type t = valueType(v.e);
-                if (t.ptr || t.base == Type::Struct || t.base == Type::Float || t.base == Type::Half)
+                if (t.ptr || t.base == Type::Struct || t.base == Type::Float || t.base == Type::Half || t.base == Type::Double)
                     reject("switch on a non-integer");
                 out += ind(d) + "switch (" + v.s + ")\n";
                 scoped(s.body, out, d + 1);

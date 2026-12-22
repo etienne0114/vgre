@@ -4,6 +4,39 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal tier: `double` in software
+
+- Kernels with `double` run on the Metal tier. Apple GPUs have no 64-bit floating point, so a
+  double is a struct of its two 32-bit words (`vgre_dbl`) that only the MSL prelude's
+  soft-double functions compute on; a conversion the code generator missed fails the Metal
+  compiler instead of computing something else.
+- Add, subtract, multiply, divide, square root and `fma` are correctly rounded to nearest even
+  with SoftFloat's structure (the 128-bit product of `fma` exact before its one rounding),
+  subnormals, infinities and NaNs included, so results are bit-exact with the CPU tiers'
+  hardware doubles. Every function uses 32-bit integer operations only (divide and square root
+  are 63-step bit loops): Apple's Metal compiler fails loops that carry 64-bit integers.
+- Also: comparisons, truth values (`if (d)`, `!d`, `&&`, `?:`), conversions to and from every
+  integer type (to an integer toward zero and saturated, NaN -> 0, as the CPU tiers convert),
+  float and `__half`; unsuffixed literals (`float y = x * 0.1` computes in double, as C and the
+  CPU tiers do; a double literal stored to a float is folded); compound assignments and
+  `++`/`--` of double lvalues and of float / int / `__half` lvalues with a double operand;
+  `floor`, `ceil`, `trunc`, `round`, `rint`, `fabs`, `fmin`, `fmax`, `copysign`, `fdim`,
+  `min`/`max`/`abs`, `isnan`/`isinf`/`isfinite`/`signbit`, `__double_as_longlong` /
+  `__longlong_as_double`; `atomicAdd` / `atomicExch` on doubles under the 64-bit atomics' lock;
+  `__shfl*_sync` of doubles and 64-bit integers (as two words); `__match_any/all_sync` on
+  doubles; `printf` of doubles. The other double math functions (`exp`, `sin`, `pow`, …) keep
+  the kernel on the CPU tiers.
+- Checked before CI: the prelude compiled as C++ against the host's doubles on 20 million
+  random and special operands (subnormals, infinities, NaNs, ties, cancellation, conversion
+  limits) for every function, 0 differences; deliberately broken rounding, sticky bits, carries,
+  normalization and conversions were caught (the few survivors change nothing observable); and the
+  generated MSL of seven test kernels compiled as C++ and run thread by thread against the
+  compiled tier: 364,553 values, 0 differences. `test_metal_backend` gains `darith`, `dcmp`,
+  `dconv`, `dloop`, `dmixed`, `datomic`, `dfn`, `dsum` and `dshfl` and a double line in its
+  `printf` kernel.
+- Found on the way: the CPU tiers convert a floating value to `bool` by truncating it
+  (`(bool)0.5` is false; C says true). The Metal tier follows C, as before for floats.
+
 ## 2026-12-22 — Metal tier: textures and surfaces
 
 - Texture and surface objects passed to a kernel run on the Metal tier: `tex1Dfetch`,

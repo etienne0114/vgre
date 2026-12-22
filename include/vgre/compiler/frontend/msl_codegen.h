@@ -16,11 +16,13 @@
 //     on the value's two 32-bit words — add/sub/and/or/xor statements as two atomics,
 //     every other one under a spin lock (see atomic64Prelude in msl_codegen.cpp);
 //   * math functions use MSL's precise (non fast-math) variants.
-//   * warp intrinsics (shuffles, votes, ballots, reductions, __syncwarp) map to
-//     SIMD-group functions — Apple GPUs run 32-wide SIMD-groups.
-// Anything outside this subset — double, __match_*_sync /
-// __activemask, printf, textures, recursion — is rejected with a reason, and the
-// kernel stays on the CPU tiers.
+//   * warp intrinsics (shuffles, votes, ballots, reductions, __syncwarp, __match_*_sync,
+//     __activemask) map to SIMD-group functions — Apple GPUs run 32-wide SIMD-groups.
+//   * __half and double (Metal has neither as arithmetic types here) are structs of their
+//     bits computed on by prelude functions: binary16 through float, binary64 in software
+//     with correctly rounded + - * / sqrt fma (dblPrelude in msl_codegen.cpp).
+// Anything outside this subset — double transcendentals (exp, sin, pow, ...), recursion,
+// printf of a pointer — is rejected with a reason, and the kernel stays on the CPU tiers.
 #ifndef VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 #define VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 

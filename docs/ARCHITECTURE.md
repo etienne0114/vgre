@@ -181,8 +181,12 @@ records to a buffer bound after the lock buffer, formatted on the host after the
 code the Vulkan tier uses (`common::emitDevicePrintfRecords`); textures and surfaces are
 TextureManager's sampling ported to MSL over buffers the launch fills from the TextureManager
 (texels, a mip chain behind a table of level offsets, or surface elements copied back when
-written) with each object's descriptor in the argument block. `double` and recursion stay on
-the CPU tiers.
+written) with each object's descriptor in the argument block. `double` is software binary64: a
+struct of the value's two 32-bit words that only the prelude's functions compute on (a missed
+conversion fails the Metal compiler), with add/sub/mul/div/sqrt/fma rounded as SoftFloat rounds
+them, on 32-bit integer operations only (Apple's Metal compiler fails loops carrying 64-bit
+integers); an atomic add on a double runs under the 64-bit atomics' lock. Double
+transcendentals and recursion stay on the CPU tiers.
 
 **Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and
 executable memory live in `vgre/compiler/frontend/x64_emitter.h`, shared with the HLO

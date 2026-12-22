@@ -314,7 +314,7 @@ through the Objective-C runtime (Metal.framework opened at run time, nothing lin
 Enabled with `VGRE_EXEC_BACKEND=metal`; every kernel also keeps its CPU tier, which runs any
 kernel or launch the Metal tier declines. The Metal subset:
 
-- `bool`, `char`/`short`/`int`/`long long` (signed and unsigned), `float`, `__half`; pointers to
+- `bool`, `char`/`short`/`int`/`long long` (signed and unsigned), `float`, `__half`, `double`; pointers to
   them and to structs; user structs and CUDA vector types (`float4`, `int2`, …) with the front-end's
   layout, by-value struct parameters, `make_<vector>(…)`.
 - All statements of the front-end (`if`/`for`/`while`/`do`/`switch`/`break`/`continue`/
@@ -361,7 +361,7 @@ kernel or launch the Metal tier declines. The Metal subset:
   them too). A copied NaN keeps its payload on the GPU, as on CUDA; the CPU tiers quieten it.
 
 - Device `printf` (in kernels and helpers) with `int`, `unsigned`, `char`/`short`/`bool`
-  (promoted to `int`), `long long` / `unsigned long long`, `float`, `__half` and string-literal arguments,
+  (promoted to `int`), `long long` / `unsigned long long`, `float`, `double`, `__half` and string-literal arguments,
   returning the argument count: each call appends a record to a buffer (1 MiB, CUDA's default
   FIFO size; `VGRE_METAL_PRINTF_BYTES` changes it) that the host formats after the launch with
   the CPU tiers' printf, in the order the GPU reserved the records; a record that does not fit
@@ -378,9 +378,25 @@ kernel or launch the Metal tier declines. The Metal subset:
   double). A `double` texture or surface, and a mipmapped texture sampled both with and
   without a LOD, run on the CPU tiers.
 
-Kernels with `double` (types or unsuffixed literals) and `printf` of a pointer or a struct
-stay on the CPU tiers.
-Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
+- `double` in software (Apple GPUs have no 64-bit floating point): storage, parameters,
+  `__shared__` arrays, struct members and locals of it, unsuffixed literals (so `x * 0.5` on a
+  float computes in double, as C says), `+ - * /` and `sqrt`, `fma` correctly rounded to nearest
+  even (subnormals, infinities and NaNs as IEEE 754), comparisons, `!`/`&&`/`||`/`?:`/conditions,
+  compound assignments and `++`/`--` (also a double into a float, int or `__half` lvalue),
+  conversions to and from every integer type (to one: toward zero, saturating, NaN -> 0, as the
+  CPU tiers), float and `__half`, `floor`, `ceil`, `trunc`, `round`, `rint`, `fabs`, `fmin`,
+  `fmax`, `copysign`, `fdim`, `min`/`max`/`abs`, `isnan`/`isinf`/`isfinite`/`signbit`,
+  `__double_as_longlong`/`__longlong_as_double`, `atomicAdd`/`atomicExch` (under the 64-bit
+  atomics' lock), `__shfl*_sync` (64-bit integers too) and `__match_any/all_sync`, and `printf`.
+  Results are bit-exact with the CPU tiers' doubles; the arithmetic uses 32-bit integer
+  operations only, so loops carrying doubles compile on Apple GPUs, at a cost of tens of
+  instructions per operation (a divide or square root: a 63-step loop).
+  The other double math functions (`exp`, `log`, `sin`, `pow`, `fmod`, …) keep the kernel on
+  the CPU tiers.
+
+Kernels with `printf` of a pointer or a struct, and double transcendentals, stay on the CPU
+tiers.
+Integer and double results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 
 Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in
 shared-storage Metal buffers between launches, under the same CUDA rule as the Vulkan tier's

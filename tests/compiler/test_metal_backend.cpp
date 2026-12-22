@@ -1,8 +1,8 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double, printf of a pointer, recursion, __shared__ in
-// a helper) are rejected with their reason. With a Metal device (Apple): each
+// kernels outside it (double transcendentals, printf of a pointer, recursion,
+// __shared__ in a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
 // precise-math bounds; launches the tier must decline leave memory untouched;
@@ -77,6 +77,9 @@ struct Case {
     // Buffers of __half pairs compared half by half, any NaN equal to any NaN: a copied NaN
     // keeps its payload on the GPU (as on CUDA) and is quietened on the CPU tiers.
     std::vector<bool> halfNan;
+    // Buffers of doubles compared word pair by word pair, any NaN equal to any NaN (which
+    // operand's payload a NaN result carries differs between CPUs).
+    std::vector<bool> dblNan;
     // Expected buffers computed on the host (functions no CPU tier offers); otherwise the
     // compiled tier runs the kernel.
     std::function<void(std::vector<std::vector<uint32_t>>&)> host;
@@ -143,6 +146,18 @@ static void runCase(Case& c, bool device) {
                 std::memcpy(&y, &h[b][i], 4);
                 ok = close(x, y, c.cmp);
                 if (!ok && bad < 3) std::printf("  %s buf%zu[%zu]: gpu=%.9g cpu=%.9g\n", c.name.c_str(), b, i, x, y);
+            } else if (b < c.dblNan.size() && c.dblNan[b]) {
+                if (i % 2) continue;
+                --total;
+                auto nanD = [](uint32_t lo, uint32_t hi) { return (hi & 0x7ff00000u) == 0x7ff00000u && ((hi & 0xfffffu) | lo) != 0; };
+                ok = (g[b][i] == h[b][i] && g[b][i + 1] == h[b][i + 1]) ||
+                     (nanD(g[b][i], g[b][i + 1]) && nanD(h[b][i], h[b][i + 1]));
+                if (!ok && bad < 3) {
+                    double x, y;
+                    std::memcpy(&x, &g[b][i], 8);
+                    std::memcpy(&y, &h[b][i], 8);
+                    std::printf("  %s buf%zu[%zu]: gpu=%a cpu=%a\n", c.name.c_str(), b, i / 2, x, y);
+                }
             } else if (b < c.halfNan.size() && c.halfNan[b]) {
                 auto nanH = [](uint32_t v) { return (v & 0x7c00u) == 0x7c00u && (v & 0x3ffu) != 0; };
                 ok = true;
@@ -216,6 +231,7 @@ extern "C" __global__ void pf(int* r, const float* x, int n) {
   for (int j = 0; j < i % 3; ++j) printf("loop %d.%d\n", i, j);
   __half hv = __float2half(x[i] * 0.25f);
   if (i % 5 == 0) printf("half %d %.5f\n", i, hv);
+  if (i % 4 == 0) printf("dbl %d %.17g %e %f\n", i, (double)x[i] / 3.0, x[i] * 1e-300, 1.0 / (i + 1));
 })";
     std::string msl, err;
     const bool tr = fe::MetalKernel::translate(src, "pf", msl, err);
@@ -1513,8 +1529,367 @@ extern "C" __global__ void si64atomic(unsigned long long* out, const long long* 
     }
 }
 
+// double: binary64 in software on the GPU (the soft-double prelude, msl_codegen.cpp). Operands
+// mix specials (+-0, subnormals, infinities, NaNs, values at the conversion limits, rounding
+// ties) with random bit patterns and ranges; results are bit-exact with the CPU tiers' doubles.
+static double dblGen(std::mt19937_64& r) {
+    uint64_t u;
+    double x;
+    switch (r() % 10) {
+        case 0: u = r(); break;
+        case 1: u = r() & 0x800fffffffffffffull; if (r() % 2) u |= (uint64_t)(r() % 3) << 52; break;   // subnormal / tiny
+        case 2: u = (r() & 0x800fffffffffffffull) | ((uint64_t)(0x7fe - r() % 3) << 52); break;         // huge
+        case 3: {
+            static const double sp[] = {0.0, -0.0, INFINITY, -INFINITY, NAN, 1.0, -1.0, 0.5, -0.5, 1.5, 2.5, -2.5, 3.0,
+                                        0.49999999999999994, 4503599627370497.0, 9223372036854775808.0,
+                                        -9223372036854775808.0, 1.8446744073709552e19, 2147483647.0, 2147483648.0,
+                                        -2147483648.0, -2147483649.0, 4294967295.0, 4294967296.0, 127.5, -128.9,
+                                        255.9, 65535.5, 32767.9, -32769.0};
+            return sp[r() % (sizeof sp / sizeof *sp)];
+        }
+        case 4: return (double)(int64_t)r() / (double)(1 << (r() % 20));
+        case 5: return (double)(int32_t)r() / 7.0;
+        case 6: u = (r() & 0x800fffffffffffffull) | ((uint64_t)(0x3ff + (int)(r() % 130) - 65) << 52); break;
+        default: { const double v = std::ldexp((double)(r() >> 11), (int)(r() % 120) - 110); return r() % 2 ? -v : v; }
+    }
+    std::memcpy(&x, &u, 8);
+    return x;
+}
+template <typename T> static std::vector<uint32_t> wordsOf(const std::vector<T>& v) {
+    std::vector<uint32_t> w((v.size() * sizeof(T) + 3) / 4, 0);
+    std::memcpy(w.data(), v.data(), v.size() * sizeof(T));
+    return w;
+}
+static void doubleCases() {
+    std::mt19937_64 r(2026);
+    const int n = 4096;
+    auto dbls = [&](size_t m) { std::vector<double> v(m); for (auto& x : v) x = dblGen(r); return v; };
+    Case base;
+    base.block = {128, 1, 1};
+    base.grid = {(uint32_t)(n / 128), 1, 1};
+    base.scalars = {scalar(n)};
+    {   // add, subtract, multiply, divide, sqrt, fma (z = -(x*y) half the time: cancellation), floor/ceil/fabs
+        Case c = base;
+        c.name = "darith";
+        c.src = R"(
+extern "C" __global__ void darith(const double* a, const double* b, const double* c, double* o, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i], y = b[i], z = c[i];
+  o[8 * i] = x + y; o[8 * i + 1] = x - y; o[8 * i + 2] = x * y; o[8 * i + 3] = x / y;
+  o[8 * i + 4] = sqrt(x); o[8 * i + 5] = fma(x, y, z); o[8 * i + 6] = -x; o[8 * i + 7] = fabs(y) + floor(z) * ceil(x);
+})";
+        auto a = dbls(n), b = dbls(n), z = dbls(n);
+        for (int i = 0; i < n; i += 2) z[(size_t)i] = -(a[(size_t)i] * b[(size_t)i]);
+        for (int i = 1; i < n; i += 8) b[(size_t)i] = std::nextafter(a[(size_t)i], INFINITY);
+        c.bufs = {wordsOf(a), wordsOf(b), wordsOf(z), std::vector<uint32_t>((size_t)16 * n, 0)};
+        c.order = {0, 1, 2, 3, -1};
+        c.isFloat.assign(4, false);
+        c.dblNan.assign(4, true);
+        g_cases.push_back(c);
+    }
+    {   // comparisons, truth values, ?: and a double condition
+        Case c = base;
+        c.name = "dcmp";
+        c.src = R"(
+extern "C" __global__ void dcmp(const double* a, const double* b, int* o, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i], y = b[i];
+  int m = 0;
+  if (x == y) m |= 1;
+  if (x != y) m |= 2;
+  if (x < y) m |= 4;
+  if (x <= y) m |= 8;
+  if (x > y) m |= 16;
+  if (x >= y) m |= 32;
+  if (!x) m |= 64;
+  if (x && y) m |= 128;
+  if (x || y) m |= 256;
+  if (y) m |= 512;
+  m |= (x < 1.5 ? 1 : 0) << 10;
+  m |= (int)(x > 2) << 11;
+  o[i] = m;
+  o[n + i] = x == y ? 7 : y < x ? 3 : -1;
+})";
+        auto a = dbls(n), b = dbls(n);
+        for (int i = 0; i < n; i += 3) b[(size_t)i] = a[(size_t)i];
+        for (int i = 1; i < n; i += 7) a[(size_t)i] = i % 2 ? 0.0 : -0.0;
+        c.bufs = {wordsOf(a), wordsOf(b), std::vector<uint32_t>((size_t)2 * n, 0)};
+        c.order = {0, 1, 2, -1};
+        c.isFloat.assign(3, false);
+        c.dblNan = {true, true, false};
+        g_cases.push_back(c);
+    }
+    {   // conversions both ways: saturating to every integer width (NaN -> 0), from 64-bit
+        // integers (rounded), float and back
+        Case c = base;
+        c.name = "dconv";
+        c.src = R"(
+extern "C" __global__ void dconv(const double* a, const long long* l, const unsigned long long* ul, const int* iv,
+                                 const unsigned* uv, const float* fv, float* of, int* oi, unsigned* ou,
+                                 long long* ol, unsigned long long* oul, double* od, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i];
+  of[i] = (float)x;
+  oi[6 * i] = (int)x; oi[6 * i + 1] = (short)x; oi[6 * i + 2] = (char)x;
+  oi[6 * i + 3] = (unsigned char)x; oi[6 * i + 4] = (unsigned short)x; oi[6 * i + 5] = x != 0.0;
+  ou[i] = (unsigned)x; ol[i] = (long long)x; oul[i] = (unsigned long long)x;
+  od[6 * i] = (double)l[i]; od[6 * i + 1] = (double)ul[i]; od[6 * i + 2] = iv[i];
+  od[6 * i + 3] = uv[i]; od[6 * i + 4] = fv[i]; od[6 * i + 5] = (float)x;
+  int k = x; unsigned u = x; long long q = x;
+  oi[6 * i] += k - (int)x; ou[i] += u - (unsigned)x; ol[i] += q - (long long)x;
+})";
+        std::vector<long long> l(n);
+        std::vector<unsigned long long> ul(n);
+        std::vector<int> iv(n);
+        std::vector<unsigned> uv(n);
+        std::vector<float> fv(n);
+        for (int i = 0; i < n; ++i) {
+            l[(size_t)i] = (long long)r() >> (r() % 64);
+            ul[(size_t)i] = r() >> (1 + r() % 63);   // below 2^63 (the CPU tiers hold 64-bit integers signed)
+            iv[(size_t)i] = (int)r();
+            uv[(size_t)i] = (unsigned)r();
+            fv[(size_t)i] = (float)dblGen(r);
+            if (i % 5 == 0) { const uint32_t w = (uint32_t)r(); std::memcpy(&fv[(size_t)i], &w, 4); }
+        }
+        c.bufs = {wordsOf(dbls(n)), wordsOf(l), wordsOf(ul), wordsOf(iv), wordsOf(uv), wordsOf(fv),
+                  std::vector<uint32_t>((size_t)n, 0), std::vector<uint32_t>((size_t)6 * n, 0),
+                  std::vector<uint32_t>((size_t)n, 0), std::vector<uint32_t>((size_t)2 * n, 0),
+                  std::vector<uint32_t>((size_t)2 * n, 0), std::vector<uint32_t>((size_t)12 * n, 0)};
+        c.order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1};
+        c.isFloat.assign(c.bufs.size(), false);
+        c.isFloat[5] = c.isFloat[6] = true;
+        c.dblNan.assign(c.bufs.size(), false);
+        c.dblNan[0] = c.dblNan[11] = true;
+        g_cases.push_back(c);
+    }
+    {   // loops carrying doubles (for, while, do-while), Newton's square root
+        Case c = base;
+        c.name = "dloop";
+        c.src = R"(
+extern "C" __global__ void dloop(const double* a, double* o, int n, int iters) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i], s = 0.0, t = 1.0;
+  for (int k = 0; k < iters; ++k) {
+    s = s * x + 1.0 / (k + 1);
+    t *= 0.5 + x;
+    if (t > 1e30 || t < -1e30) t = 1.0;
+  }
+  double r = x > 0 ? x : -x;
+  double g = r * 0.5 + 0.5;
+  int m = 0;
+  while (m < 60 && fabs(g * g - r) > 1e-12 * r) { g = 0.5 * (g + r / g); ++m; }
+  double h = 0.0;
+  do { h += 0.1; } while (h < r && h < 3.0);
+  o[4 * i] = s; o[4 * i + 1] = t; o[4 * i + 2] = g + m; o[4 * i + 3] = h;
+})";
+        std::vector<double> a(n);
+        std::uniform_real_distribution<double> U(-3, 3);
+        for (auto& x : a) x = U(r);
+        c.bufs = {wordsOf(a), std::vector<uint32_t>((size_t)8 * n, 0)};
+        c.order = {0, 1, -1, -2};
+        c.scalars = {scalar(n), scalar(40)};
+        c.isFloat.assign(2, false);
+        c.dblNan.assign(2, true);
+        g_cases.push_back(c);
+    }
+    {   // float and int arithmetic with double literals, compound assignments of a double to
+        // float / int / __half, ++/-- on a double, struct members, __device__ helpers
+        Case c = base;
+        c.name = "dmixed";
+        c.src = R"(
+struct DP { double v; int k; double w; };
+__device__ double hsq(double x, float y) { return x * x + y; }
+__device__ float half3(double x) { return x / 3; }
+extern "C" __global__ void dmixed(const float* f, const DP* p, float* of, int* oi, double* od, __half* oh,
+                                  DP* op, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = f[i];
+  float y = x * 0.1;
+  float z = x; z += 0.3; z *= 1.5; z -= 1e-3; z /= 0.7;
+  int k = (int)(x * 3.0); k += 2.5; k -= 0.75; k *= 1.25;
+  double d = p[i].v; d++; d += p[i].w; --d;
+  double e = d--;
+  double q = hsq(d, x) / (p[i].k ? 3.0 : 7);
+  __half h = __float2half(x); h += 0.25; h *= 3.0;
+  of[3 * i] = y; of[3 * i + 1] = z; of[3 * i + 2] = half3(q) + 2.5;
+  oi[3 * i] = k; oi[3 * i + 1] = (d > e) + (!d) * 2 + (d && x) * 4 + (d ? 8 : 0); oi[3 * i + 2] = d < x;
+  od[3 * i] = q; od[3 * i + 1] = e; od[3 * i + 2] = x > 0 ? d : 2.0f;
+  oh[i] = h;
+  DP r = p[i];
+  r.v = r.v * 2.0 - 1; r.w = -r.w; r.k = r.k + 1;
+  op[i] = r;
+})";
+        std::vector<float> f(n);
+        std::uniform_real_distribution<float> U(-100, 100);
+        for (auto& x : f) x = U(r);
+        std::vector<uint8_t> p((size_t)24 * n, 0);
+        std::uniform_real_distribution<double> V(-1e3, 1e3);
+        for (int i = 0; i < n; ++i) {
+            const double v = V(r), w = V(r);
+            const int k = (int)(r() % 2);
+            std::memcpy(&p[(size_t)24 * i], &v, 8);
+            std::memcpy(&p[(size_t)24 * i + 8], &k, 4);
+            std::memcpy(&p[(size_t)24 * i + 16], &w, 8);
+        }
+        c.bufs = {wordsOf(f), wordsOf(p), std::vector<uint32_t>((size_t)3 * n, 0), std::vector<uint32_t>((size_t)3 * n, 0),
+                  std::vector<uint32_t>((size_t)6 * n, 0), std::vector<uint32_t>((size_t)n / 2, 0),
+                  std::vector<uint32_t>((size_t)6 * n, 0)};
+        c.order = {0, 1, 2, 3, 4, 5, 6, -1};
+        c.isFloat = {true, false, true, false, false, false, false};
+        c.dblNan.assign(c.bufs.size(), false);
+        c.dblNan[4] = true;
+        c.halfNan.assign(c.bufs.size(), false);
+        c.halfNan[5] = true;
+        g_cases.push_back(c);
+    }
+    {   // atomicAdd / atomicExch on doubles (under the 64-bit atomics' lock): multiples of 1/4,
+        // so every order of the additions gives the same sums
+        Case c = base;
+        c.name = "datomic";
+        c.src = R"(
+extern "C" __global__ void datomic(double* acc, const double* v, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  atomicAdd(&acc[i % 7], v[i]);
+  atomicAdd(&acc[7], 1.0);
+  if (i == 5) atomicExch(&acc[8], v[i]);
+})";
+        std::vector<double> v(n);
+        for (auto& x : v) x = (double)((int)(r() % 512) - 256) * 0.25;
+        c.bufs = {wordsOf(std::vector<double>(9, 0.5)), wordsOf(v)};
+        c.order = {0, 1, -1};
+        c.isFloat.assign(2, false);
+        c.dblNan.assign(2, true);
+        g_cases.push_back(c);
+    }
+    {   // the exact functions no CPU tier compiles (trunc, round, rint, copysign, fdim, ...): a host
+        // reference; fmin / fmax: a NaN operand gives the other, -0 orders below +0
+        Case c = base;
+        c.name = "dfn";
+        c.src = R"(
+extern "C" __global__ void dfn(const double* a, const double* b, double* o, int* oi, long long* ol, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i], y = b[i];
+  o[11 * i] = trunc(x); o[11 * i + 1] = round(x); o[11 * i + 2] = rint(x); o[11 * i + 3] = copysign(x, y);
+  o[11 * i + 4] = fdim(x, y); o[11 * i + 5] = floor(x); o[11 * i + 6] = ceil(x); o[11 * i + 7] = fmin(x, y);
+  o[11 * i + 8] = fmax(x, y); o[11 * i + 9] = __longlong_as_double(__double_as_longlong(x) ^ 1);
+  o[11 * i + 10] = max(x, 0.5) + min(y, -0.5);
+  oi[4 * i] = isnan(x); oi[4 * i + 1] = isinf(x); oi[4 * i + 2] = isfinite(x); oi[4 * i + 3] = signbit(x);
+  ol[i] = __double_as_longlong(y);
+})";
+        auto a = dbls(n), b = dbls(n);
+        for (auto* v : {&a, &b})   // signalling NaNs quietened (fmin / fmax of one differ between CPUs)
+            for (auto& x : *v) {
+                uint64_t u;
+                std::memcpy(&u, &x, 8);
+                if (std::isnan(x)) u |= 0x0008000000000000ull;
+                std::memcpy(&x, &u, 8);
+            }
+        c.bufs = {wordsOf(a), wordsOf(b), std::vector<uint32_t>((size_t)22 * n, 0), std::vector<uint32_t>((size_t)4 * n, 0),
+                  std::vector<uint32_t>((size_t)2 * n, 0)};
+        c.order = {0, 1, 2, 3, 4, -1};
+        c.isFloat.assign(5, false);
+        c.dblNan = {true, true, true, false, false};
+        c.host = [a, b, n](std::vector<std::vector<uint32_t>>& o) {
+            auto fmn = [](double p, double q, bool mx) {
+                if (std::isnan(p)) return q;
+                if (std::isnan(q)) return p;
+                if (p == q) return std::signbit(p) != mx ? p : q;
+                return (mx ? p > q : p < q) ? p : q;
+            };
+            for (int i = 0; i < n; ++i) {
+                const double x = a[(size_t)i], y = b[(size_t)i];
+                int64_t xb;
+                std::memcpy(&xb, &x, 8);
+                xb ^= 1;
+                double xf;
+                std::memcpy(&xf, &xb, 8);
+                const double d[11] = {std::trunc(x), std::round(x), std::nearbyint(x), std::copysign(x, y),
+                                      std::fdim(x, y), std::floor(x), std::ceil(x), fmn(x, y, false), fmn(x, y, true),
+                                      xf, fmn(x, 0.5, true) + fmn(y, -0.5, false)};
+                std::memcpy(&o[2][(size_t)22 * i], d, 88);
+                const int k[4] = {std::isnan(x) ? 1 : 0, std::isinf(x) ? 1 : 0, std::isfinite(x) ? 1 : 0, std::signbit(x) ? 1 : 0};
+                std::memcpy(&o[3][(size_t)4 * i], k, 16);
+                std::memcpy(&o[4][(size_t)2 * i], &y, 8);
+            }
+        };
+        g_cases.push_back(c);
+    }
+    {   // a __shared__ double tree reduction (a fixed order of additions: exact)
+        Case c = base;
+        c.name = "dsum";
+        c.src = R"(
+extern "C" __global__ void dsum(const double* a, double* o) {
+  __shared__ double s[128];
+  int t = threadIdx.x;
+  s[t] = a[blockIdx.x * 128 + t] * 1.5;
+  __syncthreads();
+  for (int w = 64; w > 0; w >>= 1) { if (t < w) s[t] += s[t + w]; __syncthreads(); }
+  if (t == 0) o[blockIdx.x] = s[0] / 3.0;
+})";
+        std::vector<double> a(n);
+        std::uniform_real_distribution<double> U(-1e6, 1e6);
+        for (auto& x : a) x = U(r);
+        c.bufs = {wordsOf(a), std::vector<uint32_t>((size_t)2 * (n / 128), 0)};
+        c.order = {0, 1};
+        c.scalars.clear();
+        c.isFloat.assign(2, false);
+        c.dblNan.assign(2, true);
+        g_cases.push_back(c);
+    }
+    {   // shuffles of doubles and 64-bit integers (as two words), __match_any_sync on doubles:
+        // a host reference (CUDA's segment rules, as the 32-bit shuffle cases)
+        Case c = base;
+        c.name = "dshfl";
+        c.src = R"(
+extern "C" __global__ void dshfl(const double* a, const long long* l, double* o, long long* ol, unsigned* om) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  double x = a[i];
+  o[2 * i] = __shfl_xor_sync(0xffffffffu, x, 5);
+  o[2 * i + 1] = __shfl_down_sync(0xffffffffu, x * 2.0, 3, 16);
+  ol[i] = __shfl_up_sync(0xffffffffu, l[i], 2) + __shfl_sync(0xffffffffu, l[i], 7);
+  om[i] = __match_any_sync(0xffffffffu, a[(i & ~31) + i % 3]);
+})";
+        auto a = dbls(n);
+        for (auto& x : a) if (std::isnan(x)) x = 1.0;   // __match_any_sync compares bits
+        std::vector<long long> l(n);
+        for (auto& x : l) x = (long long)r();
+        for (int i = 2; i < n; i += 32) a[(size_t)i] = a[(size_t)i - 2];   // a group of equal values
+        c.bufs = {wordsOf(a), wordsOf(l), std::vector<uint32_t>((size_t)4 * n, 0), std::vector<uint32_t>((size_t)2 * n, 0),
+                  std::vector<uint32_t>((size_t)n, 0)};
+        c.order = {0, 1, 2, 3, 4};
+        c.scalars.clear();
+        c.isFloat.assign(5, false);
+        c.dblNan = {true, false, true, false, false};
+        c.host = [a, l, n](std::vector<std::vector<uint32_t>>& o) {
+            for (int i = 0; i < n; ++i) {
+                const int w = i & ~31, lane = i & 31;
+                auto at = [&](int ln) { return a[(size_t)(w + ln)]; };
+                const double sx = at(lane ^ 5);
+                const int seg = lane & ~15, dn = lane + 3;
+                const double sd = (dn <= seg + 15 ? at(dn) : at(lane)) * 2.0;
+                std::memcpy(&o[2][(size_t)4 * i], &sx, 8);
+                std::memcpy(&o[2][(size_t)4 * i + 2], &sd, 8);
+                const long long up = lane >= 2 ? l[(size_t)(w + lane - 2)] : l[(size_t)i];
+                const long long v = (long long)((uint64_t)up + (uint64_t)l[(size_t)(w + 7)]);
+                std::memcpy(&o[3][(size_t)2 * i], &v, 8);
+                auto key = [&](int ln) {
+                    const double d = a[(size_t)(w + (w + ln) % 3)];
+                    uint64_t u;
+                    std::memcpy(&u, &d, 8);
+                    return u;
+                };
+                uint32_t m = 0;
+                for (int j = 0; j < 32; ++j) m |= key(j) == key(lane) ? 1u << j : 0u;
+                o[4][(size_t)i] = m;
+            }
+        };
+        g_cases.push_back(c);
+    }
+}
+
 int main() {
     buildCases();
+    doubleCases();
     std::string dev;
     const bool device = fe::MetalKernel::deviceAvailable(&dev);
     std::printf("Metal device: %s\n", device ? dev.c_str() : ("none (" + dev + ")").c_str());
@@ -1526,12 +1901,13 @@ int main() {
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
     const Out outside[] = {
-        {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = 1.0; }", "double"},
-        {"extern \"C\" __global__ void d(float* o) { o[threadIdx.x] *= 0.5; }", "double literal"},
+        {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = exp(o[threadIdx.x]); }", "double exp"},
+        {"extern \"C\" __global__ void d(double* o) { atomicMax(o, 1.0); }", "on a double"},
         {"struct P { int a; };\n"
          "extern \"C\" __global__ void d(unsigned* o, const P* p) { o[threadIdx.x] = __match_any_sync(0xffffffffu, p[0]); }",
          "not a 32-bit int, float or 64-bit int"},
-        {"extern \"C\" __global__ void d(long long* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
+        {"struct P { int a; };\n"
+         "extern \"C\" __global__ void d(P* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
          "not a 32-bit int or float"},
         {"extern \"C\" __global__ void d(int* o) { printf(\"%p\\n\", o); }", "printf of a pointer"},
         {"__device__ int f(int x) { return x ? f(x - 1) + 1 : 0; }\n"
