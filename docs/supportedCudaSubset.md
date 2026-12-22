@@ -403,14 +403,15 @@ kernel or launch the Metal tier declines. The Metal subset:
   The double transcendentals — `exp`, `exp2`, `exp10`, `expm1`, `log`, `log2`, `log10`,
   `log1p`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`,
   `asinh`, `acosh`, `atanh`, `cbrt`, `rcbrt`, `rsqrt`, `hypot`, `fmod`, `remainder`, `erf`,
-  `erfc` — are fdlibm's algorithms on that arithmetic (trigonometric arguments reduced exactly,
-  Payne-Hanek above 2^20·π/2): within 1 ulp of the correctly rounded result (2 for `sinh`,
-  `tanh`, `acosh`, `erfc`, `rcbrt`), `fmod` and `remainder` exact — CUDA's own bounds are 1-4
-  ulps. `lgamma`, `tgamma`, `sincos`, `sinpi` and `cospi` on doubles keep the kernel on the
-  CPU tiers.
+  `erfc`, `sinpi`, `cospi`, `lgamma`, `tgamma` — are fdlibm's (and 4.3BSD's `tgamma`)
+  algorithms on that arithmetic (trigonometric arguments reduced exactly, Payne-Hanek above
+  2^20·π/2): within 1 ulp of the correctly rounded result (2 for `sinh`, `tanh`, `acosh`,
+  `erfc`, `rcbrt`; 3 for `tgamma`; 4 for `lgamma` outside (−23, −2.26), larger near its zeros
+  there, as CUDA's), `fmod` and `remainder` exact — CUDA's own bounds are 1-10 ulps. `sincos`
+  and `sincospi` on doubles keep the kernel on the CPU tiers.
 
-Kernels with `printf` of a pointer or a struct, and double `lgamma` / `tgamma` / `sincos` /
-`sinpi` / `cospi`, stay on the CPU tiers.
+Kernels with `printf` of a pointer or a struct, and double `sincos` / `sincospi`, stay on the
+CPU tiers.
 Integer and double arithmetic results equal the CPU tiers'; double transcendentals are within
 their ulp bounds; float results follow MSL's precise-math accuracy.
 

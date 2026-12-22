@@ -4,6 +4,26 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal: double sinpi, cospi, lgamma, tgamma
+
+- Double `sinpi`, `cospi`, `lgamma` and `tgamma` kept a kernel off the Metal tier; they now run
+  on the GPU's soft binary64, added to `tools/msl_double_math.dsl`: `sinpi`/`cospi` are FreeBSD
+  msun's (exact reduction to |x| ≤ 1/4, π split in two parts, fdlibm's sin/cos kernels with a
+  tail), `lgamma` fdlibm's `e_lgamma_r.c` (its `sin_pi` reflection), `tgamma` 4.3BSD's
+  `b_tgamma.c` with its `b_log.c`/`b_exp.c` (log and exp carrying a second word, the 2×129-entry
+  log table as constant arrays). Metal has no recursion, so `tgamma`'s reflection for negative
+  arguments calls the positive-argument part directly.
+- `b_tgamma.c` adds the rounding error of `-(lgamma + log(π/|sin|))` back with the wrong sign
+  below −170, doubling it instead of cancelling it: `tgamma(-170.5)` was 290 ulps off (the
+  same in the original C). The port subtracts it — 0 ulps there.
+- Checked off the GPU against long-double references, 2 million operands per function: `sinpi`
+  and `cospi` within 0.8 ulp, `lgamma` within 3.6 ulps outside (−23, −2.26) (fdlibm's error
+  grows near its zeros between the poles, as CUDA documents for its own), `tgamma` within
+  2.9 ulps; the soft versions, compiled as C++ from the generated MSL, bit-identical to the
+  same code on hardware doubles (1.5 million operands). `dmath` gains the four functions (the
+  gamma functions against the host's libm within 16 ulps, which is itself up to 6 ulps off).
+  `sincos` and `sincospi` (pointer outputs) still keep a kernel on the CPU tiers.
+
 ## 2026-12-22 — Metal: double transcendentals
 
 - The Metal tier kept every kernel calling a double `exp`, `log`, `sin`, `pow`, … on the CPU

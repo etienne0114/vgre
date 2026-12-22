@@ -17,6 +17,7 @@ inline uint vgre_dlw(vgre_dbl a) { return a.lo; }
 inline vgre_dbl vgre_dsethw(vgre_dbl a, int h) { return vgre_dmk(as_type<uint>(h), a.lo); }
 inline vgre_dbl vgre_dsetlw(vgre_dbl a, uint l) { return vgre_dmk(a.hi, l); }
 inline int vgre_m_toi(vgre_dbl a) { return vgre_d2i(a, int(0x80000000u), 0x7fffffff); }
+inline vgre_dbl vgre_m_tof(vgre_dbl a) { return vgre_f2d(vgre_d2f(a)); }   // rounded to float
 // ---- double transcendentals: FreeBSD msun (fdlibm) algorithms on the soft binary64 above.
 // Developed at SunPro, a Sun Microsystems, Inc. business. Copyright (C) 1993 by Sun
 // Microsystems, Inc. All rights reserved. Permission to use, copy, modify, and distribute this
@@ -1379,6 +1380,484 @@ R"MSL(inline vgre_dbl vgre_m_erf(vgre_dbl x, bool complement) {
     r = vgre_m_exp(-z * z - vgre_dbl{0x00000000u, 0x3fe20000u}) * vgre_m_exp((z - x) * (z + x) + R / S);
     if (!complement) return hx >= 0 ? one - r / x : r / x - one;
     return hx > 0 ? r / x : two - r / x;
+}
+// ---- sinpi, cospi (FreeBSD msun, Steven G. Kargl), lgamma
+inline vgre_dbl vgre_m_ksinpi(vgre_dbl x) {   // sin(pi x), |x| <= 1/4
+    const vgre_dbl pi_hi = vgre_dbl{0x58000000u, 0x400921fbu}, pi_lo = vgre_dbl{0x3dcb3b3au, 0xbe5dde97u};
+    vgre_dbl hi = vgre_m_tof(x), lo = x - hi;
+    lo = lo * (pi_lo + pi_hi) + hi * pi_lo;
+    hi = hi * pi_hi;
+    const vgre_dbl s = hi + lo;   // hi + lo renormalized
+    lo = lo - (s - hi);
+    return vgre_m_ksin(s, lo, 1);
+}
+inline vgre_dbl vgre_m_kcospi(vgre_dbl x) {   // cos(pi x), |x| <= 1/4
+    const vgre_dbl pi_hi = vgre_dbl{0x58000000u, 0x400921fbu}, pi_lo = vgre_dbl{0x3dcb3b3au, 0xbe5dde97u};
+    vgre_dbl hi = vgre_m_tof(x), lo = x - hi;
+    lo = lo * (pi_lo + pi_hi) + hi * pi_lo;
+    hi = hi * pi_hi;
+    const vgre_dbl s = hi + lo;
+    lo = lo - (s - hi);
+    return vgre_m_kcos(s, lo);
+}
+// is the integer f (|f| < 2^53, f integral) odd?
+inline bool vgre_m_odd(vgre_dbl f) {
+    const int hx = vgre_dhw(f) & 0x7fffffff;
+    const int e = (hx >> 20) - 0x3ff;
+    if (e < 0) return false;
+    const int b = 52 - e;   // the bit of the units
+    if (b >= 32) return (((hx & 0xfffff) | 0x100000) >> (b - 32) & 1) != 0;
+    return ((vgre_dlw(f) >> uint(b)) & 1u) != 0u;
+}
+// which: 0 sinpi, 1 cospi
+inline vgre_dbl vgre_m_trigpi(vgre_dbl x, int which) {
+    const vgre_dbl pi_hi = vgre_dbl{0x58000000u, 0x400921fbu}, pi_lo = vgre_dbl{0x3dcb3b3au, 0xbe5dde97u}, zero = vgre_dbl{0x00000000u, 0x00000000u};
+    vgre_dbl ax, s, f;
+    const uint hx = uint(vgre_dhw(x));
+    const uint ix = hx & 0x7fffffffu;
+    ax = vgre_dfabs(x);
+    if (ix >= 0x7ff00000u) return x - x;
+    if (ix >= 0x43300000u) {   // an integer, even above 2^53
+        if (which == 0) return vgre_dcopysign(zero, x);
+        return ix < 0x43400000u && (vgre_dlw(x) & 1u) != 0u ? vgre_dbl{0x00000000u, 0xbff00000u} : vgre_dbl{0x00000000u, 0x3ff00000u};
+    }
+    if (which == 0 && ix < 0x3e200000u) {
+        if (x == zero) return x;
+        vgre_dbl hi = vgre_dsetlw(x, 0u);
+        hi = hi * vgre_dbl{0x00000000u, 0x43400000u};
+        const vgre_dbl lo = x * vgre_dbl{0x00000000u, 0x43400000u} - hi;
+        s = (pi_lo + pi_hi) * lo + pi_lo * hi + pi_hi * hi;
+        return s * vgre_dbl{0x00000000u, 0x3ca00000u};
+    }
+    if (which == 1 && ix < 0x3e200000u) return vgre_dbl{0x00000000u, 0x3ff00000u};
+    f = vgre_dfloor(ax);
+    ax = ax - f;
+    bool neg;
+    if (which == 0) {
+        if (ax == zero) s = vgre_dbl{0x00000000u, 0x00000000u};
+        else if (ax < vgre_dbl{0x00000000u, 0x3fd00000u}) s = vgre_m_ksinpi(ax);
+        else if (ax < vgre_dbl{0x00000000u, 0x3fe00000u}) s = vgre_m_kcospi(vgre_dbl{0x00000000u, 0x3fe00000u} - ax);
+        else if (ax < vgre_dbl{0x00000000u, 0x3fe80000u}) s = vgre_m_kcospi(ax - vgre_dbl{0x00000000u, 0x3fe00000u});
+        else s = vgre_m_ksinpi(vgre_dbl{0x00000000u, 0x3ff00000u} - ax);
+        if (ax == zero) return (hx & 0x80000000u) != 0u ? -s : s;
+        neg = vgre_m_odd(f) != ((hx & 0x80000000u) != 0u);
+    } else {
+        if (ax < vgre_dbl{0x00000000u, 0x3fd00000u}) s = ax == zero ? vgre_dbl{0x00000000u, 0x3ff00000u} : vgre_m_kcospi(ax);
+        else if (ax < vgre_dbl{0x00000000u, 0x3fe00000u}) s = vgre_m_ksinpi(vgre_dbl{0x00000000u, 0x3fe00000u} - ax);
+        else if (ax == vgre_dbl{0x00000000u, 0x3fe00000u}) return vgre_dbl{0x00000000u, 0x00000000u};
+        else if (ax < vgre_dbl{0x00000000u, 0x3fe80000u}) s = -vgre_m_ksinpi(ax - vgre_dbl{0x00000000u, 0x3fe00000u});
+        else s = -vgre_m_kcospi(vgre_dbl{0x00000000u, 0x3ff00000u} - ax);
+        neg = vgre_m_odd(f);
+    }
+    return neg ? -s : s;
+}
+inline vgre_dbl vgre_m_lgsinpi(vgre_dbl x) {   // -sin(pi x) for x < 0 (lgamma's reflection)
+    const vgre_dbl zero = vgre_dbl{0x00000000u, 0x00000000u}, one = vgre_dbl{0x00000000u, 0x3ff00000u}, pi = vgre_dbl{0x54442d18u, 0x400921fbu};
+    vgre_dbl y, z, vz;
+    int n;
+    y = -x;
+    vz = y + vgre_dbl{0x00000000u, 0x43300000u};
+    z = vz - vgre_dbl{0x00000000u, 0x43300000u};
+    if (z == y) return zero;
+    vz = y + vgre_dbl{0x00000000u, 0x43100000u};
+    n = int(vgre_dlw(vz));
+    z = vz - vgre_dbl{0x00000000u, 0x43100000u};
+    if (z > y) {
+        z = z - vgre_dbl{0x00000000u, 0x3fd00000u};
+        n--;
+    }
+    n &= 7;
+    y = y - z + vgre_i2d(n) * vgre_dbl{0x00000000u, 0x3fd00000u};
+    switch (n) {
+        case 0: y = vgre_m_ksin(pi * y, zero, 0); break;
+        case 1:
+        case 2: y = vgre_m_kcos(pi * (vgre_dbl{0x00000000u, 0x3fe00000u} - y), zero); break;
+        case 3:
+        case 4: y = vgre_m_ksin(pi * (one - y), zero, 0); break;
+        case 5:
+        case 6: y = -vgre_m_kcos(pi * (y - vgre_dbl{0x00000000u, 0x3ff80000u}), zero); break;
+        default: y = vgre_m_ksin(pi * (y - vgre_dbl{0x00000000u, 0x40000000u}), zero, 0); break;
+    }
+    return -y;
+}
+)MSL",
+R"MSL(inline vgre_dbl vgre_m_lgamma(vgre_dbl x) {
+    const vgre_dbl zero = vgre_dbl{0x00000000u, 0x00000000u}, hlf = vgre_dbl{0x00000000u, 0x3fe00000u}, one = vgre_dbl{0x00000000u, 0x3ff00000u}, pi = vgre_dbl{0x54442d18u, 0x400921fbu};
+    const vgre_dbl a0 = vgre_dbl{0xe37db0c8u, 0x3fb3c467u}, a1 = vgre_dbl{0xc4a60fadu, 0x3fd4a34cu}, a2 = vgre_dbl{0x1a5562a7u, 0x3fb13e00u},
+            a3 = vgre_dbl{0xac92547bu, 0x3f951322u}, a4 = vgre_dbl{0xb68fefe8u, 0x3f7e404fu}, a5 = vgre_dbl{0xccb7926bu, 0x3f67add8u},
+            a6 = vgre_dbl{0x116f3f5du, 0x3f538a94u}, a7 = vgre_dbl{0x89b99c00u, 0x3f40b6c6u}, a8 = vgre_dbl{0xed10e54du, 0x3f2cf2ecu},
+            a9 = vgre_dbl{0x987dfb07u, 0x3f1c5088u}, a10 = vgre_dbl{0x428cfa52u, 0x3efa7074u}, a11 = vgre_dbl{0x90a45837u, 0x3f07858eu};
+    const vgre_dbl tc = vgre_dbl{0x6356be3fu, 0x3ff762d8u}, tf = vgre_dbl{0xbcc38a42u, 0xbfbf19b9u}, tt = vgre_dbl{0xa48a971fu, 0xbc50c7cau};
+    const vgre_dbl t0 = vgre_dbl{0xc8ee38a2u, 0x3fdef72bu}, t1 = vgre_dbl{0x8dc6c509u, 0xbfc2e427u}, t2 = vgre_dbl{0x94d5419bu, 0x3fb08b42u},
+            t3 = vgre_dbl{0xdf35b713u, 0xbfa0c9a8u}, t4 = vgre_dbl{0x970af9ecu, 0x3f9266e7u}, t5 = vgre_dbl{0xba91ec6au, 0xbf851f9fu},
+            t6 = vgre_dbl{0xe370e344u, 0x3f78fce0u}, t7 = vgre_dbl{0xb3e914d7u, 0xbf6e2effu}, t8 = vgre_dbl{0x2e15c915u, 0x3f6282d3u},
+            t9 = vgre_dbl{0xbf2d1af1u, 0xbf56fe8eu}, t10 = vgre_dbl{0xef61a8e9u, 0x3f4cdf0cu}, t11 = vgre_dbl{0x9c73e0ecu, 0xbf41a610u},
+            t12 = vgre_dbl{0x6c0ebbf7u, 0x3f34af6du}, t13 = vgre_dbl{0xecc38c38u, 0xbf347f24u}, t14 = vgre_dbl{0xe8c2d3f4u, 0x3f35fd3eu};
+    const vgre_dbl u0 = vgre_dbl{0xe37db0c8u, 0xbfb3c467u}, u1 = vgre_dbl{0x8b005dffu, 0x3fe4401eu}, u2 = vgre_dbl{0xd119bd6fu, 0x3ff7475cu},
+            u3 = vgre_dbl{0x44ea8450u, 0x3fef4976u}, u4 = vgre_dbl{0xf6010924u, 0x3fcd4eaeu}, u5 = vgre_dbl{0xbf2bab09u, 0x3f8b678bu};
+    const vgre_dbl v1 = vgre_dbl{0xc2bd619cu, 0x4003a5d7u}, v2 = vgre_dbl{0xa42b18f5u, 0x40010725u}, v3 = vgre_dbl{0xe45050afu, 0x3fe89dfbu},
+            v4 = vgre_dbl{0xd6537c88u, 0x3fbaae55u}, v5 = vgre_dbl{0x57d0cf61u, 0x3f6a5abbu};
+    const vgre_dbl s0 = vgre_dbl{0xe37db0c8u, 0xbfb3c467u}, s1 = vgre_dbl{0x36e20878u, 0x3fcb848bu}, s2 = vgre_dbl{0x4f139f59u, 0x3fd4d98fu},
+            s3 = vgre_dbl{0xbee5f2f7u, 0x3fc2bb9cu}, s4 = vgre_dbl{0x7e939961u, 0x3f9b481cu}, s5 = vgre_dbl{0x7368f239u, 0x3f5e26b6u},
+            s6 = vgre_dbl{0xdd17e945u, 0x3f00bfecu};
+    const vgre_dbl r1 = vgre_dbl{0x62c4ab74u, 0x3ff645a7u}, r2 = vgre_dbl{0x93d3dcdcu, 0x3fe71a18u}, r3 = vgre_dbl{0xccfbdf27u, 0x3fc601edu},
+            r4 = vgre_dbl{0x742ed475u, 0x3f9317eau}, r5 = vgre_dbl{0xca41a95bu, 0x3f497ddau}, r6 = vgre_dbl{0xa5b38140u, 0x3edebaf7u};
+    const vgre_dbl w0 = vgre_dbl{0x90c97d69u, 0x3fdacfe3u}, w1 = vgre_dbl{0x5555553bu, 0x3fb55555u}, w2 = vgre_dbl{0x16b02e5cu, 0xbf66c16cu},
+            w3 = vgre_dbl{0x98cf38b6u, 0x3f4a019fu}, w4 = vgre_dbl{0x8c0fe741u, 0xbf4380cbu}, w5 = vgre_dbl{0x4cdad5d1u, 0x3f4b67bau},
+            w6 = vgre_dbl{0x0b9e43e4u, 0xbf5ab89du};
+    vgre_dbl nadj = vgre_dbl{0x00000000u, 0x00000000u}, p, p1, p2, p3, q, r, t, w, y = vgre_dbl{0x00000000u, 0x00000000u}, z;
+    int i = 0, ix;
+    const int hx = vgre_dhw(x);
+    const int lx = int(vgre_dlw(x));
+    ix = hx & 0x7fffffff;
+    if (ix >= 0x7ff00000) return x * x;
+    if (ix < 0x3c700000) {
+        if ((ix | lx) == 0) return one / zero;
+        return -vgre_m_log(vgre_dfabs(x));
+    }
+    if (hx < 0) {
+        if (ix >= 0x43300000) return one / zero;
+        t = vgre_m_lgsinpi(x);
+        if (t == zero) return one / zero;
+        nadj = vgre_m_log(pi / vgre_dfabs(t * x));
+        x = -x;
+    }
+    if ((((ix - 0x3ff00000) | lx) == 0) || (((ix - 0x40000000) | lx) == 0)) r = vgre_dbl{0x00000000u, 0x00000000u};
+    else if (ix < 0x40000000) {
+        if (ix <= 0x3feccccc) {
+            r = -vgre_m_log(x);
+            if (ix >= 0x3FE76944) { y = one - x; i = 0; }
+            else if (ix >= 0x3FCDA661) { y = x - (tc - one); i = 1; }
+            else { y = x; i = 2; }
+        } else {
+            r = zero;
+            if (ix >= 0x3FFBB4C3) { y = vgre_dbl{0x00000000u, 0x40000000u} - x; i = 0; }
+            else if (ix >= 0x3FF3B4C4) { y = x - tc; i = 1; }
+            else { y = x - one; i = 2; }
+        }
+        if (i == 0) {
+            z = y * y;
+            p1 = a0 + z * (a2 + z * (a4 + z * (a6 + z * (a8 + z * a10))));
+            p2 = z * (a1 + z * (a3 + z * (a5 + z * (a7 + z * (a9 + z * a11)))));
+            p = y * p1 + p2;
+            r = r + (p - y / vgre_dbl{0x00000000u, 0x40000000u});
+        } else if (i == 1) {
+            z = y * y;
+            w = z * y;
+            p1 = t0 + w * (t3 + w * (t6 + w * (t9 + w * t12)));
+            p2 = t1 + w * (t4 + w * (t7 + w * (t10 + w * t13)));
+            p3 = t2 + w * (t5 + w * (t8 + w * (t11 + w * t14)));
+            p = z * p1 - (tt - w * (p2 + y * p3));
+            r = r + (tf + p);
+        } else {
+            p1 = y * (u0 + y * (u1 + y * (u2 + y * (u3 + y * (u4 + y * u5)))));
+            p2 = one + y * (v1 + y * (v2 + y * (v3 + y * (v4 + y * v5))));
+            r = r + (p1 / p2 - y / vgre_dbl{0x00000000u, 0x40000000u});
+        }
+    } else if (ix < 0x40200000) {
+        i = vgre_m_toi(x);
+        y = x - vgre_i2d(i);
+        p = y * (s0 + y * (s1 + y * (s2 + y * (s3 + y * (s4 + y * (s5 + y * s6))))));
+        q = one + y * (r1 + y * (r2 + y * (r3 + y * (r4 + y * (r5 + y * r6)))));
+        r = y / vgre_dbl{0x00000000u, 0x40000000u} + p / q;
+        z = one;
+        if (i >= 7) z = z * (y + vgre_dbl{0x00000000u, 0x40180000u});
+        if (i >= 6) z = z * (y + vgre_dbl{0x00000000u, 0x40140000u});
+        if (i >= 5) z = z * (y + vgre_dbl{0x00000000u, 0x40100000u});
+        if (i >= 4) z = z * (y + vgre_dbl{0x00000000u, 0x40080000u});
+        if (i >= 3) {
+            z = z * (y + vgre_dbl{0x00000000u, 0x40000000u});
+            r = r + vgre_m_log(z);
+        }
+    } else if (ix < 0x43700000) {
+        t = vgre_m_log(x);
+        z = one / x;
+        y = z * z;
+        w = w0 + z * (w1 + y * (w2 + y * (w3 + y * (w4 + y * (w5 + y * w6)))));
+        r = (x - hlf) * (t - one) + w;
+    } else
+        r = x * (vgre_m_log(x) - one);
+    if (hx < 0) r = nadj - r;
+    return r;
+}
+inline vgre_dbl vgre_m_sinpi(vgre_dbl x) { return vgre_m_trigpi(x, 0); }
+inline vgre_dbl vgre_m_cospi(vgre_dbl x) { return vgre_m_trigpi(x, 1); }
+// ---- tgamma (FreeBSD msun bsdsrc: b_tgamma.c, b_log.c, b_exp.c)
+constant vgre_dbl vgre_m_logFh[129] = {
+    vgre_dbl{0x00000000u, 0x00000000u}, vgre_dbl{0x6b108000u, 0x3f7fe02au}, vgre_dbl{0xb0fc0000u, 0x3f8fc0a8u}, vgre_dbl{0x07d5c000u, 0x3f97b91bu},
+    vgre_dbl{0x0e784000u, 0x3f9f829bu}, vgre_dbl{0xb9fec000u, 0x3fa39e87u}, vgre_dbl{0xf632c000u, 0x3fa77458u}, vgre_dbl{0x71198000u, 0x3fab42ddu},
+    vgre_dbl{0xc0118000u, 0x3faf0a30u}, vgre_dbl{0xeea38000u, 0x3fb16536u}, vgre_dbl{0x961bc000u, 0x3fb341d7u}, vgre_dbl{0x3f060000u, 0x3fb51b07u},
+    vgre_dbl{0x8ae58000u, 0x3fb6f0d2u}, vgre_dbl{0xd6318000u, 0x3fb8c345u}, vgre_dbl{0x3a4ac000u, 0x3fba926du}, vgre_dbl{0x8f5bc000u, 0x3fbc5e54u},
+    vgre_dbl{0x6e2b0000u, 0x3fbe2707u}, vgre_dbl{0x31dc0000u, 0x3fbfec91u}, vgre_dbl{0x7cd08000u, 0x3fc0d77eu}, vgre_dbl{0xd52f8000u, 0x3fc1b72au},
+    vgre_dbl{0xf8200000u, 0x3fc29552u}, vgre_dbl{0x201e8000u, 0x3fc371fcu}, vgre_dbl{0x6ccb8000u, 0x3fc44d2bu}, vgre_dbl{0xe3a1c000u, 0x3fc526e5u},
+    vgre_dbl{0x70a78000u, 0x3fc5ff30u}, vgre_dbl{0xe719c000u, 0x3fc6d60fu}, vgre_dbl{0x0210c000u, 0x3fc7ab89u}, vgre_dbl{0x6520c000u, 0x3fc87fa0u},
+    vgre_dbl{0x9cf44000u, 0x3fc9525au}, vgre_dbl{0x1fe2c000u, 0x3fca23bcu}, vgre_dbl{0x4e80c000u, 0x3fcaf3c9u}, vgre_dbl{0x742d8000u, 0x3fcbc286u},
+    vgre_dbl{0xc79a8000u, 0x3fcc8ff7u}, vgre_dbl{0x6b4fc000u, 0x3fcd5c21u}, vgre_dbl{0x6e2b0000u, 0x3fce2707u}, vgre_dbl{0xcbdc4000u, 0x3fcef0adu},
+    vgre_dbl{0x6d5e4000u, 0x3fcfb918u}, vgre_dbl{0x94b4c000u, 0x3fd04025u}, vgre_dbl{0xe2738000u, 0x3fd0a324u}, vgre_dbl{0xf9ae4000u, 0x3fd1058bu},
+    vgre_dbl{0xababc000u, 0x3fd1675cu}, vgre_dbl{0xc1698000u, 0x3fd1c898u}, vgre_dbl{0xfbcf8000u, 0x3fd22941u}, vgre_dbl{0x13de8000u, 0x3fd2895au},
+    vgre_dbl{0xbae10000u, 0x3fd2e8e2u}, vgre_dbl{0x9a988000u, 0x3fd347ddu}, vgre_dbl{0x55694000u, 0x3fd3a64cu}, vgre_dbl{0x8686c000u, 0x3fd40430u},
+    vgre_dbl{0xc21c4000u, 0x3fd4618bu}, vgre_dbl{0x95778000u, 0x3fd4be5fu}, vgre_dbl{0x872e0000u, 0x3fd51aadu}, vgre_dbl{0x17454000u, 0x3fd57677u},
+    vgre_dbl{0xbf580000u, 0x3fd5d1bdu}, vgre_dbl{0xf2b9c000u, 0x3fd62c82u}, vgre_dbl{0x1e9b0000u, 0x3fd686c8u}, vgre_dbl{0xaa2bc000u, 0x3fd6e08eu},
+    vgre_dbl{0xf6bbc000u, 0x3fd739d7u}, vgre_dbl{0x5fdd4000u, 0x3fd792a5u}, vgre_dbl{0x3b82c000u, 0x3fd7eaf8u}, vgre_dbl{0xda1e8000u, 0x3fd842d1u},
+    vgre_dbl{0x86c14000u, 0x3fd89a33u}, vgre_dbl{0x87368000u, 0x3fd8f11eu}, vgre_dbl{0x1c210000u, 0x3fd94794u}, vgre_dbl{0x81180000u, 0x3fd99d95u},
+    vgre_dbl{0xecbf8000u, 0x3fd9f323u}, vgre_dbl{0x90e5c000u, 0x3fda4840u}, vgre_dbl{0x9a9a0000u, 0x3fda9cecu}, vgre_dbl{0x32478000u, 0x3fdaf129u},
+    vgre_dbl{0x7bcc8000u, 0x3fdb44f7u}, vgre_dbl{0x96930000u, 0x3fdb9858u}, vgre_dbl{0x9da70000u, 0x3fdbeb4du}, vgre_dbl{0xa7cdc000u, 0x3fdc3dd7u},
+    vgre_dbl{0xc79a8000u, 0x3fdc8ff7u}, vgre_dbl{0x0b860000u, 0x3fdce1afu}, vgre_dbl{0x7e010000u, 0x3fdd32feu}, vgre_dbl{0x258a4000u, 0x3fdd83e7u},
+    vgre_dbl{0x04c1c000u, 0x3fddd46au}, vgre_dbl{0x1a7c8000u, 0x3fde2488u}, vgre_dbl{0x61d68000u, 0x3fde7442u}, vgre_dbl{0xd2468000u, 0x3fdec399u},
+    vgre_dbl{0x5faf0000u, 0x3fdf128fu}, vgre_dbl{0xfa704000u, 0x3fdf6123u}, vgre_dbl{0x8f790000u, 0x3fdfaf58u}, vgre_dbl{0x08580000u, 0x3fdffd2eu},
+    vgre_dbl{0xa5a5c000u, 0x3fe02552u}, vgre_dbl{0x9da94000u, 0x3fe04bdfu}, vgre_dbl{0x5c1cc000u, 0x3fe0723eu}, vgre_dbl{0x4f574000u, 0x3fe0986fu},
+    vgre_dbl{0xe4254000u, 0x3fe0be72u}, vgre_dbl{0x85d1c000u, 0x3fe0e449u}, vgre_dbl{0x9e2d4000u, 0x3fe109f3u}, vgre_dbl{0x95940000u, 0x3fe12f71u},
+    vgre_dbl{0xd2f4c000u, 0x3fe154c3u}, vgre_dbl{0xbbd88000u, 0x3fe179eau}, vgre_dbl{0xb467c000u, 0x3fe19ee6u}, vgre_dbl{0x1f714000u, 0x3fe1c3b8u},
+    vgre_dbl{0x5e704000u, 0x3fe1e85fu}, vgre_dbl{0xd192c000u, 0x3fe20cdcu}, vgre_dbl{0xd7bec000u, 0x3fe23130u}, vgre_dbl{0xce990000u, 0x3fe2555bu},
+    vgre_dbl{0x1289c000u, 0x3fe2795eu}, vgre_dbl{0xfec2c000u, 0x3fe29d37u}, vgre_dbl{0xed448000u, 0x3fe2c0e9u}, vgre_dbl{0x36e40000u, 0x3fe2e474u},
+    vgre_dbl{0x334f0000u, 0x3fe307d7u}, vgre_dbl{0x39120000u, 0x3fe32b13u}, vgre_dbl{0x9d9d0000u, 0x3fe34e28u}, vgre_dbl{0xb5474000u, 0x3fe37117u},
+    vgre_dbl{0xd3564000u, 0x3fe393e0u}, vgre_dbl{0x4a000000u, 0x3fe3b684u}, vgre_dbl{0x6a714000u, 0x3fe3d902u}, vgre_dbl{0x84d18000u, 0x3fe3fb5bu},
+    vgre_dbl{0xe8468000u, 0x3fe41d8fu}, vgre_dbl{0xe2f9c000u, 0x3fe43f9fu}, vgre_dbl{0xc21c4000u, 0x3fe4618bu}, vgre_dbl{0xd1ea8000u, 0x3fe48353u},
+    vgre_dbl{0x5db04000u, 0x3fe4a4f8u}, vgre_dbl{0xafcd0000u, 0x3fe4c679u}, vgre_dbl{0x11b74000u, 0x3fe4e7d8u}, vgre_dbl{0xcc018000u, 0x3fe50913u},
+    vgre_dbl{0x265bc000u, 0x3fe52a2du}, vgre_dbl{0x67998000u, 0x3fe54b24u}, vgre_dbl{0xd5b40000u, 0x3fe56bf9u}, vgre_dbl{0xb5cd8000u, 0x3fe58cadu},
+    vgre_dbl{0x4c358000u, 0x3fe5ad40u}, vgre_dbl{0xdc6c0000u, 0x3fe5cdb1u}, vgre_dbl{0xa9240000u, 0x3fe5ee02u}, vgre_dbl{0xf4478000u, 0x3fe60e32u},
+    vgre_dbl{0xfefa4000u, 0x3fe62e42u},
+};
+)MSL",
+R"MSL(constant vgre_dbl vgre_m_logFt[129] = {
+    vgre_dbl{0x00000000u, 0x00000000u}, vgre_dbl{0xc896fc68u, 0xbcf87703u}, vgre_dbl{0xf6d3a699u, 0x3cdf1e7cu}, vgre_dbl{0xb0156719u, 0xbd0dcaadu},
+    -vgre_dbl{0x0e07d86cu, 0x3d09ff66u}, vgre_dbl{0xf526fe9fu, 0xbcf502b7u}, vgre_dbl{0x34f2a1edu, 0x3d2cfc46u}, vgre_dbl{0xe5d6704cu, 0xbd1c827au},
+    -vgre_dbl{0x83368e91u, 0x3d2d599eu}, vgre_dbl{0x768fa307u, 0xbd147c5eu}, vgre_dbl{0x99837610u, 0x3d31d092u}, vgre_dbl{0x278e686au, 0x3d383f69u},
+    -vgre_dbl{0x1b664612u, 0x3d34b464u}, vgre_dbl{0xacb42a66u, 0x3d3b20f5u}, vgre_dbl{0x0bd22a9cu, 0x3d356365u}, vgre_dbl{0x585fbe05u, 0x3d1d0c57u},
+    -vgre_dbl{0x2af0003bu, 0x3d2a342cu}, vgre_dbl{0xd1ae6606u, 0xbd354555u}, vgre_dbl{0x2ee2f481u, 0x3d3cb2cdu}, vgre_dbl{0xf9fb971au, 0xbd485fd6u},
+    -vgre_dbl{0xf4471dfcu, 0x3d35b967u}, vgre_dbl{0x9b2d8abcu, 0x3d3ee877u}, vgre_dbl{0x6135783au, 0xbd170cc1u}, vgre_dbl{0x37fc5238u, 0xbd3790bau},
+    vgre_dbl{0x73e20a07u, 0x3d43d3c8u}, vgre_dbl{0x54765c4du, 0x3d421c8du}, vgre_dbl{0xe36b2d6au, 0x3d49091bu}, vgre_dbl{0x401202fbu, 0x3d322120u},
+    vgre_dbl{0x41307539u, 0x3d46b476u}, vgre_dbl{0x91dc9f0au, 0xbd3539cdu}, vgre_dbl{0x3fcd8ff1u, 0xbcba4e63u}, vgre_dbl{0xf39d121cu, 0x3d39ac53u},
+    vgre_dbl{0x25d81ef3u, 0x3d4a21acu}, vgre_dbl{0xbbca681au, 0xbd21ba91u}, vgre_dbl{0x2af0003cu, 0xbd3a342cu}, vgre_dbl{0x18de5437u, 0x3d493652u},
+    -vgre_dbl{0xab993c85u, 0x3d0d572au}, vgre_dbl{0xe27bd0b6u, 0x3d5040dau}, vgre_dbl{0x73f7a018u, 0x3d50e35fu}, vgre_dbl{0x3f415699u, 0x3d45aa31u},
+    -vgre_dbl{0x63382a8fu, 0x3d59f1fcu}, vgre_dbl{0xc68e7540u, 0x3d59fafbu}, vgre_dbl{0xf5eb0962u, 0xbd3a6976u}, vgre_dbl{0xd24c13f0u, 0x3d3a8d7au},
+    vgre_dbl{0x2cc91a85u, 0x3d5d309cu}, vgre_dbl{0xd4c58091u, 0xbd25594du}, vgre_dbl{0xbcd735d0u, 0x3d37a71cu}, vgre_dbl{0xf3ed820bu, 0xbd581c42u},
+    vgre_dbl{0x0b7b37b3u, 0x3d5ec27du}, vgre_dbl{0xcd9ad824u, 0xbd3d7c92u}, vgre_dbl{0xdb0a7cc1u, 0xbd3f4bd8u}, vgre_dbl{0x9ab6ca0du, 0x3d5a6c54u},
+    vgre_dbl{0x1b1c1ee4u, 0x3d4394a1u}, vgre_dbl{0xbd7c8a98u, 0x3d3e54bdu}, vgre_dbl{0x42be1015u, 0x3d54aec4u}, vgre_dbl{0xec6ce729u, 0xbd5e1c73u},
+    vgre_dbl{0xe24c53fbu, 0x3d50069cu}, vgre_dbl{0x57691feau, 0x3d3e89f0u}, vgre_dbl{0x4c5a184bu, 0xbd503c9bu}, vgre_dbl{0x7628cbc2u, 0x3d462e92u},
+    vgre_dbl{0x38c40881u, 0x3d22d5adu}, vgre_dbl{0xe8962a96u, 0xbd5d3881u}, vgre_dbl{0x4cdd147du, 0x3d56fabau}, vgre_dbl{0x56d113b8u, 0xbd5f7534u},
+    vgre_dbl{0xb68d766fu, 0x3d584bf2u}, vgre_dbl{0x0d6523c5u, 0xbd33d750u}, vgre_dbl{0x909fea5eu, 0x3d40931au}, vgre_dbl{0x31eed7a8u, 0xbd3e53bbu},
+    vgre_dbl{0x7ddb55d3u, 0x3d4ec519u}, vgre_dbl{0x8fb14f89u, 0x3d50fb59u}, vgre_dbl{0x861d37acu, 0x3d5b7bf7u}, vgre_dbl{0x4c3eb485u, 0xbd52b28cu},
+    vgre_dbl{0x25d81ef3u, 0x3d5a21acu}, vgre_dbl{0x05a86aa6u, 0xbd482909u}, vgre_dbl{0x21373414u, 0xbd542a9eu}, vgre_dbl{0xaea45d13u, 0xbd50c1afu},
+    vgre_dbl{0x989a9274u, 0x3d3282fbu}, vgre_dbl{0x4270ba6bu, 0xbd53d9e3u}, vgre_dbl{0xf68dbcf2u, 0x3d3e1f8du}, vgre_dbl{0xb9dca7e6u, 0x3d49802eu},
+    vgre_dbl{0x720ec44cu, 0x3d3bb2cdu}, vgre_dbl{0xba93c349u, 0xbd57539eu}, vgre_dbl{0xa098362bu, 0xbd49c24cu}, vgre_dbl{0xd05f9367u, 0xbd46cf54u},
+    vgre_dbl{0x9c695d7fu, 0x3d60fec6u}, vgre_dbl{0x033eff75u, 0xbd692d9au}, vgre_dbl{0x57963891u, 0x3d6f404eu}, vgre_dbl{0xc04ad601u, 0xbd55be8du},
+    -vgre_dbl{0x676844ccu, 0x3d657d49u}, vgre_dbl{0xd5cbbd2du, 0x3d5917edu}, vgre_dbl{0xc7d93617u, 0x3d592dfbu}, vgre_dbl{0xfedce638u, 0xbd6043acu},
+    vgre_dbl{0x8f33a396u, 0x3d65e9a9u}, vgre_dbl{0xc60e6fa0u, 0x3d69a0bfu}, vgre_dbl{0xb97baef0u, 0x3d52dd98u}, vgre_dbl{0x58389902u, 0xbd3eda1bu},
+    vgre_dbl{0x8b34be7au, 0x3d1a07bdu}, vgre_dbl{0xafc2f08au, 0xbd64926cu}, vgre_dbl{0x392f1ba6u, 0xbd17afa4u}, vgre_dbl{0xf78a4a5eu, 0xbd506987u},
+    -vgre_dbl{0x0f81848du, 0x3d5dca29u}, vgre_dbl{0x465268b4u, 0xbd5eea6fu}, vgre_dbl{0xf5386374u, 0x3d5d1772u}, vgre_dbl{0xa10c3491u, 0x3d334202u},
+    vgre_dbl{0xb590a1f5u, 0x3d60be1fu}, vgre_dbl{0x0556b67bu, 0x3d6d7132u}, vgre_dbl{0x146d277au, 0xbd6e2ce9u}, vgre_dbl{0x74092113u, 0x3d4ed717u},
+    -vgre_dbl{0x3bbd9fc9u, 0x3d65e656u}, vgre_dbl{0x8909f3d3u, 0xbd3eea83u}, vgre_dbl{0x04263d0bu, 0x3d66faa4u}, vgre_dbl{0xb162afa3u, 0xbd60bda4u},
+    -vgre_dbl{0x36867a17u, 0x3d5aa337u}, vgre_dbl{0xe4f736c2u, 0x3d5ccef4u}, vgre_dbl{0x0b7b37b3u, 0x3d6ec27du}, vgre_dbl{0xabd17660u, 0x3d51bee7u},
+    -vgre_dbl{0x840b8590u, 0x3d244fddu}, vgre_dbl{0x971322ceu, 0xbd61c64eu}, vgre_dbl{0xb0985645u, 0x3d6bb09cu}, vgre_dbl{0x34c5a4f5u, 0xbd6794b4u},
+    vgre_dbl{0xdf22bc57u, 0x3d46abb9u}, vgre_dbl{0x15428b44u, 0x3d6497a9u}, vgre_dbl{0xc73bd193u, 0xbd58cd7du}, vgre_dbl{0xb43689b4u, 0xbd49db3du},
+    vgre_dbl{0x29aaa5f0u, 0x3d6f2cfbu}, vgre_dbl{0xf6e3c5d7u, 0x3d67648cu}, vgre_dbl{0xd6095fd2u, 0x3d667570u}, vgre_dbl{0xf912b416u, 0x3d51b194u},
+    -vgre_dbl{0x1b0e2634u, 0x3d48432au},
+};
+// log(x) as hi + lo, for finite x > 0 (b_log.c's __log__D)
+inline vgre_dbl vgre_m_logD(vgre_dbl x, thread vgre_dbl& lo) {
+    const vgre_dbl A1 = vgre_dbl{0x55555555u, 0x3fb55555u}, A2 = vgre_dbl{0x99991a98u, 0x3f899999u}, A3 = vgre_dbl{0xe24e70beu, 0x3f624929u};
+    int m, j;
+    vgre_dbl F, f, g, q, u, v, u1, u2;
+    int hx = vgre_dhw(x);
+    if ((hx & 0x7ff00000) == 0) {   // subnormal: scale into the normal range first
+        x = x * vgre_dbl{0x00000000u, 0x43500000u};
+        hx = vgre_dhw(x);
+        m = ((hx >> 20) & 0x7ff) - 1023 - 54;
+    } else m = ((hx >> 20) & 0x7ff) - 1023;
+    g = vgre_dsethw(x, (hx & 0x800fffff) | 0x3ff00000);   // in [1, 2)
+    j = vgre_m_toi(vgre_dbl{0x00000000u, 0x40600000u} * (g - vgre_dbl{0x00000000u, 0x3ff00000u}) + vgre_dbl{0x00000000u, 0x3fe00000u});
+    F = vgre_dbl{0x00000000u, 0x3f800000u} * vgre_i2d(j) + vgre_dbl{0x00000000u, 0x3ff00000u};
+    f = g - F;
+    g = vgre_dbl{0x00000000u, 0x3ff00000u} / (vgre_dbl{0x00000000u, 0x40000000u} * F + f);
+    u = vgre_dbl{0x00000000u, 0x40000000u} * f * g;
+    v = u * u;
+    q = u * v * (A1 + v * (A2 + v * A3));
+    if ((m | j) != 0) {
+        u1 = u + vgre_dbl{0x00000000u, 0x40800800u};
+        u1 = u1 - vgre_dbl{0x00000000u, 0x40800800u};
+    } else
+        u1 = vgre_m_tof(u);
+    u2 = (vgre_dbl{0x00000000u, 0x40000000u} * (f - F * u1) - u1 * f) * g;
+    u1 = u1 + (vgre_i2d(m) * vgre_m_logFh[128] + vgre_m_logFh[j]);
+    u2 = u2 + vgre_m_logFt[j];
+    u2 = u2 + q;
+    u2 = u2 + vgre_m_logFt[128] * vgre_i2d(m);
+    const vgre_dbl a = vgre_m_tof(u1 + u2);
+    lo = (u1 - a) + u2;
+    return a;
+}
+// exp(x + c) for |c| << |x| (b_exp.c's __exp__D)
+inline vgre_dbl vgre_m_expD(vgre_dbl x, vgre_dbl c) {
+    const vgre_dbl p1 = vgre_dbl{0x55555553u, 0x3fc55555u}, p2 = vgre_dbl{0x16c0ac3cu, 0xbf66c16cu}, p3 = vgre_dbl{0xb5c2ba0du, 0x3f11566au},
+            p4 = vgre_dbl{0x273e8fb7u, 0xbebbbd53u}, p5 = vgre_dbl{0x09c94b6fu, 0x3e663f2au};
+    const vgre_dbl ln2hi = vgre_dbl{0xfee00000u, 0x3fe62e42u}, ln2lo = vgre_dbl{0x35793c76u, 0x3dea39efu}, lnhuge = vgre_dbl{0x15b7ecf2u, 0x4086602bu}, lntiny = vgre_dbl{0xebeae354u, 0xc0877af8u}, invln2 = vgre_dbl{0x652b82feu, 0x3ff71547u};
+    vgre_dbl hi, lo, z;
+    int k;
+    if (x != x) return x;
+    if (x > lnhuge) return vgre_dbl{0x8800759cu, 0x7e37e43cu} * vgre_dbl{0x8800759cu, 0x7e37e43cu};
+    if (x < lntiny) return vgre_dbl{0xc2f8f359u, 0x01a56e1fu} * vgre_dbl{0xc2f8f359u, 0x01a56e1fu};
+    z = invln2 * x;
+    k = vgre_m_toi(z + vgre_dcopysign(vgre_dbl{0x00000000u, 0x3fe00000u}, x));
+    hi = x - vgre_i2d(k) * ln2hi;
+    lo = vgre_i2d(k) * ln2lo - c;
+    x = hi - lo;
+    z = x * x;
+    c = x - z * (p1 + z * (p2 + z * (p3 + z * (p4 + z * p5))));
+    c = (x * c) / (vgre_dbl{0x00000000u, 0x40000000u} - c);
+    return vgre_m_scalbn(vgre_dbl{0x00000000u, 0x3ff00000u} + (hi - (lo - c)), k);
+}
+// log(Gamma(x)) - as hi + lo - for x >= 6
+inline vgre_dbl vgre_m_lgamD(vgre_dbl x, thread vgre_dbl& rb) {
+    const vgre_dbl ln2pi_hi = vgre_dbl{0x00000000u, 0x3fdad000u}, ln2pi_lo = vgre_dbl{0x8296b2dbu, 0xbedc6f36u},
+            Pa0 = vgre_dbl{0x55555555u, 0x3fb55555u}, Pa1 = vgre_dbl{0x16c145ecu, 0xbf66c16cu}, Pa2 = vgre_dbl{0x183de82du, 0x3f4a01a0u},
+            Pa3 = vgre_dbl{0x0e681f62u, 0xbf438136u}, Pa4 = vgre_dbl{0x21042a13u, 0x3f4b93f8u}, Pa5 = vgre_dbl{0x357cb64eu, 0xbf5f3c8bu},
+            Pa6 = vgre_dbl{0xdaf5d65fu, 0x3f782f99u}, Pa7 = vgre_dbl{0xc4fb4df0u, 0xbf90e12fu};
+    vgre_dbl p, z, thi, tlo, xhi, xlo, ua, ub;
+    z = vgre_dbl{0x00000000u, 0x3ff00000u} / (x * x);
+    p = Pa0 + z * (Pa1 + z * (Pa2 + z * (Pa3 + z * (Pa4 + z * (Pa5 + z * (Pa6 + z * Pa7))))));
+    p = p / x;
+    ua = vgre_m_logD(x, ub);
+    ua = ua - vgre_dbl{0x00000000u, 0x3ff00000u};
+    x = x - vgre_dbl{0x00000000u, 0x3fe00000u};
+    xhi = vgre_m_tof(x);
+    xlo = x - xhi;
+    thi = xhi * ua;
+    tlo = xlo * ua + x * ub;
+    tlo = tlo + ln2pi_lo;
+    tlo = tlo + p;
+    ua = ln2pi_hi + tlo;
+    ua = ua + thi;
+    ub = thi - ua;
+    ub = ub + ln2pi_hi;
+    ub = ub + tlo;
+    rb = ub;
+    return ua;
+}
+// the rational approximation of Gamma near its minimum, as hi + lo
+inline vgre_dbl vgre_m_ratgam(vgre_dbl z, vgre_dbl c, thread vgre_dbl& rb) {
+    const vgre_dbl a0_hi = vgre_dbl{0x82a74aefu, 0x3fec56dcu}, a0_lo = vgre_dbl{0xaa64afc3u, 0xbc8c9debu},
+            P0 = vgre_dbl{0x62219af1u, 0x3fe3e26cu}, P1 = vgre_dbl{0x7b38a264u, 0x3fd1022au}, P2 = vgre_dbl{0x2170860eu, 0x3f76afa3u},
+            P3 = vgre_dbl{0x7a527324u, 0x3f56af4bu}, P4 = vgre_dbl{0x44c04e6cu, 0x3f63b701u},
+            Q0 = vgre_dbl{0x00000000u, 0x3ff73400u}, Q1 = vgre_dbl{0x5bee159du, 0x3ff10059u}, Q2 = vgre_dbl{0xc52680c4u, 0xbfca8e86u},
+            Q3 = vgre_dbl{0x1c9af727u, 0xbfc2c82fu}, Q4 = vgre_dbl{0x7718df80u, 0x3f9f86d7u}, Q5 = vgre_dbl{0xbe7827d2u, 0x3f74fd6bu},
+            Q6 = vgre_dbl{0x6b9a2499u, 0xbf5cd682u}, Q7 = vgre_dbl{0xe30dc32cu, 0x3f1882d1u}, Q8 = vgre_dbl{0xe0f5224fu, 0x3ed9b8feu};
+    vgre_dbl p, q, thi, tlo, ra, b;
+    q = Q0 + z * (Q1 + z * (Q2 + z * (Q3 + z * (Q4 + z * (Q5 + z * (Q6 + z * (Q7 + z * Q8)))))));
+    p = P0 + z * (P1 + z * (P2 + z * (P3 + z * P4)));
+    p = p / q;
+    thi = vgre_m_tof(z);
+    tlo = (z - thi) + c;
+    tlo = tlo * (thi + z);
+    thi = thi * thi;
+    q = thi;
+    thi = vgre_m_tof(thi);
+    tlo = tlo + (q - thi);
+    ra = vgre_m_tof(p);
+    b = p - ra;
+    tlo = tlo * p + thi * b + a0_lo;
+    thi = thi * ra;
+    ra = vgre_m_tof(thi + a0_hi);
+    rb = ((a0_hi - ra) + thi) + tlo;
+    return ra;
+}
+// Gamma(x) for 0 < x (and x not tiny)
+)MSL",
+R"MSL(inline vgre_dbl vgre_m_tgpos(vgre_dbl x) {
+    const vgre_dbl left = vgre_dbl{0x00000000u, 0xbfd95000u}, x0 = vgre_dbl{0x8d5af8feu, 0x3fdd8b61u}, xmax = vgre_dbl{0xe561f647u, 0x406573fau};
+    vgre_dbl t, y, ym1, ya, yb, ra, rb, d, xhi, xlo;
+    if (x >= vgre_dbl{0x00000000u, 0x40180000u}) {
+        if (x > xmax) return vgre_dbl{0x8800759cu, 0x7e37e43cu} * vgre_dbl{0x8800759cu, 0x7e37e43cu};
+        ya = vgre_m_lgamD(x, yb);
+        return vgre_m_expD(ya, yb);
+    }
+    if (x >= vgre_dbl{0x00000000u, 0x3ff00000u} + left + x0) {   // small_gam
+        y = x - vgre_dbl{0x00000000u, 0x3ff00000u};
+        if (y <= vgre_dbl{0x00000000u, 0x3ff00000u} + (left + x0)) {
+            ya = vgre_m_ratgam(y - x0, vgre_dbl{0x00000000u, 0x00000000u}, yb);
+            return ya + yb;
+        }
+        ra = vgre_m_tof(y);
+        ya = ra - vgre_dbl{0x00000000u, 0x3ff00000u};
+        y = y - vgre_dbl{0x00000000u, 0x3ff00000u};
+        yb = y - ya;
+        rb = yb;
+        for (ym1 = y - vgre_dbl{0x00000000u, 0x3ff00000u}; ym1 > left + x0; ) {
+            t = ra * ya;
+            rb = ra * yb + y * rb;
+            ra = vgre_m_tof(t);
+            rb = rb + (t - ra);
+            y = ym1;
+            ym1 = ym1 - vgre_dbl{0x00000000u, 0x3ff00000u};
+            ya = ya - vgre_dbl{0x00000000u, 0x3ff00000u};
+        }
+        ya = vgre_m_ratgam(y - x0, vgre_dbl{0x00000000u, 0x00000000u}, yb);
+        y = rb * (ya + yb) + ra * yb;
+        y = y + ya * ra;
+        return y;
+    }
+    // smaller_gam
+    if (x < x0 + left) {
+        t = vgre_m_tof(x);
+        d = (t + x) * (x - t);
+        t = t * t;
+        xhi = vgre_m_tof(t + x);
+        xlo = x - xhi;
+        xlo = xlo + t;
+        xlo = xlo + d;
+        t = vgre_dbl{0x00000000u, 0x3ff00000u} - x0;
+        t = t + x;
+        d = vgre_dbl{0x00000000u, 0x3ff00000u} - x0;
+        d = d - t;
+        d = d + x;
+        x = xhi + xlo;
+    } else {
+        xhi = vgre_m_tof(x);
+        xlo = x - xhi;
+        t = x - x0;
+        d = -x0 - t;
+        d = d + x;
+    }
+    ra = vgre_m_ratgam(t, d, rb);
+    d = vgre_m_tof(ra / x);
+    ra = ra - d * xhi;
+    ra = ra - d * xlo;
+    ra = ra + rb;
+    return d + ra / x;
+}
+inline vgre_dbl vgre_m_tgamma(vgre_dbl x) {
+    const vgre_dbl zero = vgre_dbl{0x00000000u, 0x00000000u}, iota = vgre_dbl{0x00000000u, 0x3c700000u}, pi = vgre_dbl{0x54442d18u, 0x400921fbu};   // iota = 2^-56
+    vgre_dbl y, z, la, lb, sa, sb;
+    bool neg;
+    if (x > iota) return vgre_m_tgpos(x);
+    if (x > -iota) return vgre_dbl{0x00000000u, 0x3ff00000u} / x;
+    if ((vgre_dhw(x) & 0x7ff00000) == 0x7ff00000) return x - x;   // NaN, or -inf
+    // neg_gam
+    y = -vgre_dfloor(-x);   // ceil(x)
+    if (y == x) return (x - x) / zero;
+    z = y - x;
+    if (z > vgre_dbl{0x00000000u, 0x3fe00000u}) z = vgre_dbl{0x00000000u, 0x3ff00000u} - z;
+    y = y * vgre_dbl{0x00000000u, 0x3fe00000u};
+    neg = y == -vgre_dfloor(-y);
+    if (z < vgre_dbl{0x00000000u, 0x3fd00000u}) z = vgre_m_sinpi(z);
+    else z = vgre_m_cospi(vgre_dbl{0x00000000u, 0x3fe00000u} - z);
+    if (x < -vgre_dbl{0x00000000u, 0x40654000u}) {
+        if (x < -vgre_dbl{0x00000000u, 0x4067c000u}) return neg ? vgre_dbl{0x00000000u, 0x80000000u} : vgre_dbl{0x00000000u, 0x00000000u};
+        y = vgre_dbl{0x00000000u, 0x3ff00000u} - x;
+        la = vgre_m_lgamD(y, lb);
+        sa = vgre_m_logD(pi / z, sb);
+        la = la - sa;
+        lb = lb - sb;
+        y = -(la + lb);
+        z = -((y + la) + lb);   // the rounding error of y (b_tgamma.c adds it with the wrong sign: 290 ulps at -170.5)
+        y = vgre_m_expD(y, z);
+        return neg ? -y : y;
+    }
+    y = vgre_dbl{0x00000000u, 0x3ff00000u} - x;
+    if (vgre_dbl{0x00000000u, 0x3ff00000u} - y == x) y = vgre_m_tgpos(y);
+    else y = -x * vgre_m_tgpos(-x);
+    if (neg) y = -y;
+    return pi / (y * z);
 }
 // ---- the CUDA names (codegen maps a double call to these)
 inline vgre_dbl vgre_m_log2(vgre_dbl x) { return vgre_m_log2_10(x, false); }

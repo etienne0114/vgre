@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double lgamma / tgamma, printf of a pointer, recursion,
+// kernels outside it (double sincos, printf of a pointer, recursion,
 // __shared__ in a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -1612,6 +1612,18 @@ extern "C" __global__ void si64atomic(unsigned long long* out, const long long* 
 // double: binary64 in software on the GPU (the soft-double prelude, msl_codegen.cpp). Operands
 // mix specials (+-0, subnormals, infinities, NaNs, values at the conversion limits, rounding
 // ties) with random bit patterns and ranges; results are bit-exact with the CPU tiers' doubles.
+// sin(pi x), cos(pi x) on the host (C23's sinpi/cospi are not in every libm): x reduced exactly
+// to a multiple of 1/2 and |d| <= 1/4, so pi * d rounds once
+static double sinCosPi(double x, bool cosine) {
+    if (!std::isfinite(x)) return std::nan("");
+    const double r = std::fmod(x, 2.0), q = std::nearbyint(2.0 * r), d = r - 0.5 * q;
+    const int k = (((int)q % 4) + 4 + (cosine ? 1 : 0)) % 4;
+    const double s = std::sin(3.14159265358979323846 * d), c = std::cos(3.14159265358979323846 * d);
+    const double v = k == 0 ? s : k == 1 ? c : k == 2 ? -s : -c;
+    return v != 0.0 ? v : cosine ? 0.0 : std::copysign(0.0, x);
+}
+static double sinPi(double x) { return sinCosPi(x, false); }
+static double cosPi(double x) { return sinCosPi(x, true); }
 static double dblGen(std::mt19937_64& r) {
     uint64_t u;
     double x;
@@ -1746,10 +1758,11 @@ extern "C" __global__ void dconv(const double* a, const long long* l, const unsi
         Case c = base;
         c.name = "dmath";
         c.src = R"(
-extern "C" __global__ void dmath(const double* a, const double* b, const double* m, double* o, int n) {
+extern "C" __global__ void dmath(const double* a, const double* b, const double* m, double* o, double* og,
+                                  int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
   double x = a[i], y = b[i], u = m[i];
-  int k = 32 * i;
+  int k = 36 * i;
   o[k] = exp(u); o[k + 1] = exp2(u); o[k + 2] = exp10(u); o[k + 3] = expm1(u);
   o[k + 4] = log(x); o[k + 5] = log2(x); o[k + 6] = log10(x); o[k + 7] = log1p(x);
   o[k + 8] = pow(x, y); o[k + 9] = sin(x); o[k + 10] = cos(x); o[k + 11] = tan(x);
@@ -1758,6 +1771,10 @@ extern "C" __global__ void dmath(const double* a, const double* b, const double*
   o[k + 20] = acosh(x); o[k + 21] = atanh(u); o[k + 22] = cbrt(x); o[k + 23] = rcbrt(x);
   o[k + 24] = rsqrt(x); o[k + 25] = hypot(x, y); o[k + 26] = fmod(x, y); o[k + 27] = remainder(x, y);
   o[k + 28] = erf(u); o[k + 29] = erfc(u); o[k + 30] = pow(u, y); o[k + 31] = exp(-u * u) * (2.0 + sin(u));
+  o[k + 32] = sinpi(x); o[k + 33] = cospi(x); o[k + 34] = sinpi(u); o[k + 35] = cospi(u * 0.125);
+  double g = x > -23.0001 && x < -2.2637 ? -x : x;   // lgamma: not near its zeros between the poles
+  og[4 * i] = lgamma(g); og[4 * i + 1] = lgamma(-23.5 - fabs(u)); og[4 * i + 2] = tgamma(u * 0.25);
+  og[4 * i + 3] = tgamma(y);
 })";
         // x: every range and the specials; y: the same, or small (pow, fmod); u: moderate
         // values, where the functions are neither 0, 1 nor infinite
@@ -1768,24 +1785,31 @@ extern "C" __global__ void dmath(const double* a, const double* b, const double*
             if (i % 3 == 0) a[(size_t)i] = std::fabs(a[(size_t)i]);   // pow: positive bases
             m[(size_t)i] = i % 4 == 0 ? dblGen(r) : U(r) * (i % 4 == 1 ? 1.0 : i % 4 == 2 ? 30.0 : 700.0);
         }
-        c.bufs = {wordsOf(a), wordsOf(b), wordsOf(m), std::vector<uint32_t>((size_t)64 * n, 0)};
-        c.order = {0, 1, 2, 3, -1};
-        c.isFloat.assign(4, false);
-        c.dblNan.assign(4, true);
-        c.dblUlps = {0, 0, 0, 4};   // each within 2 ulps of the exact result, the host's libm too
+        c.bufs = {wordsOf(a), wordsOf(b), wordsOf(m), std::vector<uint32_t>((size_t)72 * n, 0),
+                  std::vector<uint32_t>((size_t)8 * n, 0)};
+        c.order = {0, 1, 2, 3, 4, -1};
+        c.isFloat.assign(5, false);
+        c.dblNan.assign(5, true);
+        // each within 2 ulps of the exact result, the host's libm too; lgamma and tgamma within
+        // 4 and 3 ulps of it (fdlibm's and 4.3BSD's algorithms), the host's to some ulps more
+        c.dblUlps = {0, 0, 0, 4, 16};
         c.host = [n](std::vector<std::vector<uint32_t>>& h) {   // no CPU tier offers all of these
             auto in = [&](int bi, int i) { double v; std::memcpy(&v, &h[(size_t)bi][(size_t)2 * i], 8); return v; };
             for (int i = 0; i < n; ++i) {
                 const double x = in(0, i), y = in(1, i), u = in(2, i);
-                const double r[32] = {std::exp(u), std::exp2(u), std::pow(10.0, u), std::expm1(u), std::log(x),
+                const double r[36] = {std::exp(u), std::exp2(u), std::pow(10.0, u), std::expm1(u), std::log(x),
                                       std::log2(x), std::log10(x), std::log1p(x), std::pow(x, y), std::sin(x),
                                       std::cos(x), std::tan(x), std::asin(u), std::acos(u), std::atan(x),
                                       std::atan2(x, y), std::sinh(u), std::cosh(u), std::tanh(u), std::asinh(x),
                                       std::acosh(x), std::atanh(u), std::cbrt(x), 1.0 / std::cbrt(x),
                                       1.0 / std::sqrt(x), std::hypot(x, y), std::fmod(x, y), std::remainder(x, y),
                                       std::erf(u), std::erfc(u), std::pow(u, y),
-                                      std::exp(-u * u) * (2.0 + std::sin(u))};
-                std::memcpy(&h[3][(size_t)64 * i], r, sizeof r);
+                                      std::exp(-u * u) * (2.0 + std::sin(u)), sinPi(x), cosPi(x), sinPi(u),
+                                      cosPi(u * 0.125)};
+                std::memcpy(&h[3][(size_t)72 * i], r, sizeof r);
+                const double rg[4] = {std::lgamma(x > -23.0001 && x < -2.2637 ? -x : x),
+                                      std::lgamma(-23.5 - std::fabs(u)), std::tgamma(u * 0.25), std::tgamma(y)};
+                std::memcpy(&h[4][(size_t)8 * i], rg, sizeof rg);
             }
         };
         g_cases.push_back(c);
@@ -2026,11 +2050,12 @@ int main() {
     printfCase(device);
     textureCases(device);
     hotAtomics(device, 1 << 13);
+    hotAtomics(device, 1 << 15);   // one lock per thread ran past the CI GPU's watchdog here
 
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
     const Out outside[] = {
-        {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = lgamma(o[threadIdx.x]); }", "double lgamma"},
+        {"extern \"C\" __global__ void d(double* o) { sincos(o[0], o + 1, o + 2); }", "double sincos"},
         {"extern \"C\" __global__ void d(double* o) { atomicMax(o, 1.0); }", "on a double"},
         {"struct P { int a; };\n"
          "extern \"C\" __global__ void d(unsigned* o, const P* p) { o[threadIdx.x] = __match_any_sync(0xffffffffu, p[0]); }",
@@ -2065,7 +2090,8 @@ int main() {
             const size_t body = msl.find("kernel void vgre_k(");
             const std::string k = body == std::string::npos ? std::string() : msl.substr(body);
             const bool split = k.find("vgre_split64(") != std::string::npos;
-            const bool locked = k.find("vgre_rmw64(") != std::string::npos && k.find("vgre_locks") != std::string::npos;
+            // (device memory: the SIMD-group-shared acquisition, vgre_rmw64d)
+            const bool locked = k.find("vgre_rmw64d(") != std::string::npos && k.find("vgre_locks") != std::string::npos;
             CHECK(ok && split == f.split && locked == f.locked, std::string("64-bit atomic form: ") + f.src + " " + err);
         }
         std::string msl, err;

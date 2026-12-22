@@ -200,8 +200,8 @@ struct of the value's two 32-bit words that only the prelude's functions compute
 conversion fails the Metal compiler), with add/sub/mul/div/sqrt/fma rounded as SoftFloat rounds
 them, on 32-bit integer operations only (Apple's Metal compiler fails loops carrying 64-bit
 integers); an atomic add on a double runs under the 64-bit atomics' lock. The double
-transcendentals (`exp`, `log`, `pow`, `sin`, `atan2`, `erf`, `fmod`, … — all but `lgamma`,
-`tgamma`, `sincos`, `sinpi`, `cospi`) are FreeBSD msun's (fdlibm's) algorithms on those
+transcendentals (`exp`, `log`, `pow`, `sin`, `atan2`, `erf`, `fmod`, `sinpi`, `lgamma`,
+`tgamma`, … — all but `sincos`, `sincospi`) are FreeBSD msun's (fdlibm's) algorithms on those
 operations, written once in `tools/msl_double_math.dsl` with a type `D` and decimal literals;
 `tools/gen_msl_double_math.py` turns them into `msl_double_math.inc`, where `D` is the soft
 double (whose operators call the soft operations) and each literal its bits. Since every soft

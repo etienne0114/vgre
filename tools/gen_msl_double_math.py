@@ -36,6 +36,7 @@ inline uint vgre_dlw(vgre_dbl a) { return a.lo; }
 inline vgre_dbl vgre_dsethw(vgre_dbl a, int h) { return vgre_dmk(as_type<uint>(h), a.lo); }
 inline vgre_dbl vgre_dsetlw(vgre_dbl a, uint l) { return vgre_dmk(a.hi, l); }
 inline int vgre_m_toi(vgre_dbl a) { return vgre_d2i(a, int(0x80000000u), 0x7fffffff); }
+inline vgre_dbl vgre_m_tof(vgre_dbl a) { return vgre_f2d(vgre_d2f(a)); }   // rounded to float
 """
 
 

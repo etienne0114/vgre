@@ -931,7 +931,10 @@ inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an a
     //    borrow passed to the high word (vgre_split64);
     //  * every other one: a read-modify-write under a spin lock, a word of the lock buffer
     //    (hashed from the address in device memory; per threadgroup for threadgroup memory).
-    //    Only the first active lane of a SIMD-group (simd_is_first) tries at a time, and it
+    //    In device memory the lanes of a SIMD-group on one word pair share a lock acquisition
+    //    (vgre_rmw64g: their operations applied in lane order, values and old values passed
+    //    by shuffles); in threadgroup memory (one lock per threadgroup), and for that shared
+    //    acquisition, only the first active lane of a SIMD-group (simd_is_first) tries at a time, and it
     //    takes, uses and releases the lock in the same loop iteration, so a lane never waits
     //    on a lane of its own SIMD-group (Apple GPUs give those no forward-progress
     //    guarantee). The loop carries the value as two 32-bit words and computes on them
@@ -1014,6 +1017,56 @@ inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an a
             "        }\n"
             "    }\n"
             "    return old;\n"
+            "}\n"
+            // Device memory: the lanes of a SIMD-group on the same word pair take the lock once
+            // between them. The first active lane takes it and reads the value; the group
+            // applies its lanes' operations in lane order — each value fetched with a shuffle,
+            // each lane's old value the running result before its own — and the first lane
+            // writes the last result and releases the lock: the same values as one lane at a
+            // time in lane order, for one lock and two fences instead of one per lane. Lanes
+            // on other words take the next rounds. (The shuffles run on every active lane,
+            // outside the first lane's branch, so the group stays converged for them.)
+            "inline uint2 vgre_rmw64g(thread const vgre_ctx& ctx, device atomic_uint* w, uint op, uint2 v, uint2 nv, bool sgn) {\n"
+            "    const uint2 key = as_type<uint2>(ulong((device const uchar*)w - (device const uchar*)ctx.locks));\n"
+            "    device atomic_uint* lk = ctx.locks + vgre_lock_dev(ctx, (device const uchar*)w);\n"
+            "    uint2 res = uint2(0u);\n"
+            "    bool done = false;\n"
+            "    while (!done) {\n"
+            "        const uint2 lead = simd_broadcast_first(key);\n"
+            "        const bool mine = lead.x == key.x && lead.y == key.y;\n"
+            "        uint m = uint(static_cast<simd_vote::vote_t>(simd_ballot(mine)));\n"
+            "        uint got = 0u;\n"
+            "        uint2 old = uint2(0u);\n"
+            "        if (simd_is_first()) {\n"
+            "            uint e = 0u;\n"
+            "            if (atomic_compare_exchange_weak_explicit(lk, &e, 1u, memory_order_relaxed, memory_order_relaxed)) {\n"
+            "                VGRE_FENCE64();\n"
+            "                old = uint2(atomic_load_explicit(w, memory_order_relaxed), atomic_load_explicit(w + 1, memory_order_relaxed));\n"
+            "                got = 1u;\n"
+            "            }\n"
+            "        }\n"
+            "        if (simd_broadcast_first(got) != 0u) {\n"
+            "            uint2 cur = simd_broadcast_first(old);\n"
+            "            while (m != 0u) {\n"
+            "                const ushort k = ushort(ctz(m));\n"
+            "                m &= m - 1u;\n"
+            "                const uint2 vk = simd_shuffle(v, k), nk = simd_shuffle(nv, k);\n"
+            "                if (ctx.lane == uint(k)) res = cur;\n"
+            "                cur = vgre_op64w(op, cur, vk, nk, sgn);\n"
+            "            }\n"
+            "            if (simd_is_first()) {\n"
+            "                atomic_store_explicit(w, cur.x, memory_order_relaxed);\n"
+            "                atomic_store_explicit(w + 1, cur.y, memory_order_relaxed);\n"
+            "                VGRE_FENCE64();\n"
+            "                atomic_store_explicit(lk, 0u, memory_order_relaxed);\n"
+            "            }\n"
+            "            done = mine;\n"
+            "        }\n"
+            "    }\n"
+            "    return res;\n"
+            "}\n"
+            "inline ulong vgre_rmw64d(thread const vgre_ctx& ctx, device atomic_uint* w, uint op, ulong v, ulong nv, bool sgn) {\n"
+            "    return as_type<ulong>(vgre_rmw64g(ctx, w, op, as_type<uint2>(v), as_type<uint2>(nv), sgn));\n"
             "}\n"
             "template <typename W> inline ulong vgre_rmw64(thread const vgre_ctx& ctx, uint li, W w, uint op, ulong v,"
             " ulong nv, bool sgn) {\n"
@@ -1587,9 +1640,8 @@ private:
             return true;
         }
         usedLocked64_ = true;
-        const std::string li = pe.sp == Sp::Device
-            ? "vgre_lock_dev(ctx, (device const uchar*)(" + v[0].s + "))" : std::string("vgre_lock_grp(ctx)");
-        r.s = "as_type<" + T + ">(vgre_rmw64(ctx, " + li + ", " + words + ", " + tail + ")";
+        if (pe.sp == Sp::Device) r.s = "as_type<" + T + ">(vgre_rmw64d(ctx, " + words + ", " + tail + ")";
+        else r.s = "as_type<" + T + ">(vgre_rmw64(ctx, vgre_lock_grp(ctx), " + words + ", " + tail + ")";
         return true;
     }
 
@@ -1607,10 +1659,11 @@ private:
         }
         usedLocked64_ = true;
         const std::string words = std::string("(") + spName(pe.sp) + " atomic_uint*)(" + v[0].s + ")";
-        const std::string li = pe.sp == Sp::Device
-            ? "vgre_lock_dev(ctx, (device const uchar*)(" + v[0].s + "))" : std::string("vgre_lock_grp(ctx)");
-        r.s = "vgre_dbits(vgre_rmw64w(ctx.locks + " + li + ", " + words + ", " + op + ", vgre_dvec(" + val +
-              "), uint2(0u), false))";
+        if (pe.sp == Sp::Device)
+            r.s = "vgre_dbits(vgre_rmw64g(ctx, " + words + ", " + op + ", vgre_dvec(" + val + "), uint2(0u), false))";
+        else
+            r.s = "vgre_dbits(vgre_rmw64w(ctx.locks + vgre_lock_grp(ctx), " + words + ", " + op + ", vgre_dvec(" + val +
+                  "), uint2(0u), false))";
         return true;
     }
 
@@ -1831,8 +1884,10 @@ private:
             {"tanh", {"vgre_m_tanh", 1}}, {"asinh", {"vgre_m_asinh", 1}}, {"acosh", {"vgre_m_acosh", 1}},
             {"atanh", {"vgre_m_atanh", 1}}, {"cbrt", {"vgre_m_cbrt", 1}}, {"rcbrt", {"vgre_m_rcbrt", 1}},
             {"rsqrt", {"vgre_m_rsqrt", 1}}, {"hypot", {"vgre_m_hypot", 2}}, {"fmod", {"vgre_m_fmod", 2}},
-            {"remainder", {"vgre_m_remainder", 2}}, {"erf", {"vgre_m_erf1", 1}}, {"erfc", {"vgre_m_erfc", 1}}};
-        static const std::set<std::string> kRejected = {"lgamma", "tgamma", "sincos", "sinpi", "cospi"};
+            {"remainder", {"vgre_m_remainder", 2}}, {"erf", {"vgre_m_erf1", 1}}, {"erfc", {"vgre_m_erfc", 1}},
+            {"sinpi", {"vgre_m_sinpi", 1}}, {"cospi", {"vgre_m_cospi", 1}}, {"lgamma", {"vgre_m_lgamma", 1}},
+            {"tgamma", {"vgre_m_tgamma", 1}}};
+        static const std::set<std::string> kRejected = {"sincos", "sincospi"};
         auto it = kDbl.find(n);
         if (it == kDbl.end() && !kRejected.count(n)) return false;
         auto v = args(e);
