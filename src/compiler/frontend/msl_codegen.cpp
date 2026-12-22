@@ -283,11 +283,13 @@ public:
     //    borrow passed to the high word (vgre_split64);
     //  * every other one: a read-modify-write under a spin lock, a word of the lock buffer
     //    (hashed from the address in device memory; per threadgroup for threadgroup memory).
-    //    Only the lowest active lane of a SIMD-group tries at a time, and it takes, uses and
-    //    releases the lock in the same loop iteration, so a lane never waits on a lane of
-    //    its own SIMD-group (Apple GPUs give those no forward-progress guarantee). The old
-    //    value is one snapshot, so min, max, exchange, compare-and-swap and used old values
-    //    are exact. Per-thread memory needs no lock (vgre_plain64).
+    //    Only the first active lane of a SIMD-group (simd_is_first) tries at a time, and it
+    //    takes, uses and releases the lock in the same loop iteration, so a lane never waits
+    //    on a lane of its own SIMD-group (Apple GPUs give those no forward-progress
+    //    guarantee). The loop carries the value as two 32-bit words and computes on them
+    //    (Apple's Metal compiler fails loops that carry 64-bit integers). The old value is
+    //    one snapshot, so min, max, exchange, compare-and-swap and used old values are
+    //    exact. Per-thread memory needs no lock (vgre_plain64).
     static std::string atomic64Prelude() {
         return
             "inline ulong vgre_op64(uint op, ulong o, ulong v, ulong nv, bool sgn) {\n"
@@ -311,27 +313,45 @@ public:
             "    h ^= h >> 15;\n"
             "    return " + std::to_string(kMslGlobalLocks) + "u + (h & " + std::to_string(kMslGroupLocks - 1) + "u);\n"
             "}\n"
-            "template <typename W> inline ulong vgre_rmw64(thread const vgre_ctx& ctx, uint li, W w, uint op, ulong v,"
-            " ulong nv, bool sgn) {\n"
-            "    device atomic_uint* lk = ctx.locks + li;\n"
-            "    ulong old = 0;\n"
+            // the locked loop carries only 32-bit values (Apple's Metal compiler fails loops
+            // that carry 64-bit integers): the value as its two words, the operation on them
+            "inline bool vgre_lt64w(uint2 a, uint2 b, bool sgn) {\n"
+            "    return (sgn ? as_type<int>(a.y) < as_type<int>(b.y) : a.y < b.y) || (a.y == b.y && a.x < b.x);\n"
+            "}\n"
+            "inline uint2 vgre_op64w(uint op, uint2 o, uint2 v, uint2 nv, bool sgn) {\n"
+            "    switch (op) {\n"
+            "        case 0: { const uint lo = o.x + v.x; return uint2(lo, o.y + v.y + (lo < o.x ? 1u : 0u)); }\n"
+            "        case 1: return uint2(o.x - v.x, o.y - v.y - (o.x < v.x ? 1u : 0u));\n"
+            "        case 2: return vgre_lt64w(v, o, sgn) ? v : o;\n"
+            "        case 3: return vgre_lt64w(o, v, sgn) ? v : o;\n"
+            "        case 4: return o & v;\n"
+            "        case 5: return o | v;\n"
+            "        case 6: return o ^ v;\n"
+            "        case 7: return v;\n"
+            "        default: return (o.x == v.x && o.y == v.y) ? nv : o;\n"
+            "    }\n"
+            "}\n"
+            "template <typename W> inline uint2 vgre_rmw64w(device atomic_uint* lk, W w, uint op, uint2 v, uint2 nv, bool sgn) {\n"
+            "    uint2 old = uint2(0u);\n"
             "    bool done = false;\n"
             "    while (!done) {\n"
-            "        const ulong m = ulong(static_cast<simd_vote::vote_t>(simd_ballot(true)));\n"
-            "        if (ulong(ctz(m)) == ulong(ctx.lane)) {\n"
+            "        if (simd_is_first()) {\n"
             "            uint e = 0u;\n"
             "            if (atomic_compare_exchange_weak_explicit(lk, &e, 1u, memory_order_relaxed, memory_order_relaxed)) {\n"
-            "                old = ulong(atomic_load_explicit(w, memory_order_relaxed)) |\n"
-            "                      (ulong(atomic_load_explicit(w + 1, memory_order_relaxed)) << 32);\n"
-            "                const ulong n = vgre_op64(op, old, v, nv, sgn);\n"
-            "                atomic_store_explicit(w, uint(n), memory_order_relaxed);\n"
-            "                atomic_store_explicit(w + 1, uint(n >> 32), memory_order_relaxed);\n"
+            "                old = uint2(atomic_load_explicit(w, memory_order_relaxed), atomic_load_explicit(w + 1, memory_order_relaxed));\n"
+            "                const uint2 n = vgre_op64w(op, old, v, nv, sgn);\n"
+            "                atomic_store_explicit(w, n.x, memory_order_relaxed);\n"
+            "                atomic_store_explicit(w + 1, n.y, memory_order_relaxed);\n"
             "                atomic_store_explicit(lk, 0u, memory_order_relaxed);\n"
             "                done = true;\n"
             "            }\n"
             "        }\n"
             "    }\n"
             "    return old;\n"
+            "}\n"
+            "template <typename W> inline ulong vgre_rmw64(thread const vgre_ctx& ctx, uint li, W w, uint op, ulong v,"
+            " ulong nv, bool sgn) {\n"
+            "    return as_type<ulong>(vgre_rmw64w(ctx.locks + li, w, op, as_type<uint2>(v), as_type<uint2>(nv), sgn));\n"
             "}\n"
             "template <typename W> inline void vgre_split64(W w, uint op, ulong v) {\n"
             "    const uint lo = uint(v), hi = uint(v >> 32);\n"

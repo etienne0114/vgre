@@ -14,15 +14,21 @@ Chronological record of notable changes. The current state of the project is in
     or borrow passed to the high word;
   - every other one runs under a spin lock. A word of a lock buffer (4096 hashed from the
     device address, 1024 per threadgroup) is taken and released in one loop iteration, and
-    only the lowest active lane of a SIMD-group tries each time, so no lane waits on its own
-    SIMD-group. The old value is one snapshot.
+    only the first active lane of a SIMD-group (`simd_is_first`) tries each time, so no lane
+    waits on its own SIMD-group. The old value is one snapshot.
+  - The loop carries the value as two 32-bit words and computes on them: add and sub with
+    carry and borrow, and signed or unsigned compares as word pairs. The first version
+    carried a `ulong` and did `ctz` on a 64-bit ballot; Apple's Metal compiler failed every
+    such kernel ("Compilation failed" creating the pipeline), and the compiler service then
+    failed later kernels too.
   - A kernel with both kinds is generated with every one under the lock.
 - The runtime binds the lock buffer (zeroed words shared by every launch; zeroed again after a
   GPU error) at the index after the kernel's pointer buffers.
 - Checked locally:
   - the generated helpers, compiled as C++ with shims, on 8 threads × 200,000 operations: a
-    split add with carries, locked tickets, a signed max and a compare-and-swap loop are
-    exact; removing the carry or the lock acquisition fails them;
+    a split add with carries, locked tickets, a locked add that carries, a signed max and a
+    compare-and-swap loop are exact; removing a carry, the lock acquisition or the signed
+    compare fails them;
   - translation checks that statements split, that min/max and used old values lock, and that
     a mixed kernel locks everything.
 - `test_metal_backend` gains the Vulkan tier's 64-bit atomic cases on the CI Apple GPU:
