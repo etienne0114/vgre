@@ -2453,7 +2453,7 @@ private:
         body(OpBranchConditional, {fits.id, write, merge});
         label(write);
         const Val first = bin(OpIAdd, VK::U32, base, constU(1));
-        body(OpStore, {slotPtr(first.id), constU(callIdx)});
+        body(OpStore, {slotPtr(first.id), constU(callIdx + 1)});   // 0: a record never written
         for (size_t j = 0; j < words.size(); ++j)
             body(OpStore, {slotPtr(bin(OpIAdd, VK::U32, first.id, constU((uint32_t)j + 1)).id), words[j].id});
         branch(merge);

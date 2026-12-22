@@ -176,8 +176,10 @@ again on the CPU tier. `VGRE_METAL_NO_COPY=0` restores the copies. `__half` runs
 through the CPU tiers' binary16 codec written in MSL; 64-bit atomics run on 32-bit words (split
 statements, otherwise a per-address spin lock in a runtime-bound lock buffer, one SIMD-group lane
 at a time); `__activemask` is a ballot of the active lanes, and `__match_*_sync` broadcasts one
-lane's value per pass with `simd_shuffle` and ballots the lanes holding it. `double`, `printf`,
-textures and recursion stay on the CPU tiers.
+lane's value per pass with `simd_shuffle` and ballots the lanes holding it; `printf` appends
+records to a buffer bound after the lock buffer, formatted on the host after the launch by the
+code the Vulkan tier uses (`common::emitDevicePrintfRecords`). `double`, textures and recursion
+stay on the CPU tiers.
 
 **Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and
 executable memory live in `vgre/compiler/frontend/x64_emitter.h`, shared with the HLO

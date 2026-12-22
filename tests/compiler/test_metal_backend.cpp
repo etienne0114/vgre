@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double, printf, recursion, __shared__ in
+// kernels outside it (double, printf of a pointer, recursion, __shared__ in
 // a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -10,6 +10,7 @@
 // Skips (77) on an Apple platform without a Metal device.
 #undef NDEBUG
 #include "vgre/api/vgre_c_api.h"
+#include "vgre/common/device_printf.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
 #include "vgre/core/runtime_engine.h"
@@ -78,6 +79,7 @@ struct Case {
 };
 
 static std::vector<Case> g_cases;
+
 
 static void runCase(Case& c, bool device) {
     std::string msl, err;
@@ -180,6 +182,87 @@ static void setEnv(const char* name, const char* value) {
 #else
     if (value) setenv(name, value, 1); else unsetenv(name);
 #endif
+}
+
+// Device printf (as the Vulkan tier's test): every argument type (int, unsigned, char/short,
+// long long, float, __half, a string literal), the returned argument count,
+// a call in a helper and in a loop; the GPU's lines (formatted from its records, in the
+// order the device reserved them) must be the compiled tier's, each thread's in program
+// order. Then a small buffer: whole records are kept, the rest dropped, none cut.
+static void printfCase(bool device) {
+    const char* src = R"(
+__device__ void note(int i, float x) { printf("note %d %.3f\n", i, x); }
+extern "C" __global__ void pf(int* r, const float* x, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  unsigned u = 0xF0000000u + i; long long big = -1234567890123LL * i; short sh = (short)(i * 1000);
+  int k = printf("i=%d u=%u x=%08x big=%lld ubig=%llu f=%g e=%.4e c=%c sh=%hd s=%s h=%f\n", i, u, u, big,
+                 (unsigned long long)big, x[i], x[i] * 1e10f, 'A' + i % 26, sh, "lit", __half2float(__float2half(x[i])));
+  r[i] = k;
+  if (i % 7 == 0) note(i, x[i]);
+  for (int j = 0; j < i % 3; ++j) printf("loop %d.%d\n", i, j);
+  __half hv = __float2half(x[i] * 0.25f);
+  if (i % 5 == 0) printf("half %d %.5f\n", i, hv);
+})";
+    std::string msl, err;
+    const bool tr = fe::MetalKernel::translate(src, "pf", msl, err);
+    CHECK(tr, "printf: translates to MSL: " + err);
+    if (!tr || !device) return;
+    const int n = 300;
+    std::mt19937 rng(77);
+    std::vector<float> x(n);
+    std::uniform_real_distribution<float> U(-100, 100);
+    for (auto& v : x) v = U(rng);
+    auto runTier = [&](bool gpu, std::vector<std::string>& lines, std::vector<int>& r) {
+        lines.clear();
+        r.assign(n, -1);
+        vgre::common::setDevicePrintfSink([&](const std::string& t) { lines.push_back(t); });
+        int nn = n;
+        int* pr = r.data();
+        const float* px = x.data();
+        void* a[] = {&pr, &px, &nn};
+        std::string e;
+        if (gpu) {
+            auto k = fe::MetalKernel::compileSource(src, "pf", e);
+            CHECK(k != nullptr, "printf kernel on the Metal tier: " + e);
+            Arena arena;
+            arena.add(r.data(), r.size() * 4);
+            arena.add(x.data(), x.size() * 4);
+            std::string why;
+            const bool ok = k && k->launch({(n + 63) / 64, 1, 1}, {64, 1, 1}, a, 3, 0, arena.resolver(), &why);
+            CHECK(ok, "printf Metal launch: " + why);
+        } else {
+            auto k = fe::CompiledKernel::compileSource(src, "pf", e);
+            CHECK(k && k->launch({(n + 63) / 64, 1, 1}, {64, 1, 1}, a, 3, 0), "printf CPU launch: " + e);
+        }
+        vgre::common::setDevicePrintfSink({});
+    };
+    std::vector<std::string> gl, cl;
+    std::vector<int> gr, cr;
+    runTier(true, gl, gr);
+    runTier(false, cl, cr);
+    std::vector<std::string> gs = gl, cs = cl;
+    std::sort(gs.begin(), gs.end());
+    std::sort(cs.begin(), cs.end());
+    std::printf("printf       %zu GPU lines, %zu CPU lines, %s\n", gl.size(), cl.size(), gs == cs ? "same" : "DIFFERENT");
+    for (size_t l = 0, shown = 0; l < std::min(gs.size(), cs.size()) && shown < 3; ++l)
+        if (gs[l] != cs[l]) { std::printf("  gpu: %s  cpu: %s", gs[l].c_str(), cs[l].c_str()); ++shown; }
+    CHECK(gs == cs && gr == cr, "printf: the GPU's lines and return values are the CPU tier's");
+    bool ordered = true;
+    for (int i = 0; i < n && ordered; ++i) {
+        int last = -1;
+        for (const std::string& l : gl) {
+            int a, b;
+            if (std::sscanf(l.c_str(), "loop %d.%d", &a, &b) == 2 && a == i) { ordered &= b == last + 1; last = b; }
+        }
+    }
+    CHECK(ordered, "printf: one thread's lines in program order");
+    setEnv("VGRE_METAL_PRINTF_BYTES", "4096");
+    runTier(true, gl, gr);
+    setEnv("VGRE_METAL_PRINTF_BYTES", nullptr);
+    bool whole = true;
+    for (const auto& l : gl) whole &= std::find(cl.begin(), cl.end(), l) != cl.end();
+    std::printf("printf       a 4 KiB buffer kept %zu whole lines of %zu\n", gl.size(), cl.size());
+    CHECK(whole && !gl.empty() && gl.size() < cl.size(), "printf: a full buffer keeps whole records only");
 }
 
 static void buildCases() {
@@ -1024,6 +1107,7 @@ int main() {
     std::printf("Metal device: %s\n", device ? dev.c_str() : ("none (" + dev + ")").c_str());
 
     for (Case& c : g_cases) runCase(c, device);
+    printfCase(device);
 
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
@@ -1035,7 +1119,7 @@ int main() {
          "not a 32-bit int, float or 64-bit int"},
         {"extern \"C\" __global__ void d(long long* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
          "not a 32-bit int or float"},
-        {"extern \"C\" __global__ void d(int* o) { printf(\"%d\\n\", o[0]); }", "printf"},
+        {"extern \"C\" __global__ void d(int* o) { printf(\"%p\\n\", o); }", "printf of a pointer"},
         {"__device__ int f(int x) { return x ? f(x - 1) + 1 : 0; }\n"
          "extern \"C\" __global__ void d(int* o) { o[0] = f(o[0]); }", "recursion"},
         {"__device__ void h(int* o) { __shared__ int s[4]; s[0] = 1; o[0] = s[0]; }\n"

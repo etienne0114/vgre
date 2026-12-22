@@ -4,6 +4,26 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal tier: device `printf`
+
+- `printf` runs on the Metal tier, in kernels and `__device__` helpers. Each call is a
+  generated function that reserves its record's words with an atomic add on the record
+  buffer's count and, when the record fits, writes the call's index and the argument words
+  (C's variadic promotions: `int`, `unsigned`, 64-bit integers as two words, `float` and
+  `__half` as the float's bits; a string literal stays on the host). The host formats the records after the launch,
+  in the order the GPU reserved them; one thread's lines keep program order. The buffer is
+  1 MiB (CUDA's default `cudaLimitPrintfFifoSize`; `VGRE_METAL_PRINTF_BYTES` changes it), and a
+  record that does not fit is dropped whole. Nothing is printed for a launch the GPU fails, so
+  a launch that then runs on the CPU tier prints once.
+- The Vulkan and Metal tiers share the record format and its formatter
+  (`common::DevicePrintfCall`, `emitDevicePrintfRecords`, `devicePrintfBufferBytes` in
+  `device_printf.h`). A record's first word is now the call's index + 1, so a record the full
+  buffer never received (its words still zero) ends the output; before, such a record could
+  print as call 0 with zero arguments when the buffer filled mid-reservation.
+- `test_metal_backend` runs the Vulkan tier's printf test on the Apple GPU: every argument
+  type, the returned count, a helper and a loop, the lines equal to the compiled tier's, each
+  thread's in program order, and a 4 KiB buffer keeping whole records only.
+
 ## 2026-12-22 — Metal tier: `__activemask`, `__match_any_sync`, `__match_all_sync`
 
 - The Metal tier runs `__activemask()` (a ballot of the SIMD-group's active lanes),

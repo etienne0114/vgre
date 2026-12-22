@@ -26,6 +26,7 @@
 #define VGRE_COMPILER_FRONTEND_SPIRV_CODEGEN_H
 
 #include "vgre/compiler/frontend/ast.h"
+#include "vgre/common/device_printf.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"   // Extent
 
 #include <cstdint>
@@ -107,14 +108,7 @@ struct SpirvKernel {
     // Device printf: calls append records to an extra storage buffer at `printfBinding`
     // (word 0 the word count, then per record its call index and argument words, in the
     // order the device's atomic gave them); the launch formats them on the host.
-    struct PrintfCall {
-        std::string fmt;
-        // per argument: 0 int, 1 unsigned, 2 long long, 3 unsigned long long, 4 float (its
-        // bits, widened to double on the host), 6 double, 7 a string literal (index into
-        // `literals`, no words)
-        std::vector<uint8_t> kinds;
-        std::vector<std::string> literals;
-    };
+    using PrintfCall = common::DevicePrintfCall;
     std::vector<PrintfCall> printfs;
     bool exactMath = false;           // compiled in exact-math mode (launch declines inexact textures)
     int printfBinding = -1;

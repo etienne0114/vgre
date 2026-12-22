@@ -88,6 +88,7 @@ public:
     bool usedLocked64() const { return usedLocked64_; }
 
     void run(const Kernel& k, MslKernel& out) {
+        out_ = &out;
         if (!k.isGlobal) reject("'" + k.name + "' is not a __global__ kernel");
         if (k.params.size() > (size_t)kMslArgBuffer) reject("more than 30 kernel parameters");
         inKernel_ = true;
@@ -142,13 +143,20 @@ public:
             out.lockBuffer = buffers;
             sig += "device atomic_uint* vgre_locks [[buffer(" + std::to_string(buffers) + ")]], ";
         }
+        if (!out.printfs.empty()) {   // device printf's record buffer: the index after those
+            const int idx = buffers + (usedLocked64_ ? 1 : 0);
+            if (idx >= kMslArgBuffer) reject("no buffer index left for printf's records");
+            out.printfBuffer = idx;
+            sig += "device atomic_uint* vgre_pf [[buffer(" + std::to_string(idx) + ")]], ";
+        }
         sig += "uint3 vgre_tid [[thread_position_in_threadgroup]], uint3 vgre_bid [[threadgroup_position_in_grid]], "
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
-        out.source = prelude() + structs_ + makers_ + protos_ + bodies_ + sig + " {\n" +
+        out.source = prelude() + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
                      "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
-                     (usedLocked64_ ? "vgre_locks" : "nullptr") + "};\n" +
+                     (usedLocked64_ ? "vgre_locks" : "nullptr") + ", " + (out.printfs.empty() ? "nullptr" : "vgre_pf") +
+                     "};\n" +
                      hoisted_ + decls + body + "}\n";
         out.entry = "vgre_k";
         out.dynamicShared = dynShared_;
@@ -157,7 +165,8 @@ public:
 
 private:
     const Module& m_;
-    std::string structs_, makers_, protos_, bodies_, hoisted_;
+    std::string structs_, makers_, printfFns_, protos_, bodies_, hoisted_;
+    MslKernel* out_ = nullptr;
     std::set<std::string> structDone_, makerDone_;
     std::map<std::string, std::pair<bool, std::string>> helpers_;   // key → (finished, emitted name)
     std::vector<std::map<std::string, Var>> scopes_;
@@ -176,7 +185,7 @@ private:
             "#include <metal_atomic>\n"
             "using namespace metal;\n"
             "struct vgre_ctx { uint3 threadIdx; uint3 blockIdx; uint3 blockDim; uint3 gridDim; uint lane;"
-            " device atomic_uint* locks; };\n"
+            " device atomic_uint* locks; device atomic_uint* pf; };\n"
             // CUDA's shuffles over `w`-lane segments of a 32-lane SIMD-group: a source lane
             // outside the caller's segment leaves the caller's own value (PTX shfl.sync)
             "template <typename T> inline T vgre_shfl(T v, uint src, uint w, uint lane) {\n"
@@ -883,6 +892,7 @@ private:
             return true;
         }
         if (warpBuiltin(e, r)) { warp_ = true; return true; }
+        if (n == "printf") { r = printfCall(e); return true; }
         if (n == "__syncthreads") {
             arity(e, 0);
             r.s = "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)";
@@ -1056,6 +1066,78 @@ private:
             return H(kOne.at(n) + "(" + x + ")");
         }
         return false;
+    }
+
+    // Device printf: a function per call reserves the record's words with an atomic add on
+    // the buffer's count and, when the record fits, writes the call's index + 1 and the
+    // argument words (a record that does not fit is dropped whole, as CUDA drops output past
+    // its FIFO); the host formats the records after the launch with the CPU tiers' printf.
+    // Arguments are promoted as C variadics promote them (to int, unsigned, 64-bit, and
+    // float or __half sent as the float's bits, widened to double on the host); a string
+    // literal stays on the host.
+    R printfCall(const Expr& e) {
+        if (e.args.empty() || e.args[0]->kind != Expr::StrLit)
+            reject("printf needs a string-literal format as its first argument");
+        common::DevicePrintfCall pc;
+        pc.fmt = e.args[0]->str;
+        std::string params, words, call;
+        int nw = 0, na = 0;
+        for (size_t i = 1; i < e.args.size(); ++i) {
+            const Expr& a = *e.args[i];
+            if (a.kind == Expr::StrLit) {
+                pc.kinds.push_back(7);
+                pc.literals.push_back(a.str);
+                continue;
+            }
+            const R v = arith(expr(a));   // a __half: its float value, as on the CPU tiers
+            if (isPtrLike(v.e)) reject("printf of a pointer (a GPU buffer offset, not an address)");
+            const Type t = valueType(v.e);
+            if (t.base == Type::Struct) reject("printf of a struct");
+            const std::string an = "a" + std::to_string(na++);
+            std::string pt;
+            auto word = [&](const std::string& w) {
+                words += "        atomic_store_explicit(r + " + std::to_string(++nw) + ", " + w + ", memory_order_relaxed);\n";
+            };
+            if (t.base == Type::Float) {
+                pc.kinds.push_back(4);
+                pt = "float";
+                word("as_type<uint>(" + an + ")");
+            } else if (t.base == Type::Long) {
+                pc.kinds.push_back(t.isUnsigned ? 3 : 2);
+                pt = t.isUnsigned ? "ulong" : "long";
+                word("uint(as_type<ulong>(" + an + "))");
+                word("uint(as_type<ulong>(" + an + ") >> 32)");
+            } else if (t.base == Type::Int && t.isUnsigned) {
+                pc.kinds.push_back(1);
+                pt = "uint";
+                word(an);
+            } else if (isIntBase(t.base)) {   // bool, char, short (either signedness), int: int
+                pc.kinds.push_back(0);
+                pt = "int";
+                word("as_type<uint>(" + an + ")");
+            } else {
+                reject("printf of a value of this type");
+            }
+            params += ", " + pt + " " + an;
+            call += ", (" + pt + ")(" + v.s + ")";
+        }
+        const size_t idx = out_->printfs.size();
+        const std::string f = "vgre_printf" + std::to_string(idx);
+        const std::string n = std::to_string(nw + 1) + "u";
+        printfFns_ += "inline int " + f + "(device atomic_uint* pf" + params + ") {\n"
+                      "    const uint base = atomic_fetch_add_explicit(pf, " + n + ", memory_order_relaxed);\n"
+                      "    const uint cap = atomic_load_explicit(pf + 1, memory_order_relaxed);\n"
+                      "    if (base <= cap && " + n + " <= cap - base) {\n"
+                      "        device atomic_uint* r = pf + 2 + base;\n"
+                      "        atomic_store_explicit(r, " + std::to_string(idx + 1) + "u, memory_order_relaxed);\n" +
+                      words + "    }\n"
+                      "    return " + std::to_string(pc.kinds.size()) + ";\n"
+                      "}\n";
+        out_->printfs.push_back(std::move(pc));
+        R r;
+        r.s = f + "(ctx.pf" + call + ")";
+        r.e.t = mk(Type::Int);
+        return r;
     }
 
     // Warp intrinsics as SIMD-group functions (Apple GPUs run 32-wide SIMD-groups, formed
@@ -1260,7 +1342,7 @@ private:
             case Expr::Call:     return call(e);
             case Expr::Cast:     return cast(e);
             case Expr::Ternary:  return ternary(e);
-            case Expr::StrLit:   reject("string literals (device printf is not in the Metal subset)");
+            case Expr::StrLit:   reject("a string literal outside printf");
         }
         reject("unknown expression");
     }

@@ -2,7 +2,9 @@
 
 #include "vgre/common/device_printf.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <mutex>
@@ -262,6 +264,43 @@ bool decodePtxString(const std::string& operand, std::string& bytes) {
         bytes.push_back((char)((hi << 4) | lo));
     }
     return true;
+}
+
+void emitDevicePrintfRecords(const std::vector<DevicePrintfCall>& calls, const uint32_t* w, size_t used) {
+    size_t i = 0;
+    while (i < used) {
+        const uint32_t tag = w[i++];
+        if (tag == 0 || tag > calls.size()) break;   // a record the full buffer never received
+        const DevicePrintfCall& pc = calls[tag - 1];
+        std::vector<PrintfArg> args;
+        size_t lit = 0;
+        for (uint8_t k : pc.kinds) {
+            const size_t need = k == 7 ? 0 : (k == 2 || k == 3 || k == 6) ? 2 : 1;
+            if (i + need > used) return;
+            uint64_t v = need ? w[i] : 0;
+            if (need == 2) v |= (uint64_t)w[i + 1] << 32;
+            i += need;
+            switch (k) {
+                case 0: args.push_back(PrintfArg::i32((int32_t)v)); break;
+                case 1: args.push_back(PrintfArg::u32((uint32_t)v)); break;
+                case 2: args.push_back(PrintfArg::i64((int64_t)v)); break;
+                case 3: args.push_back(PrintfArg::u64(v)); break;
+                case 4: { float f; const uint32_t b = (uint32_t)v; std::memcpy(&f, &b, 4); args.push_back(PrintfArg::f64(f)); break; }
+                case 6: { double d; std::memcpy(&d, &v, 8); args.push_back(PrintfArg::f64(d)); break; }
+                default: args.push_back(PrintfArg::ptr((uint64_t)(uintptr_t)pc.literals[lit++].c_str())); break;
+            }
+        }
+        devicePrintf(pc.fmt, args.data(), args.size());
+    }
+}
+
+size_t devicePrintfBufferBytes(const char* envVar) {
+    size_t bytes = 1u << 20;
+    if (const char* e = std::getenv(envVar); e && *e) {
+        const unsigned long long v = std::strtoull(e, nullptr, 10);
+        if (v >= 64) bytes = (size_t)v;
+    }
+    return bytes / 4 * 4;
 }
 
 }  // namespace common

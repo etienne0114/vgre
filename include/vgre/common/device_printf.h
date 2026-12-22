@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace vgre {
 namespace common {
@@ -57,6 +58,26 @@ int devicePrintfPacked(const char* fmt, const uint8_t* args);
 /// notebook, or a test). Pass an empty function to restore stdout. The sink is
 /// called with one complete printf call's text at a time, serialized.
 void setDevicePrintfSink(std::function<void(const std::string&)> sink);
+
+/// One printf call of a GPU kernel (the Vulkan and Metal tiers): the kernel appends a record
+/// per call to a buffer of 32-bit words — the call's index + 1 (0: never written), then
+/// its arguments' words — and the host formats the records after the launch.
+struct DevicePrintfCall {
+    std::string fmt;
+    // per argument: 0 int, 1 unsigned, 2 long long, 3 unsigned long long (two words, low
+    // first), 4 float (its bits, widened to double here), 6 double (two words), 7 a string
+    // literal (index into `literals`, no words)
+    std::vector<uint8_t> kinds;
+    std::vector<std::string> literals;
+};
+
+/// Format and write the records in `words[0 .. used)` in order. Stops at a record that was
+/// never written (the buffer filled while it was reserved) or that runs past `used`.
+void emitDevicePrintfRecords(const std::vector<DevicePrintfCall>& calls, const uint32_t* words, size_t used);
+
+/// A GPU tier's printf buffer size in bytes: the environment variable `envVar` if set
+/// (at least 64), else 1 MiB (CUDA's default cudaLimitPrintfFifoSize), a multiple of 4.
+size_t devicePrintfBufferBytes(const char* envVar);
 
 /// Strings embedded in generated PTX (`vgreprintf` format / `%s` literals) are
 /// carried as `x<hex bytes>` operands so the PTX stays self-contained and

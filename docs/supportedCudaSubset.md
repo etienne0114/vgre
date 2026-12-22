@@ -360,8 +360,15 @@ kernel or launch the Metal tier declines. The Metal subset:
   precise math, then rounded to half). Atomics on `__half` stay on the CPU tiers (which lack
   them too). A copied NaN keeps its payload on the GPU, as on CUDA; the CPU tiers quieten it.
 
-Kernels with `double` (types or unsuffixed literals), `printf`, textures or surfaces stay on
-the CPU tiers.
+- Device `printf` (in kernels and helpers) with `int`, `unsigned`, `char`/`short`/`bool`
+  (promoted to `int`), `long long` / `unsigned long long`, `float`, `__half` and string-literal arguments,
+  returning the argument count: each call appends a record to a buffer (1 MiB, CUDA's default
+  FIFO size; `VGRE_METAL_PRINTF_BYTES` changes it) that the host formats after the launch with
+  the CPU tiers' printf, in the order the GPU reserved the records; a record that does not fit
+  is dropped whole, as CUDA drops output past its FIFO.
+
+Kernels with `double` (types or unsuffixed literals), `printf` of a pointer or a struct,
+textures or surfaces stay on the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 
 Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in

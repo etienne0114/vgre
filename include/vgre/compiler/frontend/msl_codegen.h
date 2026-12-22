@@ -24,6 +24,7 @@
 #ifndef VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 #define VGRE_COMPILER_FRONTEND_MSL_CODEGEN_H
 
+#include "vgre/common/device_printf.h"
 #include "vgre/compiler/frontend/ast.h"
 
 #include <cstddef>
@@ -54,6 +55,11 @@ struct MslKernel {
     bool warp = false;           // uses warp intrinsics: needs 32-wide SIMD-groups
     int lockBuffer = -1;         // buffer index of the 64-bit atomics' lock words (kMslLockWords
                                  // zeroed 32-bit words, shared by every launch), or -1
+    // Device printf: buffer index of the record buffer (word 0: the words reserved, word 1:
+    // the words available for records, records from word 2; see common::DevicePrintfCall),
+    // or -1; the calls, indexed by a record's first word - 1.
+    int printfBuffer = -1;
+    std::vector<common::DevicePrintfCall> printfs;
 };
 
 // The argument block's buffer index; pointer parameters take indices 0, 1, … below it.

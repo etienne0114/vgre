@@ -506,6 +506,24 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         }
         r.msg<void>(enc, "setBuffer:offset:atIndex:", locks, (NSUInteger)0, (NSUInteger)mk.lockBuffer);
     }
+    // Device printf: a zeroed record buffer per launch (word 1: the words records may use).
+    id printfBuf = nullptr;
+    uint32_t* printfWords = nullptr;
+    size_t printfCap = 0;
+    if (mk.printfBuffer >= 0) {
+        printfCap = common::devicePrintfBufferBytes("VGRE_METAL_PRINTF_BYTES") / 4;
+        printfBuf = r.msg<id>(r.device, "newBufferWithLength:options:", (NSUInteger)((printfCap + 2) * 4), (NSUInteger)0);
+        if (!printfBuf) {
+            r.msg<void>(enc, "endEncoding");
+            releaseOwned();
+            r.release(placeholder);
+            return decline("no Metal buffer for printf's records");
+        }
+        printfWords = static_cast<uint32_t*>(r.msg<void*>(printfBuf, "contents"));
+        std::memset(printfWords, 0, (printfCap + 2) * 4);
+        printfWords[1] = (uint32_t)printfCap;
+        r.msg<void>(enc, "setBuffer:offset:atIndex:", printfBuf, (NSUInteger)0, (NSUInteger)mk.printfBuffer);
+    }
     if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
     const MTLSize g{grid.x, grid.y, grid.z}, t{block.x, block.y, block.z};
     r.msg<void>(enc, "dispatchThreadgroups:threadsPerThreadgroup:", g, t);
@@ -529,8 +547,14 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
         releaseOwned();
         r.release(placeholder);
+        r.release(printfBuf);
         return decline(m);
     }
+    // the records, in the order the GPU reserved them (none after an error: the launch then
+    // runs on the CPU tier, or fails)
+    if (printfWords)
+        common::emitDevicePrintfRecords(mk.printfs, printfWords + 2, std::min<size_t>(printfWords[0], printfCap));
+    r.release(printfBuf);
     for (size_t j = 0; j < allocs.size(); ++j)
         if (allocs[j].write && !allocs[j].res && !allocs[j].inPlace)
             std::memcpy(const_cast<void*>(allocs[j].base), r.msg<void*>(bufs[j], "contents"), allocs[j].bytes);
