@@ -64,8 +64,8 @@ static std::vector<std::string> splitParams(std::string p) {
 }
 
 // Where VGRE_HOST_ARGS is allowed. A call's operands must all be its pointer arguments:
-//  - files whose calls reach device memory through handles (cuDNN's backend, graph, RNN
-//    and attention APIs, cufftXt) keep VGRE_HOST_ACCESS();
+//  - files whose calls reach device memory through handles (cuDNN's backend, graph and
+//    attention APIs, cufftXt) keep VGRE_HOST_ACCESS();
 //  - so do calls taking a handle that holds device pointers (cuSPARSE's generic-API
 //    descriptors — not its SpGEMM / SpSV / SpSM algorithm descriptors, whose state VGRE
 //    keeps in host vectors and flags (cusparse_state.h, SpGEMMState), cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
@@ -73,9 +73,9 @@ static std::vector<std::string> splitParams(std::string p) {
 //  - and every pointer parameter must point to plain values (numbers, complex, half; void
 //    for data) — a pointer to a struct or a handle may lead to more device memory.
 static const std::regex kArgsExcludedFile(
-    R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cudnn_rnn|cufft_xt)\.cpp$)");
+    R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cufft_xt)\.cpp$)");
 static const std::regex kHoldsPointers(
-    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
+    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnn(Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
 static const std::regex kValuePointee(
     R"(^(void|bool|char|short|int|long|long long|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t)$)");
 
@@ -87,12 +87,16 @@ static const std::regex kValuePointee(
 //   NCCL: the communicator as vgre_nccl::comm(c), which syncs nothing — during a call it
 //   holds the other ranks' buffers, which their own calls synced before publishing them,
 //   and a rank writes only its own buffers (nccl_internal.h)
-//   cuDNN dropout: the descriptor as vgre_dnn::dropout(d), which syncs nothing — forward and
-//   backward never read its `states` buffer; set / restore take `states` as an argument
+//   cuDNN dropout and RNN: the descriptors as vgre_dnn::dropout(d) / vgre_dnn::rnn(d), which
+//   sync nothing — dropout forward and backward never read its `states` buffer (set / restore
+//   take `states` as an argument), an RNN descriptor holds no device memory; tensor, filter
+//   and RNN-data descriptors (or host arrays of them) hold only shapes and are not named
 struct OperandMacro {
     const char* macro;
     std::regex file, descr;
     std::vector<std::string> wrappers;
+    // descriptors of the library that hold no device memory (and host arrays of them): not named
+    std::regex hostOnly = std::regex("$^");
 };
 static const std::vector<OperandMacro>& operandMacros() {
     static const std::vector<OperandMacro> m = {
@@ -103,7 +107,8 @@ static const std::vector<OperandMacro>& operandMacros() {
         {"VGRE_NCCL_OPERANDS(", std::regex(R"(^src/api/nccl/[^/]*\.cpp$)"),
          std::regex(R"(\bncclComm_t\b)"), {"vgre_nccl::comm("}},
         {"VGRE_DNN_OPERANDS(", std::regex(R"(^src/api/cudnn/[^/]*\.cpp$)"),
-         std::regex(R"(\bcudnnDropoutDescriptor_t\b)"), {"vgre_dnn::dropout("}},
+         std::regex(R"(\bcudnn(Dropout|RNN)Descriptor_t\b)"), {"vgre_dnn::dropout(", "vgre_dnn::rnn("},
+         std::regex(R"(\bcudnn(Tensor|Filter|RNNData)Descriptor_t\b)")},
     };
     return m;
 }
@@ -159,6 +164,7 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
             if (!wrapped) return "descriptor '" + name + "' is not wrapped in " + std::string(om->macro) + ")";
             continue;
         }
+        if (om && std::regex_search(p, om->hostOnly) && std::count(p.begin(), p.end(), '*') <= 1) continue;
         if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;

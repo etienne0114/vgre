@@ -300,7 +300,7 @@ cudnnStatus_t cudnnCreateRNNDescriptor(cudnnRNNDescriptor_t* desc) {
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnDestroyRNNDescriptor(cudnnRNNDescriptor_t desc) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(desc));
     delete (RNNDesc*)desc;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -314,7 +314,7 @@ cudnnStatus_t cudnnSetRNNDescriptor(
     cudnnRNNMode_t mode,
     cudnnDataType_t /*dataType*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(desc), vgre_dnn::dropout(dropoutDesc));
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     auto* d = (RNNDesc*)desc;
     d->hiddenSize = hiddenSize;
@@ -328,13 +328,13 @@ cudnnStatus_t cudnnSetRNNDescriptor(
 // When enabled: i/f gates see c_{t-1} via p_i/p_f; o gate sees c_t via p_o.
 // Peephole weights occupy 3*H floats appended after standard weights per layer.
 cudnnStatus_t cudnnRNNSetPeephole(cudnnRNNDescriptor_t desc, int enable) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(desc));
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     static_cast<RNNDesc*>(desc)->peephole = (enable != 0);
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnRNNGetPeephole(cudnnRNNDescriptor_t desc, int* enable) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(desc), enable);
     if (!desc || !enable) return CUDNN_STATUS_INVALID_VALUE;
     *enable = static_cast<RNNDesc*>(desc)->peephole ? 1 : 0;
     return CUDNN_STATUS_SUCCESS;

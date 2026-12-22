@@ -6,7 +6,7 @@
 //   - a chain of launches uploads each input once and downloads only at the D2H copy
 //   - a partial H2D copy, a memset and a D2D copy into GPU-written allocations
 //   - a CPU-tier kernel, a cuBLAS call between Metal launches
-//   - library calls syncing only their operands (cuSPARSE, cuDNN dropout, NCCL ranks)
+//   - library calls syncing only their operands (cuSPARSE, cuDNN dropout and RNN, NCCL ranks)
 //   - a Vulkan-tier kernel (MoltenVK, when present) between Metal launches, both ways
 //   - an allocation freed while GPU-written, then a new one (possibly at its address)
 //   - managed memory, which stays readable by the host after a synchronize
@@ -24,6 +24,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -63,6 +64,18 @@ int cudnnRestoreDropoutDescriptor(cudnnDropoutDescriptor_t d, cudnnHandle_t h, f
                                   size_t size, unsigned long long seed);
 int cudnnDropoutForward(cudnnHandle_t h, cudnnDropoutDescriptor_t d, cudnnTensorDescriptor_t xDesc, const void* x,
                         cudnnTensorDescriptor_t yDesc, void* y, void* reserve, size_t reserveBytes);
+typedef void* cudnnRNNDescriptor_t;
+int cudnnCreateRNNDescriptor(cudnnRNNDescriptor_t* d);
+int cudnnDestroyRNNDescriptor(cudnnRNNDescriptor_t d);
+int cudnnSetRNNDescriptor(cudnnRNNDescriptor_t d, int hiddenSize, int numLayers, cudnnDropoutDescriptor_t dropout,
+                          int inputMode, int direction, int mode, int dataType);
+int cudnnGetRNNParamsSize(cudnnHandle_t h, cudnnRNNDescriptor_t d, cudnnTensorDescriptor_t xDesc, size_t* bytes,
+                          int dataType);
+int cudnnRNNForwardInference(cudnnHandle_t h, cudnnRNNDescriptor_t d, int seqLength, cudnnTensorDescriptor_t* xDesc,
+                             const void* x, cudnnTensorDescriptor_t hxDesc, const void* hx,
+                             cudnnTensorDescriptor_t cxDesc, const void* cx, void* wDesc, const void* w,
+                             cudnnTensorDescriptor_t* yDesc, void* y, cudnnTensorDescriptor_t hyDesc, void* hy,
+                             cudnnTensorDescriptor_t cyDesc, void* cy, void* workspace, size_t workspaceBytes);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
@@ -422,6 +435,83 @@ int main() {
         cudnnDestroyTensorDescriptor(td);
         cudnnDestroy(dnn);
         for (void* p : {st, st2, in, y1, y2, m1, m2}) vgre_free(p);
+    }
+
+    // 6f4. A cuDNN RNN (an LSTM) syncs its pointer arguments: GPU-written input, weights and
+    //      initial states (copied in by a kernel) are read, GPU-written outputs are written and re-uploaded for the
+    //      next launch, the result is the same call's on host memory, and z stays on the GPU.
+    {
+        const int T = 4, B = 2, I = 8, H = 8;
+        cudnnHandle_t dnn = nullptr;
+        cudnnRNNDescriptor_t rnn = nullptr;
+        std::vector<cudnnTensorDescriptor_t> xd(T), yd(T);
+        cudnnTensorDescriptor_t hd = nullptr;
+        bool made = cudnnCreate(&dnn) == 0 && cudnnCreateRNNDescriptor(&rnn) == 0 &&
+                    cudnnSetRNNDescriptor(rnn, H, 1, nullptr, 0, 0, 2 /* LSTM */, 0) == 0 &&
+                    cudnnCreateTensorDescriptor(&hd) == 0 && cudnnSetTensor4dDescriptor(hd, 0, 0, B, H, 1, 1) == 0;
+        for (int t = 0; t < T; ++t)
+            made = made && cudnnCreateTensorDescriptor(&xd[(size_t)t]) == 0 &&
+                   cudnnSetTensor4dDescriptor(xd[(size_t)t], 0, 0, B, I, 1, 1) == 0 &&
+                   cudnnCreateTensorDescriptor(&yd[(size_t)t]) == 0 &&
+                   cudnnSetTensor4dDescriptor(yd[(size_t)t], 0, 0, B, H, 1, 1) == 0;
+        size_t wBytes = 0;
+        CHECK(made && cudnnGetRNNParamsSize(dnn, rnn, xd[0], &wBytes, 0) == 0 && wBytes <= kBytes,
+              "cuDNN RNN descriptors");
+        // host values (the reference runs on host memory)
+        std::vector<float> rx(N, 0.0f), rw(N, 0.0f), rh(N, 0.0f), rc(N, 0.0f);
+        for (int i = 0; i < T * B * I; ++i) rx[(size_t)i] = (float)((i % 7) - 3) * 0.1f;
+        for (size_t i = 0; i < wBytes / sizeof(float); ++i) rw[i] = (float)((int)(i % 5) - 2) * 0.05f;
+        for (int i = 0; i < B * H; ++i) { rh[(size_t)i] = 0.01f * (float)(i % 4); rc[(size_t)i] = -0.02f * (float)(i % 3); }
+        std::vector<float> ry(N, 0.0f), rhy(N, 0.0f), rcy(N, 0.0f);
+        CHECK(cudnnRNNForwardInference(dnn, rnn, T, xd.data(), rx.data(), hd, rh.data(), hd, rc.data(), nullptr,
+                                       rw.data(), yd.data(), ry.data(), hd, rhy.data(), hd, rcy.data(), nullptr, 0) == 0,
+              "RNN on host memory");
+        void *gx = nullptr, *gw = nullptr, *gh = nullptr, *gc = nullptr, *gy = nullptr, *ghy = nullptr, *gcy = nullptr;
+        CHECK(vgre_malloc(&gx, kBytes) == VGRE_SUCCESS && vgre_malloc(&gw, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gh, kBytes) == VGRE_SUCCESS && vgre_malloc(&gc, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gy, kBytes) == VGRE_SUCCESS && vgre_malloc(&ghy, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gcy, kBytes) == VGRE_SUCCESS,
+              "malloc RNN buffers");
+        for (void* p : {gx, gw, gh, gc, gy, ghy, gcy}) h2d(p, std::vector<float>(N, 0.0f));
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        // the inputs exist only on the GPU (a kernel copies them in; the host copies hold
+        // zeros), the outputs are GPU-written
+        void* stage = nullptr;
+        CHECK(vgre_malloc(&stage, kBytes) == VGRE_SUCCESS, "malloc staging");
+        const std::pair<const std::vector<float>*, void*> ins[] = {{&rx, gx}, {&rw, gw}, {&rh, gh}, {&rc, gc}};
+        for (const auto& in : ins) { h2d(stage, *in.first); CHECK(copyWords(stage, in.second), "copy an RNN input on the GPU"); }
+        vgre_free(stage);
+        CHECK(saxpy(1.0f, dx, gy) && saxpy(1.0f, dx, ghy) && saxpy(1.0f, dx, gcy), "launches on the RNN outputs");
+        CHECK(cudnnRNNForwardInference(dnn, rnn, T, xd.data(), gx, hd, gh, hd, gc, nullptr, gw, yd.data(), gy, hd, ghy,
+                                       hd, gcy, nullptr, 0) == 0,
+              "RNN on GPU-written memory");
+        CHECK(saxpy(1.0f, dx, gy), "launch on the RNN output");
+        uint64_t upR0, downR0, heldR0;
+        stats(upR0, downR0, heldR0);
+        CHECK(same(d2h(dz), wantZ, "z after the RNN"), "z after the RNN");
+        uint64_t upR1, downR1, heldR1;
+        stats(upR1, downR1, heldR1);
+        CHECK(downR1 - downR0 == 1, "z was still on the GPU after the RNN call");
+        const std::vector<float> oy = d2h(gy), ohy = d2h(ghy), ocy = d2h(gcy);
+        bool ok = true;
+        for (int i = 0; i < T * B * H && ok; ++i)
+            if (oy[(size_t)i] != ry[(size_t)i] + hx[(size_t)i]) {
+                std::printf("  RNN y[%d] is %g, expected %g\n", i, oy[(size_t)i], ry[(size_t)i] + hx[(size_t)i]);
+                ok = false;
+            }
+        for (int i = 0; i < B * H && ok; ++i)
+            if (ohy[(size_t)i] != rhy[(size_t)i] || ocy[(size_t)i] != rcy[(size_t)i]) {
+                std::printf("  RNN hy/cy[%d] are %g %g, expected %g %g\n", i, ohy[(size_t)i], ocy[(size_t)i],
+                            rhy[(size_t)i], rcy[(size_t)i]);
+                ok = false;
+            }
+        CHECK(ok && ry[0] != 0.0f, "an LSTM on GPU-written allocations");
+        for (int t = 0; t < T; ++t) { cudnnDestroyTensorDescriptor(xd[(size_t)t]); cudnnDestroyTensorDescriptor(yd[(size_t)t]); }
+        cudnnDestroyTensorDescriptor(hd);
+        cudnnDestroyRNNDescriptor(rnn);
+        cudnnDestroy(dnn);
+        for (void* p : {gx, gw, gh, gc, gy, ghy, gcy}) vgre_free(p);
     }
 
     // 6f2. An NCCL all-reduce over two ranks (threads) syncs only each rank's own buffers:

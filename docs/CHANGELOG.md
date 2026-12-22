@@ -4,6 +4,23 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cuDNN RNN calls sync only their operands on GPU-resident memory
+
+- The RNN API (legacy and `Ex` forward / backward-data / backward-weights, `cudnnRNNForward`,
+  size queries, RNN and RNN-data descriptors) brought all GPU-written data back to the host on
+  every call. An RNN descriptor holds no device memory and tensor, filter and RNN-data
+  descriptors hold only shapes and host arrays, so each call now syncs only its pointer
+  arguments (data, weights, hidden / cell states, reserve space), with the RNN descriptor
+  named as `vgre_dnn::rnn(d)`. 19 more entry points sync this way (498).
+- `ApiHostAccessHooks`: an operand macro can list descriptor types that hold no device memory
+  (they need not be named, even as host arrays), and the list of handles that hold device
+  pointers now names cuDNN's descriptor types rather than every `cudnnRNN*_t` (it caught the
+  `cudnnRNNMode_t` and `cudnnRNNDataLayout_t` enums).
+- `test_vulkan_residency` / `test_metal_residency` run an LSTM whose input, weights and initial
+  states exist only on the GPU (a kernel copies them in) into GPU-written outputs, against the
+  same call on host memory: dropping any one of the seven operands from the hook fails it, and
+  so does the old full sync.
+
 ## 2026-12-22 — cuDNN dropout: caller-owned generator state, restore, precise sync
 
 - `cudnnDestroyDropoutDescriptor` called `free()` on the `states` buffer the caller passed to
@@ -101,6 +118,10 @@ Chronological record of notable changes. The current state of the project is in
   compiled tier: 364,553 values, 0 differences. `test_metal_backend` gains `darith`, `dcmp`,
   `dconv`, `dloop`, `dmixed`, `datomic`, `dfn`, `dsum` and `dshfl` and a double line in its
   `printf` kernel.
+- On the CI's Apple GPU (run 51031754138) every double case matches after two fixes the local
+  C++ harness could not see: Apple's compiler takes no struct in `as_type` (the double -> 64-bit
+  integer conversions now reinterpret a `uint2`) and `half` is a type name there, not a
+  variable name. The harness now rejects both.
 - Found on the way: the CPU tiers' conversions to `bool` were wrong (next entry, fixed).
 
 ## 2026-12-22 — Metal tier: textures and surfaces

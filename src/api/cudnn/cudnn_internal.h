@@ -871,14 +871,20 @@ struct cudnnRNNData_st {
 };
 typedef cudnnRNNData_st* cudnnRNNDataDescriptor_t;
 
-// GPU-resident memory (vgre/core/device_residency.h) at a dropout call: the call syncs its
-// pointer arguments and names the dropout descriptor as vgre_dnn::dropout(d), which syncs
-// nothing — forward and backward never read the descriptor's `states` buffer (the seed is
-// kept in the descriptor), and the calls that do (set / restore) take it as an argument.
+// GPU-resident memory (vgre/core/device_residency.h) at a dropout or RNN call: the call syncs
+// its pointer arguments and names the dropout / RNN descriptor as vgre_dnn::dropout(d) /
+// vgre_dnn::rnn(d), which sync nothing — forward and backward never read a dropout
+// descriptor's `states` buffer (the seed is kept in the descriptor; set / restore take
+// `states` as an argument), and an RNN descriptor holds no device memory. Tensor, filter and
+// RNN-data descriptors (and host arrays of them) hold only shapes and host arrays.
 namespace vgre_dnn {
 struct DropoutOperand {};
 inline DropoutOperand dropout(cudnnDropoutDescriptor_t) { return {}; }
 inline void hostOperand(const DropoutOperand&) {}
+// An RNN descriptor holds sizes, the mode and a dropout descriptor (RNNDesc): nothing to sync.
+struct RnnOperand {};
+inline RnnOperand rnn(cudnnRNNDescriptor_t) { return {}; }
+inline void hostOperand(const RnnOperand&) {}
 template <typename T>
 inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
 template <typename... A>

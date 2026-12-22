@@ -280,7 +280,7 @@ cudnnStatus_t cudnnGetRNNWorkspaceSize(
     cudnnHandle_t, cudnnRNNDescriptor_t rnnDesc, int T,
     cudnnTensorDescriptor_t* xDesc, size_t* s)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), s);
     if (!s) return CUDNN_STATUS_INVALID_VALUE;
     if (!rnnDesc || !xDesc || T <= 0) { *s = 0; return CUDNN_STATUS_SUCCESS; }
     auto* rd = (RNNDesc*)rnnDesc;
@@ -295,7 +295,7 @@ cudnnStatus_t cudnnGetRNNTrainingReserveSize(
     cudnnHandle_t, cudnnRNNDescriptor_t rnnDesc, int T,
     cudnnTensorDescriptor_t* xDesc, size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), sizeInBytes);
     if (!sizeInBytes||!rnnDesc||!xDesc) return CUDNN_STATUS_INVALID_VALUE;
     auto* rd=(RNNDesc*)rnnDesc;
     int H=rd->hiddenSize, B=((TensorDesc*)xDesc[0])->n, nL=rd->numLayers;
@@ -308,7 +308,7 @@ cudnnStatus_t cudnnGetRNNParamsSize(
     cudnnHandle_t, cudnnRNNDescriptor_t rnnDesc,
     cudnnTensorDescriptor_t xDesc, size_t* sizeInBytes, cudnnDataType_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), sizeInBytes);
     if (!sizeInBytes||!rnnDesc||!xDesc) return CUDNN_STATUS_INVALID_VALUE;
     auto* rd=(RNNDesc*)rnnDesc; auto* td=(TensorDesc*)xDesc;
     int H=rd->hiddenSize, I=td->c*td->h*td->w, nL=rd->numLayers;
@@ -329,7 +329,7 @@ cudnnStatus_t cudnnRNNForwardInference(
     cudnnTensorDescriptor_t, void* cy,
     void*, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, cx, w, y, hy, cy);
     if (!rnnDesc||!xDesc||!x||!yDesc||!y||!w) return CUDNN_STATUS_INVALID_VALUE;
     (void)hxDesc;
     auto* rd=(RNNDesc*)rnnDesc;
@@ -352,7 +352,7 @@ cudnnStatus_t cudnnRNNForwardTraining(
     void*, size_t,
     void* rsv, size_t rsvSz)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, cx, w, y, hy, cy, rsv);
     if (!rnnDesc||!xDesc||!x||!yDesc||!y||!w) return CUDNN_STATUS_INVALID_VALUE;
     auto* rd=(RNNDesc*)rnnDesc;
     auto* xt=(TensorDesc*)xDesc[0];
@@ -378,7 +378,7 @@ cudnnStatus_t cudnnRNNBackwardData(
     cudnnTensorDescriptor_t, void* dcx,
     void*, size_t, void* rsv, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), y, dy, dhy, dcy, w, hx, cx, dx, dhx, dcx, rsv);
     if (!rnnDesc||!dy||!dx||!w||!rsv) return CUDNN_STATUS_INVALID_VALUE;
     (void)hxDesc; (void)y; (void)yDesc; (void)dyDesc; (void)dxDesc;
     auto* rd=(RNNDesc*)rnnDesc;
@@ -574,7 +574,7 @@ cudnnStatus_t cudnnRNNBackwardWeights(
     cudnnFilterDescriptor_t, void* dw,
     void* rsv, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, y, dw, rsv);
     if (!rnnDesc||!xDesc||!x||!y||!dw||!rsv) return CUDNN_STATUS_INVALID_VALUE;
     (void)hxDesc; (void)yDesc;
     auto* rd=(RNNDesc*)rnnDesc;
@@ -689,14 +689,14 @@ cudnnStatus_t cudnnRNNBackwardWeights(
 
 // ── RNNData descriptor (for Ex variants) ────────────────────────────────────
 cudnnStatus_t cudnnCreateRNNDataDescriptor(cudnnRNNDataDescriptor_t* d) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS();
     if (!d) return CUDNN_STATUS_INVALID_VALUE;
     *d = new cudnnRNNData_st();
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnDestroyRNNDataDescriptor(cudnnRNNDataDescriptor_t d) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS();
     delete d;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -711,7 +711,7 @@ cudnnStatus_t cudnnSetRNNDataDescriptor(
     const int* seqLengthArray,
     void* paddingFill)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(seqLengthArray, paddingFill);
     if (!d || !seqLengthArray) return CUDNN_STATUS_INVALID_VALUE;
     d->dataType     = dataType;
     d->layout       = layout;
@@ -805,7 +805,7 @@ cudnnStatus_t cudnnRNNForwardInferenceEx(
     void*, size_t,
     void*, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, cx, w, y, hy, cy);
     return rnn_forward_ex(rnnDesc, xD, x, hxDesc, hx, cxDesc, cx,
                           wDesc, w, yD, y, hyDesc, hy, cyDesc, cy,
                           nullptr, 0);
@@ -825,7 +825,7 @@ cudnnStatus_t cudnnRNNForwardTrainingEx(
     void* rsv, size_t rsvSz,
     void*, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, cx, w, y, hy, cy, rsv);
     return rnn_forward_ex(rnnDesc, xD, x, hxDesc, hx, cxDesc, cx,
                           wDesc, w, yD, y, hyDesc, hy, cyDesc, cy,
                           rsv, rsvSz);
@@ -849,7 +849,7 @@ cudnnStatus_t cudnnRNNBackwardDataEx(
     void* rsv, size_t rsvSz,
     void*, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), y, dy, dhy, dcy, w, hx, cx, dx, dhx, dcx, rsv);
     if (!rnnDesc || !dy || !dx || !w || !rsv) return CUDNN_STATUS_INVALID_VALUE;
     (void)y; (void)dxD;
     auto* rd = (RNNDesc*)rnnDesc;
@@ -1035,7 +1035,7 @@ cudnnStatus_t cudnnRNNBackwardWeightsEx(
     cudnnFilterDescriptor_t, void* dw,
     void*, size_t)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, hx, y, rsv, dw);
     if (!rnnDesc || !x || !y || !dw || !rsv) return CUDNN_STATUS_INVALID_VALUE;
     (void)hx;
     auto* rd = (RNNDesc*)rnnDesc;
@@ -1155,7 +1155,7 @@ cudnnStatus_t cudnnRNNForward(
     size_t workSpaceSize, void* /*workSpace*/,
     size_t reserveSpaceSize, void* reserveSpace)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::rnn(rnnDesc), x, y, hx, hy, cx, cy, weightSpace, reserveSpace);
     if (!rnnDesc || !xDesc || !x || !yDesc || !y || !weightSpace)
         return CUDNN_STATUS_INVALID_VALUE;
     (void)hDesc; (void)cDesc; (void)weightSpaceSize; (void)workSpaceSize;
