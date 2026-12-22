@@ -6,7 +6,7 @@
 //   - a chain of launches uploads each input once and downloads only at the D2H copy
 //   - a partial H2D copy, a memset and a D2D copy into GPU-written allocations
 //   - a CPU-tier kernel, a cuBLAS call between Metal launches
-//   - library calls syncing only their operands (cuSPARSE, cuDNN dropout and RNN, NCCL ranks)
+//   - library calls syncing only their operands (cuSPARSE, cuDNN dropout, RNN and attention, NCCL ranks)
 //   - a Vulkan-tier kernel (MoltenVK, when present) between Metal launches, both ways
 //   - an allocation freed while GPU-written, then a new one (possibly at its address)
 //   - managed memory, which stays readable by the host after a synchronize
@@ -76,6 +76,20 @@ int cudnnRNNForwardInference(cudnnHandle_t h, cudnnRNNDescriptor_t d, int seqLen
                              cudnnTensorDescriptor_t cxDesc, const void* cx, void* wDesc, const void* w,
                              cudnnTensorDescriptor_t* yDesc, void* y, cudnnTensorDescriptor_t hyDesc, void* hy,
                              cudnnTensorDescriptor_t cyDesc, void* cy, void* workspace, size_t workspaceBytes);
+typedef void* cudnnMultiHeadAttnDescriptor_t;
+int cudnnCreateMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t* d);
+int cudnnDestroyMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t d);
+int cudnnSetMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t d, int mode, int numHeads, int headDim, int modelDim,
+                                    int seqLen, int batchSize, float scaling);
+int cudnnMultiHeadAttnForward(cudnnHandle_t h, cudnnMultiHeadAttnDescriptor_t d, int seqLen, int batchSize,
+                              const void* weights, cudnnTensorDescriptor_t qDesc, const void* q,
+                              cudnnTensorDescriptor_t kDesc, const void* k, cudnnTensorDescriptor_t vDesc, const void* v,
+                              cudnnTensorDescriptor_t oDesc, void* o, void* workspace, size_t workspaceBytes);
+int cudnnMultiHeadAttnBackwardWeights(cudnnHandle_t h, cudnnMultiHeadAttnDescriptor_t d, int seqLen, int batchSize,
+                                      cudnnTensorDescriptor_t qDesc, const void* q, cudnnTensorDescriptor_t kDesc,
+                                      const void* k, cudnnTensorDescriptor_t vDesc, const void* v,
+                                      cudnnTensorDescriptor_t doDesc, const void* dout, void* dw, void* workspace,
+                                      size_t workspaceBytes);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
@@ -512,6 +526,93 @@ int main() {
         cudnnDestroyRNNDescriptor(rnn);
         cudnnDestroy(dnn);
         for (void* p : {gx, gw, gh, gc, gy, ghy, gcy}) vgre_free(p);
+    }
+
+    // 6f5. Multi-head attention: forward and backward-weights sync their pointer arguments,
+    //      and backward-weights also the weights the descriptor kept from the forward call
+    //      (weights and inputs change on the GPU in between). Inputs exist only on the GPU, outputs are
+    //      GPU-written, the results are the same calls' on host memory, and z stays on the GPU.
+    {
+        const int T = 3, B = 2, D = 8, nW = 4 * D * D + 4 * D, nX = T * B * D;
+        cudnnHandle_t dnn = nullptr;
+        cudnnMultiHeadAttnDescriptor_t ad = nullptr;
+        cudnnTensorDescriptor_t td = nullptr;
+        CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateMultiHeadAttnDescriptor(&ad) == 0 &&
+                  cudnnSetMultiHeadAttnDescriptor(ad, 0, 1, D, D, T, B, 0.35f) == 0 &&
+                  cudnnCreateTensorDescriptor(&td) == 0 && cudnnSetTensor4dDescriptor(td, 0, 0, T, B, D, 1) == 0,
+              "cuDNN attention descriptors");
+        std::vector<float> rw(N, 0.0f), rq(N, 0.0f), rk(N, 0.0f), rv(N, 0.0f), rdo(N, 0.0f);
+        for (int i = 0; i < nW; ++i) rw[(size_t)i] = 0.03f * (float)((i % 9) - 4);
+        for (int i = 0; i < nX; ++i) {
+            rq[(size_t)i] = 0.1f * (float)((i % 5) - 2);
+            rk[(size_t)i] = 0.07f * (float)((i % 7) - 3);
+            rv[(size_t)i] = 0.05f * (float)((i % 11) - 5);   // rows differ: q and k reach dw
+            rdo[(size_t)i] = 0.02f * (float)((i % 6) - 2);
+        }
+        // the reference on host memory: forward, the weights and inputs change, backward-weights
+        std::vector<float> hw = rw, ro(N, 0.0f), rdw(N, 0.0f);
+        CHECK(cudnnMultiHeadAttnForward(dnn, ad, T, B, hw.data(), td, rq.data(), td, rk.data(), td, rv.data(), td,
+                                        ro.data(), nullptr, 0) == 0,
+              "attention forward on host memory");
+        // a small change (x would saturate the softmax, and a one-hot A has no gradient for q, k)
+        std::vector<float> rs(N), hq = rq, hk = rk, hv = rv;
+        for (int i = 0; i < N; ++i) rs[(size_t)i] = 0.01f * (float)((i % 13) - 6);
+        for (int i = 0; i < N; ++i) {
+            hw[(size_t)i] = rs[(size_t)i] + hw[(size_t)i];
+            hq[(size_t)i] = rs[(size_t)i] + hq[(size_t)i];
+            hk[(size_t)i] = rs[(size_t)i] + hk[(size_t)i];
+            hv[(size_t)i] = rs[(size_t)i] + hv[(size_t)i];
+        }
+        CHECK(cudnnMultiHeadAttnBackwardWeights(dnn, ad, T, B, td, hq.data(), td, hk.data(), td, hv.data(), td,
+                                                rdo.data(), rdw.data(), nullptr, 0) == 0,
+              "attention backward-weights on host memory");
+        void *gw = nullptr, *gq = nullptr, *gk = nullptr, *gv = nullptr, *gdo = nullptr, *go = nullptr, *gdw = nullptr,
+             *stage = nullptr, *gs = nullptr;
+        CHECK(vgre_malloc(&gw, kBytes) == VGRE_SUCCESS && vgre_malloc(&gq, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gk, kBytes) == VGRE_SUCCESS && vgre_malloc(&gv, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gdo, kBytes) == VGRE_SUCCESS && vgre_malloc(&go, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gdw, kBytes) == VGRE_SUCCESS && vgre_malloc(&stage, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gs, kBytes) == VGRE_SUCCESS,
+              "malloc attention buffers");
+        h2d(gs, rs);
+        for (void* p : {gw, gq, gk, gv, gdo, go, gdw}) h2d(p, std::vector<float>(N, 0.0f));
+        const std::pair<const std::vector<float>*, void*> ins[] = {{&rw, gw}, {&rq, gq}, {&rk, gk}, {&rv, gv}, {&rdo, gdo}};
+        for (const auto& in : ins) { h2d(stage, *in.first); CHECK(copyWords(stage, in.second), "copy an attention input on the GPU"); }
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, go) && saxpy(1.0f, dx, gdw), "launches on the attention outputs");
+        CHECK(cudnnMultiHeadAttnForward(dnn, ad, T, B, gw, td, gq, td, gk, td, gv, td, go, nullptr, 0) == 0,
+              "attention forward on GPU-written memory");
+        CHECK(saxpy(1.0f, gs, gw) && saxpy(1.0f, gs, gq) && saxpy(1.0f, gs, gk) && saxpy(1.0f, gs, gv),
+              "the weights and inputs change on the GPU");
+        CHECK(cudnnMultiHeadAttnBackwardWeights(dnn, ad, T, B, td, gq, td, gk, td, gv, td, gdo, gdw, nullptr, 0) == 0,
+              "attention backward-weights on GPU-written memory");
+        CHECK(saxpy(1.0f, dx, go), "launch on the attention output");
+        uint64_t upA0, downA0, heldA0;
+        stats(upA0, downA0, heldA0);
+        CHECK(same(d2h(dz), wantZ, "z after attention"), "z after attention");
+        uint64_t upA1, downA1, heldA1;
+        stats(upA1, downA1, heldA1);
+        CHECK(downA1 - downA0 == 1, "z was still on the GPU after the attention calls");
+        const std::vector<float> oo = d2h(go), odw = d2h(gdw);
+        bool ok = true, nonzero = false;
+        for (int i = 0; i < nX && ok; ++i)
+            if (oo[(size_t)i] != ro[(size_t)i] + hx[(size_t)i]) {
+                std::printf("  attention o[%d] is %g, expected %g\n", i, oo[(size_t)i], ro[(size_t)i] + hx[(size_t)i]);
+                ok = false;
+            }
+        for (int i = 0; i < nW && ok; ++i) {
+            nonzero |= i < D * D && rdw[(size_t)i] != 0.0f;   // dWq (needs q, and k through A)
+            if (odw[(size_t)i] != rdw[(size_t)i]) {
+                std::printf("  attention dw[%d] is %g, expected %g\n", i, odw[(size_t)i], rdw[(size_t)i]);
+                ok = false;
+            }
+        }
+        CHECK(ok && nonzero, "attention forward and backward-weights on GPU-written allocations");
+        cudnnDestroyTensorDescriptor(td);
+        cudnnDestroyMultiHeadAttnDescriptor(ad);
+        cudnnDestroy(dnn);
+        for (void* p : {gw, gq, gk, gv, gdo, go, gdw, stage, gs}) vgre_free(p);
     }
 
     // 6f2. An NCCL all-reduce over two ranks (threads) syncs only each rank's own buffers:

@@ -4,6 +4,21 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cuDNN multi-head attention syncs only its operands on GPU-resident memory
+
+- `cudnnMultiHeadAttnForward`, `...BackwardData` and `...BackwardWeights` (and the descriptor's
+  set / destroy) brought all GPU-written data back on every call. They now sync their tensors
+  and weights, and name the descriptor as `vgre_dnn::attn(d)`, which syncs the one device
+  pointer it holds: the weights its last forward call used, which backward-weights reads.
+  503 entry points sync only their operands.
+- `test_vulkan_residency` / `test_metal_residency` run forward, change the weights and inputs on
+  the GPU, then backward-weights, against the same calls on host memory: dropping the weights,
+  any input, the output, the output gradient or the weight gradient from a hook fails it, as
+  does a descriptor wrapper that syncs nothing or the old full sync. (The first test data left
+  every value row of V equal, so q and k had no gradient and their mutants passed; then a large
+  change saturated the softmax to one-hot with the same effect. The case now checks that the
+  `Wq` gradient is nonzero.)
+
 ## 2026-12-22 — cuDNN RNN calls sync only their operands on GPU-resident memory
 
 - The RNN API (legacy and `Ex` forward / backward-data / backward-weights, `cudnnRNNForward`,

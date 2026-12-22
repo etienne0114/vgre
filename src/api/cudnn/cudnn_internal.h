@@ -871,9 +871,10 @@ struct cudnnRNNData_st {
 };
 typedef cudnnRNNData_st* cudnnRNNDataDescriptor_t;
 
-// GPU-resident memory (vgre/core/device_residency.h) at a dropout or RNN call: the call syncs
-// its pointer arguments and names the dropout / RNN descriptor as vgre_dnn::dropout(d) /
-// vgre_dnn::rnn(d), which sync nothing — forward and backward never read a dropout
+// GPU-resident memory (vgre/core/device_residency.h) at a dropout, RNN or multi-head
+// attention call: the call syncs its pointer arguments and names the dropout / RNN descriptor
+// as vgre_dnn::dropout(d) / vgre_dnn::rnn(d), which sync nothing, and the attention
+// descriptor as vgre_dnn::attn(d), which syncs the weights it keeps — forward and backward never read a dropout
 // descriptor's `states` buffer (the seed is kept in the descriptor; set / restore take
 // `states` as an argument), and an RNN descriptor holds no device memory. Tensor, filter and
 // RNN-data descriptors (and host arrays of them) hold only shapes and host arrays.
@@ -885,6 +886,13 @@ inline void hostOperand(const DropoutOperand&) {}
 struct RnnOperand {};
 inline RnnOperand rnn(cudnnRNNDescriptor_t) { return {}; }
 inline void hostOperand(const RnnOperand&) {}
+// A multi-head attention descriptor keeps the weights of its last forward call, which
+// backward-weights reads: they are synced for reading.
+struct AttnOperand { const void* weights; };
+inline AttnOperand attn(cudnnMultiHeadAttnDescriptor_t d) {
+    return {d ? static_cast<const MultiHeadAttnDesc*>(d)->cachedWeights : nullptr};
+}
+inline void hostOperand(const AttnOperand& a) { ::vgre::core::residency::hostPointer(a.weights); }
 template <typename T>
 inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
 template <typename... A>

@@ -348,7 +348,7 @@ cudnnStatus_t cudnnCreateMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t*
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnDestroyMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t desc) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(desc));
     delete (MultiHeadAttnDesc*)desc;
     return CUDNN_STATUS_SUCCESS;
 }
@@ -359,7 +359,7 @@ cudnnStatus_t cudnnSetMultiHeadAttnDescriptor(
     int /*seqLen*/, int /*batchSize*/,
     float scaling)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(desc));
     if (!desc) return CUDNN_STATUS_INVALID_VALUE;
     auto* d = (MultiHeadAttnDesc*)desc;
     d->numHeads = numHeads;

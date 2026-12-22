@@ -17,7 +17,7 @@ cudnnStatus_t cudnnMultiHeadAttnForward(
     cudnnTensorDescriptor_t oDesc, void* o,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), weights, q, k, v, o);
     if (!attnDesc || !weights || !q || !k || !v || !o) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* ad = (MultiHeadAttnDesc*)attnDesc;
@@ -140,7 +140,7 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardData(
     cudnnTensorDescriptor_t dvDesc, void* dv,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), weights, q, k, v, do_, dq, dk, dv);
     if (!attnDesc || !weights || !q || !k || !v || !do_ || !dq || !dk || !dv)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -321,7 +321,7 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(
     void* dw,
     void* /*workspace*/, size_t /*workspaceSizeInBytes*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), q, k, v, do_, dw);   // attn(): the forward's weights
     if (!attnDesc || !q || !k || !v || !do_ || !dw) return CUDNN_STATUS_INVALID_VALUE;
 
     auto* ad = (MultiHeadAttnDesc*)attnDesc;
