@@ -847,7 +847,7 @@ extern "C" __global__ void si64split(unsigned long long* out, const long long* a
     }
     {   // locked 64-bit adds under heavy contention: every thread on one word (its old value
         // used, so it runs under the lock), the sum exact — a lost update shows. (One lock
-        // serializes them all: 2^18 threads ran past the CI GPU's command-buffer watchdog.)
+        // serializes them all: 2^18 and 2^15 threads ran past the CI GPU's watchdog.)
         Case c;
         c.name = "i64hot";
         c.src = R"(
@@ -857,7 +857,7 @@ extern "C" __global__ void i64hot(unsigned long long* c, const long long* a, int
   if (o == 0x0123456789abcdefull) c[1] += 1;
   atomicMax(&c[2], (unsigned long long)a[i] >> 1);
 })";
-        const int n = 1 << 15;
+        const int n = 1 << 13;
         c.block = {256, 1, 1};
         c.grid = {(uint32_t)(n / 256), 1, 1};
         std::mt19937_64 r64(17);

@@ -24,9 +24,12 @@ Chronological record of notable changes. The current state of the project is in
   - A device-scope `atomic_thread_fence` (MSL 3.2) follows taking the lock and precedes
     releasing it, so the next holder reads what the last one wrote. With relaxed atomics
     alone, the CI Apple GPU lost one of 6000 locked adds on a word. A new case `i64hot`
-    runs 32,768 locked adds and maxes on one word and checks the results exactly.
-  - Locked atomics on one address are serialized. 262,144 of them on one word ran past the
-    CI GPU's command-buffer watchdog, and the launch failed (reported, not silently wrong).
+    runs 8,192 locked adds and maxes on one word and checks the results exactly.
+  - Locked atomics on one address run one at a time. With 262,144 and with 32,768 threads on
+    one word, the CI GPU's command-buffer watchdog stopped the launch, which failed (reported,
+    not silently wrong). A waiting SIMD-group now reads the lock and only tries a
+    compare-and-swap when it looks free (test and test-and-set), so the holder's release is
+    not queued behind every waiting group's read-modify-write.
   - A kernel with both kinds is generated with every one under the lock.
 - The runtime binds the lock buffer (zeroed words shared by every launch; zeroed again after a
   GPU error) at the index after the kernel's pointer buffers.
