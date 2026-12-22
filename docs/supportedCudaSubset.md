@@ -338,7 +338,11 @@ kernel or launch the Metal tier declines. The Metal subset:
   and the launch then fails. Statements (the split form) have no such limit.
 - Warp intrinsics as SIMD-group functions: `__shfl_sync` / `_up` / `_down` / `_xor` (with a
   width), `__ballot_sync`, `__any_sync`, `__all_sync`, `__reduce_{add,min,max,and,or,xor}_sync`,
-  `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are).
+  `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are);
+  `__activemask()` (the SIMD-group's lanes executing the call), `__match_any_sync` and
+  `__match_all_sync` on 32-bit ints, floats (compared bit for bit) and 64-bit ints, over the
+  lanes in the mask that execute the call (lanes of the mask that do not are left out, where
+  CUDA would wait for them).
 - Math with fast math off: `sqrtf`, `rsqrtf`, `expf`, `exp2f`, `exp10f`, `logf`, `log2f`,
   `log10f`, `powf`, trigonometric and hyperbolic functions and their inverses, `fmodf`, `fmaf`,
   `floorf`/`ceilf`/`roundf`/`truncf`/`rintf`, `fabsf`, `fminf`/`fmaxf`, `copysignf`, `fdimf`,
@@ -356,8 +360,8 @@ kernel or launch the Metal tier declines. The Metal subset:
   precise math, then rounded to half). Atomics on `__half` stay on the CPU tiers (which lack
   them too). A copied NaN keeps its payload on the GPU, as on CUDA; the CPU tiers quieten it.
 
-Kernels with `double` (types or unsuffixed literals),
-`__match_*_sync`, `__activemask`, `printf`, textures or surfaces stay on the CPU tiers.
+Kernels with `double` (types or unsuffixed literals), `printf`, textures or surfaces stay on
+the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 
 Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in

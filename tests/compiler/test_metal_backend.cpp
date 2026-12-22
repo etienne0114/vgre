@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double, __match_*_sync, printf, recursion, __shared__ in
+// kernels outside it (double, printf, recursion, __shared__ in
 // a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -631,6 +631,106 @@ extern "C" __global__ void warp_tail(int* out, const int* in) {
         c.order = {0, 1};
         g_cases.push_back(c);
     }
+    {   // __match_any_sync / __match_all_sync on 32-bit ints, 64-bit ints differing only in
+        // the high word, and float bit patterns (0 and -0 differ, NaNs with equal bits match),
+        // with a full mask, in a divergent branch with a partial mask, and on half a warp.
+        // A host reference: the lanes of a SIMD-group follow the linear thread index.
+        Case c;
+        c.name = "wmatch";
+        c.src = R"(
+extern "C" __global__ void wmatch(unsigned* o, const int* a, const long long* b, const float* f) {
+  int t = threadIdx.y * blockDim.x + threadIdx.x;
+  int i = blockIdx.x * (blockDim.x * blockDim.y) + t;
+  int lane = t & 31;
+  o[8 * i + 0] = __match_any_sync(0xffffffffu, a[i]);
+  o[8 * i + 1] = __match_any_sync(0xffffffffu, b[i]);
+  o[8 * i + 2] = __match_any_sync(0xffffffffu, f[i]);
+  o[8 * i + 3] = 0;
+  if (lane & 1) o[8 * i + 3] = __match_any_sync(0xaaaaaaaau, a[i]);
+  int p = -1;
+  o[8 * i + 4] = __match_all_sync(0xffffffffu, (i >> 5) % 3 == 0 ? 7 : a[i], &p);
+  o[8 * i + 5] = (unsigned)p;
+  int q = -1;
+  unsigned m = 0;
+  if (lane < 16) m = __match_all_sync(0x0000ffffu, (long long)(i >> 4) << 40, &q);
+  o[8 * i + 6] = m;
+  o[8 * i + 7] = (unsigned)q;
+})";
+        const int blocks = 24, threads = 16 * 8, n = blocks * threads;
+        c.block = {16, 8, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        std::vector<uint32_t> a = ints(n, rng, 0, 3);
+        for (int i = 160; i < 192; ++i) a[(size_t)i] = 2;   // a warp whose values all agree
+        std::vector<uint64_t> b(n);
+        std::vector<uint32_t> f(n);
+        const uint32_t fv[4] = {0x00000000u, 0x80000000u, 0x3fc00000u, 0x7fc00001u};
+        for (int i = 0; i < n; ++i) {
+            b[(size_t)i] = ((uint64_t)(rng() % 3) << 32) | (rng() % 2);
+            f[(size_t)i] = fv[rng() % 4];
+        }
+        c.bufs = {std::vector<uint32_t>(8 * n, 0), a, words64(b), f};
+        c.isFloat = {false, false, false, false};
+        c.order = {0, 1, 2, 3};
+        c.host = [n](std::vector<std::vector<uint32_t>>& buf) {
+            auto b64 = [&](int i) { return (uint64_t)buf[2][(size_t)2 * i] | (uint64_t)buf[2][(size_t)2 * i + 1] << 32; };
+            for (int i = 0; i < n; ++i) {
+                const int w = i & ~31, lane = i & 31;
+                uint32_t* o = &buf[0][(size_t)8 * i];
+                uint32_t ma = 0, mb = 0, mf = 0, mo = 0;
+                bool allA = true;
+                for (int l = 0; l < 32; ++l) {
+                    const int j = w + l;
+                    if (buf[1][(size_t)j] == buf[1][(size_t)i]) ma |= 1u << l;
+                    if (b64(j) == b64(i)) mb |= 1u << l;
+                    if (buf[3][(size_t)j] == buf[3][(size_t)i]) mf |= 1u << l;
+                    if ((l & 1) && buf[1][(size_t)j] == buf[1][(size_t)i]) mo |= 1u << l;
+                    if (buf[1][(size_t)j] != buf[1][(size_t)w]) allA = false;
+                }
+                const bool all = (i >> 5) % 3 == 0 || allA;
+                o[0] = ma;
+                o[1] = mb;
+                o[2] = mf;
+                o[3] = (lane & 1) ? mo : 0u;
+                o[4] = all ? 0xffffffffu : 0u;
+                o[5] = all ? 1u : 0u;
+                o[6] = lane < 16 ? 0x0000ffffu : 0u;
+                o[7] = lane < 16 ? 1u : 0xffffffffu;
+            }
+        };
+        g_cases.push_back(c);
+    }
+    {   // __activemask: the lanes executing the call — a partial last warp (the lanes past n
+        // returned) and a divergent branch
+        Case c;
+        c.name = "wactive";
+        c.src = R"(
+extern "C" __global__ void wactive(unsigned* o, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  o[2 * i] = __activemask();
+  if (threadIdx.x % 3 == 0) o[2 * i + 1] = __activemask();
+})";
+        const int n = 1000, blocks = 8;
+        c.block = {128, 1, 1};
+        c.grid = {(uint32_t)blocks, 1, 1};
+        c.bufs = {std::vector<uint32_t>((size_t)2 * 128 * blocks, 0)};
+        c.isFloat = {false};
+        c.scalars = {scalar(n)};
+        c.order = {0, -1};
+        c.host = [n](std::vector<std::vector<uint32_t>>& buf) {
+            for (int i = 0; i < n; ++i) {
+                const int w = i & ~31;
+                uint32_t live = 0, third = 0;
+                for (int l = 0; l < 32; ++l)
+                    if (w + l < n) {
+                        live |= 1u << l;
+                        if ((w + l) % 128 % 3 == 0) third |= 1u << l;
+                    }
+                buf[0][(size_t)2 * i] = live;
+                if (i % 128 % 3 == 0) buf[0][(size_t)2 * i + 1] = third;
+            }
+        };
+        g_cases.push_back(c);
+    }
     {   // __half (as the Vulkan tier's test): arithmetic exactly rounded and compared bit for
         // bit, comparisons, a __half scalar parameter, and the float-function intrinsics
         // (rounded to half) within one half ulp
@@ -930,8 +1030,9 @@ int main() {
     const Out outside[] = {
         {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = 1.0; }", "double"},
         {"extern \"C\" __global__ void d(float* o) { o[threadIdx.x] *= 0.5; }", "double literal"},
-        {"extern \"C\" __global__ void d(unsigned* o) { o[threadIdx.x] = __match_any_sync(0xffffffffu, o[threadIdx.x]); }",
-         "warp intrinsic"},
+        {"struct P { int a; };\n"
+         "extern \"C\" __global__ void d(unsigned* o, const P* p) { o[threadIdx.x] = __match_any_sync(0xffffffffu, p[0]); }",
+         "not a 32-bit int, float or 64-bit int"},
         {"extern \"C\" __global__ void d(long long* o) { o[threadIdx.x] = __shfl_down_sync(0xffffffffu, o[threadIdx.x], 1); }",
          "not a 32-bit int or float"},
         {"extern \"C\" __global__ void d(int* o) { printf(\"%d\\n\", o[0]); }", "printf"},

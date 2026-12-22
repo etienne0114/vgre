@@ -195,6 +195,33 @@ private:
             "    T r = simd_shuffle(v, ushort(j));\n"
             "    return j <= ((lane & ~(w - 1u)) | (w - 1u)) ? r : v;\n"
             "}\n"
+            // __activemask, __match_any_sync, __match_all_sync over the lanes executing the call
+            // (the SIMD-group's active lanes) that are in the mask; lanes compare the value's bits
+            // (uint, or uint2 for a 64-bit value: loops carry only 32-bit values on Apple GPUs).
+            // __match_any_sync takes one group of equal values per pass: the lowest lane not yet
+            // matched broadcasts its value and every lane holding it gets the group's mask.
+            "inline uint vgre_ballot(bool b) { return uint(static_cast<simd_vote::vote_t>(simd_ballot(b))); }\n"
+            "inline uint vgre_activemask() { return vgre_ballot(true); }\n"
+            "inline bool vgre_same(uint a, uint b) { return a == b; }\n"
+            "inline bool vgre_same(uint2 a, uint2 b) { return a.x == b.x && a.y == b.y; }\n"
+            "template <typename T> inline uint vgre_match_any(uint mask, T v) {\n"
+            "    const uint part = vgre_activemask() & mask;\n"
+            "    uint rem = part, same = 0u;\n"
+            "    while (rem != 0u) {\n"
+            "        const bool eq = vgre_same(simd_shuffle(v, ushort(ctz(rem))), v);\n"
+            "        const uint group = vgre_ballot(eq) & part;\n"
+            "        if (eq) same = group;\n"
+            "        rem &= ~group;\n"
+            "    }\n"
+            "    return same;\n"
+            "}\n"
+            "template <typename T, typename P> inline uint vgre_match_all(uint mask, T v, P pred) {\n"
+            "    const uint part = vgre_activemask() & mask;\n"
+            "    const bool eq = vgre_same(simd_shuffle(v, ushort(ctz(part) & 31u)), v);\n"
+            "    const bool ok = (vgre_ballot(eq) & part) == part;\n"
+            "    *pred = ok ? 1 : 0;\n"
+            "    return ok ? part : 0u;\n"
+            "}\n"
             // CUDA's atomicCAS: the strong compare-and-swap, from MSL's weak one
             "template <typename P, typename T> inline T vgre_atomic_cas(P p, T cmp, T val) {\n"
             "    T e = cmp;\n"
@@ -1068,6 +1095,32 @@ private:
             r.e.t = mk(Type::Int);
             return true;
         }
+        if (n == "__activemask") {
+            arity(e, 0);
+            r.s = "vgre_activemask()";
+            r.e.t = mk(Type::Int, true);
+            return true;
+        }
+        if (n == "__match_any_sync" || n == "__match_all_sync") {
+            const bool all = n == "__match_all_sync";
+            arity(e, all ? 3 : 2);
+            auto v = args(e);
+            Type t = valueType(v[1].e);
+            if (t.ptr || (t.base != Type::Int && t.base != Type::Float && t.base != Type::Long))
+                reject("'" + n + "' on a value that is not a 32-bit int, float or 64-bit int");
+            t.isConst = false;
+            const std::string bits = std::string(t.base == Type::Long ? "as_type<uint2>" : "as_type<uint>") +
+                                     "((" + scalarName(t) + ")(" + v[1].s + "))";
+            if (all) {
+                const Type pt = valueType(v[2].e);
+                if (pt.ptr != 1 || pt.base != Type::Int || pt.isUnsigned || pt.isConst)
+                    reject("'__match_all_sync' whose predicate is not an int*");
+            }
+            r.s = std::string(all ? "vgre_match_all(" : "vgre_match_any(") + "(uint)(" + v[0].s + "), " + bits +
+                  (all ? ", " + v[2].s : std::string()) + ")";
+            r.e.t = mk(Type::Int, true);
+            return true;
+        }
         if (n == "__syncwarp") {
             if (e.args.size() > 1) reject("'__syncwarp' takes at most 1 argument");
             args(e);
@@ -1149,8 +1202,6 @@ private:
             return r;
         }
         if (e.str.rfind("make_", 0) == 0) return maker(e);
-        if (e.str.rfind("__match", 0) == 0 || e.str == "__activemask")
-            reject("warp intrinsic '" + e.str + "' (not in the Metal subset)");
         reject("call to '" + e.str + "' (not in the Metal subset)");
     }
 

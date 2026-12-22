@@ -4,6 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal tier: `__activemask`, `__match_any_sync`, `__match_all_sync`
+
+- The Metal tier runs `__activemask()` (a ballot of the SIMD-group's active lanes),
+  `__match_any_sync` and `__match_all_sync` on 32-bit ints, floats (bit patterns: `0.0f` and
+  `-0.0f` differ, NaNs with the same bits match) and 64-bit ints (compared as two 32-bit words;
+  the loop carries only 32-bit masks, as Apple's Metal compiler needs). `__match_any_sync` takes
+  one group of equal values per pass: the lowest lane not yet matched broadcasts its value
+  (`simd_shuffle`) and a ballot gives every lane holding it the group's mask. Both work over the
+  lanes in the mask that execute the call, so they also run in divergent branches with a
+  partial mask. New `test_metal_backend` cases `wmatch` and `wactive` check them against a host
+  reference: full, partial and half-warp masks, a divergent branch, a partial last warp.
+
 ## 2026-12-22 — Metal tier: 64-bit atomics
 
 - 64-bit integer atomics (`atomicAdd`/`Sub`/`Min`/`Max`/`And`/`Or`/`Xor`/`Exch`/`CAS` on
