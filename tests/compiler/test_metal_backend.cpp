@@ -1840,6 +1840,7 @@ extern "C" __global__ void sincosk(const float* f, const double* d, float* of, d
         c.order = {0, 1, 2, 3, -1};
         c.isFloat.assign(4, false);
         c.isFloat[2] = true;
+        c.cmp = Cmp::Tight;   // MSL's precise sin/cos and the host's differ in the last bit
         c.dblNan.assign(4, false);
         c.dblNan[3] = true;
         c.dblUlps = {0, 0, 0, 4};   // fdlibm on the GPU, the host's libm on the CPU tier
