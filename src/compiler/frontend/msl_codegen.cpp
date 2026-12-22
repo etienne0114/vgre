@@ -289,7 +289,9 @@ public:
     //    guarantee). The loop carries the value as two 32-bit words and computes on them
     //    (Apple's Metal compiler fails loops that carry 64-bit integers). The old value is
     //    one snapshot, so min, max, exchange, compare-and-swap and used old values are
-    //    exact. Per-thread memory needs no lock (vgre_plain64).
+    //    exact. Device-scope fences after taking and before releasing the lock order the
+    //    critical sections (relaxed atomics alone lost an update under contention on the CI
+    //    GPU). Per-thread memory needs no lock (vgre_plain64).
     static std::string atomic64Prelude() {
         return
             "inline ulong vgre_op64(uint op, ulong o, ulong v, ulong nv, bool sgn) {\n"
@@ -331,6 +333,14 @@ public:
             "        default: return (o.x == v.x && o.y == v.y) ? nv : o;\n"
             "    }\n"
             "}\n"
+            // The lock orders the critical sections: a device-scope fence after taking it and
+            // before releasing it (MSL 3.2), so the next holder reads what the last one wrote.
+            "#if defined(__METAL_VERSION__) && __METAL_VERSION__ >= 320\n"
+            "#define VGRE_FENCE64() atomic_thread_fence(mem_flags::mem_device | mem_flags::mem_threadgroup,"
+            " memory_order_seq_cst, thread_scope_device)\n"
+            "#else\n"
+            "#define VGRE_FENCE64()\n"
+            "#endif\n"
             "template <typename W> inline uint2 vgre_rmw64w(device atomic_uint* lk, W w, uint op, uint2 v, uint2 nv, bool sgn) {\n"
             "    uint2 old = uint2(0u);\n"
             "    bool done = false;\n"
@@ -338,10 +348,12 @@ public:
             "        if (simd_is_first()) {\n"
             "            uint e = 0u;\n"
             "            if (atomic_compare_exchange_weak_explicit(lk, &e, 1u, memory_order_relaxed, memory_order_relaxed)) {\n"
+            "                VGRE_FENCE64();\n"
             "                old = uint2(atomic_load_explicit(w, memory_order_relaxed), atomic_load_explicit(w + 1, memory_order_relaxed));\n"
             "                const uint2 n = vgre_op64w(op, old, v, nv, sgn);\n"
             "                atomic_store_explicit(w, n.x, memory_order_relaxed);\n"
             "                atomic_store_explicit(w + 1, n.y, memory_order_relaxed);\n"
+            "                VGRE_FENCE64();\n"
             "                atomic_store_explicit(lk, 0u, memory_order_relaxed);\n"
             "                done = true;\n"
             "            }\n"

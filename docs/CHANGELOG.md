@@ -21,6 +21,10 @@ Chronological record of notable changes. The current state of the project is in
     carried a `ulong` and did `ctz` on a 64-bit ballot; Apple's Metal compiler failed every
     such kernel ("Compilation failed" creating the pipeline), and the compiler service then
     failed later kernels too.
+  - A device-scope `atomic_thread_fence` (MSL 3.2) follows taking the lock and precedes
+    releasing it, so the next holder reads what the last one wrote. With relaxed atomics
+    alone, the CI Apple GPU lost one of 6000 locked adds on a word. A new case `i64hot`
+    runs 262,144 locked adds on one word and checks the sum exactly.
   - A kernel with both kinds is generated with every one under the lock.
 - The runtime binds the lock buffer (zeroed words shared by every launch; zeroed again after a
   GPU error) at the index after the kernel's pointer buffers.
@@ -32,7 +36,8 @@ Chronological record of notable changes. The current state of the project is in
   - translation checks that statements split, that min/max and used old values lock, and that
     a mixed kernel locks everything.
 - `test_metal_backend` gains the Vulkan tier's 64-bit atomic cases on the CI Apple GPU:
-  - `i64atomic`, `i64split`, `si64split` and `si64atomic`, compared with the compiled tier;
+  - `i64atomic`, `i64split`, `si64split`, `si64atomic` and `i64hot`, compared with the
+    compiled tier;
   - `i64lock`, used old values under contention, checked by its invariants.
 
 ## 2026-12-22 — LLVM JIT: block-shared `__shared__` memory and `__half` operators

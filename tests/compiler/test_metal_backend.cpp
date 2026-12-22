@@ -845,6 +845,29 @@ extern "C" __global__ void si64split(unsigned long long* out, const long long* a
         c.isFloat.assign(c.bufs.size(), false);
         g_cases.push_back(c);
     }
+    {   // locked 64-bit adds under heavy contention: every thread on one word (its old value
+        // used, so it runs under the lock), the sum exact — a lost update shows
+        Case c;
+        c.name = "i64hot";
+        c.src = R"(
+extern "C" __global__ void i64hot(unsigned long long* c, const long long* a, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  unsigned long long o = atomicAdd(&c[0], (unsigned long long)a[i]);
+  if (o == 0x0123456789abcdefull) c[1] += 1;
+  atomicMax(&c[2], (unsigned long long)a[i] >> 1);
+})";
+        const int n = 1 << 18;
+        c.block = {256, 1, 1};
+        c.grid = {(uint32_t)(n / 256), 1, 1};
+        std::mt19937_64 r64(17);
+        std::vector<uint64_t> a(n);
+        for (auto& x : a) x = r64();
+        c.bufs = {words64({0, 0, 0}), words64(a)};
+        c.isFloat = {false, false};
+        c.scalars = {scalar(n)};
+        c.order = {0, 1, -1};
+        g_cases.push_back(c);
+    }
     {   // 64-bit atomics on __shared__ memory, locked per threadgroup
         Case c;
         c.name = "si64atomic";
