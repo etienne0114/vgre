@@ -264,6 +264,12 @@ struct Codegen {
                 emit("cvt.u64.u32 " + d + ", " + v.reg + ";");   // zero-extend 32-bit
             Val r; r.reg = d; r.type = want; r.space = v.space; return r;
         }
+        // → bool: C's `v != 0` (a NaN is true, 0.5 is true), as 0 / 1
+        if (want.base == Type::Bool && !(v.type.base == Type::Bool && !v.type.isPointer())) {
+            const std::string p = emitToPred(v), d = fresh(RC::R32);
+            emit("selp.u32 " + d + ", 1, 0, " + p + ";");
+            return {d, want};
+        }
         if (v.type.isPointer()) { Val r = v; r.type = want; return r; }  // ptr → int: relabel
 
         // __half is a 16-bit float kept in a 32-bit register; isFloating() excludes
@@ -1057,17 +1063,18 @@ struct Codegen {
 
     // A predicate that is true iff `v` is non-zero (C truthiness), handling every
     // scalar kind: int/long (`!= 0`), pointer (`!= 0` as u64), float/double
-    // (`!= 0.0`), and __half (promoted to float first so -0.0 is correctly falsy).
+    // (`!= 0.0`, unordered: a NaN is true, as C's `x != 0`), and __half (promoted to float
+    // first so -0.0 is correctly falsy).
     std::string emitToPred(const Val& v) {
         std::string p = fresh(RC::Pred);
         if (v.type.base == Type::Half) {
             Val f = h2f(v);
-            emit("setp.ne.f32 " + p + ", " + f.reg + ", " + f32imm(0.0) + ";");
+            emit("setp.neu.f32 " + p + ", " + f.reg + ", " + f32imm(0.0) + ";");
         } else if (v.type.isPointer()) {
             emit("setp.ne.u64 " + p + ", " + v.reg + ", 0;");
         } else if (v.type.isFloating()) {
             std::string z = v.type.base == Type::Double ? f64imm(0.0) : f32imm(0.0);
-            emit("setp.ne." + floatSuffix(v.type) + " " + p + ", " + v.reg + ", " + z + ";");
+            emit("setp.neu." + floatSuffix(v.type) + " " + p + ", " + v.reg + ", " + z + ";");
         } else {
             emit("setp.ne." + intSuffix(v.type) + " " + p + ", " + v.reg + ", 0;");
         }

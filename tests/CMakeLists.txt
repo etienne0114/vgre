@@ -1816,6 +1816,12 @@ if(NOT VGRE_ENABLE_JIT)
     set_tests_properties(ExecBackendModes PROPERTIES TIMEOUT 60)
 endif()
 
+# Conversions to bool and floating truth values follow C on every execution mode.
+add_executable(test_bool_conversion compiler/test_bool_conversion.cpp)
+target_link_libraries(test_bool_conversion PRIVATE vgre Threads::Threads)
+add_test(NAME BoolConversion COMMAND test_bool_conversion)
+set_tests_properties(BoolConversion PROPERTIES TIMEOUT 120)
+
 # Tier-2 SSA backend wired into the runtime: VGRE_EXEC_BACKEND=ssa routes C-ABI
 # kernel launches onto the SSA optimizing backend (bit-exact), and a __syncthreads
 # kernel falls back. Portable — the SSA subset is accepted on every host.

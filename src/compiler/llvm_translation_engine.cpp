@@ -702,7 +702,7 @@ static std::string jitHeaderFingerprint() {
 // life of the process.
 static const std::string& hostArchCacheTag() {
     static const std::string tag = [] {
-        std::string t = "hdr=" + jitHeaderFingerprint() + ";cpu=" + llvm::sys::getHostCPUName().str() + ";feat=";
+        std::string t = "hdr=" + jitHeaderFingerprint() + ";fp2i=sat;cpu=" + llvm::sys::getHostCPUName().str() + ";feat=";
         llvm::StringMap<bool> feats;
         if (llvm::sys::getHostCPUFeatures(feats)) {
             std::vector<std::string> enabled;

@@ -342,6 +342,8 @@ Cell coerce(const Cell& v, const Type& t) {
     if (t.isFloating())
         return t.base == Type::Double ? Cell::F(v.asF())
                                       : Cell::F(static_cast<double>(static_cast<float>(v.asF())));
+    // → bool: C's `v != 0` (0.5 and NaN are true), as 0 / 1
+    if (t.base == Type::Bool) return Cell::I(v.isFloat ? (v.f != 0.0 || std::isnan(v.f) ? 1 : 0) : (v.i != 0 ? 1 : 0));
     // float → int saturates (PTX semantics); int → int wraps to the target width.
     const int64_t iv = v.isFloat ? satFloatToInt(v.f, t) : v.i;
     switch (t.base) {

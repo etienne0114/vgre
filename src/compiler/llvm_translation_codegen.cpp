@@ -609,6 +609,9 @@ VGREResult LLVMTranslationEngine::compileToLLVMIR(const std::string &cppSource,
   // Use execvp() — no shell involved, no injection via kernel names or paths.
   // -O3 -march=native -fno-math-errno -fno-trapping-math: safe FP optimisations
   //   without the dangerous reassociation that -ffast-math enables.
+  // -fno-strict-float-cast-overflow: a float -> integer conversion out of range
+  //   saturates and NaN gives 0, as CUDA's cvt.rzi and every other tier do (in C++ it
+  //   is undefined; x86 gives INT_MIN for both).
   // kJITFlags is embedded in cache key so changing flags invalidates stale .ll files.
   // Track 23: choose the optimisation level by source size. Large generated
   // sources compile far faster at -O1; small kernels keep -O3. The chosen level
@@ -654,7 +657,7 @@ VGREResult LLVMTranslationEngine::compileToLLVMIR(const std::string &cppSource,
       }
       std::string inner = "\"" + clangBin + "\" -S -emit-llvm " + optFlag +
                         " " + archFlag + " -fno-math-errno -fno-rtti"
-                        " -fno-trapping-math -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+                        " -fno-trapping-math -fno-strict-float-cast-overflow -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
                         " -I\"" + includePath + "\" \""
                         + tmpCpp + "\" -o \"" + tmpIR + "\" > \"" + logFile + "\" 2>&1";
       // std::system() on Windows runs this via `cmd.exe /C <command>` — see
@@ -677,6 +680,7 @@ VGREResult LLVMTranslationEngine::compileToLLVMIR(const std::string &cppSource,
         const char* argv[] = {
           clangBin.c_str(), "-S", "-emit-llvm",
           optFlag, archFlag, "-fno-math-errno", "-fno-trapping-math",
+          "-fno-strict-float-cast-overflow",
           "-fvisibility=default",
           "-I", includePath.c_str(),
           tmpCpp.c_str(), "-o", tmpIR.c_str(),

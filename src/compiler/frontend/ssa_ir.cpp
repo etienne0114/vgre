@@ -124,6 +124,8 @@ static SVal coerce(const SVal& v, const Type& t) {
     if (t.isPointer()) return SI(asI(v));
     if (t.isFloating())
         return t.base == Type::Double ? SF(asF(v)) : SF((double)(float)asF(v));
+    // → bool: C's `v != 0` (0.5 and NaN are true), as 0 / 1
+    if (t.base == Type::Bool) return SI(v.isF ? (v.d != 0.0 || std::isnan(v.d) ? 1 : 0) : (v.i != 0 ? 1 : 0));
     const int64_t iv = v.isF ? satFloatToInt(v.d, t) : v.i;
     switch (t.base) {
         case Type::Bool:  return SI(iv != 0 ? 1 : 0);
@@ -385,6 +387,15 @@ struct Lowerer {
 
     int constI(int64_t v, Type t) { Inst in; in.op = Op::ConstI; in.ty = t; in.ci = v; return emit(std::move(in)); }
     int constF(double v, Type t)  { Inst in; in.op = Op::ConstF; in.ty = t; in.cf = v; return emit(std::move(in)); }
+    // A condition's int truth value: a floating value compares with 0 (C's `x != 0`: a NaN
+    // is true); conditional branches, selects and `!` read their operand as an integer.
+    int lowerCond(const Expr& e) {
+        const int v = lowerExpr(e); if (!ok) return 0;
+        const Type t = typeOf(e);
+        if (!t.isFloating()) return v;
+        Inst cm; cm.op = Op::Cmp; cm.s = "!="; cm.ty = scalar(Type::Int); cm.a = {v, constF(0.0, t)};
+        return emit(std::move(cm));
+    }
 
     // If `e` is an element access on a registered local/shared array — `a[i]` (1-D) or
     // `a[i0][i1]…` (N-D, `Index` nested left) — resolve it: set `shared`/`arrId`/`elem`, and
@@ -502,6 +513,12 @@ struct Lowerer {
                 }
                 if (e.str != "-" && e.str != "!" && e.str != "~") { fail("SSA: unary '" + e.str + "'"); return 0; }
                 if (e.str == "~" && typeOf(*e.args[0]).isFloating()) { fail("SSA: '~' on a floating operand"); return 0; }
+                if (e.str == "!" && typeOf(*e.args[0]).isFloating()) {   // !x: x == 0 (a NaN is not)
+                    const Type ft = typeOf(*e.args[0]);
+                    int a = lowerExpr(*e.args[0]); if (!ok) return 0;
+                    Inst cm; cm.op = Op::Cmp; cm.s = "=="; cm.ty = scalar(Type::Int); cm.a = {a, constF(0.0, ft)};
+                    return emit(std::move(cm));
+                }
                 int a = lowerExpr(*e.args[0]); if (!ok) return 0;
                 Inst in; in.op = Op::Un; in.s = e.str; in.ty = e.str == "!" ? scalar(Type::Int) : typeOf(*e.args[0]); in.a = {a};
                 return emit(std::move(in));
@@ -514,7 +531,7 @@ struct Lowerer {
             case Expr::Ternary: {
                 if (touchesMemory(*e.args[1]) || touchesMemory(*e.args[2])) {
                     // Only the chosen arm runs (`i < n ? x[i] : 0.0f` must not read x[n]).
-                    const int c = lowerExpr(*e.args[0]); if (!ok) return 0;
+                    const int c = lowerCond(*e.args[0]); if (!ok) return 0;
                     const Type rt = typeOf(e);
                     const std::string tmp = "$sc" + std::to_string(scTemps++);
                     vtype[tmp] = rt;
@@ -531,7 +548,7 @@ struct Lowerer {
                     sealBlock(merge); cur = merge;
                     return readVar(tmp, cur);
                 }
-                int c = lowerExpr(*e.args[0]);
+                int c = lowerCond(*e.args[0]);
                 int a = lowerExpr(*e.args[1]);
                 int b = lowerExpr(*e.args[2]);
                 if (!ok) return 0;
@@ -930,7 +947,7 @@ struct Lowerer {
             }
             case Stmt::Empty: return;
             case Stmt::If: {
-                int c = lowerExpr(*s.expr); if (!ok) return;
+                int c = lowerCond(*s.expr); if (!ok) return;
                 const bool hasElse = !s.elseBody.empty();
                 int thenB = newBlock(), elseB = hasElse ? newBlock() : -1, merge = newBlock();
                 int falseTgt = hasElse ? elseB : merge;
@@ -957,7 +974,7 @@ struct Lowerer {
                 emitBr(header); addEdge(cur, header);
                 cur = header;                              // unsealed until the back-edge
                 const Expr* cond = (s.kind == Stmt::For) ? s.forCond.get() : s.expr.get();
-                int c = cond ? lowerExpr(*cond) : constI(1, scalar(Type::Int));
+                int c = cond ? lowerCond(*cond) : constI(1, scalar(Type::Int));
                 if (!ok) return;
                 Inst cb; cb.op = Op::CondBr; cb.a = {c}; cb.bbT = body; cb.bbF = exit; emit(std::move(cb));
                 addEdge(header, body); addEdge(header, exit);
@@ -987,7 +1004,7 @@ struct Lowerer {
                 emitBr(condB); addEdge(cur, condB);
                 sealBlock(condB);                          // preds: body fall-through + continues
                 cur = condB;
-                int c = s.expr ? lowerExpr(*s.expr) : constI(1, scalar(Type::Int));
+                int c = s.expr ? lowerCond(*s.expr) : constI(1, scalar(Type::Int));
                 if (!ok) return;
                 Inst cb; cb.op = Op::CondBr; cb.a = {c}; cb.bbT = body; cb.bbF = exit; emit(std::move(cb));
                 addEdge(condB, body); addEdge(condB, exit);
@@ -1535,7 +1552,11 @@ struct ThreadCtx { const int64_t* pvals; uint32_t idx[12]; void* shared; };
 // Bit-exact C-ABI helpers for the ops the emitter delegates (same math the evaluator
 // uses), so the native result matches the reference tier exactly.
 extern "C" {
-VGRE_SSA_ABI int64_t vgre_ssa_sat(double d, int base, int uns) { Type t; t.base = (Type::Base)base; t.isUnsigned = uns != 0; return satFloatToInt(d, t); }
+VGRE_SSA_ABI int64_t vgre_ssa_sat(double d, int base, int uns) {
+    Type t; t.base = (Type::Base)base; t.isUnsigned = uns != 0;
+    if (t.base == Type::Bool) return d != 0.0 || std::isnan(d) ? 1 : 0;   // C's `d != 0`
+    return satFloatToInt(d, t);
+}
 VGRE_SSA_ABI int64_t vgre_ssa_idiv(int64_t a, int64_t bb, int op, int uns) {   // op 0=div 1=mod
     if (bb == 0) return 0;
     if (uns) return (int64_t)(op ? (uint64_t)a % (uint64_t)bb : (uint64_t)a / (uint64_t)bb);
@@ -1928,6 +1949,7 @@ struct X64Asm {
                     ldX(0, op0); movImmReg(7, (uint32_t)t.base); movImmReg(6, t.isUnsigned ? 1 : 0);
                     call((uint64_t)&vgre_ssa_sat); stG(0, id); return;
                 }
+                if (t.base == Type::Bool) { ldG(0, op0); testRR(0, 0); setcc(0x95); stG(0, id); return; }   // int → bool: != 0
                 ldG(0, op0); extRax(t.elemBytes(), t.isUnsigned); stG(0, id); return;   // int → int (width wrap)
             }
             case Op::Load: {   // rax = base + idx*bytes
@@ -2320,6 +2342,7 @@ struct Arm64Asm {
                 if (t.isPointer()) { ldG(0, op0); stG(0, id); return; }
                 if (isFloatVal(op0)) { ldX(0, op0); movImm(0, (uint64_t)t.base); movImm(1, t.isUnsigned ? 1 : 0);
                                        call((uint64_t)&vgre_ssa_sat); stG(0, id); return; }
+                if (t.base == Type::Bool) { ldG(0, op0); cmpRR(0, 31); csetF(0, 0); stG(0, id); return; }   // int → bool: != 0
                 ldG(0, op0); extX0(t.elemBytes(), t.isUnsigned); stG(0, id); return;
             }
             case Op::Load: {   // x0 = base + idx*bytes
