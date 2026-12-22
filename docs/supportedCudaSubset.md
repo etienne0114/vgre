@@ -400,12 +400,19 @@ kernel or launch the Metal tier declines. The Metal subset:
   Results are bit-exact with the CPU tiers' doubles; the arithmetic uses 32-bit integer
   operations only, so loops carrying doubles compile on Apple GPUs, at a cost of tens of
   instructions per operation (a divide or square root: a 63-step loop).
-  The other double math functions (`exp`, `log`, `sin`, `pow`, `fmod`, …) keep the kernel on
-  the CPU tiers.
+  The double transcendentals — `exp`, `exp2`, `exp10`, `expm1`, `log`, `log2`, `log10`,
+  `log1p`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`,
+  `asinh`, `acosh`, `atanh`, `cbrt`, `rcbrt`, `rsqrt`, `hypot`, `fmod`, `remainder`, `erf`,
+  `erfc` — are fdlibm's algorithms on that arithmetic (trigonometric arguments reduced exactly,
+  Payne-Hanek above 2^20·π/2): within 1 ulp of the correctly rounded result (2 for `sinh`,
+  `tanh`, `acosh`, `erfc`, `rcbrt`), `fmod` and `remainder` exact — CUDA's own bounds are 1-4
+  ulps. `lgamma`, `tgamma`, `sincos`, `sinpi` and `cospi` on doubles keep the kernel on the
+  CPU tiers.
 
-Kernels with `printf` of a pointer or a struct, and double transcendentals, stay on the CPU
-tiers.
-Integer and double results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
+Kernels with `printf` of a pointer or a struct, and double `lgamma` / `tgamma` / `sincos` /
+`sinpi` / `cospi`, stay on the CPU tiers.
+Integer and double arithmetic results equal the CPU tiers'; double transcendentals are within
+their ulp bounds; float results follow MSL's precise-math accuracy.
 
 Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in
 shared-storage Metal buffers between launches, under the same CUDA rule as the Vulkan tier's

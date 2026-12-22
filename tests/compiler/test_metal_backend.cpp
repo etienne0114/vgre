@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double transcendentals, printf of a pointer, recursion,
+// kernels outside it (double lgamma / tgamma, printf of a pointer, recursion,
 // __shared__ in a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -80,6 +80,9 @@ struct Case {
     // Buffers of doubles compared word pair by word pair, any NaN equal to any NaN (which
     // operand's payload a NaN result carries differs between CPUs).
     std::vector<bool> dblNan;
+    // Of those, buffers compared within this many units in the last place (transcendentals,
+    // whose results differ between libms by an ulp or two); 0: bit for bit.
+    std::vector<int> dblUlps;
     // Expected buffers computed on the host (functions no CPU tier offers); otherwise the
     // compiled tier runs the kernel.
     std::function<void(std::vector<std::vector<uint32_t>>&)> host;
@@ -152,6 +155,15 @@ static void runCase(Case& c, bool device) {
                 auto nanD = [](uint32_t lo, uint32_t hi) { return (hi & 0x7ff00000u) == 0x7ff00000u && ((hi & 0xfffffu) | lo) != 0; };
                 ok = (g[b][i] == h[b][i] && g[b][i + 1] == h[b][i + 1]) ||
                      (nanD(g[b][i], g[b][i + 1]) && nanD(h[b][i], h[b][i + 1]));
+                if (!ok && b < c.dblUlps.size() && c.dblUlps[b] > 0 && !nanD(g[b][i], g[b][i + 1]) &&
+                    !nanD(h[b][i], h[b][i + 1])) {   // ordered bit patterns: adjacent doubles differ by 1
+                    auto key = [](uint32_t lo, uint32_t hi) {
+                        const int64_t m = (int64_t)(((uint64_t)(hi & 0x7fffffffu) << 32) | lo);
+                        return (hi >> 31) ? -m : m;
+                    };
+                    const int64_t d = key(g[b][i], g[b][i + 1]) - key(h[b][i], h[b][i + 1]);
+                    ok = d >= -c.dblUlps[b] && d <= c.dblUlps[b];
+                }
                 if (!ok && bad < 3) {
                     double x, y;
                     std::memcpy(&x, &g[b][i], 8);
@@ -1662,6 +1674,54 @@ extern "C" __global__ void dconv(const double* a, const long long* l, const unsi
         c.dblNan[0] = c.dblNan[11] = true;
         g_cases.push_back(c);
     }
+    {   // the transcendentals (fdlibm's algorithms on the soft binary64), against the host's libm
+        Case c = base;
+        c.name = "dmath";
+        c.src = R"(
+extern "C" __global__ void dmath(const double* a, const double* b, const double* m, double* o, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  double x = a[i], y = b[i], u = m[i];
+  int k = 32 * i;
+  o[k] = exp(u); o[k + 1] = exp2(u); o[k + 2] = exp10(u); o[k + 3] = expm1(u);
+  o[k + 4] = log(x); o[k + 5] = log2(x); o[k + 6] = log10(x); o[k + 7] = log1p(x);
+  o[k + 8] = pow(x, y); o[k + 9] = sin(x); o[k + 10] = cos(x); o[k + 11] = tan(x);
+  o[k + 12] = asin(u); o[k + 13] = acos(u); o[k + 14] = atan(x); o[k + 15] = atan2(x, y);
+  o[k + 16] = sinh(u); o[k + 17] = cosh(u); o[k + 18] = tanh(u); o[k + 19] = asinh(x);
+  o[k + 20] = acosh(x); o[k + 21] = atanh(u); o[k + 22] = cbrt(x); o[k + 23] = rcbrt(x);
+  o[k + 24] = rsqrt(x); o[k + 25] = hypot(x, y); o[k + 26] = fmod(x, y); o[k + 27] = remainder(x, y);
+  o[k + 28] = erf(u); o[k + 29] = erfc(u); o[k + 30] = pow(u, y); o[k + 31] = exp(-u * u) * (2.0 + sin(u));
+})";
+        // x: every range and the specials; y: the same, or small (pow, fmod); u: moderate
+        // values, where the functions are neither 0, 1 nor infinite
+        std::vector<double> a = dbls(n), b = dbls(n), m(n);
+        std::uniform_real_distribution<double> U(-1.0, 1.0);
+        for (int i = 0; i < n; ++i) {
+            if (i % 2) b[(size_t)i] = U(r) * 8.0;
+            if (i % 3 == 0) a[(size_t)i] = std::fabs(a[(size_t)i]);   // pow: positive bases
+            m[(size_t)i] = i % 4 == 0 ? dblGen(r) : U(r) * (i % 4 == 1 ? 1.0 : i % 4 == 2 ? 30.0 : 700.0);
+        }
+        c.bufs = {wordsOf(a), wordsOf(b), wordsOf(m), std::vector<uint32_t>((size_t)64 * n, 0)};
+        c.order = {0, 1, 2, 3, -1};
+        c.isFloat.assign(4, false);
+        c.dblNan.assign(4, true);
+        c.dblUlps = {0, 0, 0, 4};   // each within 2 ulps of the exact result, the host's libm too
+        c.host = [n](std::vector<std::vector<uint32_t>>& h) {   // no CPU tier offers all of these
+            auto in = [&](int bi, int i) { double v; std::memcpy(&v, &h[(size_t)bi][(size_t)2 * i], 8); return v; };
+            for (int i = 0; i < n; ++i) {
+                const double x = in(0, i), y = in(1, i), u = in(2, i);
+                const double r[32] = {std::exp(u), std::exp2(u), std::pow(10.0, u), std::expm1(u), std::log(x),
+                                      std::log2(x), std::log10(x), std::log1p(x), std::pow(x, y), std::sin(x),
+                                      std::cos(x), std::tan(x), std::asin(u), std::acos(u), std::atan(x),
+                                      std::atan2(x, y), std::sinh(u), std::cosh(u), std::tanh(u), std::asinh(x),
+                                      std::acosh(x), std::atanh(u), std::cbrt(x), 1.0 / std::cbrt(x),
+                                      1.0 / std::sqrt(x), std::hypot(x, y), std::fmod(x, y), std::remainder(x, y),
+                                      std::erf(u), std::erfc(u), std::pow(u, y),
+                                      std::exp(-u * u) * (2.0 + std::sin(u))};
+                std::memcpy(&h[3][(size_t)64 * i], r, sizeof r);
+            }
+        };
+        g_cases.push_back(c);
+    }
     {   // loops carrying doubles (for, while, do-while), Newton's square root
         Case c = base;
         c.name = "dloop";
@@ -1901,7 +1961,7 @@ int main() {
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
     const Out outside[] = {
-        {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = exp(o[threadIdx.x]); }", "double exp"},
+        {"extern \"C\" __global__ void d(double* o) { o[threadIdx.x] = lgamma(o[threadIdx.x]); }", "double lgamma"},
         {"extern \"C\" __global__ void d(double* o) { atomicMax(o, 1.0); }", "on a double"},
         {"struct P { int a; };\n"
          "extern \"C\" __global__ void d(unsigned* o, const P* p) { o[threadIdx.x] = __match_any_sync(0xffffffffu, p[0]); }",

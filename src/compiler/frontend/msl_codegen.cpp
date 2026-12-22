@@ -188,7 +188,7 @@ public:
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
-        out.source = prelude(dblUsed_) + dblFns_ +
+        out.source = prelude(dblUsed_) + (dblMathUsed_ ? dblMathPrelude() : std::string()) + dblFns_ +
                      (texUsed_ ? std::string(texPrelude()) : std::string()) + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
                      "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
                      (usedLocked64_ ? "vgre_locks" : "nullptr") + ", " + (out.printfs.empty() ? "nullptr" : "vgre_pf") +
@@ -208,6 +208,7 @@ private:
     std::set<std::string> lodParams_, baseParams_, writtenSurfaces_;
     bool texUsed_ = false;
     bool dblUsed_ = false;   // double values: the soft-double prelude
+    bool dblMathUsed_ = false;   // a double transcendental: msl_double_math.inc
     std::string dblFns_;     // compound assignments of a double to other types
     std::set<std::string> structDone_, makerDone_, dblFnsDone_;
     std::map<const Expr*, std::vector<R>> argCache_;   // a call's arguments, generated once
@@ -364,6 +365,19 @@ public:
     // CPU tiers' hardware doubles; conversions saturate as the CPU tiers' (NaN -> 0). Every
     // function computes on 32-bit words only, loops included: Apple's Metal compiler fails
     // loops carrying 64-bit integers.
+    // The double transcendentals: FreeBSD msun's (fdlibm's) algorithms, generated from
+    // tools/msl_double_math.dsl, on the operations above. Each soft operation rounds as the
+    // hardware's does, so these compute what fdlibm computes with hardware doubles: within 1 ulp
+    // of the correctly rounded result (2 for sinh, tanh, acosh, erfc and rcbrt), fmod and remainder exact.
+    static std::string dblMathPrelude() {
+        static const char* const kParts[] = {
+#include "msl_double_math.inc"
+        };
+        std::string s;
+        for (const char* p : kParts) s += p;
+        return s;
+    }
+
     static std::string dblPrelude() {
         return std::string(
 R"MSL(// ---- 64-bit integers as two 32-bit words (Apple's Metal compiler fails loops with 64-bit integers)
@@ -1806,11 +1820,19 @@ private:
             {"fma", {"vgre_dfma", 3}}, {"copysign", {"vgre_dcopysign", 2}}, {"fdim", {"vgre_dfdim", 2}},
             {"min", {"vgre_dfmin", 2}}, {"max", {"vgre_dfmax", 2}}, {"abs", {"vgre_dfabs", 1}},
             {"isnan", {"vgre_disnan", -1}}, {"isinf", {"vgre_disinf", -1}}, {"isfinite", {"vgre_disfinite", -1}},
-            {"signbit", {"vgre_dsignbit", -1}}};
-        static const std::set<std::string> kRejected = {
-            "rsqrt", "exp", "exp2", "exp10", "expm1", "log", "log2", "log10", "log1p", "pow", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "fmod", "erf",
-            "erfc", "cbrt", "hypot", "remainder", "lgamma", "tgamma", "sincos", "sinpi", "cospi", "rcbrt"};
+            {"signbit", {"vgre_dsignbit", -1}},
+            // the transcendentals (msl_double_math.inc: fdlibm's algorithms on the soft binary64)
+            {"exp", {"vgre_m_exp", 1}}, {"exp2", {"vgre_m_exp2", 1}}, {"exp10", {"vgre_m_exp10", 1}},
+            {"expm1", {"vgre_m_expm1", 1}}, {"log", {"vgre_m_log", 1}}, {"log2", {"vgre_m_log2", 1}},
+            {"log10", {"vgre_m_log10", 1}}, {"log1p", {"vgre_m_log1p", 1}}, {"pow", {"vgre_m_pow", 2}},
+            {"sin", {"vgre_m_sin", 1}}, {"cos", {"vgre_m_cos", 1}}, {"tan", {"vgre_m_tan", 1}},
+            {"asin", {"vgre_m_asin", 1}}, {"acos", {"vgre_m_acos", 1}}, {"atan", {"vgre_m_atan", 1}},
+            {"atan2", {"vgre_m_atan2", 2}}, {"sinh", {"vgre_m_sinh", 1}}, {"cosh", {"vgre_m_cosh", 1}},
+            {"tanh", {"vgre_m_tanh", 1}}, {"asinh", {"vgre_m_asinh", 1}}, {"acosh", {"vgre_m_acosh", 1}},
+            {"atanh", {"vgre_m_atanh", 1}}, {"cbrt", {"vgre_m_cbrt", 1}}, {"rcbrt", {"vgre_m_rcbrt", 1}},
+            {"rsqrt", {"vgre_m_rsqrt", 1}}, {"hypot", {"vgre_m_hypot", 2}}, {"fmod", {"vgre_m_fmod", 2}},
+            {"remainder", {"vgre_m_remainder", 2}}, {"erf", {"vgre_m_erf1", 1}}, {"erfc", {"vgre_m_erfc", 1}}};
+        static const std::set<std::string> kRejected = {"lgamma", "tgamma", "sincos", "sinpi", "cospi"};
         auto it = kDbl.find(n);
         if (it == kDbl.end() && !kRejected.count(n)) return false;
         auto v = args(e);
@@ -1823,6 +1845,7 @@ private:
         if (it == kDbl.end()) reject("double " + n + " (only the correctly rounded double functions run on Metal)");
         const int ar = it->second.second;
         arity(e, ar < 0 ? 1 : (size_t)ar);
+        if (std::strncmp(it->second.first, "vgre_m_", 7) == 0) dblMathUsed_ = true;
         r.s = std::string(it->second.first) + "(";
         for (size_t i = 0; i < v.size(); ++i) r.s += (i ? ", " : "") + toDbl(v[i]);
         r.s += ")";

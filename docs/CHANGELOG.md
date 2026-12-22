@@ -4,6 +4,29 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal: double transcendentals
+
+- The Metal tier kept every kernel calling a double `exp`, `log`, `sin`, `pow`, … on the CPU
+  tiers (Apple GPUs have no double; the soft binary64 had only the correctly rounded
+  operations). Thirty functions now run on the GPU: `exp`, `exp2`, `exp10`, `expm1`, `log`,
+  `log2`, `log10`, `log1p`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`,
+  `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `cbrt`, `rcbrt`, `rsqrt`, `hypot`, `fmod`,
+  `remainder`, `erf`, `erfc`. They are FreeBSD msun's (fdlibm's) algorithms — argument reduction
+  by Cody-Waite below 2^20·π/2 and Payne-Hanek above — on the soft operations, which round as
+  hardware does, so they compute what fdlibm computes on hardware doubles.
+- They are written once, in `tools/msl_double_math.dsl` (a type `D`, decimal literals, word
+  accessors), and `tools/gen_msl_double_math.py` generates `src/compiler/frontend/msl_double_math.inc`:
+  `D` becomes the soft double, whose operators call the soft operations, and each literal its
+  bits (Metal has no double literal); `--hard` writes the same code on `double`. The prelude is
+  added only to kernels that call one of them.
+- Checked off the GPU: 100 000 random and special operands per function, the soft version
+  bit-identical to the hardware-double version, and that within 1 ulp of a long-double
+  reference (2 for `sinh`, `tanh`, `acosh`, `erfc`, `rcbrt`), `fmod` and `remainder` exact; and
+  the MSL that the codegen writes for `test_metal_backend`'s new `dmath` kernel, compiled as
+  C++, within 4 ulps of the host's libm (glibc's `cbrt` is itself 4 ulps off at times). The
+  `dmath` case compares the GPU with the host's libm within 4 ulps; it runs on the CI's Apple
+  GPU. `lgamma`, `tgamma`, `sincos`, `sinpi` and `cospi` on doubles still keep a kernel on the CPU.
+
 ## 2026-12-22 — cufftXtMemcpy syncs only its descriptors
 
 - `cufftXtMemcpy` synced everything because its two `void*` arguments are a descriptor or plain
