@@ -18,6 +18,7 @@
 #include "vgre/xla/half.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -230,6 +231,73 @@ static void setEnv(const char* name, const char* value) {
 // a call in a helper and in a loop; the GPU's lines (formatted from its records, in the
 // order the device reserved them) must be the compiled tier's, each thread's in program
 // order. Then a small buffer: whole records are kept, the rest dropped, none cut.
+// Locked 64-bit atomics under contention: every thread of the grid on the same words of
+// device memory, each atomic's old value used (so none is split into 32-bit atomics). Checks
+// that no update is lost or duplicated — the add's old values chain (each old + its addend is
+// another thread's old value, or the final sum), the exchange returns every value once, a CAS
+// loop counts every thread — and times the kernel (best of three launches).
+static void hotAtomics(bool device, int n) {
+    const char* src = R"(
+extern "C" __global__ void hot64(unsigned long long* c, const unsigned long long* a, unsigned long long* olds,
+                                 unsigned long long* ex, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  olds[i] = atomicAdd(&c[0], a[i]);
+  atomicMax(&c[1], a[i] >> 1);
+  ex[i] = atomicExch(&c[2], a[i] ^ 0x5555ull);
+  unsigned long long e = c[3];
+  for (;;) { unsigned long long g = atomicCAS(&c[3], e, e + 1); if (g == e) break; e = g; }
+})";
+    std::string msl, err;
+    CHECK(fe::MetalKernel::translate(src, "hot64", msl, err), "hot64 translates: " + err);
+    if (!device) return;
+    auto gk = fe::MetalKernel::compileSource(src, "hot64", err);
+    CHECK(gk != nullptr, "hot64 compiles: " + err);
+    if (!gk) return;
+    std::mt19937_64 r(41);
+    std::vector<uint64_t> a((size_t)n);
+    for (auto& x : a) x = r() >> 8;
+    double best = 1e30;
+    for (int rep = 0; rep < 3; ++rep) {
+        std::vector<uint64_t> c = {0, 0, 0x77ull, 0}, olds((size_t)n), ex((size_t)n);
+        Arena arena;
+        arena.add(c.data(), c.size() * 8);
+        arena.add(a.data(), a.size() * 8);
+        arena.add(olds.data(), olds.size() * 8);
+        arena.add(ex.data(), ex.size() * 8);
+        void *pc = c.data(), *pa = a.data(), *po = olds.data(), *pe = ex.data();
+        int nn = n;
+        void* args[] = {&pc, &pa, &po, &pe, &nn};
+        std::string why;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ran = gk->launch({(uint32_t)(n / 256), 1, 1}, {256, 1, 1}, args, 5, 0, arena.resolver(), &why);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(ran, "hot64 launch: " + why);
+        if (!ran) return;
+        best = std::min(best, ms);
+        uint64_t sum = 0, mx = 0;
+        for (uint64_t x : a) { sum += x; mx = std::max(mx, x >> 1); }
+        std::vector<uint64_t> next, prev;
+        for (int i = 0; i < n; ++i) { next.push_back(olds[(size_t)i] + a[(size_t)i]); prev.push_back(olds[(size_t)i]); }
+        std::vector<uint64_t> after(prev.begin(), prev.end());
+        after.erase(std::find(after.begin(), after.end(), 0ull));
+        after.push_back(c[0]);
+        std::sort(next.begin(), next.end());
+        std::sort(after.begin(), after.end());
+        std::vector<uint64_t> got(ex.begin(), ex.end()), want;
+        got.push_back(c[2]);
+        want.push_back(0x77ull);
+        for (uint64_t x : a) want.push_back(x ^ 0x5555ull);
+        std::sort(got.begin(), got.end());
+        std::sort(want.begin(), want.end());
+        CHECK(c[0] == sum && next == after, "hot64: the adds' old values chain to the sum");
+        CHECK(c[1] == mx, "hot64: max");
+        CHECK(got == want, "hot64: every exchanged value returned once");
+        CHECK(c[3] == (uint64_t)n, "hot64: the CAS loop counted every thread");
+    }
+    std::printf("hot64        %d threads on one word: %.2f ms (%.0f ns per locked atomic)\n", n, best,
+                best * 1e6 / (4.0 * n));
+}
+
 static void printfCase(bool device) {
     const char* src = R"(
 __device__ void note(int i, float x) { printf("note %d %.3f\n", i, x); }
@@ -1957,6 +2025,7 @@ int main() {
     for (Case& c : g_cases) runCase(c, device);
     printfCase(device);
     textureCases(device);
+    hotAtomics(device, 1 << 13);
 
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
