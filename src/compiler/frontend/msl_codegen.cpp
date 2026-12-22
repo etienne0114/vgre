@@ -773,9 +773,9 @@ inline vgre_dbl vgre_dround(vgre_dbl a) {   // half away from zero
     if (vgre_disnan(a)) return vgre_dnan2(a, a);
     const vgre_dbl t = vgre_dtrunc(a);
     const vgre_dbl f = vgre_dsub(a, t);   // exact
-    const vgre_dbl half = vgre_dmk(0x3fe00000u, 0u);
+    const vgre_dbl h5 = vgre_dmk(0x3fe00000u, 0u);   // 0.5 (`half` is a Metal type)
     const vgre_dbl af = vgre_dmk(f.hi & 0x7fffffffu, f.lo);
-    if (vgre_dle(half, af)) return vgre_dadd(t, vgre_dsgn(a) ? vgre_dneg(vgre_dmk(0x3ff00000u, 0u)) : vgre_dmk(0x3ff00000u, 0u));
+    if (vgre_dle(h5, af)) return vgre_dadd(t, vgre_dsgn(a) ? vgre_dneg(vgre_dmk(0x3ff00000u, 0u)) : vgre_dmk(0x3ff00000u, 0u));
     return t;
 }
 inline vgre_dbl vgre_dfabs(vgre_dbl a) { return vgre_dmk(a.hi & 0x7fffffffu, a.lo); }
@@ -892,8 +892,8 @@ inline vgre_dbl vgre_drint(vgre_dbl a) {   // to nearest, ties to even
     if (vgre_disnan(a)) return vgre_dnan2(a, a);
     const vgre_dbl t = vgre_dtrunc(a);
     const vgre_dbl af = vgre_dfabs(vgre_dsub(a, t));
-    const vgre_dbl half = vgre_dmk(0x3fe00000u, 0u), one = vgre_dmk(vgre_dsgn(a) ? 0xbff00000u : 0x3ff00000u, 0u);
-    if (vgre_dlt(half, af) || (vgre_deq(half, af) && (vgre_dtrunc_odd(t)))) return vgre_dadd(t, one);
+    const vgre_dbl h5 = vgre_dmk(0x3fe00000u, 0u), one = vgre_dmk(vgre_dsgn(a) ? 0xbff00000u : 0x3ff00000u, 0u);
+    if (vgre_dlt(h5, af) || (vgre_deq(h5, af) && (vgre_dtrunc_odd(t)))) return vgre_dadd(t, one);
     return t;
 }
 inline vgre_dbl vgre_dbits(uint2 w) { return vgre_dmk(w.y, w.x); }
