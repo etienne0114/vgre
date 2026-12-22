@@ -80,7 +80,7 @@ cufftResult_t cufftXtFree(cudaLibXtDesc *descriptor)
 cufftResult_t cufftXtMemcpy(cufftHandle plan, void *dstPointer, void *srcPointer,
                              cufftXtCopyType_t type)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_XT_OPERANDS(vgre_xt::copyDst(type, dstPointer), vgre_xt::copySrc(type, srcPointer));
     if (!dstPointer || !srcPointer) return CUFFT_INVALID_VALUE;
 
     CufftPlan p;

@@ -207,7 +207,18 @@ static void test_xt_resident_operands() {
           released(in->data[0]) && released(out->data[0]));
     std::vector<cfloat> h(N);
     for (int i = 0; i < N; ++i) h[i] = cfloat(float(i), 0.5f * float(i));
+    g_synced.clear();
+    g_syncAll = 0;
     check("cufftXtMemcpy into the input", cufftXtMemcpy(plan, in, h.data(), CUFFT_COPY_HOST_TO_DEVICE) == CUFFT_SUCCESS);
+    check("cufftXtMemcpy host-to-device does not sync everything", g_syncAll == 0);
+    check("cufftXtMemcpy host-to-device syncs the destination's data as written", syncedAs(in->data[0]) == 1);
+    check("cufftXtMemcpy host-to-device leaves other descriptors alone",
+          syncedAs(out->data[0]) == -1 && syncedAs(other->data[0]) == -1);
+    g_synced.clear();
+    g_syncAll = 0;
+    check("cufftXtMemcpy device-to-device", cufftXtMemcpy(plan, other, in, CUFFT_COPY_DEVICE_TO_DEVICE) == CUFFT_SUCCESS);
+    check("cufftXtMemcpy device-to-device syncs both descriptors' data, not everything",
+          g_syncAll == 0 && syncedAs(other->data[0]) == 1 && syncedAs(in->data[0]) >= 0 && syncedAs(out->data[0]) == -1);
     g_synced.clear();
     g_syncAll = 0;
     check("cufftXtExecDescriptor", cufftXtExecDescriptor(plan, in, out, CUFFT_FORWARD) == CUFFT_SUCCESS);
@@ -215,8 +226,17 @@ static void test_xt_resident_operands() {
     check("cufftXtExecDescriptor syncs the input's data", syncedAs(in->data[0]) >= 0);
     check("cufftXtExecDescriptor syncs the output's data as written", syncedAs(out->data[0]) == 1);
     check("cufftXtExecDescriptor leaves another descriptor's data alone", syncedAs(other->data[0]) == -1);
-    std::vector<cfloat> o(N);
+    std::vector<cfloat> o(N), o2(N);
+    g_synced.clear();
+    g_syncAll = 0;
     cufftXtMemcpy(plan, o.data(), out, CUFFT_COPY_DEVICE_TO_HOST);
+    check("cufftXtMemcpy device-to-host syncs the source's data, not everything",
+          g_syncAll == 0 && syncedAs(out->data[0]) >= 0 && syncedAs(in->data[0]) == -1);
+    // the device-to-device copy carried the input
+    cufftXtMemcpy(plan, o2.data(), other, CUFFT_COPY_DEVICE_TO_HOST);
+    bool copied = true;
+    for (int i = 0; i < N; ++i) copied &= o2[i] == h[i];
+    check("cufftXtMemcpy device-to-device copied the input", copied);
     float sumRe = 0.f;
     for (int i = 0; i < N; ++i) sumRe += h[i].real();
     check("resident-operand FFT result (DC bin)", std::fabs(o[0].real() - sumRe) < 1e-3f);

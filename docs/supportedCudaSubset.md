@@ -307,9 +307,9 @@ API (`cudnnBackendExecute`) and graph execution every pointer their variant pack
 intermediates, workspace; descriptor and attribute calls sync nothing),
 and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
-callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). `cufftXtMemcpy` (whose pointers are a
-descriptor or host memory depending on the copy kind) and the library set-up calls that keep the
-full sync bring everything back and re-upload it afterwards.
+callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). `cufftXtMemcpy` syncs its descriptor's data (and a plain pointer, if it is an allocation), by the
+copy kind. Only library set-up calls (handle creation, `cufftXtMalloc`) still bring everything back
+and re-upload it afterwards.
 
 `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris

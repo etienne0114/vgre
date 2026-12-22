@@ -124,7 +124,7 @@ static const std::vector<OperandMacro>& operandMacros() {
          std::regex(R"(\bcudnn(Dropout|RNN|MultiHeadAttn)Descriptor_t\b)"), {"vgre_dnn::dropout(", "vgre_dnn::rnn(", "vgre_dnn::attn("},
          std::regex(R"(\bcudnn(Tensor|Filter|RNNData)Descriptor_t\b)")},
         {"VGRE_XT_OPERANDS(", std::regex(R"(^src/api/cufft/[^/]*\.cpp$)"), std::regex(R"(\bcudaLibXtDesc\b)"),
-         {"vgre_xt::desc("}, std::regex("$^"), 1},
+         {"vgre_xt::desc(", "vgre_xt::copyDst(", "vgre_xt::copySrc("}, std::regex("$^"), 1},
         // cuDNN's backend API and graph: every void* / CudnnGraph* is a backend descriptor
         // (vgre_dnn::backend), host data (vgre_dnn::hostData) or a variant pack (vgre_dnn::pack)
         {"VGRE_DNN_BACKEND_OPERANDS(", std::regex(R"(^src/api/cudnn/cudnn_(backend_api|graph)\.cpp$)"),
@@ -221,7 +221,19 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
             if (!listed) return "pointer array '" + name + "' is not named as VGRE_PTR_ARRAY(" + name + ", count)";
             continue;
         }
-        if (!has(name)) return "pointer parameter '" + name + "' is not named in " + std::string(macro) + ")";
+        // or as the last argument of one of the macro's wrappers (vgre_xt::copyDst(type, p):
+        // the wrapper decides what the pointer is)
+        bool inWrapper = false;
+        if (om)
+            for (const std::string& n : named)
+                for (const std::string& w : om->wrappers) {
+                    const std::string tail = "," + name + ")";
+                    inWrapper |= n.rfind(w, 0) == 0 && n.size() > w.size() + tail.size() &&
+                                 n.compare(n.size() - tail.size(), tail.size(), tail) == 0 &&
+                                 n.find('(', w.size()) == std::string::npos;
+                }
+        if (!has(name) && !inWrapper)
+            return "pointer parameter '" + name + "' is not named in " + std::string(macro) + ")";
     }
     return "";
 }

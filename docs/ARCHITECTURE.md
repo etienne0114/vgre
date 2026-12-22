@@ -130,14 +130,15 @@ were synced by their own calls before being published to it); cuDNN's dropout, R
 `vgre_dnn::rnn(d)`, which sync nothing, and the attention descriptor as `vgre_dnn::attn(d)`,
 which syncs the weights it keeps from the forward call for backward-weights; cufftXt calls
 start with `VGRE_XT_OPERANDS(...)`, naming each `cudaLibXtDesc*` as `vgre_xt::desc(d)`, which
-syncs the allocations it holds; cuDNN's backend API and graph calls start with
+syncs the allocations it holds (`cufftXtMemcpy` names its pointers as `vgre_xt::copyDst(type, p)` /
+`copySrc(type, p)`: a descriptor or plain memory, by the copy kind); cuDNN's backend API and graph calls start with
 `VGRE_DNN_BACKEND_OPERANDS(...)`, naming a backend descriptor or graph as `vgre_dnn::backend(d)`
 and an attribute array or a create call's out-parameter as `vgre_dnn::hostData(p)` (both host
 data, nothing synced), and a variant pack as `vgre_dnn::pack(vp)`, which syncs every data
 pointer, intermediate and workspace it holds, as written (forward and backward never read a dropout descriptor's
 `states`; set and restore take `states` as an argument; an RNN descriptor holds no device
 memory); their tensor, filter and RNN-data descriptors hold only shapes and are not named. Batched calls list each pointer array as `VGRE_PTR_ARRAY(array, count)`: the array, then
-the allocation each entry points into. 525 entry points sync this way. `ApiHostAccessHooks` enforces where that is
+the allocation each entry points into. 526 entry points sync this way. `ApiHostAccessHooks` enforces where that is
 allowed: every named pointer parameter listed and pointing to plain values (numbers, complex,
 half; `void` for data), every named cuSPARSE data descriptor, cublasLt matmul descriptor, NCCL communicator, cuDNN dropout / RNN / attention descriptor, cufftXt descriptor and cuDNN backend descriptor / variant pack listed, no other handle that holds
 device pointers (cuDNN fused-op descriptors, other cublasLt

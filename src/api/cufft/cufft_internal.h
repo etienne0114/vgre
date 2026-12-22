@@ -148,6 +148,23 @@ inline void hostOperand(const DescOperand& o) {
     const int n = o.d->nGPUs < 0 ? 0 : (o.d->nGPUs > 16 ? 16 : o.d->nGPUs);
     for (int i = 0; i < n; ++i) ::vgre::core::residency::hostPointer(static_cast<char*>(o.d->data[i]));
 }
+// cufftXtMemcpy's pointers: a descriptor or plain memory depending on the copy kind.
+struct CopyOperand { const void* p; cufftXtCopyType_t type; bool dst; };
+inline CopyOperand copyDst(cufftXtCopyType_t type, const void* p) { return {p, type, true}; }
+inline CopyOperand copySrc(cufftXtCopyType_t type, const void* p) { return {p, type, false}; }
+inline void hostOperand(const CopyOperand& o) {
+    const bool known = o.type == CUFFT_COPY_HOST_TO_DEVICE || o.type == CUFFT_COPY_DEVICE_TO_HOST ||
+                       o.type == CUFFT_COPY_DEVICE_TO_DEVICE;
+    if (!known || !o.p) return;   // rejected before any memory is touched
+    const bool descriptor = o.type == CUFFT_COPY_DEVICE_TO_DEVICE ||
+                            (o.dst ? o.type == CUFFT_COPY_HOST_TO_DEVICE : o.type == CUFFT_COPY_DEVICE_TO_HOST);
+    if (descriptor)
+        hostOperand(desc(static_cast<const cudaLibXtDesc*>(o.p)));
+    else if (o.dst)
+        ::vgre::core::residency::hostPointer(static_cast<char*>(const_cast<void*>(o.p)));
+    else
+        ::vgre::core::residency::hostPointer(static_cast<const char*>(o.p));
+}
 template <typename T>
 inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
 template <typename... A>

@@ -4,6 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cufftXtMemcpy syncs only its descriptors
+
+- `cufftXtMemcpy` synced everything because its two `void*` arguments are a descriptor or plain
+  memory depending on the copy kind. It now names them as `vgre_xt::copyDst(type, p)` /
+  `vgre_xt::copySrc(type, p)`, which sync a descriptor's data (the destination as written) or the
+  plain pointer, by the kind; an unknown kind syncs nothing (the call rejects it). The lint test
+  accepts a pointer named as the last argument of one of the macro's wrappers.
+- `test_cufft_xt` test 6 checks each kind with the recording hooks (host-to-device, a new
+  device-to-device copy whose result is read back, device-to-host): no full sync, the right
+  descriptor's data, nothing else. A full sync, a dropped destination or source, a wrapper that
+  never sees a descriptor and one with the kinds swapped each fail it.
+
 ## 2026-12-22 — cuDNN's backend API and graph sync only their variant packs
 
 - Every `cudnnBackend*` call (create, set / get attribute, finalize, execute, …) and every
