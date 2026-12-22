@@ -331,8 +331,10 @@ kernel or launch the Metal tier declines. The Metal subset:
   xors them as two 32-bit atomics (the carry or borrow passed to the high word); every other one
   runs under a spin lock (a word of a lock buffer the runtime binds, hashed from the address, or
   per threadgroup for shared memory) that one lane of a SIMD-group at a time takes and releases
-  in a single loop iteration, so no lane waits on its own SIMD-group. A kernel with both kinds
-  runs every one under the lock.
+  in a single loop iteration, so no lane waits on its own SIMD-group. Device-scope fences (MSL
+  3.2) order the critical sections. A kernel with both kinds runs every one under the lock.
+  Locked atomics on one address run one at a time: hundreds of thousands of them in a launch
+  can exceed the GPU's command-buffer watchdog, and the launch then fails.
 - Warp intrinsics as SIMD-group functions: `__shfl_sync` / `_up` / `_down` / `_xor` (with a
   width), `__ballot_sync`, `__any_sync`, `__all_sync`, `__reduce_{add,min,max,and,or,xor}_sync`,
   `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are).
