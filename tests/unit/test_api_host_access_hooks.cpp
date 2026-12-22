@@ -76,7 +76,7 @@ static std::vector<std::string> splitParams(std::string p) {
 static const std::regex kArgsExcludedFile(
     R"(.*/(cudnn_backend_api|cudnn_graph)\.cpp$)");
 static const std::regex kHoldsPointers(
-    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnn(Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
+    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
 static const std::regex kValuePointee(
     R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t)$)");
 
@@ -89,6 +89,10 @@ static const std::regex kValuePointee(
 //   holds the other ranks' buffers, which their own calls synced before publishing them,
 //   and a rank writes only its own buffers (nccl_internal.h)
 //   cufftXt: each cudaLibXtDesc* as vgre_xt::desc(d), syncing the allocations it holds
+//   cuDNN's backend API and graph: descriptors as vgre_dnn::backend(d) and attribute arrays as
+//   vgre_dnn::hostData(p) (host data: nothing synced), variant packs as vgre_dnn::pack(vp)
+//   (every data pointer, intermediate and workspace it holds); the only operand macro allowed
+//   in those files
 //   cuDNN dropout, RNN and multi-head attention: the descriptors as vgre_dnn::dropout(d) /
 //   vgre_dnn::rnn(d), which sync nothing, and vgre_dnn::attn(d), which syncs the weights the
 //   descriptor keeps from its last forward call — dropout forward and backward never read its `states` buffer (set / restore
@@ -102,6 +106,11 @@ struct OperandMacro {
     std::regex hostOnly = std::regex("$^");
     // a descriptor named by pointer (cudaLibXtDesc*, a struct) rather than as a handle
     long descrStars = 0;
+    // allowed in a file whose calls reach device memory through handles (kArgsExcludedFile)
+    bool inHandleFiles = false;
+    // the wrapper that may name a pointer to a descriptor (one more star): an out-parameter
+    // receiving a descriptor that is a host id, so a create call need not sync everything
+    const char* outWrapper = nullptr;
 };
 static const std::vector<OperandMacro>& operandMacros() {
     static const std::vector<OperandMacro> m = {
@@ -116,6 +125,11 @@ static const std::vector<OperandMacro>& operandMacros() {
          std::regex(R"(\bcudnn(Tensor|Filter|RNNData)Descriptor_t\b)")},
         {"VGRE_XT_OPERANDS(", std::regex(R"(^src/api/cufft/[^/]*\.cpp$)"), std::regex(R"(\bcudaLibXtDesc\b)"),
          {"vgre_xt::desc("}, std::regex("$^"), 1},
+        // cuDNN's backend API and graph: every void* / CudnnGraph* is a backend descriptor
+        // (vgre_dnn::backend), host data (vgre_dnn::hostData) or a variant pack (vgre_dnn::pack)
+        {"VGRE_DNN_BACKEND_OPERANDS(", std::regex(R"(^src/api/cudnn/cudnn_(backend_api|graph)\.cpp$)"),
+         std::regex(R"(\b(void|CudnnGraph)\s*\*)"), {"vgre_dnn::backend(", "vgre_dnn::hostData(", "vgre_dnn::pack("},
+         std::regex("$^"), 1, true, "vgre_dnn::hostData("},
     };
     return m;
 }
@@ -141,7 +155,8 @@ static std::string paramName(const std::string& p) {
 // holding device pointers; else the reason.
 static std::string checkHostArgs(const std::string& rel, const std::string& src, size_t j,
                                  const std::string& params, const OperandMacro* om) {
-    if (std::regex_match(rel, kArgsExcludedFile)) return "this file's calls reach device memory through handles";
+    if (std::regex_match(rel, kArgsExcludedFile) && !(om && om->inHandleFiles))
+        return "this file's calls reach device memory through handles";
     if (om && !std::regex_match(rel, om->file)) return std::string(om->macro) + ") outside its library";
     const char* macro = om ? om->macro : "VGRE_HOST_ARGS(";
     const size_t open = j + std::strlen(macro);
@@ -165,8 +180,13 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
         const std::string name = paramName(p);
         if (name.empty()) continue;   // unnamed: unused
         if (om && std::regex_search(p, om->descr)) {
-            if (std::count(p.begin(), p.end(), '*') > om->descrStars)
+            if (std::count(p.begin(), p.end(), '*') > om->descrStars) {
+                // a create call's out-parameter: host memory receiving a host id
+                if (om->outWrapper && std::count(p.begin(), p.end(), '*') == om->descrStars + 1 &&
+                    has(std::string(om->outWrapper) + name + ")"))
+                    continue;
                 return "a pointer to a descriptor (" + p + ") needs VGRE_HOST_ACCESS()";
+            }
             bool wrapped = false;
             for (const std::string& w : om->wrappers) wrapped |= has(w + name + ")");
             if (!wrapped) return "descriptor '" + name + "' is not wrapped in " + std::string(om->macro) + ")";

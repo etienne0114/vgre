@@ -292,3 +292,28 @@ cudnnStatus_t cudnn_executeFusedConvBN(cudnnHandle_t handle,
                                         uintptr_t convNodeId,
                                         uintptr_t bnNodeId,
                                         void* variantPack);
+
+// GPU-resident memory (vgre/core/device_residency.h) at a backend-API or graph call: a backend
+// descriptor is an id into g_backendNodes (host data) and a call's attribute arrays are host
+// memory, so neither is synced (vgre_dnn::backend(d), vgre_dnn::hostData(p)); a variant pack
+// names the device memory an execution reads and writes, so vgre_dnn::pack(vp) syncs every
+// data pointer, intermediate and the workspace it holds (each may be written).
+namespace vgre_dnn {
+struct BackendOperand {};
+inline BackendOperand backend(const void*) { return {}; }
+inline BackendOperand hostData(const void*) { return {}; }
+inline void hostOperand(const BackendOperand&) {}
+struct PackOperand { const void* vp; };
+inline PackOperand pack(const void* vp) { return {vp}; }
+inline void hostOperand(const PackOperand& o) {
+    const BackendNode* vp = getNode(reinterpret_cast<uintptr_t>(o.vp));
+    if (!vp) return;
+    for (int attr : {static_cast<int>(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS),
+                     static_cast<int>(CUDNN_ATTR_VARIANT_PACK_INTERMEDIATES),
+                     static_cast<int>(CUDNN_ATTR_VARIANT_PACK_WORKSPACE)})
+        if (const std::vector<uint64_t>* v = getAttrVec(vp, attr))
+            for (uint64_t p : *v)
+                if (p) ::vgre::core::residency::hostPointer(reinterpret_cast<char*>(static_cast<uintptr_t>(p)));
+}
+}  // namespace vgre_dnn
+#define VGRE_DNN_BACKEND_OPERANDS(...) ::vgre_dnn::hostOperands(__VA_ARGS__)

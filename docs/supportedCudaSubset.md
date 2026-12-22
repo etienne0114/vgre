@@ -302,13 +302,14 @@ point-to-point calls sync each rank's own send and receive buffers (each rank's 
 buffers before the communicator hands them to the other ranks, and a rank writes only its own), cuDNN dropout syncs its tensors, mask and `states` buffer, cuDNN's RNN calls their data,
 weights, states and reserve space, multi-head attention its tensors and weights (backward-weights
 also the weights its descriptor kept from the forward call), `cufftXtExecDescriptor` the
-data of its two descriptors (allocated by `cufftXtMalloc` as device memory),
+data of its two descriptors (allocated by `cufftXtMalloc` as device memory), cuDNN's backend
+API (`cudnnBackendExecute`) and graph execution every pointer their variant pack holds (data,
+intermediates, workspace; descriptor and attribute calls sync nothing),
 and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
-callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
-through other handles (cuDNN's
-backend API) and `cufftXtMemcpy` bring everything back and re-upload it
-afterwards.
+callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). `cufftXtMemcpy` (whose pointers are a
+descriptor or host memory depending on the copy kind) and the library set-up calls that keep the
+full sync bring everything back and re-upload it afterwards.
 
 `test_vulkan_backend` compares every case
 with the compiled tier (integers exactly, floats within Vulkan's precision) on an Intel Iris

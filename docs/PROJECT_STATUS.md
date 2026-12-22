@@ -94,7 +94,8 @@ rather than the portable compiled-closure tier. With `VGRE_EXEC_BACKEND=vulkan`,
 the GPU subset also run on any Vulkan 1.1 device (verified on an Intel Iris Xe GPU and on
 Mesa's lavapipe; CI runs it on lavapipe on Linux), with no Vulkan SDK at build time. Integrated
 GPUs use the host's allocations in place; on discrete GPUs `cudaMalloc` memory stays resident
-in device memory between launches, under CUDA's memcpy rule (2026-12-16).
+in device memory between launches, under CUDA's memcpy rule (2026-12-16); since 2026-12-22
+every library execution call syncs only the allocations it touches.
 
 ## Capabilities
 

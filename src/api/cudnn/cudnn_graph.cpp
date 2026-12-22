@@ -63,20 +63,20 @@ extern "C" {
 extern "C" {
 
 cudnnStatus_t cudnnGraphCreate(CudnnGraph** graph, cudnnHandle_t /*handle*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::hostData(graph));   // receives a host object
     if (!graph) return CUDNN_STATUS_INVALID_VALUE;
     *graph = new CudnnGraph();
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnGraphDestroy(CudnnGraph* graph) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(graph));
     delete graph;
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnGraphAddNode(CudnnGraph* graph, void* opDescriptor) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(graph), vgre_dnn::backend(opDescriptor));
     if (!graph || !opDescriptor) return CUDNN_STATUS_INVALID_VALUE;
     uintptr_t id = reinterpret_cast<uintptr_t>(opDescriptor);
     graph->opIds.push_back(id);
@@ -178,7 +178,7 @@ static FusionKind detectFusion(const BackendNode& primary,
 }
 
 cudnnStatus_t cudnnGraphBuildAndCheck(CudnnGraph* graph, cudnnHandle_t /*handle*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(graph));
     if (!graph) return CUDNN_STATUS_INVALID_VALUE;
 
     // Validate that each stored opId exists in g_backendNodes
@@ -396,7 +396,7 @@ static bool executeFusedPair(cudnnHandle_t handle, const FusedPair& fp,
 }
 
 cudnnStatus_t cudnnGraphExecute(cudnnHandle_t handle, CudnnGraph* graph, void* variantPack) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(graph), vgre_dnn::pack(variantPack));
     if (!graph || !graph->built) return CUDNN_STATUS_INVALID_VALUE;
     if (graph->opIds.empty()) return CUDNN_STATUS_SUCCESS;
 
@@ -490,7 +490,7 @@ cudnnStatus_t cudnnGraphExecute(cudnnHandle_t handle, CudnnGraph* graph, void* v
 }
 
 cudnnStatus_t cudnnGraphGetAttribute(CudnnGraph* graph, int attr, void* value, size_t* size) {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(graph), vgre_dnn::hostData(value), size);
     if (!graph || !value || !size) return CUDNN_STATUS_INVALID_VALUE;
     switch (attr) {
     case 0: {

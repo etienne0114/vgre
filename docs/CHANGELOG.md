@@ -4,6 +4,26 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cuDNN's backend API and graph sync only their variant packs
+
+- Every `cudnnBackend*` call (create, set / get attribute, finalize, execute, …) and every
+  `cudnnGraph*` call brought all GPU-written data back first, so building a variant pack between
+  two kernels, or executing a plan, cost a full download and re-upload. They now start with
+  `VGRE_DNN_BACKEND_OPERANDS(...)`: a backend descriptor or graph (`vgre_dnn::backend(d)`, an id
+  into a host registry) and attribute arrays or a create call's out-parameter
+  (`vgre_dnn::hostData(p)`) sync nothing; a variant pack (`vgre_dnn::pack(vp)`) syncs every data
+  pointer, intermediate and workspace it holds, as written. This was the last library whose
+  execution calls synced everything.
+- The lint test allows this macro (only) in the files whose calls reach memory through handles,
+  accepts a create call's `void**` / `CudnnGraph**` out-parameter as `vgre_dnn::hostData(p)`,
+  and its list of handles that hold device pointers now names the backend descriptor and fused-op
+  types instead of matching every `cudnnBackend*_t` (which included the attribute-name enum).
+- `test_vulkan_residency` / `test_metal_residency` case 6f6: a pointwise add built and executed
+  through the backend API, its two inputs existing only on the GPU and its output GPU-written,
+  equals the same plan on host memory, and z stays on the GPU. A pack that syncs nothing or only
+  its first pointer fails it, and so does a full sync in `cudnnBackendExecute`. (Graph execution
+  runs its unfused ops through `cudnnBackendExecute`, which syncs the same pack again.)
+
 ## 2026-12-22 — cufftXt: device-memory descriptors, precise sync
 
 - `cufftXtMalloc` allocated a descriptor's data with `malloc()`: host memory the runtime did not

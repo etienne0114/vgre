@@ -76,6 +76,11 @@ int cudnnMultiHeadAttnBackwardWeights(cudnnHandle_t h, cudnnMultiHeadAttnDescrip
                                       const void* k, cudnnTensorDescriptor_t vDesc, const void* v,
                                       cudnnTensorDescriptor_t doDesc, const void* dout, void* dw, void* workspace,
                                       size_t workspaceBytes);
+int cudnnBackendCreateDescriptor(int type, void** d);
+int cudnnBackendDestroyDescriptor(void* d);
+int cudnnBackendSetAttribute(void* d, int attr, int type, int64_t count, const void* elements);
+int cudnnBackendFinalize(void* d);
+int cudnnBackendExecute(cudnnHandle_t h, void* plan, void* variantPack);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
@@ -588,6 +593,83 @@ int main() {
         cudnnDestroyMultiHeadAttnDescriptor(ad);
         cudnnDestroy(dnn);
         for (void* p : {gw, gq, gk, gv, gdo, go, gdw, stage, gs}) vgre_free(p);
+    }
+
+    // 6f6. cuDNN's backend API: executing a plan syncs the memory its variant pack names. A
+    //      pointwise add (computed inline, no nested public call) of two inputs that exist only
+    //      on the GPU into a GPU-written output; the result is the same plan's on host memory,
+    //      and z stays on the GPU.
+    {
+        cudnnHandle_t dnn = nullptr;
+        CHECK(cudnnCreate(&dnn) == 0, "cuDNN handle");
+        auto setH = [](void* d, int attr, void* h) {
+            uint64_t id = (uint64_t)(uintptr_t)h;
+            return cudnnBackendSetAttribute(d, attr, 6 /*handle*/, 1, &id) == 0;
+        };
+        std::vector<void*> made;
+        auto make = [&](int type) { void* d = nullptr; CHECK(cudnnBackendCreateDescriptor(type, &d) == 0, "create a backend descriptor"); made.push_back(d); return d; };
+        void* tx = make(20);   // TENSOR
+        void* tb = make(20);
+        void* ty = make(20);
+        const int64_t dims[4] = {1, 1, 1, N};
+        for (void* t : {tx, tb, ty})
+            CHECK(cudnnBackendSetAttribute(t, 30 /*DIMENSIONS*/, 4 /*int64*/, 4, dims) == 0 && cudnnBackendFinalize(t) == 0,
+                  "tensor descriptor");
+        void* pw = make(22);   // POINTWISE, mode ADD
+        const int64_t add = 0;
+        CHECK(cudnnBackendSetAttribute(pw, 0, 4, 1, &add) == 0 && cudnnBackendFinalize(pw) == 0, "pointwise descriptor");
+        void* op = make(37);   // OPERATION_POINTWISE: y = 1*x + 0.5*b
+        const float a1 = 1.0f, a2 = 0.5f;
+        CHECK(setH(op, 600, tx) && setH(op, 601, tb) && setH(op, 602, ty) && setH(op, 603, pw) &&
+                  cudnnBackendSetAttribute(op, 604, 1 /*float*/, 1, &a1) == 0 &&
+                  cudnnBackendSetAttribute(op, 605, 1, 1, &a2) == 0 && cudnnBackendFinalize(op) == 0,
+              "pointwise operation");
+        void* opSet = make(27);
+        void* engine = make(25);
+        void* cfg = make(24);
+        void* plan = make(28);
+        CHECK(setH(opSet, 501, op) && cudnnBackendFinalize(opSet) == 0 && setH(engine, 500, opSet) &&
+                  cudnnBackendFinalize(engine) == 0 && setH(cfg, 120, engine) && cudnnBackendFinalize(cfg) == 0 &&
+                  setH(plan, 131, cfg) && cudnnBackendFinalize(plan) == 0,
+              "execution plan");
+        auto pack = [&](void* x, void* b, void* y) {
+            void* vp = make(33);
+            const uint64_t ids[3] = {(uint64_t)(uintptr_t)tx, (uint64_t)(uintptr_t)tb, (uint64_t)(uintptr_t)ty};
+            const uint64_t ptrs[3] = {(uint64_t)(uintptr_t)x, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)y};
+            CHECK(cudnnBackendSetAttribute(vp, 100, 5 /*uint64*/, 3, ids) == 0 &&
+                      cudnnBackendSetAttribute(vp, 101, 5, 3, ptrs) == 0 && cudnnBackendFinalize(vp) == 0,
+                  "variant pack");
+            return vp;
+        };
+        std::vector<float> rx(N), rb(N), ry(N, 0.0f);
+        for (int i = 0; i < N; ++i) { rx[(size_t)i] = 0.5f * (float)((i % 17) - 8); rb[(size_t)i] = 0.25f * (float)((i % 23) - 11); }
+        CHECK(cudnnBackendExecute(dnn, plan, pack(rx.data(), rb.data(), ry.data())) == 0, "backend execute on host memory");
+        void *gx = nullptr, *gb = nullptr, *gy = nullptr, *stage = nullptr;
+        CHECK(vgre_malloc(&gx, kBytes) == VGRE_SUCCESS && vgre_malloc(&gb, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&gy, kBytes) == VGRE_SUCCESS && vgre_malloc(&stage, kBytes) == VGRE_SUCCESS,
+              "malloc backend buffers");
+        for (void* p : {gx, gb, gy}) h2d(p, std::vector<float>(N, 0.0f));
+        h2d(stage, rx);
+        CHECK(copyWords(stage, gx), "copy x on the GPU");
+        h2d(stage, rb);
+        CHECK(copyWords(stage, gb), "copy b on the GPU");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, gy), "launch on the backend output");
+        CHECK(cudnnBackendExecute(dnn, plan, pack(gx, gb, gy)) == 0, "backend execute on GPU-written memory");
+        CHECK(saxpy(1.0f, dx, gy), "launch on the backend output after the call");
+        uint64_t upB0, downB0, heldB0;
+        stats(upB0, downB0, heldB0);
+        CHECK(same(d2h(dz), wantZ, "z after the backend call"), "z after the backend call");
+        uint64_t upB1, downB1, heldB1;
+        stats(upB1, downB1, heldB1);
+        CHECK(downB1 - downB0 == 1, "z was still on the GPU after the backend call");
+        std::vector<float> wy(N);
+        for (int i = 0; i < N; ++i) wy[(size_t)i] = ry[(size_t)i] + hx[(size_t)i];
+        CHECK(same(d2h(gy), wy, "backend pointwise y"), "backend pointwise add on GPU-written allocations");
+        for (auto it = made.rbegin(); it != made.rend(); ++it) cudnnBackendDestroyDescriptor(*it);
+        cudnnDestroy(dnn);
+        for (void* p : {gx, gb, gy, stage}) vgre_free(p);
     }
 
     // 6f2. An NCCL all-reduce over two ranks (threads) syncs only each rank's own buffers:
