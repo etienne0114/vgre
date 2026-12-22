@@ -133,3 +133,27 @@ inline int64_t outputIndex(const CufftPlan &p, int batch, int64_t logical) {
 }
 
 } // namespace vgre_cufft
+
+// GPU-resident memory (vgre/core/device_residency.h) at a cufftXt call: a cudaLibXtDesc
+// names device allocations (cufftXtMalloc makes them with cudaMalloc), so the call names
+// each descriptor as vgre_xt::desc(d), which syncs the allocations it holds; they may be
+// read and written.
+#include "vgre/core/device_residency.h"
+#include <initializer_list>
+namespace vgre_xt {
+struct DescOperand { const cudaLibXtDesc* d; };
+inline DescOperand desc(const cudaLibXtDesc* d) { return {d}; }
+inline void hostOperand(const DescOperand& o) {
+    if (!o.d) return;
+    const int n = o.d->nGPUs < 0 ? 0 : (o.d->nGPUs > 16 ? 16 : o.d->nGPUs);
+    for (int i = 0; i < n; ++i) ::vgre::core::residency::hostPointer(static_cast<char*>(o.d->data[i]));
+}
+template <typename T>
+inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
+template <typename... A>
+inline void hostOperands(const A&... a) {
+    if (!::vgre::core::residency::anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostOperand(a), 0)...};
+}
+}  // namespace vgre_xt
+#define VGRE_XT_OPERANDS(...) ::vgre_xt::hostOperands(__VA_ARGS__)

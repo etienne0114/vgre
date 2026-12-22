@@ -128,12 +128,14 @@ communicator as `vgre_nccl::comm(c)`, which syncs nothing (the other ranks' buff
 were synced by their own calls before being published to it); cuDNN's dropout, RNN and multi-head attention calls start with
 `VGRE_DNN_OPERANDS(...)`, naming the dropout / RNN descriptor as `vgre_dnn::dropout(d)` /
 `vgre_dnn::rnn(d)`, which sync nothing, and the attention descriptor as `vgre_dnn::attn(d)`,
-which syncs the weights it keeps from the forward call for backward-weights (forward and backward never read a dropout descriptor's
+which syncs the weights it keeps from the forward call for backward-weights; cufftXt calls
+start with `VGRE_XT_OPERANDS(...)`, naming each `cudaLibXtDesc*` as `vgre_xt::desc(d)`, which
+syncs the allocations it holds (forward and backward never read a dropout descriptor's
 `states`; set and restore take `states` as an argument; an RNN descriptor holds no device
 memory); their tensor, filter and RNN-data descriptors hold only shapes and are not named. Batched calls list each pointer array as `VGRE_PTR_ARRAY(array, count)`: the array, then
-the allocation each entry points into. 503 entry points sync this way. `ApiHostAccessHooks` enforces where that is
+the allocation each entry points into. 508 entry points sync this way. `ApiHostAccessHooks` enforces where that is
 allowed: every named pointer parameter listed and pointing to plain values (numbers, complex,
-half; `void` for data), every named cuSPARSE data descriptor, cublasLt matmul descriptor, NCCL communicator and cuDNN dropout / RNN / attention descriptor listed, no other handle that holds
+half; `void` for data), every named cuSPARSE data descriptor, cublasLt matmul descriptor, NCCL communicator, cuDNN dropout / RNN / attention descriptor and cufftXt descriptor listed, no other handle that holds
 device pointers (cuDNN backend / fused-op descriptors, other cublasLt
 handles, cufftXt), and none in the files whose calls reach memory through handles; a pointer to a
 pointer outside `VGRE_PTR_ARRAY`, or a bare descriptor in an operand macro, does not compile. Managed memory never stays

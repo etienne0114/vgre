@@ -2,8 +2,14 @@
 // 1. cufftXtMalloc + cufftXtFree
 // 2. cufftXtMemcpy HOST_TO_DEVICE -> DEVICE_TO_HOST round-trip
 // 3. cufftXtExecDescriptor: 4-element C2C FFT, verify DC component == sum of inputs
+// 6. GPU-resident memory: cufftXtMalloc's data is a device allocation (made and released
+//    through the runtime's allocator, which tells the residency hooks), and
+//    cufftXtExecDescriptor syncs exactly its descriptors' data, never everything
 
 #include "vgre/api/cufft_shim.h"
+#include "vgre/core/device_residency.h"
+
+#include <algorithm>
 
 #include <cmath>
 #include <complex>
@@ -166,12 +172,70 @@ static void test_xt_callback() {
     cufftDestroy(plan);
 }
 
+// ── Test 6: GPU-resident operands (a recording hook set, as the GPU tiers install) ──────
+// Runs last: hook sets cannot be uninstalled.
+namespace {
+struct Synced { const void* p; bool write; };
+std::vector<Synced> g_synced;
+std::vector<const void*> g_released;
+int g_syncAll = 0;
+void recAll() { ++g_syncAll; }
+void recRange(const void* p, size_t, bool write) { g_synced.push_back({p, write}); }
+void recRelease(const void* p, size_t) { g_released.push_back(p); }
+const vgre::core::residency::Hooks kRecorder = {recAll, recRange, recRelease};
+int syncedAs(const void* p) {   // -1 not synced, 0 read, 1 written
+    int r = -1;
+    for (const Synced& s : g_synced) if (s.p == p) r = std::max(r, s.write ? 1 : 0);
+    return r;
+}
+bool released(const void* p) { return std::find(g_released.begin(), g_released.end(), p) != g_released.end(); }
+}  // namespace
+
+static void test_xt_resident_operands() {
+    vgre::core::residency::install(&kRecorder);
+    const int N = 8;
+    cufftHandle plan;
+    check("cufftPlan1d for resident operands", cufftPlan1d(&plan, N, CUFFT_C2C, 1) == CUFFT_SUCCESS);
+    cudaLibXtDesc *in = nullptr, *out = nullptr, *other = nullptr;
+    g_released.clear();
+    bool ok = cufftXtMalloc(plan, &in, CUFFT_XT_FORMAT_INPUT) == CUFFT_SUCCESS &&
+              cufftXtMalloc(plan, &out, CUFFT_XT_FORMAT_OUTPUT) == CUFFT_SUCCESS &&
+              cufftXtMalloc(plan, &other, CUFFT_XT_FORMAT_OUTPUT) == CUFFT_SUCCESS;
+    check("cufftXtMalloc x3", ok);
+    if (!ok) return;
+    check("cufftXtMalloc's data is a device allocation (the allocator told the hooks)",
+          released(in->data[0]) && released(out->data[0]));
+    std::vector<cfloat> h(N);
+    for (int i = 0; i < N; ++i) h[i] = cfloat(float(i), 0.5f * float(i));
+    check("cufftXtMemcpy into the input", cufftXtMemcpy(plan, in, h.data(), CUFFT_COPY_HOST_TO_DEVICE) == CUFFT_SUCCESS);
+    g_synced.clear();
+    g_syncAll = 0;
+    check("cufftXtExecDescriptor", cufftXtExecDescriptor(plan, in, out, CUFFT_FORWARD) == CUFFT_SUCCESS);
+    check("cufftXtExecDescriptor does not sync everything", g_syncAll == 0);
+    check("cufftXtExecDescriptor syncs the input's data", syncedAs(in->data[0]) >= 0);
+    check("cufftXtExecDescriptor syncs the output's data as written", syncedAs(out->data[0]) == 1);
+    check("cufftXtExecDescriptor leaves another descriptor's data alone", syncedAs(other->data[0]) == -1);
+    std::vector<cfloat> o(N);
+    cufftXtMemcpy(plan, o.data(), out, CUFFT_COPY_DEVICE_TO_HOST);
+    float sumRe = 0.f;
+    for (int i = 0; i < N; ++i) sumRe += h[i].real();
+    check("resident-operand FFT result (DC bin)", std::fabs(o[0].real() - sumRe) < 1e-3f);
+    void* const inData = in->data[0];
+    g_released.clear();
+    cufftXtFree(in);
+    check("cufftXtFree releases the device allocation", released(inData));
+    cufftXtFree(out);
+    cufftXtFree(other);
+    cufftDestroy(plan);
+}
+
 int main() {
     test_xt_malloc_free();
     test_xt_memcpy_roundtrip();
     test_xt_exec_c2c_dc();
     test_xt_get_size_many();
     test_xt_callback();
+    test_xt_resident_operands();   // last: installs a hook set
 
     std::cout << "\n" << g_pass << "/" << g_total << " tests passed\n";
     return (g_pass == g_total) ? 0 : 1;

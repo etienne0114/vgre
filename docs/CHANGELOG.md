@@ -4,6 +4,24 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cufftXt: device-memory descriptors, precise sync
+
+- `cufftXtMalloc` allocated a descriptor's data with `malloc()`: host memory the runtime did not
+  know, so a kernel launched on it (CUDA allows that: it is device memory) did not see it as an
+  allocation and a GPU tier could not keep it resident. It now comes from the runtime's device
+  allocator, and `cufftXtFree` returns it there.
+- `cufftXtExecDescriptor`, `cufftXtFree`, the size and plan queries and `cufftXtClearCallback`
+  no longer sync everything: an exec syncs its two descriptors' data (`VGRE_XT_OPERANDS`,
+  `vgre_xt::desc(d)`; the transform it runs syncs the same pointers again). `cufftXtMemcpy`
+  (whose pointers are a descriptor or host memory depending on the copy kind) and
+  `cufftXtMalloc` keep the full sync. The lint test accepts a descriptor named by pointer for
+  this macro, and `long long int` pointees.
+- `test_cufft_xt` installs a recording hook set: the descriptors' data is made and released
+  through the allocator, an exec syncs the input's and (as written) the output's data, never
+  everything, and not a third descriptor's. Allocating with `malloc()` again fails it, and so
+  does a full sync in the exec. (An exec hook that names nothing still passes: the transform it
+  calls syncs the same pointers.)
+
 ## 2026-12-22 — cuDNN multi-head attention syncs only its operands on GPU-resident memory
 
 - `cudnnMultiHeadAttnForward`, `...BackwardData` and `...BackwardWeights` (and the descriptor's

@@ -301,12 +301,13 @@ the allocations they use (other GPU-written data stays on the GPU), NCCL's colle
 point-to-point calls sync each rank's own send and receive buffers (each rank's call syncs its
 buffers before the communicator hands them to the other ranks, and a rank writes only its own), cuDNN dropout syncs its tensors, mask and `states` buffer, cuDNN's RNN calls their data,
 weights, states and reserve space, multi-head attention its tensors and weights (backward-weights
-also the weights its descriptor kept from the forward call),
+also the weights its descriptor kept from the forward call), `cufftXtExecDescriptor` the
+data of its two descriptors (allocated by `cufftXtMalloc` as device memory),
 and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
 callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
 through other handles (cuDNN's
-backend API, cufftXt) bring everything back and re-upload it
+backend API) and `cufftXtMemcpy` bring everything back and re-upload it
 afterwards.
 
 `test_vulkan_backend` compares every case

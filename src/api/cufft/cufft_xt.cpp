@@ -3,6 +3,7 @@
 
 #include "vgre/core/device_residency.h"
 #include "cufft_internal.h"
+#include "vgre/api/cuda_interceptor.h"
 #include <cstdlib>
 #include <cstring>
 
@@ -29,6 +30,8 @@ static size_t xtPlanBufferBytes(const CufftPlan &p) {
 extern "C" {
 
 // ── cufftXtMalloc ─────────────────────────────────────────────────────────────
+// The data is device memory (cudaMalloc), as in CUDA: kernels may use it, and on a GPU tier it
+// stays resident like any other allocation. The descriptor itself is host memory.
 cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor,
                              cufftXtSubFormat_t /*format*/)
 {
@@ -45,8 +48,11 @@ cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor,
                               std::malloc(sizeof(cudaLibXtDesc)));
     if (!desc) return CUFFT_ALLOC_FAILED;
 
-    void *buf = std::malloc(bytes);
-    if (!buf) { std::free(desc); return CUFFT_ALLOC_FAILED; }
+    void *buf = nullptr;
+    if (vgre::api::CUDAInterceptor::instance().malloc(&buf, bytes) != vgre::api::cudaSuccess || !buf) {
+        std::free(desc);
+        return CUFFT_ALLOC_FAILED;
+    }
 
     std::memset(desc, 0, sizeof(*desc));
     desc->version    = 0;
@@ -63,9 +69,9 @@ cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor,
 // ── cufftXtFree ───────────────────────────────────────────────────────────────
 cufftResult_t cufftXtFree(cudaLibXtDesc *descriptor)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_XT_OPERANDS(vgre_xt::desc(descriptor));
     if (!descriptor) return CUFFT_INVALID_VALUE;
-    if (descriptor->data[0]) std::free(descriptor->data[0]);
+    if (descriptor->data[0]) vgre::api::CUDAInterceptor::instance().free(descriptor->data[0]);
     std::free(descriptor);
     return CUFFT_SUCCESS;
 }
@@ -116,7 +122,7 @@ cufftResult_t cufftXtMemcpy(cufftHandle plan, void *dstPointer, void *srcPointer
 cufftResult_t cufftXtExecDescriptor(cufftHandle plan, cudaLibXtDesc *input,
                                     cudaLibXtDesc *output, int direction)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     if (!input || !output) return CUFFT_INVALID_VALUE;
 
     void *idata = input->data[0];
@@ -155,7 +161,7 @@ cufftResult_t cufftXtGetSizeMany(cufftHandle plan, size_t *workSize,
                                  int /*executionType*/,
                                  int /*numGPUs*/, int * /*whichGPUs*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(workSize);
     if (!workSize) return CUFFT_INVALID_VALUE;
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -174,7 +180,7 @@ cufftResult_t cufftXtMakePlanMany(cufftHandle plan, int rank, long long int *n,
                                   long long int batch, size_t *workSize,
                                   int /*executionType*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(n, inembed, onembed, workSize);
     if (!n || batch <= 0 || rank < 1 || rank > 3) return CUFFT_INVALID_VALUE;
     if (!workSize) return CUFFT_INVALID_VALUE;
 
@@ -244,7 +250,7 @@ cufftResult_t cufftXtSetCallback(cufftHandle plan, void ** /*callbackRoutine*/,
 // ── cufftXtClearCallback ──────────────────────────────────────────────────────
 cufftResult_t cufftXtClearCallback(cufftHandle plan, cufftXtCallbackType_t /*cbType*/)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
     return CUFFT_SUCCESS;
