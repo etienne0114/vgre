@@ -299,11 +299,11 @@ cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) a
 `cublasLtMatmul` (plus the bias / scale / amax / aux pointers in its descriptor) and cuBLAS / cuSOLVER batched calls (each pointer array and what its entries point to) sync only
 the allocations they use (other GPU-written data stays on the GPU), NCCL's collectives and
 point-to-point calls sync each rank's own send and receive buffers (each rank's call syncs its
-buffers before the communicator hands them to the other ranks, and a rank writes only its own),
+buffers before the communicator hands them to the other ranks, and a rank writes only its own), cuDNN dropout syncs its tensors, mask and `states` buffer,
 and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
 callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
-through other handles (cuDNN's RNN / dropout /
+through other handles (cuDNN's RNN /
 attention / backend APIs, cufftXt) bring everything back and re-upload it
 afterwards.
 

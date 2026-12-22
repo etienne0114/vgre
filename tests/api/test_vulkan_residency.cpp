@@ -6,7 +6,7 @@
 //   - a chain of launches uploads each input once and downloads only at the D2H copy
 //   - a partial H2D copy, a memset and a D2D copy into GPU-written allocations
 //   - a CPU-tier kernel, a cuBLAS call and the C API's math between GPU launches
-//   - library calls syncing only their operands (cuSPARSE, batched cuBLAS, NCCL ranks)
+//   - library calls syncing only their operands (cuSPARSE, batched cuBLAS, cuDNN dropout, NCCL ranks)
 //   - an allocation freed while GPU-written, then a new one (possibly at its address)
 //   - managed memory, which stays readable by the host after a synchronize
 // Exits 77 (skipped) without a Vulkan device.
@@ -40,6 +40,15 @@ int cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
 int cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
 int cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int format, int dataType, int n, int c, int h, int w);
 int cudnnScaleTensor(cudnnHandle_t handle, cudnnTensorDescriptor_t yDesc, void* y, const void* alpha);
+typedef void* cudnnDropoutDescriptor_t;
+int cudnnCreateDropoutDescriptor(cudnnDropoutDescriptor_t* d);
+int cudnnDestroyDropoutDescriptor(cudnnDropoutDescriptor_t d);
+int cudnnSetDropoutDescriptor(cudnnDropoutDescriptor_t d, cudnnHandle_t h, float dropout, void* states, size_t size,
+                              unsigned long long seed);
+int cudnnRestoreDropoutDescriptor(cudnnDropoutDescriptor_t d, cudnnHandle_t h, float dropout, void* states,
+                                  size_t size, unsigned long long seed);
+int cudnnDropoutForward(cudnnHandle_t h, cudnnDropoutDescriptor_t d, cudnnTensorDescriptor_t xDesc, const void* x,
+                        cudnnTensorDescriptor_t yDesc, void* y, void* reserve, size_t reserveBytes);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
@@ -83,16 +92,28 @@ extern "C" __global__ void res_addone_cpu(float* y, int n) {
     if (i < n) y[i] = y[i] + 1.0f;
 })";
 
+static const char* kCopyWords = R"(
+extern "C" __global__ void res_copyw(const unsigned* a, unsigned* b, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) b[i] = a[i];
+})";
+
 static const int N = 1000;
 static const size_t kBytes = N * sizeof(float);
 
-static uint64_t g_saxpy = 0, g_addOneCpu = 0;
+static uint64_t g_copyw = 0, g_saxpy = 0, g_addOneCpu = 0;
 
 static bool saxpy(float a, void* x, void* y) {
     int n = N;
     void* args[] = {&a, &x, &y, &n};
     uint32_t grid[3] = {(N + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
     return vgre_launch_kernel(g_saxpy, grid, block, args, 4, 0, 0) == VGRE_SUCCESS;
+}
+static bool copyWords(void* a, void* b) {   // N 32-bit words, bit for bit
+    int n = N;
+    void* args[] = {&a, &b, &n};
+    uint32_t grid[3] = {(N + 127) / 128, 1, 1}, block[3] = {128, 1, 1};
+    return vgre_launch_kernel(g_copyw, grid, block, args, 3, 0, 0) == VGRE_SUCCESS;
 }
 static bool addOneCpu(void* y) {
     int n = N;
@@ -133,6 +154,7 @@ int main() {
     CHECK(vgre_init() == VGRE_SUCCESS, "init");
     setEnv("VGRE_EXEC_BACKEND", "vulkan");
     CHECK(vgre_register_kernel("res_saxpy", kSaxpy, &g_saxpy) == VGRE_SUCCESS, "register saxpy");
+    CHECK(vgre_register_kernel("res_copyw", kCopyWords, &g_copyw) == VGRE_SUCCESS, "register copy");
     setEnv("VGRE_EXEC_BACKEND", "cp");   // this one runs on the CPU's compiled tier
     CHECK(vgre_register_kernel("res_addone_cpu", kAddOne, &g_addOneCpu) == VGRE_SUCCESS, "register addone");
     setEnv("VGRE_EXEC_BACKEND", "vulkan");
@@ -313,6 +335,68 @@ int main() {
         vgre_free(dO);
         vgre_free(dC);
         vgre_free(dR);
+    }
+
+    // 6f3. cuDNN dropout syncs its pointer arguments: the generator state written into a
+    //      GPU-written `states` allocation by cudnnSetDropoutDescriptor, copied by a kernel,
+    //      is what cudnnRestoreDropoutDescriptor reads from the copy, forward reads a GPU-written input and writes
+    //      GPU-written outputs and masks, and z stays on the GPU.
+    {
+        void *st = nullptr, *st2 = nullptr, *in = nullptr, *y1 = nullptr, *y2 = nullptr, *m1 = nullptr, *m2 = nullptr;
+        CHECK(vgre_malloc(&st, kBytes) == VGRE_SUCCESS && vgre_malloc(&st2, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&in, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&y1, kBytes) == VGRE_SUCCESS && vgre_malloc(&y2, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&m1, kBytes) == VGRE_SUCCESS && vgre_malloc(&m2, kBytes) == VGRE_SUCCESS,
+              "malloc dropout buffers");
+        for (void* p : {st, st2, in, y1, y2, m1, m2}) h2d(p, std::vector<float>(N, 0.0f));
+        cudnnHandle_t dnn = nullptr;
+        cudnnTensorDescriptor_t td = nullptr;
+        cudnnDropoutDescriptor_t da = nullptr, db = nullptr;
+        CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateTensorDescriptor(&td) == 0 &&
+                  cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, N) == 0 && cudnnCreateDropoutDescriptor(&da) == 0 &&
+                  cudnnCreateDropoutDescriptor(&db) == 0,
+              "cuDNN handle and descriptors");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(3.0f, dx, st) && saxpy(1.0f, dx, in) && saxpy(1.0f, dx, y1) && saxpy(1.0f, dx, y2) &&
+                  saxpy(1.0f, dx, m1) && saxpy(1.0f, dx, m2),
+              "launches on the dropout buffers");
+        CHECK(cudnnSetDropoutDescriptor(da, dnn, 0.5f, st, kBytes, 777ULL) == 0, "cudnnSetDropoutDescriptor");
+        CHECK(copyWords(st, st2), "a kernel copies the generator state");   // left on the GPU
+        CHECK(cudnnRestoreDropoutDescriptor(db, dnn, 0.5f, st2, kBytes, 1ULL) == 0, "cudnnRestoreDropoutDescriptor");
+        CHECK(cudnnDropoutForward(dnn, da, td, in, td, y1, m1, kBytes) == 0 &&
+                  cudnnDropoutForward(dnn, db, td, in, td, y2, m2, kBytes) == 0,
+              "cudnnDropoutForward");
+        CHECK(saxpy(1.0f, dx, y1), "launch on a dropout output");
+        uint64_t upD0, downD0, heldD0;
+        stats(upD0, downD0, heldD0);
+        CHECK(same(d2h(dz), wantZ, "z after dropout"), "z after dropout");
+        uint64_t upD1, downD1, heldD1;
+        stats(upD1, downD1, heldD1);
+        CHECK(downD1 - downD0 == 1, "z was still on the GPU after the dropout calls");
+        std::vector<unsigned char> h1(N), h2(N);
+        CHECK(vgre_memcpy(h1.data(), m1, N, VGRE_MEMCPY_DEVICE_TO_HOST) == VGRE_SUCCESS &&
+                  vgre_memcpy(h2.data(), m2, N, VGRE_MEMCPY_DEVICE_TO_HOST) == VGRE_SUCCESS,
+              "masks D2H");
+        const std::vector<float> o1 = d2h(y1), o2 = d2h(y2);
+        bool ok = h1 == h2;
+        int kept = 0;
+        for (int i = 0; i < N && ok; ++i) {
+            kept += h2[(size_t)i];
+            const float w = h2[(size_t)i] ? 2.0f * hx[(size_t)i] : 0.0f;
+            if (h2[(size_t)i] > 1 || o2[(size_t)i] != w || o1[(size_t)i] != w + hx[(size_t)i]) {
+                std::printf("  dropout: element %d: mask %d, outputs %g %g (input %g)\n", i, h2[(size_t)i], o1[(size_t)i],
+                            o2[(size_t)i], hx[(size_t)i]);
+                ok = false;
+            }
+        }
+        if (ok && (kept == 0 || kept == N)) { std::printf("  dropout: kept %d of %d\n", kept, N); ok = false; }
+        CHECK(ok, "dropout through a restored generator state on GPU-written allocations");
+        cudnnDestroyDropoutDescriptor(db);
+        cudnnDestroyDropoutDescriptor(da);
+        cudnnDestroyTensorDescriptor(td);
+        cudnnDestroy(dnn);
+        for (void* p : {st, st2, in, y1, y2, m1, m2}) vgre_free(p);
     }
 
     // 6f2. An NCCL all-reduce over two ranks (threads) syncs only each rank's own buffers:

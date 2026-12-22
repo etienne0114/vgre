@@ -64,8 +64,8 @@ static std::vector<std::string> splitParams(std::string p) {
 }
 
 // Where VGRE_HOST_ARGS is allowed. A call's operands must all be its pointer arguments:
-//  - files whose calls reach device memory through handles (cuDNN's backend, graph, RNN,
-//    attention and dropout APIs, cufftXt) keep VGRE_HOST_ACCESS();
+//  - files whose calls reach device memory through handles (cuDNN's backend, graph, RNN
+//    and attention APIs, cufftXt) keep VGRE_HOST_ACCESS();
 //  - so do calls taking a handle that holds device pointers (cuSPARSE's generic-API
 //    descriptors — not its SpGEMM / SpSV / SpSM algorithm descriptors, whose state VGRE
 //    keeps in host vectors and flags (cusparse_state.h, SpGEMMState), cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
@@ -73,7 +73,7 @@ static std::vector<std::string> splitParams(std::string p) {
 //  - and every pointer parameter must point to plain values (numbers, complex, half; void
 //    for data) — a pointer to a struct or a handle may lead to more device memory.
 static const std::regex kArgsExcludedFile(
-    R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cudnn_dropout|cudnn_rnn|cufft_xt)\.cpp$)");
+    R"(.*/(cudnn_backend_api|cudnn_graph|cudnn_attention|cudnn_rnn|cufft_xt)\.cpp$)");
 static const std::regex kHoldsPointers(
     R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData|Backend|FusedOps)\w*_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
 static const std::regex kValuePointee(
@@ -87,6 +87,8 @@ static const std::regex kValuePointee(
 //   NCCL: the communicator as vgre_nccl::comm(c), which syncs nothing — during a call it
 //   holds the other ranks' buffers, which their own calls synced before publishing them,
 //   and a rank writes only its own buffers (nccl_internal.h)
+//   cuDNN dropout: the descriptor as vgre_dnn::dropout(d), which syncs nothing — forward and
+//   backward never read its `states` buffer; set / restore take `states` as an argument
 struct OperandMacro {
     const char* macro;
     std::regex file, descr;
@@ -100,6 +102,8 @@ static const std::vector<OperandMacro>& operandMacros() {
          std::regex(R"(\bcublasLtMatmulDesc_t\b)"), {"vgre_lt::desc("}},
         {"VGRE_NCCL_OPERANDS(", std::regex(R"(^src/api/nccl/[^/]*\.cpp$)"),
          std::regex(R"(\bncclComm_t\b)"), {"vgre_nccl::comm("}},
+        {"VGRE_DNN_OPERANDS(", std::regex(R"(^src/api/cudnn/[^/]*\.cpp$)"),
+         std::regex(R"(\bcudnnDropoutDescriptor_t\b)"), {"vgre_dnn::dropout("}},
     };
     return m;
 }

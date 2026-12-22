@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include "vgre/core/device_residency.h"
+#include <initializer_list>
+
 #include "vgre/advanced/adaptive_execution_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "vgre/common/logger.h"
@@ -200,12 +203,19 @@ static inline bool isValidActivationDescriptor(const ActDesc& act) {
     return act.initialized && isSupportedActivationMode(act.mode) &&
            isSupportedNanPropagation(act.nanOpt);
 }
+// The mask comes from a counter-based hash of the seed (cudnn_dropout.cpp), so the only RNG
+// state is the seed: cudnnSetDropoutDescriptor writes it into the caller's `states` buffer
+// (kDropoutStatesBytes, from cudnnDropoutGetStatesSize) and cudnnRestoreDropoutDescriptor
+// reads it back, as cuDNN restores a generator from saved states. The caller owns `states`.
+// Forward and backward use the seed kept here and never touch `states`.
 struct DropoutDesc {
-    float dropout;
-    unsigned long long seed;
+    float dropout = 0.0f;
+    unsigned long long seed = 0;
     void* states = nullptr;
     size_t statesSize = 0;
 };
+static constexpr size_t kDropoutStatesBytes = 16;                    // magic, seed
+static constexpr unsigned long long kDropoutStatesMagic = 0x5647524544524f50ULL;   // "VGREDROP"
 struct HandleCtx {
     void* stream   = nullptr;
     int   deviceId = 0;
@@ -860,3 +870,21 @@ struct cudnnRNNData_st {
     float                paddingFill  = 0.0f;
 };
 typedef cudnnRNNData_st* cudnnRNNDataDescriptor_t;
+
+// GPU-resident memory (vgre/core/device_residency.h) at a dropout call: the call syncs its
+// pointer arguments and names the dropout descriptor as vgre_dnn::dropout(d), which syncs
+// nothing — forward and backward never read the descriptor's `states` buffer (the seed is
+// kept in the descriptor), and the calls that do (set / restore) take it as an argument.
+namespace vgre_dnn {
+struct DropoutOperand {};
+inline DropoutOperand dropout(cudnnDropoutDescriptor_t) { return {}; }
+inline void hostOperand(const DropoutOperand&) {}
+template <typename T>
+inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
+template <typename... A>
+inline void hostOperands(const A&... a) {
+    if (!::vgre::core::residency::anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostOperand(a), 0)...};
+}
+}  // namespace vgre_dnn
+#define VGRE_DNN_OPERANDS(...) ::vgre_dnn::hostOperands(__VA_ARGS__)

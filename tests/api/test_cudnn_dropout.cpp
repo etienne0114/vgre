@@ -8,12 +8,17 @@
  *    uses mask to zero dropped positions and scale survivors.
  * 4. ReserveSpace size query.
  * 5. Null pointer rejection.
+ * 6. States: cudnnDropoutGetStatesSize, cudnnSetDropoutDescriptor writes the generator state
+ *    into the caller's buffer, cudnnRestoreDropoutDescriptor continues from it (same mask,
+ *    whatever seed it is passed), uninitialized states are rejected, and destroying a
+ *    descriptor leaves the caller's buffer alone (it once called free() on it).
  */
 
 #include <iostream>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 extern "C" {
@@ -39,6 +44,12 @@ cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
 cudnnStatus_t cudnnCreateDropoutDescriptor(cudnnDropoutDescriptor_t* d);
 cudnnStatus_t cudnnDestroyDropoutDescriptor(cudnnDropoutDescriptor_t d);
 cudnnStatus_t cudnnSetDropoutDescriptor(
+    cudnnDropoutDescriptor_t desc, cudnnHandle_t handle,
+    float dropout, void* states, size_t stateSizeInBytes,
+    unsigned long long seed);
+
+cudnnStatus_t cudnnDropoutGetStatesSize(cudnnHandle_t handle, size_t* sizeInBytes);
+cudnnStatus_t cudnnRestoreDropoutDescriptor(
     cudnnDropoutDescriptor_t desc, cudnnHandle_t handle,
     float dropout, void* states, size_t stateSizeInBytes,
     unsigned long long seed);
@@ -251,6 +262,39 @@ int main() {
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";
         }
+    }
+
+    // ── Test 6: states, restore, ownership ──────────────────────────────
+    ++total;
+    {
+        size_t ss = 0;
+        bool ok = cudnnDropoutGetStatesSize(handle, &ss) == CUDNN_STATUS_SUCCESS && ss > 0;
+        // the caller's buffer; the descriptors below must not free it
+        unsigned char* states = static_cast<unsigned char*>(std::calloc(ss, 1));
+        cudnnDropoutDescriptor_t a, b;
+        cudnnCreateDropoutDescriptor(&a);
+        cudnnCreateDropoutDescriptor(&b);
+        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 0ULL) == CUDNN_STATUS_INVALID_VALUE;
+        ok = ok && cudnnSetDropoutDescriptor(a, handle, 0.5f, states, ss, 777ULL) == CUDNN_STATUS_SUCCESS;
+        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 1ULL) == CUDNN_STATUS_SUCCESS;
+        std::vector<float> ya(count), yb(count), y1(count);
+        std::vector<uint8_t> ma(count), mb(count), m1(count);
+        ok = ok && cudnnDropoutForward(handle, a, xDesc, x.data(), yDesc, ya.data(), ma.data(), ma.size()) == CUDNN_STATUS_SUCCESS;
+        ok = ok && cudnnDropoutForward(handle, b, xDesc, x.data(), yDesc, yb.data(), mb.data(), mb.size()) == CUDNN_STATUS_SUCCESS;
+        // a descriptor set with the seed the restore was passed gives another mask
+        cudnnDropoutDescriptor_t c;
+        cudnnCreateDropoutDescriptor(&c);
+        cudnnSetDropoutDescriptor(c, handle, 0.5f, nullptr, 0, 1ULL);
+        ok = ok && cudnnDropoutForward(handle, c, xDesc, x.data(), yDesc, y1.data(), m1.data(), m1.size()) == CUDNN_STATUS_SUCCESS;
+        int kept = 0;
+        for (int i = 0; i < count; ++i) kept += ma[i];
+        ok = ok && ma == mb && ya == yb && ma != m1 && kept > 0 && kept < count;
+        cudnnDestroyDropoutDescriptor(a);
+        cudnnDestroyDropoutDescriptor(b);
+        cudnnDestroyDropoutDescriptor(c);
+        std::free(states);   // still the caller's: a double free here if a destroy freed it
+        if (ok) { std::cout << "PASS [states, restore, caller-owned buffer]\n"; ++pass; }
+        else { std::cerr << "FAIL [states, restore] kept=" << kept << "\n"; }
     }
 
     cudnnDestroyTensorDescriptor(xDesc);

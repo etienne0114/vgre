@@ -4,6 +4,27 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — cuDNN dropout: caller-owned generator state, restore, precise sync
+
+- `cudnnDestroyDropoutDescriptor` called `free()` on the `states` buffer the caller passed to
+  `cudnnSetDropoutDescriptor` — memory the caller owns (in CUDA, a `cudaMalloc` allocation it
+  frees itself), so a program that freed its own states crashed on a double free. Destroying a
+  descriptor now leaves it alone.
+- `cudnnDropoutGetStatesSize` and `cudnnRestoreDropoutDescriptor` were missing (PyTorch calls
+  both). The mask is a counter-based hash of the seed, so the generator state is the seed:
+  `cudnnSetDropoutDescriptor` writes it into `states` (with a marker) and
+  `cudnnRestoreDropoutDescriptor` continues from the states it is given — the same mask, whatever
+  seed it is passed, as in cuDNN; states never set are rejected. A probability outside [0, 1]
+  or a `states` buffer smaller than the size query is rejected.
+- On GPU-resident memory the dropout calls sync only their tensors, mask and `states`
+  (`VGRE_DNN_OPERANDS`), instead of bringing everything back.
+- `test_cudnn_dropout` checks the size query, set / restore giving the same mask, a different
+  seed giving another, and frees the caller's buffer after destroying the descriptors (a double
+  free with the old destroy). `test_vulkan_residency` / `test_metal_residency` set a
+  descriptor over a GPU-written `states` allocation, copy it with a kernel, restore from the
+  copy and run forward on GPU-written tensors: dropping `states` from the set or the restore's
+  hook, or the input, output or mask from forward's, fails it, and so does a full sync.
+
 ## 2026-12-22 — NCCL calls sync only their own buffers on GPU-resident memory
 
 - With device memory resident on the GPU (Vulkan on a discrete GPU, Metal), every NCCL call

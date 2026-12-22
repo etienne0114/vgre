@@ -33,7 +33,7 @@ cudnnStatus_t cudnnGetDropoutReserveSpaceSize(
     cudnnTensorDescriptor_t xDesc,
     size_t* sizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(sizeInBytes);
     if (!xDesc || !sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
     auto* t = (TensorDesc*)xDesc;
     *sizeInBytes = t->n * t->c * t->h * t->w * sizeof(uint8_t);
@@ -50,7 +50,7 @@ cudnnStatus_t cudnnDropoutForward(
     void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), x, y, reserveSpace);
     if (!desc || !xDesc || !yDesc || !x || !y || !reserveSpace)
         return CUDNN_STATUS_INVALID_VALUE;
 
@@ -95,7 +95,7 @@ cudnnStatus_t cudnnDropoutBackward(
     void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
-  VGRE_HOST_ACCESS();
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), dy, dx, reserveSpace);
     if (!desc || !dyDesc || !dxDesc || !dy || !dx || !reserveSpace)
         return CUDNN_STATUS_INVALID_VALUE;
 

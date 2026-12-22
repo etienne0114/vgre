@@ -182,10 +182,14 @@ cudnnStatus_t cudnnCreateDropoutDescriptor(cudnnDropoutDescriptor_t* desc) {
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnDestroyDropoutDescriptor(cudnnDropoutDescriptor_t desc) {
-  VGRE_HOST_ACCESS();
-    auto* d = (DropoutDesc*)desc;
-    if (d && d->states) { std::free(d->states); }
-    delete d;
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc));
+    delete (DropoutDesc*)desc;   // `states` is the caller's memory (cudaMalloc'd), not freed here
+    return CUDNN_STATUS_SUCCESS;
+}
+cudnnStatus_t cudnnDropoutGetStatesSize(cudnnHandle_t, size_t* sizeInBytes) {
+  VGRE_HOST_ARGS(sizeInBytes);
+    if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
+    *sizeInBytes = kDropoutStatesBytes;
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnSetDropoutDescriptor(
@@ -196,11 +200,41 @@ cudnnStatus_t cudnnSetDropoutDescriptor(
     size_t stateSizeInBytes,
     unsigned long long seed)
 {
-  VGRE_HOST_ACCESS();
-    if (!desc) return CUDNN_STATUS_INVALID_VALUE;
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), states);
+    if (!desc || dropout < 0.0f || dropout > 1.0f) return CUDNN_STATUS_INVALID_VALUE;
+    // cuDNN initializes the generator state in `states`; a null `states` only sets the
+    // probability (allowed by cuDNN when the state is not needed yet).
+    if (states && stateSizeInBytes < kDropoutStatesBytes) return CUDNN_STATUS_INVALID_VALUE;
     auto* d = (DropoutDesc*)desc;
     d->dropout = dropout;
     d->seed = seed;
+    d->states = states;
+    d->statesSize = stateSizeInBytes;
+    if (states) {
+        const unsigned long long words[2] = {kDropoutStatesMagic, seed};
+        std::memcpy(states, words, sizeof words);
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+// A descriptor over states a cudnnSetDropoutDescriptor call initialized: the generator
+// continues from them (the seed argument is not used, as in cuDNN).
+cudnnStatus_t cudnnRestoreDropoutDescriptor(
+    cudnnDropoutDescriptor_t desc,
+    cudnnHandle_t,
+    float dropout,
+    void* states,
+    size_t stateSizeInBytes,
+    unsigned long long /*seed*/)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), states);
+    if (!desc || !states || stateSizeInBytes < kDropoutStatesBytes || dropout < 0.0f || dropout > 1.0f)
+        return CUDNN_STATUS_INVALID_VALUE;
+    unsigned long long words[2];
+    std::memcpy(words, states, sizeof words);
+    if (words[0] != kDropoutStatesMagic) return CUDNN_STATUS_INVALID_VALUE;   // never initialized
+    auto* d = (DropoutDesc*)desc;
+    d->dropout = dropout;
+    d->seed = words[1];
     d->states = states;
     d->statesSize = stateSizeInBytes;
     return CUDNN_STATUS_SUCCESS;
