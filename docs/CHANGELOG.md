@@ -4,6 +4,33 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal: contended 64-bit atomics aggregated per SIMD-group
+
+- A locked 64-bit atomic (min, max, exchange, CAS, a used old value) in device memory took the
+  spin lock once per thread; with every thread of a grid on one word, 8 192 threads ran past
+  the CI Apple GPU's command-buffer watchdog (`hot64`, a302bd36: "Caused GPU Timeout Error").
+  Now the SIMD-group elects the word of its first active lane, the lanes on that word take the
+  lock once, and the leader applies their operations in lane order, handing each lane its old
+  value through shuffles; the other lanes go round again. `hot64` on the CI GPU: 8 192 threads
+  in 708 ms, 32 768 in 5.0 s, every old value chained, every exchanged value returned once.
+- `dmath` found macOS's libm `tgamma` 307 ulps off at −170.44 (4.3BSD's error-sign bug, which
+  the Metal port fixes: it equals the long-double result there); the GPU comparison of `tgamma`
+  stays above −170.
+
+## 2026-12-22 — sincos on every tier
+
+- `sincos`, `sincosf`, `__sincosf`, `sincospi`, `sincospif` were unknown to the from-scratch
+  front-end (a kernel calling one needed the LLVM tier) and rejected by the Metal tier. The
+  parser now rewrites the call statement into `{ T t = x; *s = sin(t); *c = cos(t); }` with a
+  fresh `t` of the function's type — the argument evaluated once — and `*&v` as `v`, so
+  pointers to locals need no address. Every tier compiles the result as the `sin`/`cos` it has;
+  on Metal double `sincos` is fdlibm's on the soft binary64 and `sincospi` its `sinpi`/`cospi`.
+- `test_cuda_sincos` on the compiled, interpreter and SSA tiers: pointers to locals and to
+  global elements, a `__device__` helper, a loop, an argument with a side effect (evaluated
+  once), an int argument, and pointer arithmetic (the SSA tier has no store through a computed
+  pointer and declines that kernel). Mutations — sin/cos swapped, float temporary for `sincos`,
+  both results to one pointer — fail it. `test_metal_backend` gains a `sincosk` case.
+
 ## 2026-12-22 — Metal: double sinpi, cospi, lgamma, tgamma
 
 - Double `sinpi`, `cospi`, `lgamma` and `tgamma` kept a kernel off the Metal tier; they now run

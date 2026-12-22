@@ -191,6 +191,12 @@ On the interpreter tier the transcendentals use PTX approximate ops
 (`sin.approx`, `ex2.approx`, …) evaluated at the operand's width; the compiled
 tier uses libm.
 
+`sincos(x, &s, &c)`, `sincosf`, `__sincosf` (and `sincospi`/`sincospif`, where `sinpi`/`cospi`
+exist — the Metal tier) are rewritten by the parser into `{ T t = x; s = sin(t); c = cos(t); }`
+(the argument evaluated once; a pointer that is not `&v` is written through), so every tier —
+interpreter, compiled, SSA, Vulkan, Metal — runs them as its sin/cos (`test_cuda_sincos`; the
+SSA tier takes the `&v` / `&a[i]` forms, other pointers keep the kernel on another tier).
+
 **Extended math (built by composition, so both tiers support them):** `exp10`,
 `log10`, `sinh`, `cosh`, `expm1`, `log1p` — each in the f32 (`…f`) and f64 spelling
 — lowered via `ex2`/`lg2` (e.g. `sinh(x)=(e^x−e^−x)/2`, `log1p(x)=log2(1+x)·ln2`).
@@ -407,11 +413,10 @@ kernel or launch the Metal tier declines. The Metal subset:
   algorithms on that arithmetic (trigonometric arguments reduced exactly, Payne-Hanek above
   2^20·π/2): within 1 ulp of the correctly rounded result (2 for `sinh`, `tanh`, `acosh`,
   `erfc`, `rcbrt`; 3 for `tgamma`; 4 for `lgamma` outside (−23, −2.26), larger near its zeros
-  there, as CUDA's), `fmod` and `remainder` exact — CUDA's own bounds are 1-10 ulps. `sincos`
-  and `sincospi` on doubles keep the kernel on the CPU tiers.
+  there, as CUDA's), `fmod` and `remainder` exact — CUDA's own bounds are 1-10 ulps; `sincos` /
+  `sincospi` as those (rewritten by the parser), float `sinpi`/`cospi` as MSL's.
 
-Kernels with `printf` of a pointer or a struct, and double `sincos` / `sincospi`, stay on the
-CPU tiers.
+Kernels with `printf` of a pointer or a struct stay on the CPU tiers.
 Integer and double arithmetic results equal the CPU tiers'; double transcendentals are within
 their ulp bounds; float results follow MSL's precise-math accuracy.
 

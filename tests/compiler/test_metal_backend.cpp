@@ -1,7 +1,7 @@
 // The Metal compute tier, differentially against the compiled CPU tier.
 //
 // On every platform: each kernel of the Metal subset translates to MSL, and
-// kernels outside it (double sincos, printf of a pointer, recursion,
+// kernels outside it (printf of a pointer, recursion,
 // __shared__ in a helper) are rejected with their reason. With a Metal device (Apple): each
 // kernel is compiled by the Metal compiler, run on the GPU and on the compiled
 // tier, and the outputs compared — integers exactly, floats within MSL's
@@ -1773,8 +1773,8 @@ extern "C" __global__ void dmath(const double* a, const double* b, const double*
   o[k + 28] = erf(u); o[k + 29] = erfc(u); o[k + 30] = pow(u, y); o[k + 31] = exp(-u * u) * (2.0 + sin(u));
   o[k + 32] = sinpi(x); o[k + 33] = cospi(x); o[k + 34] = sinpi(u); o[k + 35] = cospi(u * 0.125);
   double g = x > -23.0001 && x < -2.2637 ? -x : x;   // lgamma: not near its zeros between the poles
-  og[4 * i] = lgamma(g); og[4 * i + 1] = lgamma(-23.5 - fabs(u)); og[4 * i + 2] = tgamma(u * 0.25);
-  og[4 * i + 3] = tgamma(y);
+  og[4 * i] = lgamma(g); og[4 * i + 1] = lgamma(-23.5 - fabs(u)); og[4 * i + 2] = tgamma(fmax(u * 0.25, -170.0));
+  og[4 * i + 3] = tgamma(fmax(y, -170.0));
 })";
         // x: every range and the specials; y: the same, or small (pow, fmod); u: moderate
         // values, where the functions are neither 0, 1 nor infinite
@@ -1791,7 +1791,8 @@ extern "C" __global__ void dmath(const double* a, const double* b, const double*
         c.isFloat.assign(5, false);
         c.dblNan.assign(5, true);
         // each within 2 ulps of the exact result, the host's libm too; lgamma and tgamma within
-        // 4 and 3 ulps of it (fdlibm's and 4.3BSD's algorithms), the host's to some ulps more
+        // 4 and 3 ulps of it (fdlibm's and 4.3BSD's algorithms), the host's to some ulps more;
+        // tgamma above -170: below, macOS's libm has 4.3BSD's error-sign bug (300 ulps)
         c.dblUlps = {0, 0, 0, 4, 16};
         c.host = [n](std::vector<std::vector<uint32_t>>& h) {   // no CPU tier offers all of these
             auto in = [&](int bi, int i) { double v; std::memcpy(&v, &h[(size_t)bi][(size_t)2 * i], 8); return v; };
@@ -1808,10 +1809,40 @@ extern "C" __global__ void dmath(const double* a, const double* b, const double*
                                       cosPi(u * 0.125)};
                 std::memcpy(&h[3][(size_t)72 * i], r, sizeof r);
                 const double rg[4] = {std::lgamma(x > -23.0001 && x < -2.2637 ? -x : x),
-                                      std::lgamma(-23.5 - std::fabs(u)), std::tgamma(u * 0.25), std::tgamma(y)};
+                                      std::lgamma(-23.5 - std::fabs(u)), std::tgamma(std::fmax(u * 0.25, -170.0)),
+                                      std::tgamma(std::fmax(y, -170.0))};
                 std::memcpy(&h[4][(size_t)8 * i], rg, sizeof rg);
             }
         };
+        g_cases.push_back(c);
+    }
+    {   // sincos / sincosf / __sincosf: writes through two pointers (locals, global memory)
+        Case c = base;
+        c.name = "sincosk";
+        c.src = R"(
+extern "C" __global__ void sincosk(const float* f, const double* d, float* of, double* od, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float s, co;
+  sincosf(f[i], &s, &co);
+  of[4 * i] = s; of[4 * i + 1] = co;
+  __sincosf(f[i] * 0.5f, of + 4 * i + 2, &of[4 * i + 3]);
+  double ds, dc;
+  int k = i;
+  sincos(d[k++] * 2.0, &ds, &dc);   // the argument is evaluated once
+  od[3 * i] = ds; od[3 * i + 1] = dc; od[3 * i + 2] = k - i;
+})";
+        std::vector<float> f(n);
+        std::vector<double> d(n);
+        std::uniform_real_distribution<double> U(-20, 20);
+        for (int i = 0; i < n; ++i) { f[(size_t)i] = (float)U(r); d[(size_t)i] = U(r); }
+        c.bufs = {wordsOf(f), wordsOf(d), std::vector<uint32_t>((size_t)4 * n, 0),
+                  std::vector<uint32_t>((size_t)6 * n, 0)};
+        c.order = {0, 1, 2, 3, -1};
+        c.isFloat.assign(4, false);
+        c.isFloat[2] = true;
+        c.dblNan.assign(4, false);
+        c.dblNan[3] = true;
+        c.dblUlps = {0, 0, 0, 4};   // fdlibm on the GPU, the host's libm on the CPU tier
         g_cases.push_back(c);
     }
     {   // loops carrying doubles (for, while, do-while), Newton's square root
@@ -2055,7 +2086,6 @@ int main() {
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
     const Out outside[] = {
-        {"extern \"C\" __global__ void d(double* o) { sincos(o[0], o + 1, o + 2); }", "double sincos"},
         {"extern \"C\" __global__ void d(double* o) { atomicMax(o, 1.0); }", "on a double"},
         {"struct P { int a; };\n"
          "extern \"C\" __global__ void d(unsigned* o, const P* p) { o[threadIdx.x] = __match_any_sync(0xffffffffu, p[0]); }",

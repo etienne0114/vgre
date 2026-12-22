@@ -717,8 +717,64 @@ struct Parser {
         auto s = mkStmt(Stmt::ExprStmt);
         s->expr = parseExpr();
         expect(TokenKind::Semicolon, "';'");
-        return failed ? nullptr : std::move(s);
+        if (failed) return nullptr;
+        if (StmtPtr d = desugarSinCos(*s)) return d;
+        return s;
     }
+
+    // `sincos(x, s, c)` (and sincosf, __sincosf, sincospi, sincospif) — a statement writing
+    // through two pointers — becomes `{ T t = x; *s = sin(t); *c = cos(t); }` with a fresh
+    // name for t (x evaluated once, converted to the function's type), so every tier gets
+    // it as the sin/cos (sinpi/cospi) it already compiles; `&v` stores straight into v.
+    StmtPtr desugarSinCos(Stmt& st) {
+        if (!st.expr || st.expr->kind != Expr::Call || st.expr->args.size() != 3) return nullptr;
+        struct F { const char* name; const char* sin; const char* cos; bool dbl; };
+        static const F kFns[] = {
+            {"sincos", "sin", "cos", true}, {"sincosf", "sinf", "cosf", false},
+            {"__sincosf", "sinf", "cosf", false}, {"sincospi", "sinpi", "cospi", true},
+            {"sincospif", "sinpif", "cospif", false},
+        };
+        const F* f = nullptr;
+        for (const F& k : kFns) if (st.expr->str == k.name) f = &k;
+        if (!f) return nullptr;
+        Expr& call = *st.expr;
+        auto blk = mkStmt(Stmt::Block);
+        blk->line = st.line; blk->col = st.col;
+        const std::string tmp = "__vgre_sincos" + std::to_string(sinCosTemps_++);
+        auto decl = mkStmt(Stmt::VarDecl);
+        decl->line = st.line; decl->col = st.col;
+        decl->type.base = f->dbl ? Type::Double : Type::Float;
+        decl->name = tmp;
+        decl->expr = std::move(call.args[0]);
+        blk->body.push_back(std::move(decl));
+        for (int k = 0; k < 2; ++k) {
+            auto ref = mkExpr(Expr::Ident);
+            ref->line = st.line; ref->col = st.col; ref->str = tmp;
+            auto fn = mkExpr(Expr::Call);
+            fn->line = st.line; fn->col = st.col; fn->str = k == 0 ? f->sin : f->cos;
+            fn->args.push_back(std::move(ref));
+            ExprPtr dst = std::move(call.args[(size_t)k + 1]);
+            if (dst->kind == Expr::Unary && dst->str == "&") {   // *&v is v (a local needs no address)
+                ExprPtr v = std::move(dst->args[0]);
+                dst = std::move(v);
+            } else {
+                auto deref = mkExpr(Expr::Unary);
+                deref->line = st.line; deref->col = st.col; deref->str = "*";
+                deref->args.push_back(std::move(dst));
+                dst = std::move(deref);
+            }
+            auto as = mkExpr(Expr::Assign);
+            as->line = st.line; as->col = st.col; as->str = "=";
+            as->args.push_back(std::move(dst));
+            as->args.push_back(std::move(fn));
+            auto es = mkStmt(Stmt::ExprStmt);
+            es->line = st.line; es->col = st.col;
+            es->expr = std::move(as);
+            blk->body.push_back(std::move(es));
+        }
+        return blk;
+    }
+    int sinCosTemps_ = 0;
 
     StmtPtr parseBlockStmt() {
         auto s = mkStmt(Stmt::Block);

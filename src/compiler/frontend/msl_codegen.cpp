@@ -1750,6 +1750,7 @@ private:
             {"atan2", {"precise::atan2", 2}}, {"sinh", {"precise::sinh", 1}}, {"cosh", {"precise::cosh", 1}},
             {"tanh", {"precise::tanh", 1}}, {"asinh", {"precise::asinh", 1}}, {"acosh", {"precise::acosh", 1}},
             {"atanh", {"precise::atanh", 1}}, {"fmod", {"precise::fmod", 2}},
+            {"sinpi", {"precise::sinpi", 1}}, {"cospi", {"precise::cospi", 1}},
             {"floor", {"floor", 1}}, {"ceil", {"ceil", 1}}, {"round", {"round", 1}}, {"trunc", {"trunc", 1}},
             {"rint", {"rint", 1}}, {"fabs", {"fabs", 1}}, {"fmin", {"fmin", 2}}, {"fmax", {"fmax", 2}},
             {"fma", {"fma", 3}}, {"copysign", {"copysign", 2}}, {"fdim", {"fdim", 2}}};
@@ -1887,9 +1888,8 @@ private:
             {"remainder", {"vgre_m_remainder", 2}}, {"erf", {"vgre_m_erf1", 1}}, {"erfc", {"vgre_m_erfc", 1}},
             {"sinpi", {"vgre_m_sinpi", 1}}, {"cospi", {"vgre_m_cospi", 1}}, {"lgamma", {"vgre_m_lgamma", 1}},
             {"tgamma", {"vgre_m_tgamma", 1}}};
-        static const std::set<std::string> kRejected = {"sincos", "sincospi"};
         auto it = kDbl.find(n);
-        if (it == kDbl.end() && !kRejected.count(n)) return false;
+        if (it == kDbl.end()) return false;
         auto v = args(e);
         bool anyDbl = false;
         for (const auto& a : v) anyDbl |= isDblValue(a.e);
@@ -1897,7 +1897,6 @@ private:
             argCache_[&e] = std::move(v);
             return false;
         }
-        if (it == kDbl.end()) reject("double " + n + " (only the correctly rounded double functions run on Metal)");
         const int ar = it->second.second;
         arity(e, ar < 0 ? 1 : (size_t)ar);
         if (std::strncmp(it->second.first, "vgre_m_", 7) == 0) dblMathUsed_ = true;
