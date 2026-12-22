@@ -4,6 +4,52 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — NCCL calls sync only their own buffers on GPU-resident memory
+
+- With device memory resident on the GPU (Vulkan on a discrete GPU, Metal), every NCCL call
+  brought all GPU-written data back to the host and re-uploaded it afterwards. Now each
+  collective (`ncclAllReduce`, `ncclBroadcast`, `ncclReduce`, `ncclAllGather`,
+  `ncclReduceScatter`) and point-to-point call (`ncclSend`, `ncclRecv`, `ncclAllToAll`,
+  `ncclGather`, `ncclScatter`) syncs only its own send and receive buffers
+  (`VGRE_NCCL_OPERANDS`, `nccl_internal.h`): the communicator hands a rank the other ranks'
+  buffers only during the call, after their own calls synced them, and every rank writes only
+  its own receive buffer. Calls that touch no device memory (`ncclCommCount`,
+  `ncclGroupStart`, ...) no longer sync at all. `ApiHostAccessHooks` checks the new macro.
+- Found on the way: a process that took the cluster's worker role (another VGRE process held
+  the master slot) but never reached a master sent every NCCL collective to the TCP cluster,
+  where it failed (`ncclSystemError`); a worker now uses the cluster only while connected to
+  its master.
+- `test_vulkan_residency` (and `test_metal_residency`, for the CI's Apple GPU) all-reduce
+  GPU-written buffers over two ranks on threads: both results are right, a launch after it
+  sees the new data, and an unrelated GPU-written allocation stays on the GPU. Dropping the
+  send buffer, the receive buffer or both from the hook fails it, and so does the old full
+  sync.
+
+## 2026-12-22 — Conversions to `bool` and floating truth values follow C on every CPU tier
+
+- Found while checking the Metal tier's `double`: the from-scratch CPU tiers disagreed with C
+  (and with each other) on conversions to `bool`. The compiled tier truncated a float first
+  (`bool b = 0.5f` was false); the PTX interpreter and the SSA tier stored the converted
+  value unnormalized (a `bool` holding 2, 127, 300 or 2147483647, and `bool b = 256` false
+  through its low byte); the SSA tier's native code read a float operand of `!`, of a
+  condition (`if (x)`, `while (x)`, `x ? a : b`) as integer bits; and the interpreter's
+  truth test was ordered, so a NaN was false. The Vulkan and Metal tiers were right; the LLVM
+  tier was right about `bool` but compiled the kernel's C++ with clang's default, under which an
+  out-of-range float -> integer conversion is undefined (x86 gave `INT_MIN` for NaN and 1e30
+  where CUDA's `cvt.rzi` and every other tier saturate and give 0 for NaN); it now compiles
+  with `-fno-strict-float-cast-overflow` (saturating, NaN -> 0), and its disk cache key changed
+  with it.
+- Now every tier converts to `bool` as C's `v != 0` stored as 0 or 1 (0.5 and NaN true, -0.0
+  false, any nonzero integer true), `!x` is `x == 0`, and a floating condition is true for
+  NaN: PTX code generation converts through an unordered `setp.neu` and `selp`, the compiled
+  tier's and SSA evaluator's coercions test the value, the SSA lowering turns a floating
+  condition or `!` into a comparison with 0, and its x86-64 / AArch64 code tests an integer
+  (`test`+`setne` / `cmp`+`cset`) instead of keeping its low byte.
+- `test_bool_conversion` runs one kernel of these forms (float, double, int, 64-bit and byte
+  sources; declarations, assignments, casts, stores to `bool*`, helper arguments, `!`, `&&`,
+  `||`, `if`, `while`, `?:`) under every execution mode against the C answer; restoring any
+  one tier's old code fails it (41 to 81 mismatches).
+
 ## 2026-12-22 — Metal tier: `double` in software
 
 - Kernels with `double` run on the Metal tier. Apple GPUs have no 64-bit floating point, so a
@@ -34,8 +80,7 @@ Chronological record of notable changes. The current state of the project is in
   compiled tier: 364,553 values, 0 differences. `test_metal_backend` gains `darith`, `dcmp`,
   `dconv`, `dloop`, `dmixed`, `datomic`, `dfn`, `dsum` and `dshfl` and a double line in its
   `printf` kernel.
-- Found on the way: the CPU tiers convert a floating value to `bool` by truncating it
-  (`(bool)0.5` is false; C says true). The Metal tier follows C, as before for floats.
+- Found on the way: the CPU tiers' conversions to `bool` were wrong (next entry, fixed).
 
 ## 2026-12-22 — Metal tier: textures and surfaces
 

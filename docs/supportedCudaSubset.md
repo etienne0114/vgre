@@ -55,7 +55,9 @@ exact or single-rounded). `test_cuda_fuzz_toint.cpp` covers **float/double → i
 which is *not* a plain truncation: PTX `cvt.rzi.s32.f32` rounds toward zero then
 **saturates** to the destination range and maps NaN → 0 (so `(int)3e9f` is
 `INT_MAX`, `(int)(1.0f/0.0f)` is `INT_MAX`, `(int)nanf` is `0`), and the
-interpreter implements exactly that. Finally eight cross-tier fuzzers run each random
+interpreter implements exactly that (so do the other tiers; the LLVM tier compiles
+with `-fno-strict-float-cast-overflow`, without which clang leaves it undefined and x86
+gives `INT_MIN`). Finally eight cross-tier fuzzers run each random
 kernel on **both** execution tiers — the Tier-0 interpreter and the Tier-1
 compiled backend — and require identical output, holding the compiled tier to the
 same bit-exact standard (float32 arithmetic rounds to float, 32-bit int ops wrap,
@@ -104,7 +106,7 @@ an 8-worker pool, both bit-identical to the serial result.
 ## Types
 | Type | Interpreter tier | Compiled tier |
 |---|---|---|
-| `int`, `unsigned`, `bool`, `char`, `short` (compiled tier: 1/2-byte element loads/stores are width-exact) | ✅ — **integer promotions**: `char`/`short`/`bool` promote to `int` in arithmetic (`(char)100 + (char)100 == 200`, no 8-bit wrap); **unsigned semantics** honored (ordered compares, `/ % >>`, `min`/`max`, widening use unsigned rules when an operand is unsigned; the rank rule makes `unsigned int + long` a *signed* long); `char`/`short`/`bool` load and store at their **real width** (1/2 bytes) with signed loads **sign-extended** and unsigned/bool zero-extended (`ld.s8`/`u8`/`s16`/`u16`, `st.u8`/`u16`) — so `char*`/`short*` buffers and narrow struct members are correct | ✅ |
+| `int`, `unsigned`, `bool`, `char`, `short` (compiled tier: 1/2-byte element loads/stores are width-exact) | ✅ — **integer promotions**: `char`/`short`/`bool` promote to `int` in arithmetic (`(char)100 + (char)100 == 200`, no 8-bit wrap); **unsigned semantics** honored (ordered compares, `/ % >>`, `min`/`max`, widening use unsigned rules when an operand is unsigned; the rank rule makes `unsigned int + long` a *signed* long); `char`/`short`/`bool` load and store at their **real width** (1/2 bytes) with signed loads **sign-extended** and unsigned/bool zero-extended (`ld.s8`/`u8`/`s16`/`u16`, `st.u8`/`u16`) — so `char*`/`short*` buffers and narrow struct members are correct; **conversion to `bool`** is C's `v != 0` stored as 0/1 on every tier (0.5 and NaN true, `256` true), `!x` is `x == 0` and a floating condition is true for NaN (`test_bool_conversion`) | ✅ |
 | multi-word specifiers — `long long`, `unsigned long long`, `long int`, `short int`, `signed char`, `long unsigned int`, `long double` | ✅ (`long`/`long long` are 64-bit, as in CUDA's LP64 device model; device `long double` is `double`) | ✅ |
 | `<stdint.h>`/`<stddef.h>` typedefs — `int8_t`…`uint64_t`, `size_t`, `ssize_t`, `intptr_t`, `uintptr_t`, `ptrdiff_t` | ✅ (expanded to the equivalent C types) | ✅ |
 | `float` | ✅ | ✅ |
@@ -295,11 +297,14 @@ off so every Vulkan device takes this path). Library calls whose operands are al
 (cuBLAS, and cuDNN / cuSOLVER / cuFFT / cuRAND / legacy cuSPARSE calls of that shape) and
 cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) and
 `cublasLtMatmul` (plus the bias / scale / amax / aux pointers in its descriptor) and cuBLAS / cuSOLVER batched calls (each pointer array and what its entries point to) sync only
-the allocations they use (other GPU-written data stays on the GPU), and a graph launch syncs per node,
+the allocations they use (other GPU-written data stays on the GPU), NCCL's collectives and
+point-to-point calls sync each rank's own send and receive buffers (each rank's call syncs its
+buffers before the communicator hands them to the other ranks, and a rank writes only its own),
+and a graph launch syncs per node,
 when each node runs: what a graph does not touch stays on the GPU. Graph host-node and conditional
 callbacks follow CUDA's rule (no `cudaMalloc` memory on the host). Calls that reach device memory
 through other handles (cuDNN's RNN / dropout /
-attention / backend APIs, NCCL, cufftXt) bring everything back and re-upload it
+attention / backend APIs, cufftXt) bring everything back and re-upload it
 afterwards.
 
 `test_vulkan_backend` compares every case

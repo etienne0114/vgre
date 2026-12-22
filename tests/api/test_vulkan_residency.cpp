@@ -6,6 +6,7 @@
 //   - a chain of launches uploads each input once and downloads only at the D2H copy
 //   - a partial H2D copy, a memset and a D2D copy into GPU-written allocations
 //   - a CPU-tier kernel, a cuBLAS call and the C API's math between GPU launches
+//   - library calls syncing only their operands (cuSPARSE, batched cuBLAS, NCCL ranks)
 //   - an allocation freed while GPU-written, then a new one (possibly at its address)
 //   - managed memory, which stays readable by the host after a synchronize
 // Exits 77 (skipped) without a Vulkan device.
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" {
@@ -38,6 +40,11 @@ int cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
 int cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
 int cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int format, int dataType, int n, int c, int h, int w);
 int cudnnScaleTensor(cudnnHandle_t handle, cudnnTensorDescriptor_t yDesc, void* y, const void* alpha);
+typedef void* ncclComm_t;
+int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
+int ncclCommDestroy(ncclComm_t comm);
+int ncclAllReduce(const void* sendbuff, void* recvbuff, size_t count, int datatype, int op, ncclComm_t comm,
+                  void* stream);
 typedef void* cusparseHandle_t;
 typedef void* cusparseSpMatDescr_t;
 typedef void* cusparseDnVecDescr_t;
@@ -306,6 +313,47 @@ int main() {
         vgre_free(dO);
         vgre_free(dC);
         vgre_free(dR);
+    }
+
+    // 6f2. An NCCL all-reduce over two ranks (threads) syncs only each rank's own buffers:
+    //      both send buffers and both receive buffers are GPU-written, rank 1 reads rank 0's
+    //      send buffer through the communicator, each receive buffer comes out right and is
+    //      re-uploaded for the next launch, and z stays on the GPU.
+    {
+        void *s0 = nullptr, *s1 = nullptr, *r0 = nullptr, *r1 = nullptr;
+        CHECK(vgre_malloc(&s0, kBytes) == VGRE_SUCCESS && vgre_malloc(&s1, kBytes) == VGRE_SUCCESS &&
+                  vgre_malloc(&r0, kBytes) == VGRE_SUCCESS && vgre_malloc(&r1, kBytes) == VGRE_SUCCESS,
+              "malloc NCCL buffers");
+        for (void* p : {s0, s1, r0, r1}) h2d(p, std::vector<float>(N, 0.0f));
+        ncclComm_t comms[2] = {nullptr, nullptr};
+        CHECK(ncclCommInitAll(comms, 2, nullptr) == 0, "ncclCommInitAll");
+        CHECK(saxpy(1.0f, dx, dz), "launch on z");
+        for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
+        CHECK(saxpy(1.0f, dx, s0) && saxpy(2.0f, dx, s1) && saxpy(5.0f, dx, r0) && saxpy(7.0f, dx, r1),
+              "launches on the NCCL buffers");
+        int rc[2] = {-1, -1};
+        std::thread rank1([&] { rc[1] = ncclAllReduce(s1, r1, N, 7 /* ncclFloat32 */, 0 /* ncclSum */, comms[1], nullptr); });
+        rc[0] = ncclAllReduce(s0, r0, N, 7, 0, comms[0], nullptr);
+        rank1.join();
+        if (rc[0] || rc[1]) std::printf("  ncclAllReduce returned %d and %d\n", rc[0], rc[1]);
+        CHECK(rc[0] == 0 && rc[1] == 0, "ncclAllReduce on both ranks");
+        CHECK(saxpy(1.0f, dx, r0), "launch on rank 0's result");
+        uint64_t upN0, downN0, heldN0;
+        stats(upN0, downN0, heldN0);
+        CHECK(same(d2h(dz), wantZ, "z after NCCL"), "z after NCCL");
+        uint64_t upN1, downN1, heldN1;
+        stats(upN1, downN1, heldN1);
+        CHECK(downN1 - downN0 == 1, "z was still on the GPU after the NCCL calls");
+        std::vector<float> w0(N), w1(N);
+        for (int i = 0; i < N; ++i) {
+            w1[(size_t)i] = hx[(size_t)i] + 2.0f * hx[(size_t)i];
+            w0[(size_t)i] = w1[(size_t)i] + hx[(size_t)i];
+        }
+        CHECK(same(d2h(r0), w0, "rank 0's all-reduce then a launch"), "rank 0's all-reduce then a launch");
+        CHECK(same(d2h(r1), w1, "rank 1's all-reduce"), "rank 1's all-reduce");
+        ncclCommDestroy(comms[0]);
+        ncclCommDestroy(comms[1]);
+        for (void* p : {s0, s1, r0, r1}) vgre_free(p);
     }
 
     // 6g. A batched cuBLAS call syncs the pointer arrays (here device memory themselves)

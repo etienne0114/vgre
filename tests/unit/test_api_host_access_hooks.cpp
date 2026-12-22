@@ -84,6 +84,9 @@ static const std::regex kValuePointee(
 //   cuSPARSE's generic API: matrix / vector descriptors as vgre_sp::in(d) / vgre_sp::out(d)
 //   cublasLt: the matmul descriptor (bias, scale, amax, epilogue-aux pointers) as
 //   vgre_lt::desc(d) (its layouts and preferences hold no pointers)
+//   NCCL: the communicator as vgre_nccl::comm(c), which syncs nothing — during a call it
+//   holds the other ranks' buffers, which their own calls synced before publishing them,
+//   and a rank writes only its own buffers (nccl_internal.h)
 struct OperandMacro {
     const char* macro;
     std::regex file, descr;
@@ -95,6 +98,8 @@ static const std::vector<OperandMacro>& operandMacros() {
          std::regex(R"(\bcusparse(Const)?(SpMat|DnVec|DnMat|SpVec)Descr_t\b)"), {"vgre_sp::in(", "vgre_sp::out("}},
         {"VGRE_LT_OPERANDS(", std::regex(R"(^src/api/cublaslt/[^/]*\.cpp$)"),
          std::regex(R"(\bcublasLtMatmulDesc_t\b)"), {"vgre_lt::desc("}},
+        {"VGRE_NCCL_OPERANDS(", std::regex(R"(^src/api/nccl/[^/]*\.cpp$)"),
+         std::regex(R"(\bncclComm_t\b)"), {"vgre_nccl::comm("}},
     };
     return m;
 }

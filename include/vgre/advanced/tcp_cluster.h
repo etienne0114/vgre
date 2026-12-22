@@ -248,6 +248,8 @@ public:
   bool isEnabled() const { return enabled_.load(); }
   bool isMaster() const { return is_master_; }
   bool isWorker() const { return !is_master_; }
+  // A worker connected to its master now (collectives can go through the cluster).
+  bool hasMaster() const { return has_master_fd_.load(std::memory_order_acquire); }
   TCPClusterManager();
   ~TCPClusterManager();
   TCPClusterManager(std::unique_ptr<ISocketFactory> socket_factory,

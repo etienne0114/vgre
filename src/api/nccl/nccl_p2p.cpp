@@ -11,7 +11,7 @@ extern "C" {
 ncclResult_t ncclSend(const void* sendbuff, size_t count,
                       ncclDataType_t datatype, int peer,
                       ncclComm_t comm, void* /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(sendbuff, vgre_nccl::comm(comm));
     if (!comm || !sendbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -38,7 +38,7 @@ ncclResult_t ncclSend(const void* sendbuff, size_t count,
 ncclResult_t ncclRecv(void* recvbuff, size_t count,
                       ncclDataType_t datatype, int peer,
                       ncclComm_t comm, void* /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(recvbuff, vgre_nccl::comm(comm));
     if (!comm || !recvbuff) return ncclInvalidArgument;
     if (peer < 0) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
@@ -72,7 +72,7 @@ ncclResult_t ncclRecv(void* recvbuff, size_t count,
 ncclResult_t ncclAllToAll(const void* sendbuff, void* recvbuff,
                           size_t count, ncclDataType_t datatype,
                           ncclComm_t comm, void* /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
     if (!comm || !sendbuff || !recvbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -119,7 +119,7 @@ ncclResult_t ncclAllToAll(const void* sendbuff, void* recvbuff,
 ncclResult_t ncclGather(const void* sendbuff, void* recvbuff,
                         size_t sendcount, ncclDataType_t datatype,
                         int root, ncclComm_t comm, void* /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
     if (!comm || !sendbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;
@@ -154,7 +154,7 @@ ncclResult_t ncclGather(const void* sendbuff, void* recvbuff,
 ncclResult_t ncclScatter(const void* sendbuff, void* recvbuff,
                          size_t recvcount, ncclDataType_t datatype,
                          int root, ncclComm_t comm, void* /*stream*/) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
     if (!comm || !recvbuff) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     auto& st = *c->state;

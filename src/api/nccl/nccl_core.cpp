@@ -37,7 +37,7 @@ VGRE_TARGET_AVX2 static void reduce_sum_i32_avx2(int32_t* d, const int32_t* s, s
 // ── TCPCluster multi-node delegation helpers ──────────────────────────────────
 // Map NCCL datatype to VGRE ArgType for TCPCluster collective ops.
 int nccl_datatype_to_argtype(ncclDataType_t dt) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     switch (dt) {
     case ncclFloat32:  return static_cast<int>(vgre::ArgType::FLOAT32);
     case ncclFloat64:  return static_cast<int>(vgre::ArgType::FLOAT64);
@@ -51,7 +51,7 @@ int nccl_datatype_to_argtype(ncclDataType_t dt) {
 
 // Map NCCL reduction op to TCPCluster ReductionOp.
 vgre::advanced::ReductionOp nccl_op_to_tcpcluster(ncclRedOp_t op) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     switch (op) {
     case ncclSum:  return vgre::advanced::ReductionOp::Sum;
     case ncclProd: return vgre::advanced::ReductionOp::Prod;
@@ -73,13 +73,15 @@ bool tcpcluster_should_delegate() {
         tcm.getConnectedNodes(nodes);
         return !nodes.empty();
     }
-    // Worker: delegate if connected to a master.
-    return tcm.isWorker();
+    // Worker: delegate only while connected to a master (a process that took the worker
+    // role — another VGRE process holds the master slot — but reached no master keeps its
+    // collectives in shared memory instead of failing them).
+    return tcm.isWorker() && tcm.hasMaster();
 }
 
 // ── Element sizes ─────────────────────────────────────────────────────────────
 size_t nccl_elem_size(ncclDataType_t dt) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     switch (dt) {
     case ncclInt8:    case ncclUint8:   return 1;
     case ncclFloat16: case ncclBfloat16:return 2;

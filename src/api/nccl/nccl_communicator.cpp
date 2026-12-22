@@ -14,7 +14,7 @@
 extern "C" {
 
 ncclResult_t ncclGetVersion(int* version) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS(version);
     if (!version) return ncclInvalidArgument;
     *version = NCCL_VERSION_CODE;
     return ncclSuccess;
@@ -104,7 +104,7 @@ ncclResult_t ncclCommInitAll(ncclComm_t* comms, int ndev, const int* /*devList*/
 }
 
 ncclResult_t ncclCommDestroy(ncclComm_t comm) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(vgre_nccl::comm(comm));
     if (!comm) return ncclInvalidArgument;
     auto* c = static_cast<ncclComm*>(comm);
     // If last rank destroys, purge the shared state
@@ -120,17 +120,17 @@ ncclResult_t ncclCommDestroy(ncclComm_t comm) {
     return ncclSuccess;
 }
 
-ncclResult_t ncclCommAbort(ncclComm_t comm) { VGRE_HOST_ACCESS(); return ncclCommDestroy(comm); }
+ncclResult_t ncclCommAbort(ncclComm_t comm) { VGRE_NCCL_OPERANDS(vgre_nccl::comm(comm)); return ncclCommDestroy(comm); }
 
 ncclResult_t ncclCommCount(const ncclComm_t comm, int* count) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(vgre_nccl::comm(comm), count);
     if (!comm || !count) return ncclInvalidArgument;
     *count = static_cast<const ncclComm*>(comm)->nranks;
     return ncclSuccess;
 }
 
 ncclResult_t ncclCommUserRank(const ncclComm_t comm, int* rank) {
-  VGRE_HOST_ACCESS();
+  VGRE_NCCL_OPERANDS(vgre_nccl::comm(comm), rank);
     if (!comm || !rank) return ncclInvalidArgument;
     *rank = static_cast<const ncclComm*>(comm)->rank;
     return ncclSuccess;
@@ -139,20 +139,20 @@ ncclResult_t ncclCommUserRank(const ncclComm_t comm, int* rank) {
 // semantics correctly: operations within a group are independent and
 // can be reordered; they execute at ncclGroupEnd().
 ncclResult_t ncclGroupStart() {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     ++g_group_depth;
     return ncclSuccess;
 }
 
 ncclResult_t ncclGroupEnd() {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     if (g_group_depth > 0) --g_group_depth;
     return ncclSuccess;
 }
 
 // ── Utilities ─────────────────────────────────────────────────────────────────
 const char* ncclGetErrorString(ncclResult_t result) {
-  VGRE_HOST_ACCESS();
+  VGRE_HOST_ARGS();
     switch (result) {
     case ncclSuccess:            return "Success";
     case ncclUnhandledCudaError: return "Unhandled CUDA error";

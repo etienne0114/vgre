@@ -4,8 +4,10 @@
 #include "nccl.h"
 #include "vgre/common/types.h"
 #include "vgre/advanced/tcp_cluster.h"
+#include "vgre/core/device_residency.h"
 
 #include <atomic>
+#include <initializer_list>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -98,5 +100,25 @@ void scale_avg(void* buf, size_t count, ncclDataType_t dt, int nranks);
 
 // ── Group call batching ────────────────────────────────────────────────────
 extern thread_local int g_group_depth;
+
+// GPU-resident memory (vgre/core/device_residency.h) at a collective or point-to-point
+// call: the call syncs only its own buffers. A communicator reaches the other ranks'
+// buffers too, but each rank's own call syncs its buffers before it publishes them to the
+// communicator's state, and every rank writes only its own receive buffer (the root of a
+// gather or reduce included: other ranks' data reaches it through the state), so the
+// communicator itself needs no sync.
+namespace vgre_nccl {
+struct CommOperand {};
+inline CommOperand comm(ncclComm_t) { return {}; }
+inline void hostOperand(const CommOperand&) {}
+template <typename T>
+inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
+template <typename... A>
+inline void hostOperands(const A&... a) {
+    if (!::vgre::core::residency::anyInstalled()) return;
+    (void)std::initializer_list<int>{(hostOperand(a), 0)...};
+}
+}  // namespace vgre_nccl
+#define VGRE_NCCL_OPERANDS(...) ::vgre_nccl::hostOperands(__VA_ARGS__)
 
 #endif // VGRE_API_NCCL_INTERNAL_H
