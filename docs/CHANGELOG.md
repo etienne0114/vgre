@@ -26,10 +26,13 @@ Chronological record of notable changes. The current state of the project is in
 - Checked before CI by compiling the generated MSL as C++ against TextureManager: 1.17
   million fetches, reads and writes over every element type, address mode, filter,
   coordinate kind, layered / cube / mip texture and surface type — point sampling exact,
-  blends within a quarter of the test's tolerance. `test_metal_backend` runs the Vulkan
-  tier's texture tests on the GPU (256 type / mode / filter / coordinate combinations, 24
-  vector-fetch, 48 layered / cubemap / LOD and 16 mipmapped combinations, 8 surface types,
-  and the declined cases).
+  blends within a quarter of the test's tolerance; 13 deliberate bugs in the MSL (mirror and
+  wrap addressing, border colour, sRGB, cubic weights, anisotropic step, mip blend and layer,
+  vector channel bound, unsigned surface writes, a cube face, layer clamp, half decoding) all
+  fail that check. On the CI's Apple GPU `test_metal_backend` runs the Vulkan tier's texture
+  tests: 256 type / mode / filter / coordinate combinations, 48 vector-fetch, 48 layered /
+  cubemap / LOD and 16 mipmapped combinations and 8 surface types, all matching the compiled
+  tier, and the declined cases.
 
 ## 2026-12-22 — Metal tier: device `printf`
 
