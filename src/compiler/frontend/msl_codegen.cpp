@@ -383,6 +383,7 @@ inline vgre_w vgre_wshr(vgre_w a, uint n) {   // n < 64
     return vgre_wmk(a.hi >> n, (a.lo >> n) | (a.hi << (32u - n)));
 }
 inline bool vgre_wz(vgre_w a) { return (a.lo | a.hi) == 0u; }
+inline uint2 vgre_wv(vgre_w a) { return uint2(a.lo, a.hi); }   // as_type takes no structs
 inline bool vgre_wlt(vgre_w a, vgre_w b) { return a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo); }
 inline bool vgre_weq(vgre_w a, vgre_w b) { return a.hi == b.hi && a.lo == b.lo; }
 // shift right, ORing the bits shifted out into the lowest bit ("jamming")
@@ -723,17 +724,17 @@ inline long vgre_d2l(vgre_dbl a) {
     const vgre_w m = vgre_dtrunc_mag(a, big);
     const bool s = vgre_dsgn(a);
     if (big || m.hi >= 0x80000000u) {
-        return s ? as_type<long>(vgre_wmk(0x80000000u, 0u)) : as_type<long>(vgre_wmk(0x7fffffffu, 0xffffffffu));
+        return s ? as_type<long>(vgre_wv(vgre_wmk(0x80000000u, 0u))) : as_type<long>(vgre_wv(vgre_wmk(0x7fffffffu, 0xffffffffu)));
     }
     const vgre_w r = s ? vgre_wsub(vgre_wmk(0u, 0u), m) : m;
-    return as_type<long>(r);
+    return as_type<long>(vgre_wv(r));
 }
 inline ulong vgre_d2ul(vgre_dbl a) {
     if (vgre_disnan(a) || vgre_dsgn(a)) return 0ul;
     bool big;
     const vgre_w m = vgre_dtrunc_mag(a, big);
-    if (big) return as_type<ulong>(vgre_wmk(0xffffffffu, 0xffffffffu));
-    return as_type<ulong>(m);
+    if (big) return as_type<ulong>(vgre_wv(vgre_wmk(0xffffffffu, 0xffffffffu)));
+    return as_type<ulong>(vgre_wv(m));
 }
 inline int vgre_d2i(vgre_dbl a, int lo, int hi) {
     if (vgre_disnan(a)) return 0;
