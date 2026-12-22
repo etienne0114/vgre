@@ -178,8 +178,11 @@ statements, otherwise a per-address spin lock in a runtime-bound lock buffer, on
 at a time); `__activemask` is a ballot of the active lanes, and `__match_*_sync` broadcasts one
 lane's value per pass with `simd_shuffle` and ballots the lanes holding it; `printf` appends
 records to a buffer bound after the lock buffer, formatted on the host after the launch by the
-code the Vulkan tier uses (`common::emitDevicePrintfRecords`). `double`, textures and recursion
-stay on the CPU tiers.
+code the Vulkan tier uses (`common::emitDevicePrintfRecords`); textures and surfaces are
+TextureManager's sampling ported to MSL over buffers the launch fills from the TextureManager
+(texels, a mip chain behind a table of level offsets, or surface elements copied back when
+written) with each object's descriptor in the argument block. `double` and recursion stay on
+the CPU tiers.
 
 **Native x86-64 JIT.** A direct machine-code emitter with W^X memory (the emitter and
 executable memory live in `vgre/compiler/frontend/x64_emitter.h`, shared with the HLO

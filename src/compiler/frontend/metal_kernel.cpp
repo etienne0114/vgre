@@ -6,6 +6,7 @@
 #include "vgre/compiler/frontend/msl_codegen.h"
 #include "vgre/compiler/frontend/parser.h"
 #include "vgre/core/device_residency.h"
+#include "vgre/core/texture_manager.h"
 
 #include <algorithm>
 #include <atomic>
@@ -431,6 +432,73 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         const uint64_t off = (uint64_t)((const uint8_t*)ptr - (const uint8_t*)base);
         std::memcpy(argBlock.data() + p.offset, &off, 8);
     }
+    // Textures and surfaces: their texels / elements from the TextureManager, which reads
+    // host memory, so every GPU tier first brings back what it holds.
+    struct TexBind { int buffer; std::vector<uint8_t> bytes; void* surf = nullptr; size_t surfBytes = 0; bool write = false; };
+    std::vector<TexBind> texBinds;
+    for (size_t i = 0; i < mk.params.size(); ++i) {
+        const MslParam& p = mk.params[i];
+        if (!p.texture && !p.surface) continue;
+        if (texBinds.empty()) core::residency::callAll();
+        using core::TextureElementType;
+        uint64_t handle = 0;
+        std::memcpy(&handle, args[i], 8);
+        const std::string which = std::to_string(i);
+        if (p.texture) {
+            core::TextureObject tex;
+            std::vector<uint8_t> bytes;
+            if (!core::TextureManager::instance().snapshotTexture(handle, tex, bytes))
+                return decline("texture argument " + which + " is not a known texture");
+            if (tex.desc.elementType == TextureElementType::FLOAT64)
+                return decline("a double texture runs on the CPU tiers (Metal has no double)");
+            if (bytes.empty() || tex.width == 0) return decline("an empty texture runs on the CPU tiers");
+            if (bytes.size() > ((size_t)1 << 31)) return decline("a texture larger than 2 GiB runs on the CPU tiers");
+            // a mipmapped texture sampled at a LOD: its mip chain after a table of the levels'
+            // offsets (sampled without a LOD too, its base level: the CPU tiers run it)
+            uint32_t mips = 1, stride = 0;
+            if (p.texLod && tex.mips > 1) {
+                if (p.texBase) return decline("a mipmapped texture sampled with and without a LOD runs on the CPU tiers");
+                std::vector<uint8_t> chain;
+                std::vector<size_t> offs;
+                size_t layerStride = 0;
+                if (!core::TextureManager::instance().snapshotMipChain(handle, chain, offs, layerStride) ||
+                    tex.desc.elementType != TextureElementType::FLOAT32 || tex.elementSize != 4 || offs.empty() ||
+                    offs.size() > 16 || offs.size() < tex.mips || chain.size() > ((size_t)1 << 31))
+                    return decline("this mipmapped texture runs on the CPU tiers");
+                bytes.assign(64, 0);
+                for (size_t l = 0; l < offs.size(); ++l) {
+                    const uint32_t o = (uint32_t)offs[l];
+                    std::memcpy(bytes.data() + 4 * l, &o, 4);
+                }
+                bytes.insert(bytes.end(), chain.begin(), chain.end());
+                mips = tex.mips;
+                stride = (uint32_t)layerStride;
+            }
+            uint32_t border = 0;
+            std::memcpy(&border, &tex.desc.borderColor, 4);
+            const uint32_t d[16] = {(uint32_t)tex.width, (uint32_t)tex.height, (uint32_t)tex.depth, (uint32_t)tex.elementSize,
+                                    (uint32_t)tex.desc.elementType, (uint32_t)tex.desc.addressMode, (uint32_t)tex.desc.filterMode,
+                                    (tex.desc.normalizedCoords ? 1u : 0u) | (tex.desc.srgbDecode ? 2u : 0u), border,
+                                    tex.layers, tex.desc.maxAnisotropy, mips, stride, 0u, 0u, 0u};
+            std::memcpy(argBlock.data() + p.descOffset, d, sizeof d);
+            texBinds.push_back({p.buffer, std::move(bytes)});
+        } else {
+            core::SurfaceObject surf;
+            if (!core::TextureManager::instance().surfaceObject(handle, surf) || !surf.data)
+                return decline("surface argument " + which + " is not a known surface");
+            if (surf.elementType == TextureElementType::FLOAT64)
+                return decline("a double surface runs on the CPU tiers (Metal has no double)");
+            const size_t n = surf.width * surf.height * surf.elementSize;
+            if (n == 0 || n > ((size_t)1 << 31)) return decline("an empty or over-2-GiB surface runs on the CPU tiers");
+            const uint32_t d[4] = {(uint32_t)surf.width, (uint32_t)surf.height, (uint32_t)surf.elementSize, (uint32_t)surf.elementType};
+            std::memcpy(argBlock.data() + p.descOffset, d, sizeof d);
+            TexBind tb{p.buffer, {}};
+            tb.surf = surf.data;
+            tb.surfBytes = n;
+            tb.write = p.writable;
+            texBinds.push_back(std::move(tb));
+        }
+    }
     const bool residentMode = residentOk && residencyEnabled();
     for (Alloc& a : allocs) {
         a.wantResident = residentMode && residentOk(a.base);
@@ -445,8 +513,9 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
     const uint64_t launchId = residentMode ? ++store().launches : 0;
     Pool pool(r);
     std::vector<id> owned;   // the per-launch buffers (non-resident allocations)
+    std::vector<id> texOwned(texBinds.size(), nullptr);   // texels and surface elements
     std::vector<id> bufs(allocs.size(), nullptr);
-    auto releaseOwned = [&]() { for (id b : owned) r.release(b); };
+    auto releaseOwned = [&]() { for (id b : owned) r.release(b); for (id b : texOwned) r.release(b); };
     for (size_t j = 0; j < allocs.size(); ++j) {
         Alloc& a = allocs[j];
         if (a.wantResident && (a.res = residentFor((uintptr_t)a.base, a.bytes, launchId))) {
@@ -493,6 +562,19 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
             b = placeholder;
         }
         r.msg<void>(enc, "setBuffer:offset:atIndex:", b, (NSUInteger)0, (NSUInteger)mk.params[i].buffer);
+    }
+    for (size_t j = 0; j < texBinds.size(); ++j) {
+        const TexBind& tb = texBinds[j];
+        const void* src = tb.surf ? tb.surf : tb.bytes.data();
+        const size_t n = tb.surf ? tb.surfBytes : tb.bytes.size();
+        texOwned[j] = r.msg<id>(r.device, "newBufferWithBytes:length:options:", src, (NSUInteger)n, (NSUInteger)0);
+        if (!texOwned[j]) {
+            r.msg<void>(enc, "endEncoding");
+            releaseOwned();
+            r.release(placeholder);
+            return decline("no Metal buffer for a texture or surface");
+        }
+        r.msg<void>(enc, "setBuffer:offset:atIndex:", texOwned[j], (NSUInteger)0, (NSUInteger)tb.buffer);
     }
     r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)argBlock.data(), (NSUInteger)argBlock.size(),
                 (NSUInteger)mk.argBuffer);
@@ -558,6 +640,8 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
     for (size_t j = 0; j < allocs.size(); ++j)
         if (allocs[j].write && !allocs[j].res && !allocs[j].inPlace)
             std::memcpy(const_cast<void*>(allocs[j].base), r.msg<void*>(bufs[j], "contents"), allocs[j].bytes);
+    for (size_t j = 0; j < texBinds.size(); ++j)   // surfaces the kernel wrote
+        if (texBinds[j].write) std::memcpy(texBinds[j].surf, r.msg<void*>(texOwned[j], "contents"), texBinds[j].surfBytes);
     g_buffers += owned.size();
     ++g_launches;
     releaseOwned();

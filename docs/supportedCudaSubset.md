@@ -367,8 +367,19 @@ kernel or launch the Metal tier declines. The Metal subset:
   the CPU tiers' printf, in the order the GPU reserved the records; a record that does not fit
   is dropped whole, as CUDA drops output past its FIFO.
 
-Kernels with `double` (types or unsuffixed literals), `printf` of a pointer or a struct,
-textures or surfaces stay on the CPU tiers.
+- Textures and surfaces on texture / surface object parameters passed straight to the fetch:
+  `tex1Dfetch`, `tex1D`, `tex2D`, `tex3D`, vector fetches (`tex1D/2D/3D<float4>`, `<int4>`, …),
+  `tex1DLayered`, `tex2DLayered`, `texCubemap`, `texCubemapLayered`, `tex2DLod` and
+  `tex2DLayeredLod` (also on mipmapped textures: the mip chain is bound), `surf2Dread<float>`
+  and `surf2Dwrite`, with every element type but `double`, every address mode, point / linear /
+  cubic / anisotropic filtering, normalized coordinates and sRGB decoding — TextureManager's
+  sampling written in MSL over buffers of texels (no Metal texture objects, so the results are
+  the CPU tiers': point sampling exactly, filtered blends in float where the CPU tiers blend in
+  double). A `double` texture or surface, and a mipmapped texture sampled both with and
+  without a LOD, run on the CPU tiers.
+
+Kernels with `double` (types or unsuffixed literals) and `printf` of a pointer or a struct
+stay on the CPU tiers.
 Integer results equal the CPU tiers'; float results follow MSL's precise-math accuracy.
 
 Resident memory: kernels launched through the runtime keep their `cudaMalloc` allocations in

@@ -4,6 +4,33 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-22 — Metal tier: textures and surfaces
+
+- Texture and surface objects passed to a kernel run on the Metal tier: `tex1Dfetch`,
+  `tex1D`, `tex2D`, `tex3D`, vector fetches (`tex2D<float4>`, `tex3D<float2>`, `tex2D<int4>`,
+  …), `tex1DLayered`, `tex2DLayered`, `texCubemap`, `texCubemapLayered`, `tex2DLod`,
+  `tex2DLayeredLod`, `surf2Dread<float>` and `surf2Dwrite`.
+- They are TextureManager's sampling written in MSL (the MSL prelude's texture part), not
+  Metal texture objects, so they compute what the CPU tiers compute: element types (half
+  through the binary16 codec, 8/16/32-bit integers, sRGB decoding of 8/16-bit unsigned
+  texels), clamp / wrap / mirror / border addressing, point, linear, Catmull-Rom cubic and
+  anisotropic filtering, normalized coordinates, layers, cube faces, a mip chain's trilinear
+  LOD blend. Point sampling and surface reads and writes are exact; the blends run in float
+  (Metal has no double) where the CPU tiers use double.
+- The launch copies each texture's texels from the TextureManager into a buffer (a mipmapped
+  texture sampled at a LOD: its mip chain behind a table of the levels' offsets) and writes
+  its descriptor into the argument block; a surface's elements are copied in, and back when
+  the kernel writes it. GPU tiers first bring back the allocations they hold, as for the
+  Vulkan tier. `double` textures and surfaces, and a mipmapped texture sampled both with and
+  without a LOD, are declined (they run on the CPU tiers).
+- Checked before CI by compiling the generated MSL as C++ against TextureManager: 1.17
+  million fetches, reads and writes over every element type, address mode, filter,
+  coordinate kind, layered / cube / mip texture and surface type — point sampling exact,
+  blends within a quarter of the test's tolerance. `test_metal_backend` runs the Vulkan
+  tier's texture tests on the GPU (256 type / mode / filter / coordinate combinations, 24
+  vector-fetch, 48 layered / cubemap / LOD and 16 mipmapped combinations, 8 surface types,
+  and the declined cases).
+
 ## 2026-12-22 — Metal tier: device `printf`
 
 - `printf` runs on the Metal tier, in kernels and `__device__` helpers. Each call is a

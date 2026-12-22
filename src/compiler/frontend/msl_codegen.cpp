@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -98,10 +99,38 @@ public:
         size_t off = 0;
         int buffers = 0;
         auto align8 = [](size_t v) { return (v + 7) & ~size_t(7); };
+        const std::set<std::string> texNames = fetchParams(k, false), surfNames = fetchParams(k, true);
         for (const Param& p : k.params) {
             MslParam mp;
             const std::string name = "v_" + sanitize(p.name);
             if (p.type.isTemplateParam()) reject("an uninstantiated template parameter");
+            if (texNames.count(p.name) || surfNames.count(p.name)) {
+                const bool surf = surfNames.count(p.name) > 0;
+                if (surf && texNames.count(p.name)) reject("'" + p.name + "' used as both a texture and a surface");
+                if (p.type.ptr || p.type.base != Type::Long)
+                    reject("'" + p.name + "' must be a cudaTextureObject_t / cudaSurfaceObject_t parameter");
+                mp.texture = !surf;
+                mp.surface = surf;
+                mp.buffer = buffers++;
+                mp.bytes = 8;
+                off = align8(off);
+                mp.offset = off;
+                off += 8;
+                mp.descOffset = off;
+                off += surf ? 16 : 64;
+                mp.texLod = !surf && lodParams_.count(p.name) > 0;
+                mp.texBase = !surf && baseParams_.count(p.name) > 0;
+                mp.writable = surf && writtenSurfaces_.count(p.name) > 0;
+                const std::string b = "vgre_b" + std::to_string(mp.buffer), o = std::to_string(mp.descOffset);
+                decls += "    ulong " + name + " = *(constant ulong*)(vgre_args + " + std::to_string(mp.offset) + ");\n";
+                decls += surf ? "    constant vgre_surf& " + name + "_d = *(constant vgre_surf*)(vgre_args + " + o + ");\n"
+                              : "    constant vgre_tex& " + name + "_d = *(constant vgre_tex*)(vgre_args + " + o + ");\n";
+                (surf ? surfVars_ : texVars_)[p.name] = {b, name + "_d"};
+                declare(p.name, Var{name, p.type, 0, Sp::Thread});
+                texUsed_ = true;
+                out.params.push_back(mp);
+                continue;
+            }
             if (p.type.ptr > 1) reject("a pointer-to-pointer kernel parameter");
             if (p.type.ptr == 1) {
                 if (p.type.base == Type::Void) reject("a void* kernel parameter");
@@ -153,7 +182,7 @@ public:
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
-        out.source = prelude() + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
+        out.source = prelude() + (texUsed_ ? std::string(texPrelude()) : std::string()) + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
                      "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
                      (usedLocked64_ ? "vgre_locks" : "nullptr") + ", " + (out.printfs.empty() ? "nullptr" : "vgre_pf") +
                      "};\n" +
@@ -167,6 +196,10 @@ private:
     const Module& m_;
     std::string structs_, makers_, printfFns_, protos_, bodies_, hoisted_;
     MslKernel* out_ = nullptr;
+    // texture / surface kernel parameters: name → (buffer, descriptor) in the kernel
+    std::map<std::string, std::pair<std::string, std::string>> texVars_, surfVars_;
+    std::set<std::string> lodParams_, baseParams_, writtenSurfaces_;
+    bool texUsed_ = false;
     std::set<std::string> structDone_, makerDone_;
     std::map<std::string, std::pair<bool, std::string>> helpers_;   // key → (finished, emitted name)
     std::vector<std::map<std::string, Var>> scopes_;
@@ -893,6 +926,8 @@ private:
         }
         if (warpBuiltin(e, r)) { warp_ = true; return true; }
         if (n == "printf") { r = printfCall(e); return true; }
+        if (isTexFetch(n)) { r = textureFetch(e); return true; }
+        if (n == "surf2Dread" || n == "surf2Dwrite") { r = surfaceAccess(e); return true; }
         if (n == "__syncthreads") {
             arity(e, 0);
             r.s = "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)";
@@ -1066,6 +1101,430 @@ private:
             return H(kOne.at(n) + "(" + x + ")");
         }
         return false;
+    }
+
+    // TextureManager's sampling (texture_manager_*.cpp) in MSL, for textures bound as buffers
+    // of texels: address modes, element types (half by the codec above, sRGB decoding),
+    // point / linear / cubic / anisotropic filtering, layered and cubemap textures, vector
+    // channels and surfaces. Blends in float (Metal has no double; the CPU tiers blend in
+    // double), so filtered results agree within float rounding.
+    static const char* texPrelude() {
+        return
+            "struct vgre_tex { uint w, h, d, esize, type, mode, filter, flags; float border; uint layers, aniso, mips, stride, pad0, pad1, pad2; };\n"
+            "struct vgre_surf { uint w, h, esize, type; };\n"
+            "inline int vgre_tex_addr(int c, int size, uint mode) {\n"
+            "    if (size <= 0) return 0;\n"
+            "    if (mode == 1u) { c = c % size; if (c < 0) c += size; return c; }\n"
+            "    if (mode == 2u) {\n"
+            "        if (c < 0) c = -(c + 1);\n"
+            "        const int period = 2 * size;\n"
+            "        c = c % period;\n"
+            "        if (c >= size) c = period - c - 1;\n"
+            "        return clamp(c, 0, size - 1);\n"
+            "    }\n"
+            "    if (mode == 3u) return (c < 0 || c >= size) ? -1 : c;\n"
+            "    return clamp(c, 0, size - 1);\n"
+            "}\n"
+            "inline float vgre_srgb(float v) { return v <= 0.04045f ? v / 12.92f : precise::pow((v + 0.055f) / 1.055f, 2.4f); }\n"
+            "inline float vgre_tex_value(device const uchar* p, constant vgre_tex& t, uint i, bool srgb) {\n"
+            "    device const uchar* e = p + ulong(i) * t.esize;\n"
+            "    switch (t.type) {\n"
+            "        case 0u: return *(device const float*)e;\n"
+            "        case 2u: { vgre_half h; h.b = *(device const ushort*)e; return vgre_h2f(h); }\n"
+            "        case 3u: return float(*(device const char*)e);\n"
+            "        case 4u: return float(*(device const short*)e);\n"
+            "        case 5u: return float(*(device const int*)e);\n"
+            "        case 6u: { const float v = float(*e); return srgb && (t.flags & 2u) != 0u ? vgre_srgb(v / 255.0f) * 255.0f : v; }\n"
+            "        case 7u: { const float v = float(*(device const ushort*)e); return srgb && (t.flags & 2u) != 0u ? vgre_srgb(v / 65535.0f) * 65535.0f : v; }\n"
+            "        default: return float(*(device const uint*)e);\n"
+            "    }\n"
+            "}\n"
+            "inline float vgre_texel(device const uchar* p, constant vgre_tex& t, int x, int y, int z) {\n"
+            "    if (t.w == 0u || t.h == 0u || t.d == 0u) return t.border;\n"
+            "    const int rx = vgre_tex_addr(x, int(t.w), t.mode), ry = vgre_tex_addr(y, int(t.h), t.mode), rz = vgre_tex_addr(z, int(t.d), t.mode);\n"
+            "    if (rx < 0 || ry < 0 || rz < 0) return t.border;\n"
+            "    return vgre_tex_value(p, t, (uint(rz) * t.h + uint(ry)) * t.w + uint(rx), true);\n"
+            "}\n"
+            "inline float vgre_texelc(device const uchar* p, constant vgre_tex& t, int x, int y, int z, uint ch) {\n"
+            "    if (t.w == 0u) return 0.0f;\n"
+            "    const int rx = vgre_tex_addr(x, int(t.w), t.mode), ry = vgre_tex_addr(y, int(t.h), t.mode), rz = vgre_tex_addr(z, int(t.d), t.mode);\n"
+            "    if (rx < 0 || ry < 0 || rz < 0) return t.border;\n"
+            "    const uint i = (uint(rz) * t.h + uint(ry)) * t.w + uint(rx);\n"
+            "    if (t.type == 0u) {\n"
+            "        const uint n = max(t.esize / 4u, 1u);\n"
+            "        return ch < n ? ((device const float*)(p + ulong(i) * t.esize))[ch] : 0.0f;\n"
+            "    }\n"
+            "    if (ch > 0u || i >= t.w * t.h * t.d) return 0.0f;\n"
+            "    return vgre_tex_value(p, t, i, false);\n"
+            "}\n"
+            "inline float vgre_lerp(float a, float b, float f) { return a * (1.0f - f) + b * f; }\n"
+            "inline float vgre_cubicw(float x) {\n"
+            "    const float ax = fabs(x);\n"
+            "    if (ax < 1.0f) return (3.0f * ax * ax * ax - 5.0f * ax * ax + 2.0f) / 2.0f;\n"
+            "    if (ax < 2.0f) return (-ax * ax * ax + 5.0f * ax * ax - 8.0f * ax + 4.0f) / 2.0f;\n"
+            "    return 0.0f;\n"
+            "}\n"
+            "inline float vgre_bilinear(device const uchar* p, constant vgre_tex& t, float bx, float by) {\n"
+            "    const float fx = bx - 0.5f, fy = by - 0.5f;\n"
+            "    const int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+            "    const float frX = fx - float(x0), frY = fy - float(y0);\n"
+            "    const float top = vgre_lerp(vgre_texel(p, t, x0, y0, 0), vgre_texel(p, t, x0 + 1, y0, 0), frX);\n"
+            "    const float bot = vgre_lerp(vgre_texel(p, t, x0, y0 + 1, 0), vgre_texel(p, t, x0 + 1, y0 + 1, 0), frX);\n"
+            "    return vgre_lerp(top, bot, frY);\n"
+            "}\n"
+            // float → int as the CPU tiers convert (PTX cvt.rzi.sat): toward zero, saturated, NaN → 0
+            "inline int vgre_sat_i(float f) { return isnan(f) ? 0 : f >= 2147483648.0f ? 2147483647 : f <= -2147483648.0f ? int(0x80000000u) : int(f); }\n"
+            "inline uint vgre_sat_u(float f) { return isnan(f) || f <= 0.0f ? 0u : f >= 4294967296.0f ? 0xffffffffu : uint(f); }\n"
+            "inline float vgre_tex1Dfetch(device const uchar* p, constant vgre_tex& t, int x) { return vgre_texel(p, t, x, 0, 0); }\n"
+            "inline float vgre_tex1D(device const uchar* p, constant vgre_tex& t, float x) {\n"
+            "    if ((t.flags & 1u) != 0u) x *= float(int(t.w));\n"
+            "    if (t.filter == 0u) return vgre_texel(p, t, int(floor(x)), 0, 0);\n"
+            "    const float fx = x - 0.5f;\n"
+            "    const int x1 = int(floor(fx));\n"
+            "    const float fr = fx - float(x1);\n"
+            "    if (t.filter == 1u) return vgre_lerp(vgre_texel(p, t, x1, 0, 0), vgre_texel(p, t, x1 + 1, 0, 0), fr);\n"
+            "    return vgre_texel(p, t, x1 - 1, 0, 0) * vgre_cubicw(fr + 1.0f) + vgre_texel(p, t, x1, 0, 0) * vgre_cubicw(fr) +\n"
+            "           vgre_texel(p, t, x1 + 1, 0, 0) * vgre_cubicw(fr - 1.0f) + vgre_texel(p, t, x1 + 2, 0, 0) * vgre_cubicw(fr - 2.0f);\n"
+            "}\n"
+            "inline float vgre_tex2D(device const uchar* p, constant vgre_tex& t, float x, float y) {\n"
+            "    if ((t.flags & 1u) != 0u) { x *= float(int(t.w)); y *= float(int(t.h)); }\n"
+            "    if (t.filter == 0u) return vgre_texel(p, t, int(floor(x)), int(floor(y)), 0);\n"
+            "    if (t.filter == 1u) return vgre_bilinear(p, t, x, y);\n"
+            "    if (t.filter == 3u) {   // anisotropic: N bilinear samples along x and N along y, averaged\n"
+            "        const uint N = clamp(t.aniso, 1u, 16u);\n"
+            "        if (N == 1u) return vgre_bilinear(p, t, x, y);\n"
+            "        const float step = 1.0f / float(N);\n"
+            "        const float sx = x - 0.5f * step * float(N - 1u), sy = y - 0.5f * step * float(N - 1u);\n"
+            "        float ax = 0.0f, ay = 0.0f;\n"
+            "        for (uint i = 0u; i < N; ++i) {\n"
+            "            ax += vgre_bilinear(p, t, sx + step * float(i), y);\n"
+            "            ay += vgre_bilinear(p, t, x, sy + step * float(i));\n"
+            "        }\n"
+            "        return (ax + ay) / (2.0f * float(N));\n"
+            "    }\n"
+            "    const float fx = x - 0.5f, fy = y - 0.5f;   // Catmull-Rom over the 4×4 neighbourhood\n"
+            "    const int x1 = int(floor(fx)), y1 = int(floor(fy));\n"
+            "    const float frX = fx - float(x1), frY = fy - float(y1);\n"
+            "    float res = 0.0f;\n"
+            "    for (int dy = -1; dy <= 2; ++dy) {\n"
+            "        float row = 0.0f;\n"
+            "        const float wy = vgre_cubicw(frY - float(dy));\n"
+            "        for (int dx = -1; dx <= 2; ++dx) row += vgre_texel(p, t, x1 + dx, y1 + dy, 0) * vgre_cubicw(frX - float(dx));\n"
+            "        res += row * wy;\n"
+            "    }\n"
+            "    return res;\n"
+            "}\n"
+            "inline float vgre_tex3D(device const uchar* p, constant vgre_tex& t, float x, float y, float z) {\n"
+            "    if ((t.flags & 1u) != 0u) { x *= float(int(t.w)); y *= float(int(t.h)); z *= float(int(t.d)); }\n"
+            "    if (t.filter == 0u) return vgre_texel(p, t, int(floor(x)), int(floor(y)), int(floor(z)));\n"
+            "    const float fx = x - 0.5f, fy = y - 0.5f, fz = z - 0.5f;\n"
+            "    const int x0 = int(floor(fx)), y0 = int(floor(fy)), z0 = int(floor(fz));\n"
+            "    const float frX = fx - float(x0), frY = fy - float(y0), frZ = fz - float(z0);\n"
+            "    float pl[2];\n"
+            "    for (int k = 0; k < 2; ++k) {\n"
+            "        const float a = vgre_lerp(vgre_texel(p, t, x0, y0, z0 + k), vgre_texel(p, t, x0 + 1, y0, z0 + k), frX);\n"
+            "        const float b = vgre_lerp(vgre_texel(p, t, x0, y0 + 1, z0 + k), vgre_texel(p, t, x0 + 1, y0 + 1, z0 + k), frX);\n"
+            "        pl[k] = vgre_lerp(a, b, frY);\n"
+            "    }\n"
+            "    return vgre_lerp(pl[0], pl[1], frZ);\n"
+            "}\n"
+            // a 2-D plane of texels from element `base` (a layer, or a mip level's view)
+            "inline float vgre_pltexel(device const uchar* p, constant vgre_tex& t, uint base, int w, int h, int ix, int iy) {\n"
+            "    const int rx = vgre_tex_addr(ix, w, t.mode), ry = vgre_tex_addr(iy, h, t.mode);\n"
+            "    if (rx < 0 || ry < 0) return t.border;\n"
+            "    return vgre_tex_value(p, t, base + uint(ry) * uint(w) + uint(rx), true);\n"
+            "}\n"
+            "inline float vgre_plane(device const uchar* p, constant vgre_tex& t, uint base, int w, int h, float sx, float sy) {\n"
+            "    if (t.filter == 0u) return vgre_pltexel(p, t, base, w, h, int(floor(sx)), int(floor(sy)));\n"
+            "    const float fx = sx - 0.5f, fy = sy - 0.5f;\n"
+            "    const int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+            "    const float frX = fx - float(x0), frY = fy - float(y0);\n"
+            "    const float top = vgre_lerp(vgre_pltexel(p, t, base, w, h, x0, y0), vgre_pltexel(p, t, base, w, h, x0 + 1, y0), frX);\n"
+            "    const float bot = vgre_lerp(vgre_pltexel(p, t, base, w, h, x0, y0 + 1), vgre_pltexel(p, t, base, w, h, x0 + 1, y0 + 1), frX);\n"
+            "    return vgre_lerp(top, bot, frY);\n"
+            "}\n"
+            "inline float vgre_layer2D(device const uchar* p, constant vgre_tex& t, float sx, float sy, int layer) {\n"
+            "    const int L = t.layers > 0u ? int(t.layers) : 1;\n"
+            "    layer = clamp(layer, 0, L - 1);\n"
+            "    return vgre_plane(p, t, uint(layer) * t.w * t.h, int(t.w), int(t.h), sx, sy);\n"
+            "}\n"
+            // A mipmapped texture sampled at a LOD (t.mips > 1): the buffer holds a table of the
+            // levels' byte offsets (16 words) and then TextureManager's mip chain (float texels;
+            // a layered chain repeats every t.stride bytes)
+            "inline device const uchar* vgre_mip(device const uchar* p, uint level, uint layer, constant vgre_tex& t) {\n"
+            "    return p + 64u + ulong(layer) * t.stride + ((device const uint*)p)[level];\n"
+            "}\n"
+            "inline float vgre_miptexel(device const uchar* q, constant vgre_tex& t, int lw, int lh, int px, int py) {\n"
+            "    px = vgre_tex_addr(px, lw, t.mode);\n"
+            "    py = vgre_tex_addr(py, lh, t.mode);\n"
+            "    if (px < 0 || py < 0 || px >= lw || py >= lh) return t.border;\n"
+            "    return ((device const float*)q)[uint(py) * uint(lw) + uint(px)];\n"
+            "}\n"
+            "inline float vgre_miplevel(device const uchar* p, constant vgre_tex& t, int lvl, float bx, float by) {\n"
+            "    const int lw = max(1, int(t.w) >> lvl), lh = max(1, int(t.h) >> lvl);\n"
+            "    device const uchar* q = vgre_mip(p, uint(lvl), 0u, t);\n"
+            "    const float fx = bx - 0.5f, fy = by - 0.5f;\n"
+            "    const int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+            "    const float frX = fx - float(x0), frY = fy - float(y0);\n"
+            "    const float top = vgre_lerp(vgre_miptexel(q, t, lw, lh, x0, y0), vgre_miptexel(q, t, lw, lh, x0 + 1, y0), frX);\n"
+            "    const float bot = vgre_lerp(vgre_miptexel(q, t, lw, lh, x0, y0 + 1), vgre_miptexel(q, t, lw, lh, x0 + 1, y0 + 1), frX);\n"
+            "    return vgre_lerp(top, bot, frY);\n"
+            "}\n"
+            // tex2DLod: bilinear in the base level of a texture without mip levels; otherwise
+            // trilinear between the two levels around the LOD (clamped to the chain)
+            "inline float vgre_tex2DLod(device const uchar* p, constant vgre_tex& t, float x, float y, float lod) {\n"
+            "    const bool n = (t.flags & 1u) != 0u;\n"
+            "    if (t.mips <= 1u) return vgre_bilinear(p, t, n ? x * float(int(t.w)) : x, n ? y * float(int(t.h)) : y);\n"
+            "    const float c = max(0.0f, min(lod, float(t.mips - 1u)));\n"
+            "    const int l0 = int(floor(c)), l1 = min(l0 + 1, int(t.mips) - 1);\n"
+            "    const float blend = c - float(l0);\n"
+            "    const float sc0 = float(1u << uint(l0));\n"
+            "    const float s0 = vgre_miplevel(p, t, l0, n ? x * float(max(1u, t.w >> uint(l0))) : x / sc0,\n"
+            "                                   n ? y * float(max(1u, t.h >> uint(l0))) : y / sc0);\n"
+            "    if (blend < 1e-5f || l0 == l1) return s0;\n"
+            "    const float sc1 = float(1u << uint(l1));\n"
+            "    const float s1 = vgre_miplevel(p, t, l1, n ? x * float(max(1u, t.w >> uint(l1))) : x / sc1,\n"
+            "                                   n ? y * float(max(1u, t.h >> uint(l1))) : y / sc1);\n"
+            "    return s0 * (1.0f - blend) + s1 * blend;\n"
+            "}\n"
+            "inline float vgre_tex1DLayered(device const uchar* p, constant vgre_tex& t, float x, int layer) {\n"
+            "    const int L = t.layers > 0u ? int(t.layers) : 1;\n"
+            "    layer = clamp(layer, 0, L - 1);\n"
+            "    const float sx = (t.flags & 1u) != 0u ? x * float(int(t.w)) : x;\n"
+            "    const int rx = vgre_tex_addr(int(floor(sx)), int(t.w), t.mode);\n"
+            "    if (rx < 0) return t.border;\n"
+            "    return vgre_tex_value(p, t, uint(layer) * t.w + uint(rx), true);\n"
+            "}\n"
+            "inline float vgre_tex2DLayered(device const uchar* p, constant vgre_tex& t, float x, float y, int layer) {\n"
+            "    const bool n = (t.flags & 1u) != 0u;\n"
+            "    return vgre_layer2D(p, t, n ? x * float(t.w) : x, n ? y * float(t.h) : y, layer);\n"
+            "}\n"
+            // tex2DLayeredLod: the base level of a texture without mip levels; otherwise the
+            // layer's two levels around the LOD, each sampled as its own texture, blended
+            "inline float vgre_tex2DLayeredLod(device const uchar* p, constant vgre_tex& t, float x, float y, int layer, float lod) {\n"
+            "    const bool n = (t.flags & 1u) != 0u;\n"
+            "    const int W = int(t.w), H = int(t.h);\n"
+            "    const float nx = n ? x : x / float(W), ny = n ? y : y / float(H);\n"
+            "    if (t.mips <= 1u) return vgre_layer2D(p, t, nx * float(W), ny * float(H), layer);\n"
+            "    const int nL = int(t.mips);\n"
+            "    const float c = max(0.0f, min(lod, float(nL - 1)));\n"
+            "    const int l0 = int(floor(c)), l1 = min(l0 + 1, nL - 1);\n"
+            "    const float blend = c - float(l0);\n"
+            "    const uint lay = uint(clamp(layer, 0, int(t.layers) - 1));\n"
+            "    const int w0 = max(1, W >> l0), h0 = max(1, H >> l0), w1 = max(1, W >> l1), h1 = max(1, H >> l1);\n"
+            "    const float s0 = vgre_plane(vgre_mip(p, uint(l0), lay, t), t, 0u, w0, h0, nx * float(w0), ny * float(h0));\n"
+            "    const float s1 = vgre_plane(vgre_mip(p, uint(l1), lay, t), t, 0u, w1, h1, nx * float(w1), ny * float(h1));\n"
+            "    return s0 * (1.0f - blend) + s1 * blend;\n"
+            "}\n"
+            // the cube face of direction (x, y, z) and its face coordinates in [0, 1]
+            "inline bool vgre_cube(float x, float y, float z, thread int& face, thread float& s, thread float& tc) {\n"
+            "    const float ax = fabs(x), ay = fabs(y), az = fabs(z);\n"
+            "    float uc, vc, ma;\n"
+            "    if (ax >= ay && ax >= az) { ma = ax; if (x >= 0.0f) { face = 0; uc = -z; vc = -y; } else { face = 1; uc = z; vc = -y; } }\n"
+            "    else if (ay >= az) { ma = ay; if (y >= 0.0f) { face = 2; uc = x; vc = z; } else { face = 3; uc = x; vc = -z; } }\n"
+            "    else { ma = az; if (z >= 0.0f) { face = 4; uc = x; vc = -y; } else { face = 5; uc = -x; vc = -y; } }\n"
+            "    if (ma == 0.0f) return false;\n"
+            "    s = 0.5f * (uc / ma + 1.0f);\n"
+            "    tc = 0.5f * (vc / ma + 1.0f);\n"
+            "    return true;\n"
+            "}\n"
+            "inline float vgre_texCubemap(device const uchar* p, constant vgre_tex& t, float x, float y, float z) {\n"
+            "    int face; float s, tc;\n"
+            "    if (!vgre_cube(x, y, z, face, s, tc)) return t.border;\n"
+            "    return vgre_layer2D(p, t, s * float(t.w), tc * float(t.h), face);\n"
+            "}\n"
+            "inline float vgre_texCubemapLayered(device const uchar* p, constant vgre_tex& t, float x, float y, float z, int layer) {\n"
+            "    int face; float s, tc;\n"
+            "    if (!vgre_cube(x, y, z, face, s, tc)) return t.border;\n"
+            "    return vgre_layer2D(p, t, s * float(t.w), tc * float(t.h), layer * 6 + face);\n"
+            "}\n"
+            // vector fetches: channel `ch` (TextureManager::tex1DChan / tex2DChan / tex3DChan)
+            "inline float vgre_tex1Dc(device const uchar* p, constant vgre_tex& t, float x, uint ch) {\n"
+            "    const float sx = (t.flags & 1u) != 0u ? x * float(int(t.w)) : x;\n"
+            "    return vgre_texelc(p, t, int(floor(sx)), 0, 0, ch);\n"
+            "}\n"
+            "inline float vgre_tex2Dc(device const uchar* p, constant vgre_tex& t, float x, float y, uint ch) {\n"
+            "    if ((t.flags & 1u) != 0u) { x *= float(int(t.w)); y *= float(int(t.h)); }\n"
+            "    if (t.filter == 0u) return vgre_texelc(p, t, int(floor(x)), int(floor(y)), 0, ch);\n"
+            "    const float fx = x - 0.5f, fy = y - 0.5f;\n"
+            "    const int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+            "    const float frX = fx - float(x0), frY = fy - float(y0);\n"
+            "    const float top = vgre_lerp(vgre_texelc(p, t, x0, y0, 0, ch), vgre_texelc(p, t, x0 + 1, y0, 0, ch), frX);\n"
+            "    const float bot = vgre_lerp(vgre_texelc(p, t, x0, y0 + 1, 0, ch), vgre_texelc(p, t, x0 + 1, y0 + 1, 0, ch), frX);\n"
+            "    return vgre_lerp(top, bot, frY);\n"
+            "}\n"
+            "inline float vgre_tex3Dc(device const uchar* p, constant vgre_tex& t, float x, float y, float z, uint ch) {\n"
+            "    if ((t.flags & 1u) != 0u) { x *= float(int(t.w)); y *= float(int(t.h)); z *= float(int(t.d)); }\n"
+            "    return vgre_texelc(p, t, int(floor(x)), int(floor(y)), int(floor(z)), ch);\n"
+            "}\n"
+            "inline float vgre_surf2Dread(device const uchar* p, constant vgre_surf& s, int x, int y) {\n"
+            "    if (x < 0 || x >= int(s.w) || y < 0 || y >= int(s.h)) return 0.0f;\n"
+            "    device const uchar* e = p + (ulong(y) * s.w + uint(x)) * s.esize;\n"
+            "    switch (s.type) {\n"
+            "        case 0u: return *(device const float*)e;\n"
+            "        case 2u: { vgre_half h; h.b = *(device const ushort*)e; return vgre_h2f(h); }\n"
+            "        case 3u: return float(*(device const char*)e);\n"
+            "        case 4u: return float(*(device const short*)e);\n"
+            "        case 5u: return float(*(device const int*)e);\n"
+            "        case 6u: return float(*e);\n"
+            "        case 7u: return float(*(device const ushort*)e);\n"
+            "        default: return float(*(device const uint*)e);\n"
+            "    }\n"
+            "}\n"
+            // float → the element: half rounds to nearest even; integers truncate toward zero through a
+            // 32-bit integer (the host's static_cast for in-range values), unsigned at 2^31 and above unsigned
+            "inline void vgre_surf2Dwrite(device uchar* p, constant vgre_surf& s, float v, int x, int y) {\n"
+            "    if (x < 0 || x >= int(s.w) || y < 0 || y >= int(s.h)) return;\n"
+            "    device uchar* e = p + (ulong(y) * s.w + uint(x)) * s.esize;\n"
+            "    switch (s.type) {\n"
+            "        case 0u: *(device float*)e = v; break;\n"
+            "        case 2u: *(device ushort*)e = vgre_f2h(v).b; break;\n"
+            "        case 3u: *(device char*)e = char(int(v)); break;\n"
+            "        case 4u: *(device short*)e = short(int(v)); break;\n"
+            "        case 5u: *(device int*)e = int(v); break;\n"
+            "        case 6u: *e = uchar(int(v)); break;\n"
+            "        case 7u: *(device ushort*)e = ushort(int(v)); break;\n"
+            "        default: *(device uint*)e = v >= 2147483648.0f ? uint(v) : uint(int(v)); break;\n"
+            "    }\n"
+            "}\n";
+    }
+
+    // ── textures and surfaces ────────────────────────────────────────────────
+    static bool isTexFetch(const std::string& n) {
+        return n == "tex1Dfetch" || n == "tex1D" || n == "tex2D" || n == "tex3D" || n == "tex2DLod" ||
+               n == "tex1DLayered" || n == "tex2DLayered" || n == "tex2DLayeredLod" || n == "texCubemap" ||
+               n == "texCubemapLayered";
+    }
+    // The kernel parameters passed straight to texture fetches (surfaces: to surf2Dread's
+    // first / surf2Dwrite's second argument); notes those sampled at a LOD and the
+    // surfaces written.
+    std::set<std::string> fetchParams(const Kernel& k, bool surfaces) {
+        std::set<std::string> params, out;
+        for (const Param& p : k.params) params.insert(p.name);
+        std::function<void(const Expr&)> ex = [&](const Expr& e) {
+            if (e.kind == Expr::Call) {
+                size_t a = (size_t)-1;
+                if (!surfaces && isTexFetch(e.str)) a = 0;
+                if (surfaces && e.str == "surf2Dread") a = 0;
+                if (surfaces && e.str == "surf2Dwrite") a = 1;
+                if (a != (size_t)-1 && e.args.size() > a && e.args[a]->kind == Expr::Ident && params.count(e.args[a]->str)) {
+                    out.insert(e.args[a]->str);
+                    if (e.str == "tex2DLod" || e.str == "tex2DLayeredLod") lodParams_.insert(e.args[a]->str);
+                    else if (!surfaces) baseParams_.insert(e.args[a]->str);
+                    if (e.str == "surf2Dwrite") writtenSurfaces_.insert(e.args[a]->str);
+                }
+            }
+            for (const auto& x : e.args) if (x) ex(*x);
+        };
+        std::function<void(const Stmt&)> st = [&](const Stmt& s) {
+            if (s.expr) ex(*s.expr);
+            if (s.forCond) ex(*s.forCond);
+            if (s.forIncr) ex(*s.forIncr);
+            if (s.forInit) st(*s.forInit);
+            for (const auto& c : s.body) st(*c);
+            for (const auto& c : s.elseBody) st(*c);
+        };
+        for (const auto& s : k.body) st(*s);
+        return out;
+    }
+    // The buffer and descriptor of the texture (surface) a fetch names: a kernel parameter.
+    std::pair<std::string, std::string> texOf(const Expr& e, size_t a, bool surface) {
+        const auto& vars = surface ? surfVars_ : texVars_;
+        if (e.args.size() <= a || e.args[a]->kind != Expr::Ident || !inKernel_ || !vars.count(e.args[a]->str))
+            reject(e.str + ": the " + (surface ? "surface" : "texture") + " must be a kernel parameter");
+        const Var* v = lookup(e.args[a]->str);
+        if (!v || v->emit != "v_" + sanitize(e.args[a]->str))
+            reject(e.str + ": the " + (surface ? "surface" : "texture") + " must be a kernel parameter");
+        return vars.at(e.args[a]->str);
+    }
+    // TextureManager's fetches, as the CPU tiers compute them (texPrelude); a vector fetch
+    // (tex1D/tex2D/tex3D<float2|float4|…>) takes each float channel as TextureManager's
+    // tex*Chan does.
+    R textureFetch(const Expr& e) {
+        const std::string& n = e.str;
+        static const std::map<std::string, std::vector<char>> kArgs = {   // f: float coordinate, i: int
+            {"tex1Dfetch", {'i'}}, {"tex1D", {'f'}}, {"tex2D", {'f', 'f'}}, {"tex3D", {'f', 'f', 'f'}},
+            {"tex2DLod", {'f', 'f', 'f'}}, {"tex1DLayered", {'f', 'i'}}, {"tex2DLayered", {'f', 'f', 'i'}},
+            {"tex2DLayeredLod", {'f', 'f', 'i', 'f'}}, {"texCubemap", {'f', 'f', 'f'}},
+            {"texCubemapLayered", {'f', 'f', 'f', 'i'}}};
+        const std::vector<char>& kinds = kArgs.at(n);
+        arity(e, kinds.size() + 1);
+        const auto t = texOf(e, 0, false);
+        std::string call;
+        for (size_t i = 0; i < kinds.size(); ++i) {
+            const R v = arith(expr(*e.args[i + 1]));
+            const Type vt = valueType(v.e);
+            if (vt.ptr || vt.base == Type::Struct) reject(n + ": a pointer or struct coordinate");
+            call += std::string(", (") + (kinds[i] == 'f' ? "float" : "int") + ")(" + v.s + ")";
+        }
+        const std::string head = "(" + t.first + ", " + t.second;
+        R r;
+        const StructDef* vec = nullptr;
+        if (!e.targs.empty()) {
+            const TemplateArg& ta = e.targs[0];
+            if (!ta.isType || ta.type.ptr) reject(n + "<…>: not a value type");
+            if (ta.type.base == Type::Struct) {
+                vec = m_.findStruct(ta.type.structName);
+                if (!vec || (n != "tex1D" && n != "tex2D" && n != "tex3D"))
+                    reject(n + "<" + ta.type.structName + ">: vector fetches are tex1D / tex2D / tex3D");
+                for (const auto& m : vec->members)
+                    if (m.type.ptr || (m.type.base != Type::Float && m.type.base != Type::Int))
+                        reject(n + "<" + ta.type.structName + ">: a vector of other than float or 32-bit int");
+            } else if (ta.type.base != Type::Float) {
+                reject(n + "<…> other than float or a float vector");
+            }
+        }
+        if (!vec) {
+            r.s = "vgre_" + n + head + call + ")";
+            r.e.t = mk(Type::Float);
+            return r;
+        }
+        const std::string sn = vec->name, S = "S_" + sanitize(sn), f = "vgre_" + n + "_" + sanitize(sn);
+        ensureStruct(sn);
+        if (makerDone_.insert("tex:" + f).second) {
+            const int dims = n == "tex1D" ? 1 : n == "tex2D" ? 2 : 3;
+            static const char* const cn[3] = {"x", "y", "z"};
+            std::string ps, as;
+            for (int i = 0; i < dims; ++i) { ps += std::string(", float ") + cn[i]; as += std::string(", ") + cn[i]; }
+            std::string s = "inline " + S + " " + f + "(device const uchar* p, constant vgre_tex& t" + ps + ") {\n    " + S + " r;\n";
+            for (size_t i = 0; i < vec->members.size(); ++i) {   // to an int member as the CPU tiers convert
+                const Type& mt = vec->members[i].type;
+                const std::string ch = "vgre_" + n + "c(p, t" + as + ", " + std::to_string(i) + "u)";
+                s += "    r.m_" + sanitize(vec->members[i].name) + " = " +
+                     (mt.base == Type::Float ? ch : (mt.isUnsigned ? "vgre_sat_u(" : "vgre_sat_i(") + ch + ")") + ";\n";
+            }
+            makers_ += s + "    return r;\n}\n";
+        }
+        r.s = f + head + call + ")";
+        r.e.t = Type{};
+        r.e.t.base = Type::Struct;
+        r.e.t.structName = sn;
+        return r;
+    }
+    // surf2Dread<float>(s, x, y) / surf2Dwrite(v, s, x, y) as TextureManager: element
+    // (x, y), converted from / to float by its element type; outside the surface a read
+    // gives 0 and a write does nothing.
+    R surfaceAccess(const Expr& e) {
+        const bool write = e.str == "surf2Dwrite";
+        arity(e, write ? 4 : 3);
+        if (!write && !e.targs.empty() && !(e.targs[0].isType && e.targs[0].type.ptr == 0 && e.targs[0].type.base == Type::Float))
+            reject("surf2Dread<…> other than <float>");
+        const auto s = texOf(e, write ? 1 : 0, true);
+        auto num = [&](size_t i, const char* ty) {
+            const R v = arith(expr(*e.args[i]));
+            const Type vt = valueType(v.e);
+            if (vt.ptr || vt.base == Type::Struct) reject(e.str + ": a pointer or struct argument");
+            return std::string("(") + ty + ")(" + v.s + ")";
+        };
+        R r;
+        if (write) {
+            r.s = "vgre_surf2Dwrite(" + s.first + ", " + s.second + ", " + num(0, "float") + ", " + num(2, "int") + ", " + num(3, "int") + ")";
+            r.e.t = mk(Type::Void);
+        } else {
+            r.s = "vgre_surf2Dread(" + s.first + ", " + s.second + ", " + num(1, "int") + ", " + num(2, "int") + ")";
+            r.e.t = mk(Type::Float);
+        }
+        return r;
     }
 
     // Device printf: a function per call reserves the record's words with an atomic add on

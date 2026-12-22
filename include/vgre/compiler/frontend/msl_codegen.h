@@ -43,6 +43,18 @@ struct MslParam {
     size_t offset = 0;      // byte offset in the argument block: the value (scalars, structs) or
                             // the pointer's byte offset into its buffer (a 64-bit word)
     size_t bytes = 0;       // the value's size (scalars, structs)
+    // A texture object (cudaTextureObject_t) passed straight to texture fetches, or a surface
+    // object (cudaSurfaceObject_t) to surf2Dread / surf2Dwrite: its handle is the scalar at
+    // `offset`; the host binds the texels / elements at buffer `buffer` and fills the
+    // descriptor at `descOffset` in the argument block (texture: width, height, depth,
+    // element bytes, element type, address mode, filter, flags (bit 0 normalized
+    // coordinates, bit 1 sRGB), border colour, layers, max anisotropy, mip levels, a
+    // layered mip chain's layer stride, 0, 0, 0; surface: width, height, element bytes,
+    // element type).
+    bool texture = false, surface = false;
+    bool texLod = false;    // texture: sampled at an explicit LOD (a mipmapped one: its mip chain is bound)
+    bool texBase = false;   // texture: sampled without a LOD (its base level is bound)
+    size_t descOffset = 0;
 };
 
 struct MslKernel {

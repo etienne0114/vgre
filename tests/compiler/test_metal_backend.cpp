@@ -14,6 +14,7 @@
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/texture_manager.h"
 #include "vgre/xla/half.h"
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -47,11 +49,13 @@ struct Arena {
     }
 };
 
-enum class Cmp { Exact, Tight, Loose, Half };
+enum class Cmp { Exact, Tight, Loose, Half, Abs };
+static float g_absTol = 0.0f;   // Cmp::Abs: |gpu − cpu| ≤ g_absTol
 static bool close(float g, float c, Cmp m) {
     if (std::isnan(g) || std::isnan(c)) return std::isnan(g) && std::isnan(c);
     if (g == c) return true;
     if (m == Cmp::Exact) return false;
+    if (m == Cmp::Abs) return std::fabs(g - c) <= g_absTol;
     // Half: one fp16 ulp (2^-10 relative), for values rounded to half after a float
     // function whose last float bit may differ between the tiers
     const float tol = m == Cmp::Tight ? 2e-6f : m == Cmp::Loose ? 2e-4f : 1.0e-3f;
@@ -86,13 +90,23 @@ static void runCase(Case& c, bool device) {
     const bool tr = fe::MetalKernel::translate(c.src, c.name, msl, err);
     CHECK(tr, c.name + ": translates to MSL: " + err);
     if (!tr || !device) return;
-    auto gk = fe::MetalKernel::compileSource(c.src, c.name, err);
-    if (!gk) std::printf("---- %s MSL ----\n%s\n----\n", c.name.c_str(), msl.c_str());
-    CHECK(gk != nullptr, c.name + ": the Metal compiler accepts the kernel: " + err);
-    std::unique_ptr<fe::CompiledKernel> ck;
+    // each source compiled once (the texture cases run one kernel over many textures)
+    static std::map<std::string, std::unique_ptr<fe::MetalKernel>> gks;
+    static std::map<std::string, std::unique_ptr<fe::CompiledKernel>> cks;
+    auto& gk = gks[c.name + '\n' + c.src];
+    if (!gk) {
+        gk = fe::MetalKernel::compileSource(c.src, c.name, err);
+        if (!gk) std::printf("---- %s MSL ----\n%s\n----\n", c.name.c_str(), msl.c_str());
+        CHECK(gk != nullptr, c.name + ": the Metal compiler accepts the kernel: " + err);
+    }
+    fe::CompiledKernel* ck = nullptr;
     if (!c.host) {
-        ck = fe::CompiledKernel::compileSource(c.src, c.name, err);
-        CHECK(ck != nullptr, c.name + ": compiled tier: " + err);
+        auto& slot = cks[c.name + '\n' + c.src];
+        if (!slot) {
+            slot = fe::CompiledKernel::compileSource(c.src, c.name, err);
+            CHECK(slot != nullptr, c.name + ": compiled tier: " + err);
+        }
+        ck = slot.get();
     }
     if (!gk || (!ck && !c.host)) return;
     std::vector<std::vector<uint32_t>> g = c.bufs, h = c.bufs;
@@ -263,6 +277,405 @@ extern "C" __global__ void pf(int* r, const float* x, int n) {
     for (const auto& l : gl) whole &= std::find(cl.begin(), cl.end(), l) != cl.end();
     std::printf("printf       a 4 KiB buffer kept %zu whole lines of %zu\n", gl.size(), cl.size());
     CHECK(whole && !gl.empty() && gl.size() < cl.size(), "printf: a full buffer keeps whole records only");
+}
+
+// Textures and surfaces (the Vulkan tier's texture tests): every element type, address mode,
+// filter (point, linear, cubic, anisotropic) and coordinate kind on tex1Dfetch / tex1D /
+// tex2D / tex3D; vector fetches; layered, cubemap and LOD fetches; mipmapped textures at a
+// LOD; surf2Dread / surf2Dwrite of every element type. Point sampling is exact; the GPU
+// blends in float where the CPU tiers blend in double: within float's error of the largest
+// texel the blend touches (sRGB: a float pow).
+static void textureCases(bool device) {
+    using vgre::core::TextureManager;
+    using vgre::core::TextureDescriptor;
+    using vgre::core::TextureAddressMode;
+    using vgre::core::TextureFilterMode;
+    using vgre::core::TextureElementType;
+    auto& TM = TextureManager::instance();
+    std::mt19937 tr(41);
+    auto texelsOf = [&](TextureElementType ty, size_t count, size_t& esize, bool finiteOnly) {
+        esize = ty == TextureElementType::FP16 || ty == TextureElementType::INT16 || ty == TextureElementType::UINT16 ? 2
+                : ty == TextureElementType::INT8 || ty == TextureElementType::UINT8 ? 1 : 4;
+        std::vector<uint8_t> b(count * esize);
+        for (size_t k = 0; k < count; ++k) {
+            if (ty == TextureElementType::FLOAT32) {
+                const float f = std::uniform_real_distribution<float>(-50, 50)(tr);
+                std::memcpy(&b[k * 4], &f, 4);
+            } else if (ty == TextureElementType::FP16) {
+                // mostly normal halves; every 7th a zero, subnormal, the smallest normal or an infinity
+                static const uint16_t kSpecial[] = {0x0000, 0x8000, 0x0001, 0x03ff, 0x8200, 0x0400, 0x7c00, 0xfc00};
+                uint16_t h = (uint16_t)(((tr() & 1u) << 15) | (0x2000u + tr() % 0x4000u));
+                if (k % 7 == 3) h = kSpecial[tr() % (finiteOnly ? 6 : 8)];
+                std::memcpy(&b[k * 2], &h, 2);
+            } else {
+                for (size_t j = 0; j < esize; ++j) b[k * esize + j] = (uint8_t)tr();
+            }
+        }
+        return b;
+    };
+    auto valueOf = [](TextureElementType ty, const std::vector<uint8_t>& d, size_t k) {
+        switch (ty) {
+            case TextureElementType::FLOAT32: { float v; std::memcpy(&v, &d[k * 4], 4); return v; }
+            case TextureElementType::FP16: { uint16_t h; std::memcpy(&h, &d[k * 2], 2); return vgre::xla::f16_to_f32(h); }
+            case TextureElementType::INT8: return (float)(int8_t)d[k];
+            case TextureElementType::UINT8: return (float)d[k];
+            case TextureElementType::INT16: { int16_t q; std::memcpy(&q, &d[k * 2], 2); return (float)q; }
+            case TextureElementType::UINT16: { uint16_t q; std::memcpy(&q, &d[k * 2], 2); return (float)q; }
+            case TextureElementType::INT32: { int32_t q; std::memcpy(&q, &d[k * 4], 4); return (float)q; }
+            default: { uint32_t q; std::memcpy(&q, &d[k * 4], 4); return (float)q; }
+        }
+    };
+    const TextureElementType types[] = {TextureElementType::FLOAT32, TextureElementType::FP16, TextureElementType::INT8,
+                                        TextureElementType::INT16, TextureElementType::INT32, TextureElementType::UINT8,
+                                        TextureElementType::UINT16, TextureElementType::UINT32};
+    const TextureAddressMode modes[] = {TextureAddressMode::CLAMP, TextureAddressMode::WRAP, TextureAddressMode::MIRROR,
+                                        TextureAddressMode::BORDER};
+    const int n = 700, W = 13, H = 9, D = 5;
+    std::vector<uint32_t> coords(3 * n);
+    {
+        const char* src = R"(
+extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t t3,
+                              float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], z = cx[2 * n + i];
+  out[i] = tex1Dfetch(t1, (int)floorf(x * 3.0f) - 4);
+  out[n + i] = tex1D(t1, x);
+  out[2 * n + i] = tex2D<float>(t2, x, y);
+  out[3 * n + i] = tex3D(t3, x, y, z);
+})";
+        size_t combos = 0, bad = 0;
+        for (int combo = 0; combo < 8 * 4 * 4 * 2; ++combo) {
+            const TextureElementType ty = types[combo % 8];
+            const TextureFilterMode fm = (TextureFilterMode)((combo / 32) % 4);
+            const bool norm = combo / 128;
+            TextureDescriptor desc;
+            desc.addressMode = modes[(combo / 8) % 4];
+            desc.filterMode = fm;
+            desc.maxAnisotropy = 1 + (unsigned)(combo % 7);
+            desc.srgbDecode = (combo / 8) % 2 && (ty == TextureElementType::UINT8 || ty == TextureElementType::UINT16);
+            desc.elementType = ty;
+            desc.normalizedCoords = norm;
+            desc.borderColor = -7.25f;
+            // no infinite halves under cubic and anisotropic filtering (an infinity times a
+            // weight the host rounds to 0 or not gives NaN or infinity)
+            const bool finite = fm == TextureFilterMode::CUBIC || fm == TextureFilterMode::ANISOTROPIC;
+            size_t es;
+            auto d1 = texelsOf(ty, W, es, finite), d2 = texelsOf(ty, (size_t)W * H, es, finite),
+                 d3 = texelsOf(ty, (size_t)W * H * D, es, finite);
+            vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
+            CHECK(TM.createTexture(t1, d1.data(), W, 1, es, desc) == vgre::VGREResult::SUCCESS &&
+                  TM.createTexture(t2, d2.data(), W, H, es, desc) == vgre::VGREResult::SUCCESS &&
+                  TM.createTexture3D(t3, d3.data(), W, H, D, es, desc) == vgre::VGREResult::SUCCESS, "texture creation");
+            for (int i = 0; i < n; ++i)
+                for (int a = 0; a < 3; ++a) {   // in and well outside the texture; texel centres and edges
+                    const float span = norm ? 1.0f : (float)(a == 0 ? W : a == 1 ? H : D);
+                    float v = std::uniform_real_distribution<float>(-span, 2.0f * span)(tr);
+                    if (i % 5 == 0) v = std::floor(v) + (norm ? 0.0f : 0.5f);
+                    std::memcpy(&coords[(size_t)a * n + i], &v, 4);
+                }
+            Case c;
+            c.name = "tx";
+            c.src = src;
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)4 * n, 0), coords};
+            c.isFloat = {true, true};
+            c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)t3), scalar(n)};
+            c.order = {-1, -2, -3, 0, 1, -4};
+            float maxAbs = std::fabs(desc.borderColor);
+            for (const auto* dv : {&d1, &d2, &d3})
+                for (size_t k = 0; k < dv->size() / es; ++k) {
+                    const float v = valueOf(ty, *dv, k);
+                    if (std::isfinite(v)) maxAbs = std::max(maxAbs, std::fabs(v));
+                }
+            g_absTol = (fm == TextureFilterMode::LINEAR && !desc.srgbDecode ? 8.0f : 64.0f) * 6e-8f * maxAbs;
+            c.cmp = fm != TextureFilterMode::POINT || desc.srgbDecode ? Cmp::Abs : Cmp::Exact;
+            const int before = g_fail;
+            runCase(c, device);
+            ++combos;
+            bad += g_fail != before;
+            for (auto id : {t1, t2, t3}) TM.destroyTexture(id);
+        }
+        std::printf("texture      %zu type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+    }
+    {   // vector fetches (TextureManager::tex*Chan): float4 / float2 / int4 from float4,
+        // float2 and scalar textures — 1D and 3D nearest, 2D nearest or bilinear
+        const char* src = R"(
+extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t t3,
+                              float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], z = cx[2 * n + i];
+  float4 a = tex1D<float4>(t1, x);
+  float4 b = tex2D<float4>(t2, x, y);
+  float2 c = tex3D<float2>(t3, x, y, z);
+  int4 d = tex2D<int4>(t2, x, y);
+  out[i] = a.x; out[n + i] = a.y; out[2 * n + i] = a.w;
+  out[3 * n + i] = b.x; out[4 * n + i] = b.y; out[5 * n + i] = b.z; out[6 * n + i] = b.w;
+  out[7 * n + i] = c.x; out[8 * n + i] = c.y; out[9 * n + i] = (float)(d.x + d.z);
+})";
+        size_t combos = 0, bad = 0;
+        for (int combo = 0; combo < 3 * 4 * 2 * 2; ++combo) {
+            const int chans = combo % 3 == 0 ? 4 : combo % 3 == 1 ? 2 : 1;
+            const bool linear = (combo / 12) % 2, norm = combo / 24;
+            TextureDescriptor desc;
+            desc.addressMode = modes[(combo / 3) % 4];
+            desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+            desc.normalizedCoords = norm;
+            desc.borderColor = 3.5f;
+            std::uniform_real_distribution<float> U(-20, 20);
+            std::vector<float> d1((size_t)W * chans), d2((size_t)W * H * chans), d3((size_t)W * H * D * chans);
+            for (auto* dv : {&d1, &d2, &d3}) for (auto& v : *dv) v = U(tr);
+            vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
+            TM.createTexture(t1, d1.data(), W, 1, 4 * chans, desc);
+            TM.createTexture(t2, d2.data(), W, H, 4 * chans, desc);
+            TM.createTexture3D(t3, d3.data(), W, H, D, 4 * chans, desc);
+            for (int i = 0; i < n; ++i)
+                for (int a = 0; a < 3; ++a) {
+                    const float span = norm ? 1.0f : (float)(a == 0 ? W : a == 1 ? H : D);
+                    const float v = std::uniform_real_distribution<float>(-span, 2.0f * span)(tr);
+                    std::memcpy(&coords[(size_t)a * n + i], &v, 4);
+                }
+            Case c;
+            c.name = "tv";
+            c.src = src;
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)10 * n, 0), coords};
+            c.isFloat = {true, true};
+            c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)t3), scalar(n)};
+            c.order = {-1, -2, -3, 0, 1, -4};
+            float vmax = std::fabs(desc.borderColor);
+            for (auto* dv : {&d1, &d2, &d3}) for (float v : *dv) vmax = std::max(vmax, std::fabs(v));
+            g_absTol = 8.0f * 6e-8f * vmax;
+            c.cmp = linear ? Cmp::Abs : Cmp::Exact;
+            const int before = g_fail;
+            runCase(c, device);
+            ++combos;
+            bad += g_fail != before;
+            for (auto id : {t1, t2, t3}) TM.destroyTexture(id);
+        }
+        std::printf("texture      %zu vector-fetch channel/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+    }
+    {   // layered, cubemap and LOD fetches on textures without mip levels; layers out of
+        // range clamp, a zero cube direction gives the border colour
+        const char* src = R"(
+extern "C" __global__ void tl(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t tc,
+                              cudaTextureObject_t tca, float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], z = cx[2 * n + i];
+  int li = i % 6 - 1;
+  out[i] = tex1DLayered(t1, x, li);
+  out[n + i] = tex2DLayered(t2, x, y, li);
+  out[2 * n + i] = texCubemap(tc, x - 0.5f, y - 0.5f, z - 0.5f);
+  out[3 * n + i] = texCubemapLayered(tca, z - 0.5f, x - 0.5f, y - 0.5f, i % 2);
+  out[4 * n + i] = tex2DLod(t2, x, y, 0.5f);
+  out[5 * n + i] = tex2DLayeredLod(t2, x, y, li, 0.0f);
+})";
+        const int LW = 9, LH = 7, LL = 4, CS = 5;
+        size_t combos = 0, bad = 0;
+        const TextureElementType ltypes[] = {TextureElementType::FLOAT32, TextureElementType::FP16, TextureElementType::INT16};
+        for (int combo = 0; combo < 3 * 4 * 2 * 2; ++combo) {
+            const TextureElementType ty = ltypes[combo % 3];
+            const bool linear = (combo / 12) % 2, norm = combo / 24;
+            TextureDescriptor desc;
+            desc.addressMode = modes[(combo / 3) % 4];
+            desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+            desc.elementType = ty;
+            desc.normalizedCoords = norm;
+            desc.borderColor = -1.5f;
+            size_t es;
+            auto d1 = texelsOf(ty, (size_t)LW * LL, es, false), d2 = texelsOf(ty, (size_t)LW * LH * LL, es, false);
+            auto dc = texelsOf(ty, (size_t)CS * CS * 6, es, false), dca = texelsOf(ty, (size_t)CS * CS * 12, es, false);
+            vgre::core::TextureId t1 = 0, t2 = 0, tc = 0, tca = 0;
+            TM.createTexture(t1, d1.data(), LW, 1, es, desc, LL);
+            TM.createTexture(t2, d2.data(), LW, LH, es, desc, LL);
+            TM.createTexture(tc, dc.data(), CS, CS, es, desc, 6);
+            TM.createTexture(tca, dca.data(), CS, CS, es, desc, 12);
+            for (int i = 0; i < n; ++i)
+                for (int a = 0; a < 3; ++a) {
+                    const float span = norm ? 1.0f : (float)(a == 0 ? LW : LH);
+                    float v = std::uniform_real_distribution<float>(-0.5f * span, 1.5f * span)(tr);
+                    if (i % 97 == 0) v = 0.5f;   // a zero cube direction
+                    std::memcpy(&coords[(size_t)a * n + i], &v, 4);
+                }
+            Case c;
+            c.name = "tl";
+            c.src = src;
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)6 * n, 0), coords};
+            c.isFloat = {true, true};
+            c.scalars = {scalar((unsigned long long)t1), scalar((unsigned long long)t2), scalar((unsigned long long)tc),
+                         scalar((unsigned long long)tca), scalar(n)};
+            c.order = {-1, -2, -3, -4, 0, 1, -5};
+            float maxAbs = 1.5f;
+            for (const auto* dv : {&d1, &d2, &dc, &dca})
+                for (size_t k = 0; k < dv->size() / es; ++k) {
+                    const float v = valueOf(ty, *dv, k);
+                    if (std::isfinite(v)) maxAbs = std::max(maxAbs, std::fabs(v));
+                }
+            g_absTol = 8.0f * 6e-8f * maxAbs;
+            c.cmp = Cmp::Abs;
+            const int before = g_fail;
+            runCase(c, device);
+            ++combos;
+            bad += g_fail != before;
+            for (auto id : {t1, t2, tc, tca}) TM.destroyTexture(id);
+        }
+        std::printf("texture      %zu layered/cubemap/LOD type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+    }
+    {   // mipmapped textures at a LOD: tex2DLod on a mip chain and tex2DLayeredLod on a
+        // layered one — LODs below, between, at and past the levels
+        const char* src = R"(
+extern "C" __global__ void tm(cudaTextureObject_t t, cudaTextureObject_t tl, float* out, const float* cx, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  float x = cx[i], y = cx[n + i], lod = cx[2 * n + i];
+  out[i] = tex2DLod(t, x, y, lod);
+  out[n + i] = tex2DLayeredLod(tl, x, y, i % 4 - 1, lod);
+})";
+        const int MW = 16, MH = 8, ML = 4, MLAY = 3;
+        size_t combos = 0, bad = 0;
+        for (int combo = 0; combo < 4 * 2 * 2; ++combo) {
+            TextureDescriptor md;
+            md.addressMode = modes[combo % 4];
+            md.filterMode = (combo / 4) % 2 ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
+            md.normalizedCoords = combo / 8;
+            md.borderColor = 2.25f;
+            vgre::core::TextureId tm = 0, tml = 0;
+            CHECK(TM.createMipmappedArray(tm, MW, MH, 4, ML, md) == vgre::VGREResult::SUCCESS &&
+                  TM.createMipmappedLayeredArray(tml, MW, MH, 4, ML, MLAY, md) == vgre::VGREResult::SUCCESS, "mipmapped arrays");
+            std::uniform_real_distribution<float> U(-30, 30);
+            for (unsigned l = 0; l < (unsigned)ML; ++l) {
+                const size_t cnt = (size_t)std::max(1, MW >> l) * std::max(1, MH >> l);
+                float* p0 = static_cast<float*>(TM.getMipmapLevelData(tm, l));
+                for (size_t k = 0; k < cnt; ++k) p0[k] = U(tr);
+                for (unsigned a = 0; a < (unsigned)MLAY; ++a) {
+                    float* pl = static_cast<float*>(TM.getMipmappedLayeredLevelData(tml, a, l));
+                    for (size_t k = 0; k < cnt; ++k) pl[k] = U(tr);
+                }
+            }
+            const bool mnorm = md.normalizedCoords;
+            for (int q = 0; q < n; ++q) {
+                const float x = std::uniform_real_distribution<float>(mnorm ? -0.5f : -8.0f, mnorm ? 1.5f : 24.0f)(tr);
+                const float y = std::uniform_real_distribution<float>(mnorm ? -0.5f : -4.0f, mnorm ? 1.5f : 12.0f)(tr);
+                float lod = std::uniform_real_distribution<float>(-1.0f, (float)ML + 1.0f)(tr);
+                if (q % 5 == 0) lod = std::floor(lod) + (q % 10 == 0 ? 0.0f : 5e-6f);   // whole and near-whole LODs
+                std::memcpy(&coords[(size_t)q], &x, 4);
+                std::memcpy(&coords[(size_t)n + q], &y, 4);
+                std::memcpy(&coords[(size_t)2 * n + q], &lod, 4);
+            }
+            Case c;
+            c.name = "tm";
+            c.src = src;
+            c.block = {64, 1, 1};
+            c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
+            c.bufs = {std::vector<uint32_t>((size_t)2 * n, 0), coords};
+            c.isFloat = {true, true};
+            c.scalars = {scalar((unsigned long long)tm), scalar((unsigned long long)tml), scalar(n)};
+            c.order = {-1, -2, 0, 1, -3};
+            g_absTol = 2.0f * 8.0f * 6e-8f * 30.0f;
+            c.cmp = Cmp::Abs;
+            const int before = g_fail;
+            runCase(c, device);
+            ++combos;
+            bad += g_fail != before;
+            TM.destroyTexture(tm);
+            TM.destroyTexture(tml);
+        }
+        std::printf("texture      %zu mipmapped mode/filter/coordinate combinations, %zu failing\n", combos, bad);
+    }
+    {   // a double texture and a mipmapped texture sampled with and without a LOD are declined
+        // (they run on the CPU tiers), memory untouched
+        const char* src = R"(
+extern "C" __global__ void td(cudaTextureObject_t t, float* out) { out[threadIdx.x] = tex2DLod(t, 1.5f, 1.5f, 0.5f) + tex2D<float>(t, 0.5f, 0.5f); })";
+        std::string msl, err;
+        CHECK(fe::MetalKernel::translate(src, "td", msl, err), "texture decline kernel translates: " + err);
+        if (device) {
+            auto k = fe::MetalKernel::compileSource(src, "td", err);
+            CHECK(k != nullptr, "texture decline kernel compiles: " + err);
+            TextureDescriptor dd;
+            dd.elementType = TextureElementType::FLOAT64;
+            std::vector<double> dv(16, 1.0);
+            vgre::core::TextureId tdbl = 0, tmip = 0;
+            TM.createTexture(tdbl, dv.data(), 4, 4, 8, dd);
+            TM.createMipmappedArray(tmip, 8, 8, 4, 3, TextureDescriptor{});
+            for (auto id : {tdbl, tmip}) {
+                std::vector<float> out(4, 9.0f);
+                Arena arena;
+                arena.add(out.data(), out.size() * 4);
+                unsigned long long h = id;
+                float* po = out.data();
+                void* a[] = {&h, &po};
+                std::string why;
+                const bool ran = k && k->launch({1, 1, 1}, {4, 1, 1}, a, 2, 0, arena.resolver(), &why);
+                CHECK(!ran && !why.empty() && out[0] == 9.0f, "a texture the Metal tier cannot sample is declined: " + why);
+                TM.destroyTexture(id);
+            }
+        }
+    }
+    {   // surfaces: surf2Dread<float> of every element type (outside the surface: 0),
+        // surf2Dwrite of in-range values (half rounds to nearest even, integers truncate) by
+        // neighbouring threads into sub-word elements, writes outside the surface ignored
+        using vgre::core::SurfaceId;
+        const char* src = R"(
+extern "C" __global__ void sf(cudaSurfaceObject_t src, cudaSurfaceObject_t dst, float* out, int w, int h, int uns, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;
+  int x = i % (w + 4) - 2, y = i / (w + 4) - 2;
+  out[i] = surf2Dread<float>(src, x, y);
+  float v = uns ? (float)((i * 37) % 200) + 0.75f : (float)((i * 37) % 200) - 100.25f;
+  if (uns == 2) v = (float)((i * 1234567) % 9999991 - 5000000) * 0.0009765625f;
+  if (uns == 3) v = (float)i * 2.0e7f + 0.5f;
+  surf2Dwrite(v, dst, x, y);
+})";
+        std::string msl, err;
+        CHECK(fe::MetalKernel::translate(src, "sf", msl, err), "surface kernel translates: " + err);
+        if (device) {
+            const int SW = 13, SH = 7, sn = (SW + 4) * (SH + 4);
+            size_t combos = 0, bad = 0;
+            auto gk = fe::MetalKernel::compileSource(src, "sf", err);
+            CHECK(gk != nullptr, "surface kernel compiles: " + err);
+            auto ck = fe::CompiledKernel::compileSource(src, "sf", err);
+            for (TextureElementType ty : types) {
+                if (!gk || !ck) break;
+                size_t es;
+                std::vector<uint8_t> a = texelsOf(ty, (size_t)SW * SH, es, false), b = texelsOf(ty, (size_t)SW * SH, es, false);
+                std::vector<uint8_t> a2 = a, b2 = b;
+                SurfaceId sa = 0, sb = 0, sa2 = 0, sb2 = 0;
+                TM.createSurface(sa, a.data(), SW, SH, es, ty);
+                TM.createSurface(sb, b.data(), SW, SH, es, ty);
+                TM.createSurface(sa2, a2.data(), SW, SH, es, ty);
+                TM.createSurface(sb2, b2.data(), SW, SH, es, ty);
+                const int uns = ty == TextureElementType::FLOAT32 || ty == TextureElementType::FP16 ? 2
+                                : ty == TextureElementType::UINT32 ? 3
+                                : ty == TextureElementType::UINT8 || ty == TextureElementType::UINT16 ? 1 : 0;
+                std::vector<float> og(sn, -1.0f), oc(sn, -2.0f);
+                Arena arena;
+                arena.add(og.data(), og.size() * 4);
+                int ww = SW, hh = SH, un = uns, nn = sn;
+                unsigned long long ha = sa, hb = sb, ha2 = sa2, hb2 = sb2;
+                float* pg = og.data();
+                float* pc = oc.data();
+                void* ga[] = {&ha, &hb, &pg, &ww, &hh, &un, &nn};
+                void* ca[] = {&ha2, &hb2, &pc, &ww, &hh, &un, &nn};
+                std::string why;
+                CHECK(gk->launch({(uint32_t)((sn + 63) / 64), 1, 1}, {64, 1, 1}, ga, 7, 0, arena.resolver(), &why),
+                      "surface Metal launch: " + why);
+                CHECK(ck->launch({(uint32_t)((sn + 63) / 64), 1, 1}, {64, 1, 1}, ca, 7), "surface CPU launch");
+                const bool same = std::memcmp(og.data(), oc.data(), og.size() * 4) == 0 && b == b2 && a == a2;
+                if (!same) {
+                    for (int i = 0; i < sn; ++i)
+                        if (std::memcmp(&og[i], &oc[i], 4)) { std::printf("  surface type %d read [%d]: gpu %g cpu %g\n", (int)ty, i, og[i], oc[i]); break; }
+                    for (size_t k = 0; k < b.size(); ++k)
+                        if (b[k] != b2[k]) { std::printf("  surface type %d write byte %zu: gpu %02x cpu %02x\n", (int)ty, k, b[k], b2[k]); break; }
+                }
+                ++combos;
+                bad += !same;
+                for (SurfaceId id : {sa, sb, sa2, sb2}) TM.destroySurface(id);
+            }
+            std::printf("texture      %zu surface element types, %zu failing\n", combos, bad);
+            CHECK(bad == 0 && combos == 8, "surfaces: Metal reads and writes == CPU tier");
+        }
+    }
 }
 
 static void buildCases() {
@@ -1108,6 +1521,7 @@ int main() {
 
     for (Case& c : g_cases) runCase(c, device);
     printfCase(device);
+    textureCases(device);
 
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };
