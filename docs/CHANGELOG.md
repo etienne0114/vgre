@@ -27,9 +27,10 @@ Chronological record of notable changes. The current state of the project is in
     runs 8,192 locked adds and maxes on one word and checks the results exactly.
   - Locked atomics on one address run one at a time. With 262,144 and with 32,768 threads on
     one word, the CI GPU's command-buffer watchdog stopped the launch, which failed (reported,
-    not silently wrong). A waiting SIMD-group now reads the lock and only tries a
-    compare-and-swap when it looks free (test and test-and-set), so the holder's release is
-    not queued behind every waiting group's read-modify-write.
+    not silently wrong). Test-and-test-and-set (reading the lock before trying the
+    compare-and-swap) was tried and dropped: a relaxed load of the lock can be served from a
+    cache that does not see the release, and on the CI GPU it turned the 6000-thread
+    `i64atomic` into a watchdog timeout. Taking the lock takes a compare-and-swap every time.
   - A kernel with both kinds is generated with every one under the lock.
 - The runtime binds the lock buffer (zeroed words shared by every launch; zeroed again after a
   GPU error) at the index after the kernel's pointer buffers.

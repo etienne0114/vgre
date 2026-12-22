@@ -345,10 +345,10 @@ public:
             "    uint2 old = uint2(0u);\n"
             "    bool done = false;\n"
             "    while (!done) {\n"
-            // test and test-and-set: a waiting SIMD-group reads the lock, and tries to take it
-            // only when it looks free (a compare-and-swap from every waiting group each
-            // iteration queues the holder's release behind them)
-            "        if (simd_is_first() && atomic_load_explicit(lk, memory_order_relaxed) == 0u) {\n"
+            // (no test-and-test-and-set: a relaxed load of the lock can be served from a cache
+            // that does not see the release for a long time — on the CI GPU it turned a 6000-
+            // thread kernel into a watchdog timeout; the compare-and-swap reaches the lock word)
+            "        if (simd_is_first()) {\n"
             "            uint e = 0u;\n"
             "            if (atomic_compare_exchange_weak_explicit(lk, &e, 1u, memory_order_relaxed, memory_order_relaxed)) {\n"
             "                VGRE_FENCE64();\n"
