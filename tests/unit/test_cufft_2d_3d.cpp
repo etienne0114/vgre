@@ -24,11 +24,9 @@ static void check(const char *name, bool ok) {
 // ── Test 1: 2D C2C forward + inverse roundtrip ───────────────────────────────
 // Math invariant: IFFT(FFT(x)) = x for any x (up to floating-point precision).
 // cufftPlan2d(nx=4, ny=4) with CUFFT_C2C.  Data layout: element [row][col] is
-// at index row*ny + col (ny = 4).  Forward then inverse.  The implementation
-// normalises each 1D pass internally (fft1d divides by length on INVERSE), so
-// the two-pass (row then column) inverse yields the original without any
-// additional caller-side division.
-// Verify: |reconstructed[i] - original[i]| < 1e-4 for all 16 elements.
+// at index row*ny + col (ny = 4).  Forward then inverse; cuFFT's inverse is
+// unnormalized, so the caller divides by NX*NY.
+// Verify: |reconstructed[i] / 16 - original[i]| < 1e-4 for all 16 elements.
 static void test_cufft_2d_c2c_roundtrip() {
     const int NX = 4, NY = 4;
     const int N  = NX * NY;
@@ -47,23 +45,21 @@ static void test_cufft_2d_c2c_roundtrip() {
     cufftDestroy(plan);
 
     for (int i = 0; i < N && ok; ++i)
-        ok &= (std::abs(in[i] - inv[i]) < 1e-4f);
+        ok &= (std::abs(in[i] - inv[i] / float(N)) < 1e-4f);
 
     check("2D C2C forward+inverse roundtrip (4x4)", ok);
 }
 
 // ── Test 2: 2D R2C + C2R roundtrip ──────────────────────────────────────────
 // Math invariant: IFFT(FFT(x_real)) = x_real for a real-valued signal.
-// 8x8 real input (64 floats).  R2C produces the full NX*NY complex spectrum
-// internally (the shim promotes real→complex before calling fft2d).  C2R then
-// calls fft2d inverse and takes the real part; fft1d normalises each 1D pass
-// internally, so no additional division is needed by the caller.
-// Verify: |out[i] - in[i]| < 1e-4 for all 64 elements.
+// 8x8 real input (64 floats).  R2C writes the NX x (NY/2+1) non-redundant
+// outputs; C2R reads them back (the rest by Hermitian symmetry), unnormalized.
+// Verify: |out[i] / 64 - in[i]| < 1e-4 for all 64 elements.
 static void test_cufft_2d_r2c_c2r_roundtrip() {
     const int NX = 8, NY = 8;
     const int N  = NX * NY;
     std::vector<cReal>  in(N), out(N);
-    std::vector<cfloat> freq(N);   // full spectrum (shim stores all NX*NY bins)
+    std::vector<cfloat> freq(NX * (NY / 2 + 1));
 
     for (int r = 0; r < NX; ++r)
         for (int c = 0; c < NY; ++c)
@@ -79,7 +75,7 @@ static void test_cufft_2d_r2c_c2r_roundtrip() {
     cufftDestroy(plan_c2r);
 
     for (int i = 0; i < N && ok; ++i)
-        ok &= (std::fabs(out[i] - in[i]) < 1e-4f);
+        ok &= (std::fabs(out[i] / float(N) - in[i]) < 1e-4f);
 
     check("2D R2C+C2R roundtrip (8x8)", ok);
 }
@@ -88,7 +84,7 @@ static void test_cufft_2d_r2c_c2r_roundtrip() {
 // Math invariant: 3D DFT separability — FFT over dim0 (nx), dim1 (ny), dim2 (nz)
 // independently.  IFFT(FFT(x)) = x for any input x.
 // Layout: element [z][y][x] at index (z*ny + y)*nx + x.
-// 2x4x4 complex (32 elements).  Each 1D pass normalises internally on INVERSE.
+// 2x4x4 complex (32 elements).  The inverse is unnormalized: divide by 32.
 // Verify reconstruction within 1e-4.
 static void test_cufft_3d_c2c_roundtrip() {
     const int NX = 4, NY = 4, NZ = 2;
@@ -111,7 +107,7 @@ static void test_cufft_3d_c2c_roundtrip() {
     cufftDestroy(plan);
 
     for (int i = 0; i < N && ok; ++i)
-        ok &= (std::abs(in[i] - inv[i]) < 1e-4f);
+        ok &= (std::abs(in[i] - inv[i] / float(N)) < 1e-4f);
 
     check("3D C2C forward+inverse roundtrip (4x4x2)", ok);
 }

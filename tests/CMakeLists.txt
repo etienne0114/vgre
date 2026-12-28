@@ -537,6 +537,11 @@ add_test(NAME CufftFFT COMMAND test_cufft)
 add_executable(test_cufft_xt api/test_cufft_xt.cpp)
 target_link_libraries(test_cufft_xt PRIVATE vgre_cudart)
 add_test(NAME CufftXt COMMAND test_cufft_xt)
+# four virtual devices: the multi-GPU plans spread over them
+set_tests_properties(CufftXt PROPERTIES ENVIRONMENT "VGRE_VIRTUAL_DEVICE_COUNT=4")
+add_executable(test_cufft_layouts api/test_cufft_layouts.cpp)
+target_link_libraries(test_cufft_layouts PRIVATE vgre_cudart)
+add_test(NAME CufftLayouts COMMAND test_cufft_layouts)
 
 # Radix-4 FFT correctness (QUEUE-04)
 add_executable(test_cufft_radix4 api/test_cufft_radix4.cpp)

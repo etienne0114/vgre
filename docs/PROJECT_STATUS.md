@@ -106,7 +106,8 @@ every library execution call syncs only the allocations it touches.
   objects, IPC, external memory/semaphores, peer access, occupancy, device attributes.
 - **Libraries:** cuBLAS/cuBLASLt (L1–L3 real and complex, batched, `GemmEx`, epilogues), cuDNN
   (convolution, pooling, activations with exact GELU, normalization, softmax, dropout, RNN,
-  attention, CTC, backend API), cuFFT, cuRAND, cuSOLVER (dense, plus an in-tree sparse LU/Cholesky), cuSPARSE,
+  attention, CTC, backend API), cuFFT (all 56 functions of NVIDIA's `cufft.h` / `cufftXt.h` on their
+  signatures; multi-GPU plans over virtual devices), cuRAND, cuSOLVER (dense, plus an in-tree sparse LU/Cholesky), cuSPARSE,
   NCCL (all collectives and point-to-point over TCP, optional RDMA).
 - **PTX:** raw PTX modules (nvcc output, fat binaries) execute on the in-house PTX
   interpreter in every build, including nvcc's `printf` (`vprintf`) lowering; inline-asm

@@ -88,6 +88,7 @@ static void test_c2c_pow2_roundtrip() {
     cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= float(N);   // cuFFT's inverse is unnormalized
     check("C2C pow2 roundtrip (N=256)", approx_eq(in.data(), inv.data(), N, 1e-4f));
 }
 
@@ -103,6 +104,7 @@ static void test_c2c_nonpow2_roundtrip() {
     cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= float(N);
     check("C2C non-pow2 roundtrip (N=100)", approx_eq(in.data(), inv.data(), N, 1e-4f));
 }
 
@@ -142,6 +144,7 @@ static void test_z2z_roundtrip() {
     cufftExecZ2Z(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= double(N);
     check("Z2Z roundtrip (N=128)", approx_eq(in.data(), inv.data(), N, 1e-10));
 }
 
@@ -149,7 +152,7 @@ static void test_z2z_roundtrip() {
 static void test_r2c_c2r_roundtrip() {
     const int N = 64;
     std::vector<float> in(N), recovered(N);
-    std::vector<cfloat> freq(N); // only N/2+1 are meaningful, but allocate N
+    std::vector<cfloat> freq(N / 2 + 1);   // R2C writes the n/2 + 1 non-redundant outputs
     for (int i = 0; i < N; ++i) in[i] = std::sin(2.0f * 3.14159f * i / N);
 
     cufftHandle plan_r2c, plan_c2r;
@@ -160,6 +163,7 @@ static void test_r2c_c2r_roundtrip() {
     cufftDestroy(plan_r2c);
     cufftDestroy(plan_c2r);
 
+    for (auto &v : recovered) v /= float(N);
     check("R2C+C2R roundtrip (N=64)", approx_eq_real(in.data(), recovered.data(), N, 1e-4f));
 }
 
@@ -167,7 +171,7 @@ static void test_r2c_c2r_roundtrip() {
 static void test_d2z_z2d_roundtrip() {
     const int N = 128;
     std::vector<double> in(N), recovered(N);
-    std::vector<cdouble> freq(N);
+    std::vector<cdouble> freq(N / 2 + 1);
     for (int i = 0; i < N; ++i) in[i] = std::cos(2.0 * 3.14159265 * 5.0 * i / N);
 
     cufftHandle plan_d2z, plan_z2d;
@@ -178,6 +182,7 @@ static void test_d2z_z2d_roundtrip() {
     cufftDestroy(plan_d2z);
     cufftDestroy(plan_z2d);
 
+    for (auto &v : recovered) v /= double(N);
     check("D2Z+Z2D roundtrip (N=128)", approx_eq_real(in.data(), recovered.data(), N, 1e-10));
 }
 
@@ -195,6 +200,7 @@ static void test_batched_c2c() {
     cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= float(N);
     check("Batched C2C (N=32, B=4)", approx_eq(in.data(), inv.data(), N * B, 1e-4f));
 }
 
@@ -213,6 +219,7 @@ static void test_2d_c2c_roundtrip() {
     cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= float(NX * NY);
     check("2D C2C roundtrip (16x16)", approx_eq(in.data(), inv.data(), NX * NY, 1e-3f));
 }
 
@@ -228,6 +235,7 @@ static void test_c2c_prime_size() {
     cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE);
     cufftDestroy(plan);
 
+    for (auto &v : inv) v /= float(N);
     check("C2C prime-size roundtrip (N=97)", approx_eq(in.data(), inv.data(), N, 1e-3f));
 }
 
@@ -306,9 +314,9 @@ static void test_fp16_c2c_roundtrip() {
     ok &= (cufftExecC16C(plan, fwd.data(), inv.data(), CUFFT_INVERSE) == CUFFT_SUCCESS);
     cufftDestroy(plan);
 
-    for (int i = 0; i < N && ok; ++i) {
-        ok &= std::fabs(h2f(in[i].x) - h2f(inv[i].x)) < 2e-3f;
-        ok &= std::fabs(h2f(in[i].y) - h2f(inv[i].y)) < 2e-3f;
+    for (int i = 0; i < N && ok; ++i) {   // inverse unnormalized: N x
+        ok &= std::fabs(h2f(in[i].x) - h2f(inv[i].x) / N) < 2e-3f;
+        ok &= std::fabs(h2f(in[i].y) - h2f(inv[i].y) / N) < 2e-3f;
     }
     check("FP16 C16C roundtrip (N=32)", ok);
 }
@@ -321,12 +329,13 @@ static void test_plan_many_strided_batch() {
         for (int i = 0; i < N; ++i)
             in[b * dist + i * stride] = cfloat(static_cast<float>(b + 1) * std::sin(0.2f * i), 0.1f * i);
 
-    int dims[1] = {N};
+    // strides and distances take effect with inembed / onembed given (NULL: basic layout)
+    int dims[1] = {N}, embed[1] = {N};
     cufftHandle plan;
     size_t work = 0;
-    bool ok = (cufftPlanMany(&plan, 1, dims, nullptr, stride, dist, nullptr,
+    bool ok = (cufftPlanMany(&plan, 1, dims, embed, stride, dist, embed,
                              stride, dist, CUFFT_C2C, B) == CUFFT_SUCCESS);
-    ok &= (cufftGetSizeMany(plan, 1, dims, nullptr, stride, dist, nullptr,
+    ok &= (cufftGetSizeMany(plan, 1, dims, embed, stride, dist, embed,
                             stride, dist, CUFFT_C2C, B, &work) == CUFFT_SUCCESS);
     ok &= (cufftExecC2C(plan, in.data(), fwd.data(), CUFFT_FORWARD) == CUFFT_SUCCESS);
     ok &= (cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE) == CUFFT_SUCCESS);
@@ -334,7 +343,11 @@ static void test_plan_many_strided_batch() {
 
     for (int b = 0; b < B && ok; ++b)
         for (int i = 0; i < N && ok; ++i)
-            ok &= std::abs(in[b * dist + i * stride] - inv[b * dist + i * stride]) < 1e-4f;
+            ok &= std::abs(in[b * dist + i * stride] - inv[b * dist + i * stride] / float(N)) < 1e-4f;
+    // the elements between the strided ones are untouched
+    for (int b = 0; b < B && ok; ++b)
+        for (int i = 0; i < N && ok; ++i)
+            ok &= inv[b * dist + i * stride + 1] == cfloat(0, 0);
     check("PlanMany strided batched C2C", ok);
 }
 
@@ -387,6 +400,7 @@ static void test_exec_with_stream() {
 
     bool ok = (cufftExecC2C(plan, in.data(), fwd.data(), CUFFT_FORWARD) == CUFFT_SUCCESS);
     ok &= (cufftExecC2C(plan, fwd.data(), inv.data(), CUFFT_INVERSE) == CUFFT_SUCCESS);
+    for (auto &v : inv) v /= float(N);
     ok &= approx_eq(in.data(), inv.data(), N, 1e-4f);
     cufftDestroy(plan);
     check("Exec with associated stream gives same result (N=32)", ok);

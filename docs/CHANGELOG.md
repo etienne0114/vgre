@@ -4,6 +4,39 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-28 — cuFFT on NVIDIA's ABI and transform definitions
+
+- A binary built against NVIDIA's `cufft.h` passes a 4-byte `int` handle; VGRE's was 64-bit.
+  `cufftHandle` is an `int` now (ids reused once freed). `tools/check_library_abi.py cufft`
+  finds all 56 of NVIDIA's functions, every one with NVIDIA's signature: `cufftCreate`,
+  `cufftMakePlan1d/2d/3d/Many64`, `cufftGetSize(Many64)`, `cufftEstimateMany`,
+  `cufftSetAutoAllocation`, `cufftGetProperty`, `cufftSet/Get/ResetPlanPropertyInt64`
+  (`MAX_NUM_HOST_THREADS` bounds the OpenMP threads of a transform), `cufftXtExec`,
+  `cufftXtExecDescriptorC2C/R2C/C2R/Z2Z/D2Z/Z2D`, `cufftXtSetGPUs`, `cufftXtSetWorkArea(Policy)`,
+  `cufftXtQueryPlan`, `cufftXtSetCallbackSharedSize`, `cufftXtSetJITCallback`, and
+  `cufftXtGetSizeMany` on its 14 arguments. `cufftResult` values past 14
+  (`CUFFT_NOT_SUPPORTED` is 16), `cufftXtCopyType` (0 based) and `cudaLibXtDesc` (a pointer to a
+  `cudaXtDesc` of 64 GPUs) have NVIDIA's values and layouts.
+- The transforms were not cuFFT's: the inverse was scaled by 1/n (cuFFT's is unnormalized),
+  real-to-complex transforms wrote all n outputs and complex-to-real ones read n (cuFFT: the
+  n/2 + 1 non-redundant ones, distances of the halved side, real rows padded to 2 (n/2 + 1) in
+  place), and `inembed` / `onembed` were ignored while strides applied to plans without them.
+  They now follow cuFFT's definitions and layouts for rank 1–3, every type (with bfloat16
+  real-to-complex and complex-to-real for `cufftXtMakePlanMany`, whose half / bfloat16 / unknown
+  type triples used to become C2C), checked against a direct DFT. Twiddles are computed in
+  double; FFTW runs the 1-d lines when VGRE is built with it (new-array execute of one plan per
+  length), the in-tree radix-2 / Bluestein transforms otherwise.
+- Multi-GPU plans: `cufftXtSetGPUs` (2–16 distinct virtual devices) spreads batched transforms
+  by batch and single 2-d / 3-d transforms along x, returning the spectrum split along y
+  (`CUFFT_XT_FORMAT_INPLACE_SHUFFLED`), as cuFFT documents; `cufftXtMemcpy` scatters host data
+  and gathers it back in natural order; `cufftExec*` on such a plan takes descriptors. A single
+  1-d transform over GPUs (cuFFT's string order) returns `CUFFT_NOT_SUPPORTED`, as do callbacks
+  (device code), instead of being accepted and ignored.
+- Tests: `test_cufft_layouts` (new), `test_cufft_xt` (rewritten, four virtual devices), the
+  roundtrip tests on the unnormalized inverse. Mutations of the Hermitian fill, in-place
+  padding, embedding strides, multi-GPU split and format, FFTW sign, radix-2 twiddles and
+  Bluestein chirp were all caught.
+
 ## 2026-12-28 — cuDNN reads tensors as their descriptors say; CTC on cuDNN's own ABI
 
 - The legacy cuDNN calls read every tensor as packed NCHW `float`, whatever its descriptor:
@@ -60,6 +93,8 @@ Chronological record of notable changes. The current state of the project is in
   lock once, and the leader applies their operations in lane order, handing each lane its old
   value through shuffles; the other lanes go round again. `hot64` on the CI GPU: 8 192 threads
   in 708 ms, 32 768 in 5.0 s, every old value chained, every exchanged value returned once.
+  With exponential backoff for a SIMD-group that misses the lock (f60bd3ff, measured in CI run
+  52267930019): 8 192 threads in 54 ms, 32 768 in 363 ms.
 - `dmath` found macOS's libm `tgamma` 307 ulps off at −170.44 (4.3BSD's error-sign bug, which
   the Metal port fixes: it equals the long-double result there); the GPU comparison of `tgamma`
   stays above −170.

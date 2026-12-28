@@ -130,7 +130,7 @@ were synced by their own calls before being published to it); cuDNN's dropout, R
 `vgre_dnn::rnn(d)`, which sync nothing, and the attention descriptor as `vgre_dnn::attn(d)`,
 which syncs the weights it keeps from the forward call for backward-weights; cufftXt calls
 start with `VGRE_XT_OPERANDS(...)`, naming each `cudaLibXtDesc*` as `vgre_xt::desc(d)`, which
-syncs the allocations it holds (`cufftXtMemcpy` names its pointers as `vgre_xt::copyDst(type, p)` /
+syncs the allocations its `cudaXtDesc` holds (one per GPU of a multi-GPU plan) (`cufftXtMemcpy` names its pointers as `vgre_xt::copyDst(type, p)` /
 `copySrc(type, p)`: a descriptor or plain memory, by the copy kind); cuDNN's backend API and graph calls start with
 `VGRE_DNN_BACKEND_OPERANDS(...)`, naming a backend descriptor or graph as `vgre_dnn::backend(d)`
 and an attribute array or a create call's out-parameter as `vgre_dnn::hostData(p)` (both host

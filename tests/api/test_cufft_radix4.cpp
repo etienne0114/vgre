@@ -92,7 +92,7 @@ static void test_roundtrip() {
 
         float max_err = 0.0f;
         for (int i = 0; i < N; ++i)
-            max_err = std::max(max_err, std::abs(in[i] - inv[i]));
+            max_err = std::max(max_err, std::abs(in[i] - inv[i] / float(N)));   // unnormalized inverse
 
         if (max_err > 1e-4f) {
             std::cerr << "FAIL roundtrip N=" << N << " max_err=" << max_err << "\n";
@@ -201,7 +201,7 @@ static void test_z2z_roundtrip() {
 
     double max_err = 0.0;
     for (int i = 0; i < N; ++i)
-        max_err = std::max(max_err, std::abs(in[i] - inv[i]));
+        max_err = std::max(max_err, std::abs(in[i] - inv[i] / double(N)));
 
     if (max_err > 1e-10) {
         std::cerr << "FAIL z2z_roundtrip N=" << N << " max_err=" << max_err << "\n";
@@ -226,7 +226,7 @@ static void test_batched_roundtrip() {
 
     float max_err = 0.0f;
     for (int i = 0; i < N * B; ++i)
-        max_err = std::max(max_err, std::abs(in[i] - inv[i]));
+        max_err = std::max(max_err, std::abs(in[i] - inv[i] / float(N)));
 
     if (max_err > 1e-4f) {
         std::cerr << "FAIL batched N=" << N << " B=" << B << " max_err=" << max_err << "\n";
