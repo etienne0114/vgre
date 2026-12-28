@@ -933,7 +933,8 @@ inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an a
     //    (hashed from the address in device memory; per threadgroup for threadgroup memory).
     //    In device memory the lanes of a SIMD-group on one word pair share a lock acquisition
     //    (vgre_rmw64g: their operations applied in lane order, values and old values passed
-    //    by shuffles); in threadgroup memory (one lock per threadgroup), and for that shared
+    //    by shuffles; a first lane that fails to take the lock backs off exponentially before
+    //    trying again); in threadgroup memory (one lock per threadgroup), and for that shared
     //    acquisition, only the first active lane of a SIMD-group (simd_is_first) tries at a time, and it
     //    takes, uses and releases the lock in the same loop iteration, so a lane never waits
     //    on a lane of its own SIMD-group (Apple GPUs give those no forward-progress
@@ -1031,6 +1032,7 @@ inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an a
             "    device atomic_uint* lk = ctx.locks + vgre_lock_dev(ctx, (device const uchar*)w);\n"
             "    uint2 res = uint2(0u);\n"
             "    bool done = false;\n"
+            "    uint spin = 0u;\n"
             "    while (!done) {\n"
             "        const uint2 lead = simd_broadcast_first(key);\n"
             "        const bool mine = lead.x == key.x && lead.y == key.y;\n"
@@ -1043,6 +1045,15 @@ inline vgre_dbl vgre_dplain(thread vgre_dbl* p, uint op, vgre_dbl v) {   // an a
             "                VGRE_FENCE64();\n"
             "                old = uint2(atomic_load_explicit(w, memory_order_relaxed), atomic_load_explicit(w + 1, memory_order_relaxed));\n"
             "                got = 1u;\n"
+            "            } else {\n"
+            // exponential backoff: wait before the next attempt, so the waiting leaders' compare-
+            // and-swaps do not queue up on the lock word ahead of the holder's release (on the CI
+            // GPU each acquisition took ~20 us with 1024 SIMD-groups on one word, the 32 768-thread
+            // hot64 at its command-buffer watchdog). The wait is relaxed loads of a word of this
+            // threadgroup's lock range — side effects the compiler keeps, away from the hot lock.
+            "                spin = min(spin * 2u + 1u, " + std::to_string(kMslBackoffCap) + "u);\n"
+            "                device atomic_uint* dl = ctx.locks + vgre_lock_grp(ctx);\n"
+            "                for (uint s = 0u; s < spin; ++s) (void)atomic_load_explicit(dl, memory_order_relaxed);\n"
             "            }\n"
             "        }\n"
             "        if (simd_broadcast_first(got) != 0u) {\n"

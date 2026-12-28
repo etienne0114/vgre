@@ -82,6 +82,9 @@ constexpr int kMslArgBuffer = 30;
 // kMslGroupLocks hashed from the threadgroup (threadgroup memory).
 constexpr unsigned kMslGlobalLocks = 4096, kMslGroupLocks = 1024;
 constexpr unsigned kMslLockWords = kMslGlobalLocks + kMslGroupLocks;
+// Most waits (relaxed loads) of a SIMD-group that failed to take a 64-bit atomic's lock in
+// device memory, doubling from 1 after each failed attempt.
+constexpr unsigned kMslBackoffCap = 1023;
 
 bool emitMsl(const Module& m, const Kernel& k, MslKernel& out, std::string& err);
 
