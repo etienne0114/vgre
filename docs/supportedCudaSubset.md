@@ -302,7 +302,7 @@ and downloads only what the program copies back (`test_vulkan_residency`, run wi
 off so every Vulkan device takes this path). Library calls whose operands are all pointer arguments
 (cuBLAS, and cuDNN / cuSOLVER / cuFFT / cuRAND / legacy cuSPARSE calls of that shape) and
 cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) and
-`cublasLtMatmul` (plus the bias / scale / amax / aux pointers in its descriptor) and cuBLAS / cuSOLVER batched calls (each pointer array and what its entries point to) sync only
+`cublasLtMatmul` / `cublasLtMatrixTransform` (plus the bias / scale / amax / aux / output-scale pointers in its descriptor, and each pointer-array batch's array and matrices) and cuBLAS / cuSOLVER batched calls (each pointer array and what its entries point to) sync only
 the allocations they use (other GPU-written data stays on the GPU), NCCL's collectives and
 point-to-point calls sync each rank's own send and receive buffers (each rank's call syncs its
 buffers before the communicator hands them to the other ranks, and a rank writes only its own), cuDNN dropout syncs its tensors, mask and `states` buffer, cuDNN's RNN calls their data,

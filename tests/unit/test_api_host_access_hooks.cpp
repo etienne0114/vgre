@@ -76,15 +76,18 @@ static std::vector<std::string> splitParams(std::string p) {
 static const std::regex kArgsExcludedFile(
     R"(.*/(cudnn_backend_api|cudnn_graph)\.cpp$)");
 static const std::regex kHoldsPointers(
-    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(?!Handle_t|MatrixLayout_t|MatmulPreference_t)\w*|ncclComm_t)\b)");
+    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(MatmulDesc|EmulationDesc)_t|ncclComm_t)\b)");
 static const std::regex kValuePointee(
-    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t)$)");
+    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t|FILE|cublasLt(MatmulAlgo|MatmulHeuristicResult)_t)$)");
 
 // A library's operand macro: its calls list their pointer arguments and their data
 // descriptors wrapped (the wrapper syncs the device memory the descriptor refers to).
 //   cuSPARSE's generic API: matrix / vector descriptors as vgre_sp::in(d) / vgre_sp::out(d)
-//   cublasLt: the matmul descriptor (bias, scale, amax, epilogue-aux pointers) as
-//   vgre_lt::desc(d) (its layouts and preferences hold no pointers)
+//   cublasLt: the matmul descriptor (bias, scale, amax, epilogue-aux, output-scale pointers) as
+//   vgre_lt::desc(d), the emulation descriptor (its mantissa-bit-count output) as vgre_lt::emu(e),
+//   each matrix with its layout as vgre_lt::mat(layout, p) (a pointer-array batch: the array and
+//   every matrix it lists), a create call's out-parameter as vgre_lt::created(p); handles, layouts,
+//   preferences and transform descriptors hold no pointers and are not named
 //   NCCL: the communicator as vgre_nccl::comm(c), which syncs nothing — during a call it
 //   holds the other ranks' buffers, which their own calls synced before publishing them,
 //   and a rank writes only its own buffers (nccl_internal.h)
@@ -117,7 +120,9 @@ static const std::vector<OperandMacro>& operandMacros() {
         {"VGRE_SPARSE_OPERANDS(", std::regex(R"(^src/api/cusparse/[^/]*\.cpp$)"),
          std::regex(R"(\bcusparse(Const)?(SpMat|DnVec|DnMat|SpVec)Descr_t\b)"), {"vgre_sp::in(", "vgre_sp::out("}},
         {"VGRE_LT_OPERANDS(", std::regex(R"(^src/api/cublaslt/[^/]*\.cpp$)"),
-         std::regex(R"(\bcublasLtMatmulDesc_t\b)"), {"vgre_lt::desc("}},
+         std::regex(R"(\bcublasLt(MatmulDesc|EmulationDesc)_t\b)"), {"vgre_lt::desc(", "vgre_lt::emu(", "vgre_lt::mat("},
+         std::regex(R"(\bcublasLt(Handle|MatrixLayout|MatmulPreference|MatrixTransformDesc)_t\b)"), 0, false,
+         "vgre_lt::created("},
         {"VGRE_NCCL_OPERANDS(", std::regex(R"(^src/api/nccl/[^/]*\.cpp$)"),
          std::regex(R"(\bncclComm_t\b)"), {"vgre_nccl::comm("}},
         {"VGRE_DNN_OPERANDS(", std::regex(R"(^src/api/cudnn/[^/]*\.cpp$)"),
@@ -192,7 +197,12 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
             if (!wrapped) return "descriptor '" + name + "' is not wrapped in " + std::string(om->macro) + ")";
             continue;
         }
-        if (om && std::regex_search(p, om->hostOnly) && std::count(p.begin(), p.end(), '*') <= 1) continue;
+        if (om && std::regex_search(p, om->hostOnly)) {
+            const long stars = std::count(p.begin(), p.end(), '*');
+            if (stars <= 1) continue;
+            // a create call's out-parameter receiving a host-only handle
+            if (stars == 2 && om->outWrapper && has(std::string(om->outWrapper) + name + ")")) continue;
+        }
         if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;

@@ -4,6 +4,40 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-28 — cuBLASLt on NVIDIA's ABI and matmul definition
+
+- Every enum value of the old `cublaslt_shim.h` differed from NVIDIA's `cublasLt.h` (epilogues,
+  descriptor attributes, compute types, pointer modes, `CUDA_R_4F_E2M1`), the version getters
+  took arguments, and 29 of the 50 functions were missing. The header is now generated
+  (`tools/extract_cublaslt_types.py` reads NVIDIA's header into `tools/cublaslt_interface.json`,
+  `tools/gen_cublaslt_header.py` writes `include/vgre/api/cublaslt_shim.h`):
+  `tools/check_library_abi.py cublasLt`: 50 of 50 functions match. The descriptors live in the
+  caller's opaque storage, so the `*Init` calls work on stack objects.
+- The matmul wrote into C instead of D, added the bias per column of a row-major result (cuBLASLt
+  adds it per row of a column-major D), replaced the result with 0 / 1 for `DRELU` / `DGELU`
+  (they multiply by the activation gradient from aux), reduced the output for `BGRADA` /
+  `BGRADB` (they sum op(A) / op(B)), ignored leading dimensions, batches and the ROW order, and
+  truncated half results. `src/api/cublaslt/cublaslt.cpp` replaces it with cuBLASLt's definition:
+  every element type (half, bfloat16, float, double, int8 → int32 / int8, complex interleaved
+  and planar, FP8 E4M3 / E5M2, FP4 E2M1), each compute type's accumulator (half accumulation for
+  `16F`, input rounding for `FAST_16F` / `FAST_16BF` / `FAST_TF32`), the COL / ROW / COL32 /
+  COL32_2R_4R4 orders, strided and pointer-array batches, C broadcast (`ld` 0), the pointer
+  modes (alpha / beta vectors), FP8 tensorwide scales and amax, outer-vector, 128-element and
+  128×128 FP32 scales, 16 / 32-element UE4M3 / UE8M0 block scales in the 128×4-tiled layout with
+  D quantized in blocks and its output scales written, every epilogue (bias, ReLU with the bit
+  mask, GELU with its input in aux, their gradients, bias gradients of D, A or B), the SYRK fill
+  modes and `cublasLtMatrixTransform` between any of those layouts (in place too). `COL4_4R2_8C`
+  and `TRANSC` other than N return `CUBLAS_STATUS_NOT_SUPPORTED`. Algorithm, heuristic,
+  preference (`IMPL_MASK`, search modes), capability / configuration, heuristics cache, CPU
+  instruction mask and logger calls (`CUBLASLT_LOG_LEVEL` / `_MASK` / `_FILE`) follow NVIDIA's
+  status and size rules. `test_cublaslt` (499 checks) compares everything with an independent
+  reference; 23 mutations of the implementation are all caught.
+- `vgre::quant::f32_to_e4m3` / `f32_to_e5m2` rounded ties away from zero while documented as
+  round-to-nearest-even; they round to even now (`test_fp_quant`).
+- The residency lint names a cuBLASLt matrix with its layout (`vgre_lt::mat(layout, p)`: a
+  pointer-array batch syncs the array and every matrix it lists) and the emulation descriptor's
+  output as `vgre_lt::emu(e)`.
+
 ## 2026-12-28 — cuBLAS on NVIDIA's ABI and BLAS definitions
 
 - cuBLAS read its matrices row-major (element (i, j) at `A[i * lda + j]`), so a program built

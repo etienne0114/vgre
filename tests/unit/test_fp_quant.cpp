@@ -32,6 +32,14 @@ int main() {
         // Saturation and rounding.
         check("E4M3 saturates above 448", e4m3_to_f32(f32_to_e4m3(1e6f)) == 448.0f);
         check("E4M3 rounds 1.1 to nearest (1.0)", e4m3_to_f32(f32_to_e4m3(1.06f)) == 1.0f);
+        // ties go to the even mantissa (round to nearest even), not away from zero
+        check("E4M3 tie 1.0625 -> 1.0 (even)", e4m3_to_f32(f32_to_e4m3(1.0625f)) == 1.0f);
+        check("E4M3 tie 1.1875 -> 1.25 (even)", e4m3_to_f32(f32_to_e4m3(1.1875f)) == 1.25f);
+        check("E4M3 subnormal tie 2^-10 -> 0 (even)", e4m3_to_f32(f32_to_e4m3(std::ldexp(1.0f, -10))) == 0.0f);
+        check("E4M3 subnormal tie 3*2^-10 -> 2^-8 (even)", e4m3_to_f32(f32_to_e4m3(3 * std::ldexp(1.0f, -10))) == std::ldexp(1.0f, -8));
+        check("E5M2 tie 1.125 -> 1.0 (even)", e5m2_to_f32(f32_to_e5m2(1.125f)) == 1.0f);
+        check("E5M2 tie 1.375 -> 1.5 (even)", e5m2_to_f32(f32_to_e5m2(1.375f)) == 1.5f);
+        check("E5M2 tie 61440 -> Inf (even)", std::isinf(e5m2_to_f32(f32_to_e5m2(61440.0f))));
     }
 
     // ── E2M1 (FP4) codec: the 8 magnitudes round-trip; nearest otherwise ─────

@@ -41,13 +41,13 @@ inline uint8_t f32_to_e4m3(float f) {
     int E = e - 1;
     if (E < -6) {  // denormal region: value = m/8 · 2^-6
         float scaled = a / std::ldexp(1.0f, -6) * 8.0f;           // -> integer m in [0,8)
-        int m = static_cast<int>(std::lround(scaled));
+        int m = static_cast<int>(std::nearbyint(scaled));
         if (m >= 8) return sign | (1u << 3);                      // rounded up into exp=1
         return sign | static_cast<uint8_t>(m);
     }
     // normal: mantissa bits = round((1.x)·8) - 8, with carry into exponent.
     float scaled = (a / std::ldexp(1.0f, E));                     // in [1,2)
-    int m8 = static_cast<int>(std::lround(scaled * 8.0f)) - 8;    // 0..8 (8 = carry)
+    int m8 = static_cast<int>(std::nearbyint(scaled * 8.0f)) - 8;    // 0..8 (8 = carry)
     if (m8 == 8) { ++E; m8 = 0; }
     if (E > 8) return sign | 0x7E;
     return sign | (static_cast<uint8_t>(E + 7) << 3) | static_cast<uint8_t>(m8 & 0x07);
@@ -79,12 +79,12 @@ inline uint8_t f32_to_e5m2(float f) {
     int e; (void)std::frexp(a, &e);                                 // sets e (a = mant·2^e)
     int E = e - 1;                          // exponent of 1.x form
     if (E < -14) {  // subnormal: value = m/4 · 2^-14
-        int m = static_cast<int>(std::lround(a / std::ldexp(1.0f, -14) * 4.0f));
+        int m = static_cast<int>(std::nearbyint(a / std::ldexp(1.0f, -14) * 4.0f));
         if (m >= 4) return sign | (1u << 2);                        // rounded into exp=1
         return sign | static_cast<uint8_t>(m);
     }
     float scaled = a / std::ldexp(1.0f, E);                          // in [1,2)
-    int m4 = static_cast<int>(std::lround(scaled * 4.0f)) - 4;       // 0..4 (4 = carry)
+    int m4 = static_cast<int>(std::nearbyint(scaled * 4.0f)) - 4;       // 0..4 (4 = carry)
     if (m4 == 4) { ++E; m4 = 0; }
     if (E > 15) return sign | 0x7C;                                 // overflow → Inf
     return sign | (static_cast<uint8_t>(E + 15) << 2) | static_cast<uint8_t>(m4 & 0x03);
