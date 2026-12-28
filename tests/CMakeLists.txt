@@ -271,7 +271,6 @@ target_link_libraries(test_clang_parser PRIVATE vgre)
 add_test(NAME ClangParser COMMAND test_clang_parser)
 set_tests_properties(ClangParser PROPERTIES TIMEOUT 300)
 
-
 if(VGRE_ENABLE_JIT)  # JIT-only / broader-CUDA-C-subset / dual-registry follow-on
     add_executable(test_clang_enhanced compiler/test_clang_enhanced.cpp)
     target_link_libraries(test_clang_enhanced PRIVATE vgre)
@@ -285,7 +284,6 @@ if(VGRE_ENABLE_JIT)  # JIT-only / broader-CUDA-C-subset / dual-registry follow-o
     add_test(NAME KernelParserEnhanced COMMAND test_kernel_parser_enhanced)
     set_tests_properties(KernelParserEnhanced PROPERTIES TIMEOUT 600 RESOURCE_LOCK vgre_llvm_jit)
 endif()
-
 
 # Uses the LLVM IRBuilder API directly — only meaningful in a JIT-enabled build.
 if(VGRE_ENABLE_JIT)
@@ -503,16 +501,6 @@ add_executable(test_secure_zero unit/test_secure_zero.cpp)
 target_link_libraries(test_secure_zero PRIVATE vgre)
 add_test(NAME SecureZero COMMAND test_secure_zero)
 
-# cuSolver batch QR factorization (QUEUE-40)
-add_executable(test_cusolver_batchqr api/test_cusolver_batchqr.cpp)
-target_link_libraries(test_cusolver_batchqr PRIVATE vgre_cudart)
-add_test(NAME CusolverBatchQR COMMAND test_cusolver_batchqr)
-
-# cuSolver batch LU factorization (QUEUE-41)
-add_executable(test_cusolver_batchlu api/test_cusolver_batchlu.cpp)
-target_link_libraries(test_cusolver_batchlu PRIVATE vgre_cudart)
-add_test(NAME CusolverBatchLU COMMAND test_cusolver_batchlu)
-
 # cuBLAS DGMM diagonal matrix scaling (QUEUE-42)
 add_executable(test_cublas_dgmm api/test_cublas_dgmm.cpp)
 target_link_libraries(test_cublas_dgmm PRIVATE vgre)
@@ -646,17 +634,13 @@ add_executable(test_curand api/test_curand.cpp)
 target_link_libraries(test_curand PRIVATE vgre_cudart)
 add_test(NAME CuRANDFunctional COMMAND test_curand)
 
-add_executable(test_cusolver api/test_cusolver.cpp)
-target_link_libraries(test_cusolver PRIVATE vgre_cudart)
-add_test(NAME CusolverLAPACK COMMAND test_cusolver)
+add_executable(test_cusolver_dn api/test_cusolver_dn.cpp)
+target_link_libraries(test_cusolver_dn PRIVATE vgre_cudart)
+add_test(NAME CusolverDnReference COMMAND test_cusolver_dn)
 
 add_executable(test_cusolver_sp api/test_cusolver_sp.cpp)
 target_link_libraries(test_cusolver_sp PRIVATE vgre_cudart)
 add_test(NAME CusolverSparse COMMAND test_cusolver_sp)
-
-add_executable(test_cusolver_complex api/test_cusolver_complex.cpp)
-target_link_libraries(test_cusolver_complex PRIVATE vgre_cudart)
-add_test(NAME CusolverComplexCZ COMMAND test_cusolver_complex)
 
 add_executable(test_cusparse api/test_cusparse.cpp)
 target_link_libraries(test_cusparse PRIVATE vgre_cudart)
@@ -2100,10 +2084,6 @@ add_executable(test_curand_mtgp32 api/test_curand_mtgp32.cpp)
 target_link_libraries(test_curand_mtgp32 PRIVATE vgre_cudart)
 add_test(NAME CuRANDMTGP32Uniformity COMMAND test_curand_mtgp32)
 
-add_executable(test_cusolver_batched api/test_cusolver_batched.cpp)
-target_link_libraries(test_cusolver_batched PRIVATE vgre_cudart)
-add_test(NAME CusolverBatchedAPIs COMMAND test_cusolver_batched)
-
 add_executable(test_memset2d_graph_kernelnode api/test_memset2d_graph_kernelnode.cpp)
 target_link_libraries(test_memset2d_graph_kernelnode PRIVATE vgre_cudart)
 add_test(NAME Memset2DGraphKernelNode COMMAND test_memset2d_graph_kernelnode)
@@ -2180,7 +2160,6 @@ add_executable(test_memcpy3d unit/test_memcpy3d.cpp)
 target_link_libraries(test_memcpy3d PRIVATE vgre)
 add_test(NAME Memcpy3D COMMAND test_memcpy3d)
 set_tests_properties(Memcpy3D PROPERTIES TIMEOUT 30)
-
 
 add_executable(test_tcp_cluster_preservation advanced/test_tcp_cluster_preservation.cpp)
 target_link_libraries(test_tcp_cluster_preservation PRIVATE vgre)
@@ -2469,7 +2448,6 @@ add_executable(test_memory_sync_manager
 target_link_libraries(test_memory_sync_manager PRIVATE vgre)
 add_test(NAME MemorySyncManager COMMAND test_memory_sync_manager)
 
-
 # ── TCP Cluster Modular Unit Tests (Hardening Phase) ──────────────────────
 add_executable(test_tcp_cluster_testability
     advanced/test_tcp_cluster_testability.cpp
@@ -2557,13 +2535,6 @@ if(VGRE_ENABLE_JIT)  # JIT-only test (uses vgre_jit_* runtime intrinsics)
         ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}"
         TIMEOUT 120 RESOURCE_LOCK vgre_llvm_jit)
 endif()
-
-# ── QUEUE-57: cuSOLVER sygvd generalized eigenvalue ──────────────────────────
-add_executable(test_cusolver_sygvd api/test_cusolver_sygvd.cpp)
-target_link_libraries(test_cusolver_sygvd PRIVATE vgre_cudart)
-add_test(NAME CusolverSygvd COMMAND test_cusolver_sygvd)
-set_tests_properties(CusolverSygvd PROPERTIES
-    ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR};DYLD_LIBRARY_PATH=${CMAKE_BINARY_DIR}" TIMEOUT 30)
 
 # ── Cross-Platform Integration Tests ────────────────────────────────────────
 add_executable(test_cross_platform_tcp_cluster

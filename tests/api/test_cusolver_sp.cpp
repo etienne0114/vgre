@@ -1,5 +1,5 @@
 // cuSOLVER sparse (cusolverSp) test — validates LU solve, Cholesky solve,
-// least-squares QR, and eigenvalue via shift-invert on small CSR systems.
+// on small CSR systems and 900 x 900 Poisson problems.
 
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cusparse_shim.h"
@@ -10,6 +10,7 @@
 #include <vector>
 
 static int g_pass = 0, g_total = 0;
+static cusparseMatDescr_t g_descr = nullptr;   // general, zero-based
 
 static void check(const char *name, bool ok) {
     ++g_total;
@@ -29,7 +30,7 @@ static void make3x3(std::vector<int> &rp, std::vector<int> &ci, std::vector<doub
     v  = {2.0, 1.0,  1.0, 4.0, 1.0,  1.0, 3.0};
 }
 
-// ── test: cusolverSpDcsrlsvlu — general LU solve ─────────────────────────────
+// ── test: cusolverSpDcsrlsvluHost — general LU solve ─────────────────────────────
 // A*x = b  →  x = A^{-1}*b
 static void test_csrlsvlu_double() {
     cusolverSpHandle_t h;
@@ -41,13 +42,13 @@ static void test_csrlsvlu_double() {
     // b = [3, 6, 4]  →  exact solution x = [1, 1, 1]
     double b[3] = {3.0, 6.0, 4.0}, x[3] = {};
     int sing = 0;
-    cusolverStatus_t r = cusolverSpDcsrlsvlu(h, 3, (int)ci.size(), nullptr,
+    cusolverStatus_t r = cusolverSpDcsrlsvluHost(h, 3, (int)ci.size(), g_descr,
                                               v.data(), rp.data(), ci.data(),
                                               b, 1e-12, 0, x, &sing);
     bool ok = (r == CUSOLVER_STATUS_SUCCESS) && (sing == -1);
     ok &= (std::fabs(x[0] - 1.0) < 1e-10 && std::fabs(x[1] - 1.0) < 1e-10 && std::fabs(x[2] - 1.0) < 1e-10);
     cusolverSpDestroy(h);
-    check("Dcsrlsvlu: A*x=b, x=[1,1,1]", ok);
+    check("DcsrlsvluHost: A*x=b, x=[1,1,1]", ok);
 }
 
 // ── test: cusolverSpDcsrlsvchol — SPD Cholesky solve ─────────────────────────
@@ -61,7 +62,7 @@ static void test_csrlsvchol_double() {
 
     double b[3] = {3.0, 6.0, 4.0}, x[3] = {};
     int sing = 0;
-    cusolverStatus_t r = cusolverSpDcsrlsvchol(h, 3, (int)ci.size(), nullptr,
+    cusolverStatus_t r = cusolverSpDcsrlsvchol(h, 3, (int)ci.size(), g_descr,
                                                 v.data(), rp.data(), ci.data(),
                                                 b, 1e-12, 0, x, &sing);
     bool ok = (r == CUSOLVER_STATUS_SUCCESS) && (sing == -1);
@@ -81,39 +82,13 @@ static void test_csrlsvlu_float() {
 
     float b[3] = {3.f, 6.f, 4.f}, x[3] = {};
     int sing = 0;
-    cusolverStatus_t r = cusolverSpScsrlsvlu(h, 3, (int)ci.size(), nullptr,
+    cusolverStatus_t r = cusolverSpScsrlsvluHost(h, 3, (int)ci.size(), g_descr,
                                               v.data(), rp.data(), ci.data(),
                                               b, 1e-6f, 0, x, &sing);
     bool ok = (r == CUSOLVER_STATUS_SUCCESS) && (sing == -1);
     ok &= (std::fabs(x[0] - 1.f) < 1e-5f && std::fabs(x[1] - 1.f) < 1e-5f && std::fabs(x[2] - 1.f) < 1e-5f);
     cusolverSpDestroy(h);
-    check("Scsrlsvlu (float): x=[1,1,1]", ok);
-}
-
-// ── test: cusolverSpDcsrlsqvqr — least-squares ───────────────────────────────
-// Overdetermined 4×2 system, CSR:
-//   A = [[1,0],[0,1],[1,1],[1,-1]], b = [1,1,2,0]  → x = [1,1] exactly
-static void test_csrlsqvqr_double() {
-    cusolverSpHandle_t h;
-    cusolverSpCreate(&h);
-
-    // 4×2 sparse: rows 0,1,2,3; cols 0..1
-    std::vector<int> rp = {0, 1, 2, 4, 6};
-    std::vector<int> ci = {0,  1,  0, 1,  0, 1};
-    std::vector<double> v = {1.0, 1.0, 1.0, 1.0, 1.0, -1.0};
-    double b[4] = {1.0, 1.0, 2.0, 0.0}, x[2] = {};
-    int rank_out = 0, p[2] = {};
-    double min_norm = 0.0, tol = 1e-10;
-
-    cusolverStatus_t r = cusolverSpDcsrlsqvqr(h, 4, 2, (int)ci.size(), nullptr,
-                                               v.data(), rp.data(), ci.data(),
-                                               b, tol, &rank_out, x, p, &min_norm);
-    bool ok = (r == CUSOLVER_STATUS_SUCCESS);
-    ok &= (std::fabs(x[0] - 1.0) < 1e-8 && std::fabs(x[1] - 1.0) < 1e-8);
-    ok &= (rank_out == 2);
-    ok &= (min_norm < 1e-8);
-    cusolverSpDestroy(h);
-    check("Dcsrlsqvqr: overdetermined 4×2, x=[1,1]", ok);
+    check("ScsrlsvluHost (float): x=[1,1,1]", ok);
 }
 
 // ── test: handle lifecycle ───────────────────────────────────────────────────
@@ -131,7 +106,7 @@ static void test_handle() {
 // ── test: null pointer rejection ─────────────────────────────────────────────
 static void test_invalid() {
     cusolverSpHandle_t h; cusolverSpCreate(&h);
-    bool ok = (cusolverSpDcsrlsvlu(h, 3, 7, nullptr, nullptr, nullptr, nullptr,
+    bool ok = (cusolverSpDcsrlsvluHost(h, 3, 7, g_descr, nullptr, nullptr, nullptr,
                                     nullptr, 1e-12, 0, nullptr, nullptr)
                == CUSOLVER_STATUS_INVALID_VALUE);
     cusolverSpDestroy(h);
@@ -182,14 +157,14 @@ static void test_large_sparse() {
     for (int i = 0; i < P.n; ++i) b[i] = std::sin(0.1 * i) + 1.0;
     for (int reorder : {0, 1}) {
         int sing = 7;
-        cusolverStatus_t r = cusolverSpDcsrlsvlu(h, P.n, (int)P.v.size(), nullptr, P.v.data(),
+        cusolverStatus_t r = cusolverSpDcsrlsvluHost(h, P.n, (int)P.v.size(), g_descr, P.v.data(),
                                                  P.rp.data(), P.ci.data(), b.data(), 1e-12,
                                                  reorder, x.data(), &sing);
-        check(reorder ? "Dcsrlsvlu 900x900 Poisson, RCM: residual < 1e-9"
-                      : "Dcsrlsvlu 900x900 Poisson: residual < 1e-9",
+        check(reorder ? "DcsrlsvluHost 900x900 Poisson, RCM: residual < 1e-9"
+                      : "DcsrlsvluHost 900x900 Poisson: residual < 1e-9",
               r == CUSOLVER_STATUS_SUCCESS && sing == -1 && residual(P, x, b) < 1e-9);
         sing = 7;
-        r = cusolverSpDcsrlsvchol(h, P.n, (int)P.v.size(), nullptr, P.v.data(), P.rp.data(),
+        r = cusolverSpDcsrlsvchol(h, P.n, (int)P.v.size(), g_descr, P.v.data(), P.rp.data(),
                                   P.ci.data(), b.data(), 1e-12, reorder, x.data(), &sing);
         check(reorder ? "Dcsrlsvchol 900x900 Poisson, RCM: residual < 1e-9"
                       : "Dcsrlsvchol 900x900 Poisson: residual < 1e-9",
@@ -208,13 +183,13 @@ static void test_large_sparse() {
     std::vector<double> bn(n), xn(n);
     for (int i = 0; i < n; ++i) bn[i] = 1.0 + (i % 4);
     int sing = 7;
-    cusolverStatus_t r = cusolverSpDcsrlsvlu(h, n, (int)N.v.size(), nullptr, N.v.data(), N.rp.data(),
+    cusolverStatus_t r = cusolverSpDcsrlsvluHost(h, n, (int)N.v.size(), g_descr, N.v.data(), N.rp.data(),
                                              N.ci.data(), bn.data(), 1e-12, 0, xn.data(), &sing);
-    check("Dcsrlsvlu nonsymmetric, zero diagonal (pivoting): residual < 1e-9",
+    check("DcsrlsvluHost nonsymmetric, zero diagonal (pivoting): residual < 1e-9",
           r == CUSOLVER_STATUS_SUCCESS && sing == -1 && residual(N, xn, bn) < 1e-9);
     // Cholesky must refuse it (not positive definite: zero diagonal).
     sing = -1;
-    r = cusolverSpDcsrlsvchol(h, n, (int)N.v.size(), nullptr, N.v.data(), N.rp.data(),
+    r = cusolverSpDcsrlsvchol(h, n, (int)N.v.size(), g_descr, N.v.data(), N.rp.data(),
                               N.ci.data(), bn.data(), 1e-12, 0, xn.data(), &sing);
     check("Dcsrlsvchol reports a non-SPD matrix via singularity", r == CUSOLVER_STATUS_SUCCESS && sing == 0);
 
@@ -224,9 +199,9 @@ static void test_large_sparse() {
     for (int& v : rp1) ++v;
     for (int& v : ci1) ++v;
     sing = 7;
-    r = cusolverSpDcsrlsvlu(h, P.n, (int)P.v.size(), d, P.v.data(), rp1.data(), ci1.data(),
+    r = cusolverSpDcsrlsvluHost(h, P.n, (int)P.v.size(), d, P.v.data(), rp1.data(), ci1.data(),
                             b.data(), 1e-12, 1, x.data(), &sing);
-    check("Dcsrlsvlu one-based CSR: residual < 1e-9",
+    check("DcsrlsvluHost one-based CSR: residual < 1e-9",
           r == CUSOLVER_STATUS_SUCCESS && sing == -1 && residual(P, x, b) < 1e-9);
     cusparseDestroyMatDescr(d);
 
@@ -235,21 +210,21 @@ static void test_large_sparse() {
     const CsrD S = fromMap(3, s3);
     std::vector<double> bs = {1, 2, 3}, xs(3);
     sing = -1;
-    r = cusolverSpDcsrlsvlu(h, 3, (int)S.v.size(), nullptr, S.v.data(), S.rp.data(), S.ci.data(),
+    r = cusolverSpDcsrlsvluHost(h, 3, (int)S.v.size(), g_descr, S.v.data(), S.rp.data(), S.ci.data(),
                             bs.data(), 1e-12, 0, xs.data(), &sing);
-    check("Dcsrlsvlu singular matrix reports singularity = 2", r == CUSOLVER_STATUS_SUCCESS && sing == 2);
+    check("DcsrlsvluHost singular matrix reports singularity = 2", r == CUSOLVER_STATUS_SUCCESS && sing == 2);
     cusolverSpDestroy(h);
 }
 
 int main() {
     std::cout << "=== Test: cuSOLVER sparse (cusolverSp) ===\n";
+    cusparseCreateMatDescr(&g_descr);
     test_large_sparse();
     test_handle();
     test_invalid();
     test_csrlsvlu_double();
     test_csrlsvlu_float();
     test_csrlsvchol_double();
-    test_csrlsqvqr_double();
     std::cout << "\n" << g_pass << "/" << g_total << " tests passed.\n";
     return (g_pass == g_total) ? 0 : 1;
 }

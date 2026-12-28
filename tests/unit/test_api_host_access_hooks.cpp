@@ -78,7 +78,7 @@ static const std::regex kArgsExcludedFile(
 static const std::regex kHoldsPointers(
     R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(MatmulDesc|EmulationDesc)_t|ncclComm_t)\b)");
 static const std::regex kValuePointee(
-    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t|FILE|cublasLt(MatmulAlgo|MatmulHeuristicResult)_t)$)");
+    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t|cusolver_int_t|FILE|cublasLt(MatmulAlgo|MatmulHeuristicResult)_t)$)");
 
 // A library's operand macro: its calls list their pointer arguments and their data
 // descriptors wrapped (the wrapper syncs the device memory the descriptor refers to).

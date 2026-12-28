@@ -46,7 +46,7 @@ include(FeatureSummary)
 include(CMakeDependentOption)
 
 # Our cmake/ directory must come first so custom Find* modules take priority
-# over CMake's built-in ones (e.g. cmake/FindLAPACK.cmake shadows the stock one).
+# over CMake's built-in ones.
 list(PREPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -85,17 +85,6 @@ option(VGRE_ENABLE_NATIVE_SIMD
 # (vgre::cpu::supports). Values: native|avx2|sse4|off.
 set(VGRE_SIMD_BASELINE "native" CACHE STRING
     "Max GLOBAL SIMD ISA: native (build host) | avx2 | sse4 | off. Distributable wheels use 'off' — the library then compiles at the universal x86-64 baseline (loads on any CPU) while the hot kernels still select AVX2/AVX-512 at RUNTIME via CPUID, so it is portable AND fast per-CPU.")
-# Windows: LAPACK does not ship by default — require explicit opt-in once the
-# user has installed Intel oneAPI MKL or vcpkg OpenBLAS (-DVGRE_USE_LAPACK=ON).
-# Linux/macOS: default ON because liblapack-dev / Accelerate are readily available.
-if(WIN32)
-    set(_vgre_lapack_default OFF)
-else()
-    set(_vgre_lapack_default ON)
-endif()
-option(VGRE_USE_LAPACK
-    "Link against LAPACK/BLAS for the cuSOLVER shim (Windows: needs Intel oneAPI MKL or vcpkg openblas:x64-windows)"
-    ${_vgre_lapack_default})
 option(VGRE_USE_FFTW3
     "Use FFTW3 as cuFFT backend; falls back to built-in Cooley-Tukey"    ON)
 option(VGRE_USE_SYSTEM_CBLAS
@@ -182,14 +171,14 @@ option(VGRE_ENABLE_ZLIB
 # (and any cached value) to give a reproducible lean build that links nothing
 # beyond the C/C++ runtime. Every capability keeps working through its in-tree
 # implementation: SIMD GEMM instead of CBLAS, Cooley-Tukey/Bluestein FFT instead
-# of FFTW, the in-tree LAPACK subset for cuSOLVER, in-tree AES/HMAC/SHA for the
+# of FFTW, in-tree dense and sparse solvers for cuSOLVER, in-tree AES/HMAC/SHA for the
 # cluster channel instead of OpenSSL, uncompressed fat-binary PTX only. This is
 # the profile the PyPI wheels ship. Tests/examples stay buildable so the lean
 # profile is verified by the same suite.
 if(VGRE_MINIMAL)
     foreach(_opt
             VGRE_BUILD_DASHBOARD VGRE_BUILD_SLURM_GRES
-            VGRE_ENABLE_RDMA VGRE_ENABLE_GRPC VGRE_USE_LAPACK
+            VGRE_ENABLE_RDMA VGRE_ENABLE_GRPC
             VGRE_USE_FFTW3 VGRE_USE_OPENCL_BACKEND VGRE_USE_TPM2
             VGRE_USE_LIBSECRET VGRE_ENABLE_ZLIB VGRE_USE_SYSTEM_CBLAS)
         set(${_opt} OFF CACHE BOOL "disabled by VGRE_MINIMAL" FORCE)
@@ -774,37 +763,12 @@ if(WIN32 AND VGRE_ENABLE_JIT)
 endif()
 
 # ──────────────────────────────────────────────────────────────────────────────
-# §8  LAPACK / BLAS  (cmake/FindLAPACK.cmake — cross-platform)
+# §8  BLAS
 # ──────────────────────────────────────────────────────────────────────────────
-# Strategy:
-#   1. If VGRE_USE_LAPACK=ON (Linux/macOS default), try to find system LAPACK.
-#      If found → link it.  If NOT found → fall back to built-in stub (never fail).
-#   2. If VGRE_USE_LAPACK=OFF (Windows default) → use built-in stub immediately.
-# The built-in stub (lapack_fallback.cpp) provides portable C++ implementations
-# of all routines needed by cusolver_core.cpp: potrf, getrf, getrs, geqrf,
-# ormqr, gesvd, syevd, gelsd — fully functional on every platform.
-set(VGRE_LAPACK_FALLBACK FALSE)
-if(VGRE_USE_LAPACK)
-    find_package(LAPACK)     # optional — no REQUIRED, falls back gracefully
-    if(LAPACK_FOUND)
-        message(STATUS "LAPACK: ${VGRE_LAPACK_DESCRIPTION}")
-    else()
-        message(STATUS "LAPACK: requested but not found — using built-in fallback")
-        set(VGRE_LAPACK_FALLBACK TRUE)
-    endif()
-else()
-    message(STATUS "LAPACK: disabled (VGRE_USE_LAPACK=OFF) — using built-in fallback")
-    set(VGRE_LAPACK_FALLBACK TRUE)
-endif()
-# Always provide LAPACK::LAPACK interface target so link lines are uniform.
-if(NOT TARGET LAPACK::LAPACK)
-    add_library(LAPACK::LAPACK INTERFACE IMPORTED)
-endif()
-
 # ── CBLAS for the HLO engine's GEMM (Dot/DotGeneral) ──────────────────────────
 # The XLA interpreter routes matmul through cblas_sgemm when a real BLAS with the
 # C interface is present; otherwise it uses a built-in cache-tiled kernel (see
-# src/xla/blas_gemm.cpp). This is independent of VGRE_USE_LAPACK above — we probe
+# src/xla/blas_gemm.cpp). We probe
 # directly for cblas.h + a library exporting cblas_sgemm so it works with system
 # reference BLAS, OpenBLAS, or MKL.
 set(_VGRE_XLA_BLAS_FOUND FALSE)
@@ -1306,10 +1270,10 @@ set(_VGRE_CUDART_SOURCES
     src/api/cusparse/cusparse_factorization.cpp
     src/api/cusparse/cusparse_spvec.cpp
     src/api/cusparse/sparse_view.cpp
-    src/api/cusolver/cusolver_core.cpp
+    src/api/cusolver/cusolver_dn.cpp
+    src/api/cusolver/cusolver_dn_api.cpp
+    src/api/cusolver/cusolver_sp.cpp
     src/api/cusolver/sparse_lu.cpp
-    src/api/cusolver/cusolver_type_erasure.cpp
-    $<$<BOOL:${VGRE_LAPACK_FALLBACK}>:src/api/cusolver/lapack_fallback.cpp>
     src/api/cublaslt/cublaslt.cpp
     src/api/nvtx_shim.cpp
     src/api/vgre_c_api.cpp
@@ -1368,13 +1332,6 @@ target_include_directories(vgre_cudart
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 _vgre_configure_library(vgre_cudart PRIVATE)
-
-# cuSOLVER shim — link system LAPACK if available, else compile built-in fallback.
-# LAPACK::LAPACK is always a valid target (interface stub when fallback is used).
-target_link_libraries(vgre_cudart PRIVATE LAPACK::LAPACK)
-if(VGRE_LAPACK_FALLBACK)
-    target_compile_definitions(vgre_cudart PRIVATE VGRE_LAPACK_FALLBACK)
-endif()
 
 if(WIN32)
     set_target_properties(vgre_cudart PROPERTIES
@@ -1636,7 +1593,7 @@ endif()
 # VGRE_MINIMAL build can be measured against the full one.
 add_custom_target(vgre_footprint
     COMMAND ${CMAKE_COMMAND} -E echo
-        "Profile: minimal=${VGRE_MINIMAL} grpc=${VGRE_ENABLE_GRPC} rdma=${VGRE_ENABLE_RDMA} opencl=${VGRE_USE_OPENCL_BACKEND} fftw3=${VGRE_USE_FFTW3} zlib=${VGRE_ENABLE_ZLIB} lapack=${VGRE_USE_LAPACK}"
+        "Profile: minimal=${VGRE_MINIMAL} grpc=${VGRE_ENABLE_GRPC} rdma=${VGRE_ENABLE_RDMA} opencl=${VGRE_USE_OPENCL_BACKEND} fftw3=${VGRE_USE_FFTW3} zlib=${VGRE_ENABLE_ZLIB}"
     COMMAND bash ${CMAKE_SOURCE_DIR}/tools/footprint_report.sh
         $<TARGET_FILE:vgre> $<TARGET_FILE:vgre_cudart>
     DEPENDS vgre vgre_cudart
@@ -1711,7 +1668,6 @@ _vgre_row("  SPSC per-worker rings       →   " ENABLE_VGRE_SPSC)
 _vgre_row("  Kernel fusion               →   " ENABLE_VGRE_KERNEL_FUSION)
 _vgre_row("  Memory compression (LZ4)   →   " ENABLE_VGRE_MEMORY_COMPRESSION)
 _vgre_row("  AVX-VNNI / AMX acceleration →  " ENABLE_VGRE_AMX)
-_vgre_row("  LAPACK / BLAS               →   " VGRE_USE_LAPACK)
 _vgre_row("  FFTW3 backend               →   " _VGRE_FFTW3_FOUND)
 _vgre_row("  OpenCL backend              →   " _VGRE_OPENCL_FOUND)
 _vgre_row("  RDMA / RoCE                 →   " _VGRE_RDMA_FOUND)
@@ -1727,9 +1683,6 @@ _vgre_row("  K8s VGRE Operator           →   " _VGRE_K8S_OPERATOR_FOUND)
 _vgre_row("  Warnings-as-errors (CI)     →   " VGRE_WARNINGS_AS_ERRORS)
 message(STATUS "  ─────────────────────────────────────────")
 message(STATUS "  LLVM version : ${LLVM_PACKAGE_VERSION}")
-if(VGRE_USE_LAPACK AND LAPACK_FOUND)
-message(STATUS "  LAPACK       : ${VGRE_LAPACK_DESCRIPTION}")
-endif()
 if(VGRE_ENABLE_NATIVE_SIMD)
 message(STATUS "  CPU ISA      : AVX512=${HOST_HAS_AVX512F}  AVX2=${HOST_HAS_AVX2}  "
                "SSE4=${HOST_HAS_SSE4}  AMX=${HOST_HAS_AMX}  AES-NI=${HOST_HAS_AES_NI}")
