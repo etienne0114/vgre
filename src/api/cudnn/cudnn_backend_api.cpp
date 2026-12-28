@@ -2,7 +2,7 @@
 // operation to the existing legacy cuDNN shim paths (conv, pool, activation,
 // matmul, reductions, attention, etc.).
 //
-// For unimplemented operations, returns CUDNN_STATUS_NOT_SUPPORTED.
+// An operation type it does not model returns CUDNN_STATUS_NOT_SUPPORTED.
 
 #include "vgre/core/device_residency.h"
 #include "cudnn_backend_internal.h"
@@ -183,17 +183,57 @@ static cudnnStatus_t copySignalTensor(uintptr_t xId, uintptr_t yId,
         buildTensorDesc(xId).dtype != buildTensorDesc(yId).dtype) {
         return CUDNN_STATUS_INVALID_VALUE;
     }
-    if (!isContiguousTensor(xId) || !isContiguousTensor(yId)) {
-        return CUDNN_STATUS_NOT_SUPPORTED;
-    }
-
     size_t count = 0;
     const size_t elementSize = backendTensorDataTypeSize(buildTensorDesc(xId).dtype);
     if (!elementSize || !getTensorElementCount(xId, &count) ||
         count > std::numeric_limits<size_t>::max() / elementSize) {
         return CUDNN_STATUS_INVALID_VALUE;
     }
-    std::memmove(yIt->second, xIt->second, count * elementSize);
+    if (isContiguousTensor(xId) && isContiguousTensor(yId)) {
+        std::memmove(yIt->second, xIt->second, count * elementSize);
+        return CUDNN_STATUS_SUCCESS;
+    }
+    // Strided tensors: element by element in index order, each at its tensor's strides
+    // (a tensor without strides is packed). x is gathered first, so y may overlap it.
+    auto stridesOf = [&](uintptr_t id, std::vector<int64_t> &out) {
+        const auto *st = getAttrVec(getNode(id), CUDNN_ATTR_TENSOR_STRIDES);
+        out.assign(xDims->size(), 0);
+        if (st) {
+            if (st->size() != xDims->size()) return false;
+            for (size_t i = 0; i < st->size(); ++i) {
+                if ((*st)[i] > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() / 2)) return false;
+                out[i] = static_cast<int64_t>((*st)[i]);
+            }
+        } else {
+            int64_t s = 1;
+            for (size_t i = xDims->size(); i-- > 0;) { out[i] = s; s *= static_cast<int64_t>((*xDims)[i]); }
+        }
+        return true;
+    };
+    std::vector<int64_t> xs, ys;
+    if (!stridesOf(xId, xs) || !stridesOf(yId, ys)) return CUDNN_STATUS_INVALID_VALUE;
+    const size_t rank = xDims->size();
+    std::vector<uint8_t> staged(count * elementSize);
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<uint64_t> idx(rank, 0);
+        for (size_t e = 0; e < count; ++e) {
+            int64_t xo = 0, yo = 0;
+            for (size_t d = 0; d < rank; ++d) {
+                xo += static_cast<int64_t>(idx[d]) * xs[d];
+                yo += static_cast<int64_t>(idx[d]) * ys[d];
+            }
+            if (pass == 0)
+                std::memcpy(&staged[e * elementSize], static_cast<const uint8_t *>(xIt->second) + xo * elementSize,
+                            elementSize);
+            else
+                std::memcpy(static_cast<uint8_t *>(yIt->second) + yo * elementSize, &staged[e * elementSize],
+                            elementSize);
+            for (size_t d = rank; d-- > 0;) {   // next index, last dimension fastest
+                if (++idx[d] < (*xDims)[d]) break;
+                idx[d] = 0;
+            }
+        }
+    }
     return CUDNN_STATUS_SUCCESS;
 }
 

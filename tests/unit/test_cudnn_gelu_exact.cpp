@@ -272,7 +272,7 @@ int test_nan_and_descriptor_contract() {
         FAIL("INT8 ReLU backward did not apply alpha/beta");
     cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 0, 0.0);
 
-    cudnnSetTensor4dDescriptor(td, 0, 2, 1, 1, 1, 1); // CUDNN_DATA_HALF
+    cudnnSetTensor4dDescriptor(td, 0, 1, 1, 1, 1, 1); // CUDNN_DATA_DOUBLE (half is staged through float)
     y = 19.f;
     if (cudnnActivationForward(nullptr, act, &alpha, td, &nan, &beta, td, &y) != kNotSupported ||
         y != 19.f)

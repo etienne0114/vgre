@@ -24,7 +24,7 @@ extern "C" {
 // The "means" input is pre-computed local means (or can be nullptr).
 // The "temp" buffer is scratch space (ignored in CPU reference).
 
-cudnnStatus_t cudnnDivisiveNormalizationForward(
+static cudnnStatus_t dnnImpl_cudnnDivisiveNormalizationForward(
     cudnnHandle_t /*handle*/,
     cudnnTensorDescriptor_t xDesc,
     const void* x,
@@ -98,6 +98,28 @@ cudnnStatus_t cudnnDivisiveNormalizationForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnDivisiveNormalizationForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnDivisiveNormalizationForward(
+    cudnnHandle_t handle,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* means,
+    void* temp,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(x, means, y, temp);
+    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (yDesc && ((const TensorDesc*)yDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* means_s = st.in(xDesc, means);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnDivisiveNormalizationForward(handle, st.view(xDesc), x_s, means_s, temp, st.view(yDesc), y_s));
+}
+
+
 // ── Backward Divisive Normalization ────────────────────────────────────────────
 // Given dy and x, compute dx.
 //
@@ -108,7 +130,7 @@ cudnnStatus_t cudnnDivisiveNormalizationForward(
 // Exact analytical gradient:
 //   dx_k = dy_k / D_k  -  sum_{i in N(k)} [ dy_i * 2*beta*mu_i*x_i / (|N(i)| * (mu_i^2+eps)^(beta+1)) ]
 
-cudnnStatus_t cudnnDivisiveNormalizationBackward(
+static cudnnStatus_t dnnImpl_cudnnDivisiveNormalizationBackward(
     cudnnHandle_t /*handle*/,
     cudnnTensorDescriptor_t xDesc,
     const void* x,
@@ -221,5 +243,29 @@ cudnnStatus_t cudnnDivisiveNormalizationBackward(
     }
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnDivisiveNormalizationBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnDivisiveNormalizationBackward(
+    cudnnHandle_t handle,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* means,
+    const void* dy,
+    void* temp,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx)
+{
+  VGRE_HOST_ARGS(x, means, dy, dx, temp);
+    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (dxDesc && ((const TensorDesc*)dxDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* means_s = st.in(xDesc, means);
+    const void* dy_s = st.in(xDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnDivisiveNormalizationBackward(handle, st.view(xDesc), x_s, means_s, dy_s, temp, st.view(dxDesc), dx_s));
+}
+
 
 } // extern "C"

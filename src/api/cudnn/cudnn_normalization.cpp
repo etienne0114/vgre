@@ -14,7 +14,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnNormalizationForwardInference(
+static cudnnStatus_t dnnImpl_cudnnNormalizationForwardInference(
     cudnnHandle_t /*handle*/,
     cudnnNormMode_t mode,
     cudnnNormOps_t normOps,
@@ -152,7 +152,46 @@ cudnnStatus_t cudnnNormalizationForwardInference(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnNormalizationForwardTraining(
+// cudnnNormalizationForwardInference with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnNormalizationForwardInference(
+    cudnnHandle_t handle,
+    cudnnNormMode_t mode,
+    cudnnNormOps_t normOps,
+    cudnnNormAlgo_t algo,
+    const void *alpha,
+    const void *beta,
+    const cudnnTensorDescriptor_t xDesc,
+    const void *x,
+    const cudnnTensorDescriptor_t normScaleBiasDesc,
+    const void *normScale,
+    const void *normBias,
+    const cudnnTensorDescriptor_t normMeanVarDesc,
+    const void *estimatedMean,
+    const void *estimatedVariance,
+    double epsilon,
+    const cudnnTensorDescriptor_t zDesc,
+    const void *z,
+    const cudnnActivationDescriptor_t actDesc,
+    const cudnnTensorDescriptor_t yDesc,
+    void *y,
+    void * workspace,
+    size_t workspaceSizeInBytes)
+{
+  VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, estimatedMean, estimatedVariance, z, y, workspace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* normScale_s = st.in(normScaleBiasDesc, normScale);
+    const void* normBias_s = st.in(normScaleBiasDesc, normBias);
+    const void* estimatedMean_s = st.in(normMeanVarDesc, estimatedMean);
+    const void* estimatedVariance_s = st.in(normMeanVarDesc, estimatedVariance);
+    const void* z_s = st.in(zDesc, z);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnNormalizationForwardInference(handle, mode, normOps, algo, alpha, beta, st.view(xDesc), x_s, st.view(normScaleBiasDesc), normScale_s, normBias_s, st.view(normMeanVarDesc), estimatedMean_s, estimatedVariance_s, epsilon, st.view(zDesc), z_s, actDesc, st.view(yDesc), y_s, workspace, workspaceSizeInBytes));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnNormalizationForwardTraining(
     cudnnHandle_t /*handle*/,
     cudnnNormMode_t mode,
     cudnnNormOps_t normOps,
@@ -265,7 +304,52 @@ cudnnStatus_t cudnnNormalizationForwardTraining(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnNormalizationBackward(
+// cudnnNormalizationForwardTraining with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnNormalizationForwardTraining(
+    cudnnHandle_t handle,
+    cudnnNormMode_t mode,
+    cudnnNormOps_t normOps,
+    cudnnNormAlgo_t algo,
+    const void *alpha,
+    const void *beta,
+    const cudnnTensorDescriptor_t xDesc,
+    const void *x,
+    const cudnnTensorDescriptor_t normScaleBiasDesc,
+    const void *normScale,
+    const void *normBias,
+    double exponentialAverageFactor,
+    const cudnnTensorDescriptor_t normMeanVarDesc,
+    void *resultRunningMean,
+    void *resultRunningVariance,
+    double epsilon,
+    void *resultSaveMean,
+    void *resultSaveInvVariance,
+    const cudnnActivationDescriptor_t actDesc,
+    const cudnnTensorDescriptor_t zDesc,
+    const void * z,
+    const cudnnTensorDescriptor_t yDesc,
+    void *y,
+    void * workspace,
+    size_t workspaceSizeInBytes,
+    void * reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance, y, z, workspace, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* normScale_s = st.in(normScaleBiasDesc, normScale);
+    const void* normBias_s = st.in(normScaleBiasDesc, normBias);
+    void* resultRunningMean_s = st.out(normMeanVarDesc, resultRunningMean);
+    void* resultRunningVariance_s = st.out(normMeanVarDesc, resultRunningVariance);
+    void* resultSaveMean_s = st.out(normMeanVarDesc, resultSaveMean);
+    void* resultSaveInvVariance_s = st.out(normMeanVarDesc, resultSaveInvVariance);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnNormalizationForwardTraining(handle, mode, normOps, algo, alpha, beta, st.view(xDesc), x_s, st.view(normScaleBiasDesc), normScale_s, normBias_s, exponentialAverageFactor, st.view(normMeanVarDesc), resultRunningMean_s, resultRunningVariance_s, epsilon, resultSaveMean_s, resultSaveInvVariance_s, actDesc, zDesc, z, st.view(yDesc), y_s, workspace, workspaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnNormalizationBackward(
     cudnnHandle_t /*handle*/,
     cudnnNormMode_t mode,
     cudnnNormOps_t /*normOps*/,
@@ -397,5 +481,56 @@ cudnnStatus_t cudnnNormalizationBackward(
     (void)normScaleBiasDesc; (void)dxDesc; (void)normBias;
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnNormalizationBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnNormalizationBackward(
+    cudnnHandle_t handle,
+    cudnnNormMode_t mode,
+    cudnnNormOps_t normOps,
+    cudnnNormAlgo_t algo,
+    const void *alphaDataDiff,
+    const void *betaDataDiff,
+    const void *alphaParamDiff,
+    const void *betaParamDiff,
+    const cudnnTensorDescriptor_t xDesc,
+    const void *x,
+    const cudnnTensorDescriptor_t yDesc,
+    const void * y,
+    const cudnnTensorDescriptor_t dyDesc,
+    const void *dy,
+    const cudnnTensorDescriptor_t dzDesc,
+    void * dz,
+    const cudnnTensorDescriptor_t dxDesc,
+    void *dx,
+    const cudnnTensorDescriptor_t normScaleBiasDesc,
+    const void *normScale,
+    const void *normBias,
+    void *resultBnScaleDiff,
+    void *resultBnBiasDiff,
+    double epsilon,
+    const cudnnTensorDescriptor_t savedMeanVarDesc,
+    const void *savedMean,
+    const void *savedInvVariance,
+    const cudnnActivationDescriptor_t actDesc,
+    void * workspace,
+    size_t workspaceSizeInBytes,
+    void * reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, normScale, normBias, resultBnScaleDiff, resultBnBiasDiff, savedMean, savedInvVariance, y, dz, workspace, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    const void* normScale_s = st.in(normScaleBiasDesc, normScale);
+    const void* normBias_s = st.in(normScaleBiasDesc, normBias);
+    void* resultBnScaleDiff_s = st.out(normScaleBiasDesc, resultBnScaleDiff);
+    void* resultBnBiasDiff_s = st.out(normScaleBiasDesc, resultBnBiasDiff);
+    const void* savedMean_s = st.in(savedMeanVarDesc, savedMean);
+    const void* savedInvVariance_s = st.in(savedMeanVarDesc, savedInvVariance);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnNormalizationBackward(handle, mode, normOps, algo, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, st.view(xDesc), x_s, yDesc, y, st.view(dyDesc), dy_s, dzDesc, dz, st.view(dxDesc), dx_s, st.view(normScaleBiasDesc), normScale_s, normBias_s, resultBnScaleDiff_s, resultBnBiasDiff_s, epsilon, st.view(savedMeanVarDesc), savedMean_s, savedInvVariance_s, actDesc, workspace, workspaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+}
+
 
 } // extern "C"

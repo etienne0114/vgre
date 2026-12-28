@@ -13,13 +13,14 @@
 // Minimal type declarations matching cudnn_internal.h / cudnn_spatial_tf.cpp
 typedef int  cudnnStatus_t;
 typedef void* cudnnHandle_t;
-struct TensorDesc { int n,c,h,w; int dtype; int fmt; };
 static constexpr cudnnStatus_t CUDNN_STATUS_SUCCESS = 0;
 
 struct SpatialTfDesc;
 typedef SpatialTfDesc* cudnnSpatialTransformerDescriptor_t;
 
 extern "C" {
+cudnnStatus_t cudnnCreateTensorDescriptor(void**);
+cudnnStatus_t cudnnSetTensor4dDescriptor(void*, int fmt, int dtype, int n, int c, int h, int w);
 cudnnStatus_t cudnnCreateSpatialTransformerDescriptor(cudnnSpatialTransformerDescriptor_t*);
 cudnnStatus_t cudnnDestroySpatialTransformerDescriptor(cudnnSpatialTransformerDescriptor_t);
 cudnnStatus_t cudnnSetSpatialTransformerNdDescriptor(cudnnSpatialTransformerDescriptor_t,
@@ -66,6 +67,14 @@ int test_identity_grid() {
     return 0;
 }
 
+// A packed NCHW float tensor descriptor (made through the API: its layout is the shim's own).
+static void* tensorDesc(int n, int c, int h, int w) {
+    void* d = nullptr;
+    cudnnCreateTensorDescriptor(&d);
+    cudnnSetTensor4dDescriptor(d, 0, 0, n, c, h, w);
+    return d;
+}
+
 // ── 2. Sampler forward: identity transform on 3×3 ─────────────────────────
 int test_sampler_forward_identity() {
     cudnnSpatialTransformerDescriptor_t st = nullptr;
@@ -78,12 +87,12 @@ int test_sampler_forward_identity() {
     float grid[3*3*2] = {};
     cudnnSpatialTfGridGeneratorForward(nullptr, st, theta, grid);
 
-    TensorDesc xDesc = {1,1,3,3,0,0};
-    TensorDesc yDesc = {1,1,3,3,0,0};
+    void* xDesc = tensorDesc(1, 1, 3, 3);
+    void* yDesc = tensorDesc(1, 1, 3, 3);
     float y[9] = {};
     float alpha = 1.f, beta = 0.f;
     cudnnStatus_t r = cudnnSpatialTfSamplerForward(nullptr, st, &alpha,
-        &xDesc, x, grid, &beta, &yDesc, y);
+        xDesc, x, grid, &beta, yDesc, y);
     if (r != CUDNN_STATUS_SUCCESS) FAIL("sampler forward failed");
 
     // Identity transform — output matches input (bilinear at exact pixel coords)
@@ -110,15 +119,15 @@ int test_sampler_backward() {
     float dgrid[8]= {};
     cudnnSpatialTfGridGeneratorForward(nullptr, st, theta, grid);
 
-    TensorDesc xDesc  = {1,1,2,2,0,0};
-    TensorDesc dxDesc = {1,1,2,2,0,0};
-    TensorDesc dyDesc = {1,1,2,2,0,0};
+    void* xDesc = tensorDesc(1, 1, 2, 2);
+    void* dxDesc = tensorDesc(1, 1, 2, 2);
+    void* dyDesc = tensorDesc(1, 1, 2, 2);
     float alpha=1.f, beta=0.f, alphaDg=1.f, betaDg=0.f;
     cudnnStatus_t r = cudnnSpatialTfSamplerBackward(nullptr, st,
-        &alpha, &xDesc, x,
-        &beta,  &dxDesc, dx,
+        &alpha, xDesc, x,
+        &beta,  dxDesc, dx,
         &alphaDg, grid, &betaDg, dgrid,
-        &dyDesc, dy);
+        dyDesc, dy);
     if (r != CUDNN_STATUS_SUCCESS) FAIL("sampler backward failed");
 
     // dx should have non-zero gradients

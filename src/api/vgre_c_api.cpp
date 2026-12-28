@@ -63,7 +63,19 @@ static int to_status(vgre::VGREResult r) {
   case vgre::VGREResult::ERR_CRYPTO:
     return VGRE_ERROR_CRYPTO;
   case vgre::VGREResult::ERR_INVALID_DEVICE:
-    return VGRE_ERROR_INVALID_VALUE; // Map to invalid value for now, or add specific C code
+    return VGRE_ERROR_INVALID_DEVICE;
+  case vgre::VGREResult::ERR_NOT_SUPPORTED:
+    return VGRE_ERROR_NOT_SUPPORTED;
+  case vgre::VGREResult::ERR_COMPILATION:
+    return VGRE_ERROR_COMPILATION;
+  case vgre::VGREResult::ERR_TIMEOUT:
+    return VGRE_ERROR_TIMEOUT;
+  case vgre::VGREResult::ERR_NOT_FOUND:
+    return VGRE_ERROR_NOT_FOUND;
+  case vgre::VGREResult::ERR_BUSY:
+    return VGRE_ERROR_BUSY;
+  case vgre::VGREResult::ERR_NETWORK:
+    return VGRE_ERROR_NETWORK;
   default:
     return VGRE_ERROR_GENERIC;
   }

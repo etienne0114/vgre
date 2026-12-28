@@ -68,7 +68,7 @@ cudnnStatus_t cudnnGetLRNDescriptor(cudnnLRNDescriptor_t desc,
 // ── Forward LRN ──────────────────────────────────────────────────────────────
 // y = x / (k + alpha/N * sum_{j in window} x_j^2)^beta
 
-cudnnStatus_t cudnnLRNCrossChannelForward(
+static cudnnStatus_t dnnImpl_cudnnLRNCrossChannelForward(
     cudnnHandle_t /*handle*/,
     cudnnLRNDescriptor_t desc,
     cudnnLRNMode_t /*mode*/,
@@ -132,10 +132,31 @@ cudnnStatus_t cudnnLRNCrossChannelForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnLRNCrossChannelForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnLRNCrossChannelForward(
+    cudnnHandle_t handle,
+    cudnnLRNDescriptor_t desc,
+    cudnnLRNMode_t mode,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha, x, beta, y);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnLRNCrossChannelForward(handle, desc, mode, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+}
+
+
 // ── Backward LRN ─────────────────────────────────────────────────────────────
 // dx = a * [ dy/scale - 2*alpha*beta/N * x * sum_{j in window}(dy[j]*x[j]/scale[j]) ] + b * dx
 
-cudnnStatus_t cudnnLRNCrossChannelBackward(
+static cudnnStatus_t dnnImpl_cudnnLRNCrossChannelBackward(
     cudnnHandle_t /*handle*/,
     cudnnLRNDescriptor_t desc,
     cudnnLRNMode_t /*mode*/,
@@ -252,5 +273,29 @@ cudnnStatus_t cudnnLRNCrossChannelBackward(
 
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnLRNCrossChannelBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnLRNCrossChannelBackward(
+    cudnnHandle_t handle,
+    cudnnLRNDescriptor_t desc,
+    cudnnLRNMode_t mode,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx,
+    const void* beta)
+{
+  VGRE_HOST_ARGS(alpha, x, dy, dx, beta);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnLRNCrossChannelBackward(handle, desc, mode, alpha, st.view(xDesc), x_s, st.view(dyDesc), dy_s, st.view(dxDesc), dx_s, beta));
+}
+
 
 } // extern "C"

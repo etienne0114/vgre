@@ -35,6 +35,12 @@ extern "C" {
 #define VGRE_ERROR_AUTH_FAILED -7
 #define VGRE_ERROR_CRYPTO -8
 #define VGRE_ERROR_NOT_SUPPORTED -9
+#define VGRE_ERROR_INVALID_DEVICE -10
+#define VGRE_ERROR_COMPILATION -11
+#define VGRE_ERROR_TIMEOUT -12
+#define VGRE_ERROR_NOT_FOUND -13
+#define VGRE_ERROR_BUSY -14
+#define VGRE_ERROR_NETWORK -15
 #define VGRE_ERROR_GENERIC -99
 
 /* ── Memcpy direction ───────────────────────────────────────────────────────

@@ -4,6 +4,53 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-28 — cuDNN reads tensors as their descriptors say; CTC on cuDNN's own ABI
+
+- The legacy cuDNN calls read every tensor as packed NCHW `float`, whatever its descriptor:
+  NHWC, strided, `half` and `bfloat16` tensors gave wrong results without an error, and the
+  `Ex` / `Nd` descriptor calls did not exist. Tensor descriptors now hold their dims and strides
+  (`cudnnSetTensor4dDescriptorEx`, `cudnnSet/GetTensorNdDescriptor(Ex)`,
+  `cudnnGetTensorSizeInBytes`, `cudnnDeriveBNTensorDescriptor`; `cudnnGetTensor4dDescriptor`
+  reports the real strides), filters their format (`cudnnSet/GetFilterNdDescriptor`,
+  `cudnnGetFilterSizeInBytes`; NHWC filters are KRSC), convolutions and pooling 1 to 3 spatial
+  dims (`cudnnSet/GetConvolutionNdDescriptor`, `cudnnGetConvolutionNdForwardOutputDim`,
+  `cudnnSet/GetPoolingNdDescriptor`, `cudnnGetPoolingNdForwardOutputDim`).
+- A stage (`DnnStage`, `cudnn_internal.h`) in front of the 46 data calls hands each operation
+  its tensors packed — a tensor already in that form is used in place, any other copied in and
+  the outputs copied back to the caller's layout — and `half` / `bfloat16` as `float` (cuDNN
+  computes those in float too). A type an operation does not implement (`double`) returns
+  `CUDNN_STATUS_NOT_SUPPORTED` with the outputs untouched. `cudnnTransformTensor` is now a
+  real layout and type conversion.
+- `CUDNN_CONVOLUTION` mode (filter flipped) was taken as cross-correlation: the stage now flips
+  the filter, and the filter gradient back. 3-d convolution (forward, backward data and filter,
+  groups, dilation) and 3-d pooling (max, both averages, NaN propagation) on 5-d tensors; 1-d on
+  3-d tensors. A convolution or pooling descriptor whose spatial dims do not match the tensor's
+  is refused.
+- `cudnnCTCLoss` had an invented signature (`ctcDesc` third from the end, a blank label set
+  through `cudnnSetCTCLossDescriptor`), so a program built against cuDNN's header passed its
+  `costs` as the descriptor. It now has cuDNN's (`cudnnCTCLoss`, `cudnnCTCLoss_v8`,
+  `cudnnGetCTCLossWorkspaceSize(_v8)`, the descriptor setters `Ex`/`_v8`/`_v9`): blank 0,
+  labels concatenated across the batch (each sample read its labels at `b * L`, wrong for unequal
+  lengths), `CUDNN_LOSS_NORMALIZATION_SOFTMAX`, an infeasible sample's infinite loss with zero
+  or skipped gradient, gradients past a sample's input length zero, and the posterior computed
+  as `exp(log α + log β - log p)` (it was the ratio of two exponentials that underflow on long
+  sequences).
+- Tests: `test_cudnn_layouts` (descriptors; NHWC / padded-stride activation, softmax, transform;
+  NHWC + KRSC convolution, `CUDNN_CONVOLUTION` and its filter gradient, half and bfloat16
+  against float; double refused; 3-d convolution against a direct sum and its two gradients by
+  adjointness; 1-d convolution; 3-d pooling in each mode; NHWC half batch normalization) and
+  `test_cudnn_ctc_loss` (a batch of three against a brute-force sum over every alignment,
+  SOFTMAX gradients against central differences, the infeasible sample, strided and half
+  tensors). Mutations — no copy-back, no flip, a dropped dilation, the wrong average divisor,
+  NHWC strides, per-sample label offsets, the occupancy scale — each fail them. Two tests that
+  passed `CUDNN_CONVOLUTION` expecting a cross-correlation now pass `CUDNN_CROSS_CORRELATION`;
+  two that built descriptors as structs of their own use the API.
+- Also: the C API's status codes for an invalid device, a compilation failure, a timeout, a
+  missing object, a busy device and a network error (`VGRE_ERROR_INVALID_DEVICE` … `NETWORK`,
+  -10 … -15; they were `INVALID_VALUE` or `GENERIC`); `cudaGetTextureObjectResourceDesc` /
+  `TextureDesc` / `ResourceViewDesc` return the descriptors the object was created with (they
+  returned `cudaErrorNotSupported`); the cuDNN backend's signal operation copies strided tensors.
+
 ## 2026-12-22 — Metal: contended 64-bit atomics aggregated per SIMD-group
 
 - A locked 64-bit atomic (min, max, exchange, CAS, a used old value) in device memory took the

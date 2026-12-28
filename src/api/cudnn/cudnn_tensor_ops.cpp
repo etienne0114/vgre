@@ -6,7 +6,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnOpTensor(
+static cudnnStatus_t dnnImpl_cudnnOpTensor(
     cudnnHandle_t,
     cudnnOpTensorDescriptor_t opDesc,
     const void* alpha1,
@@ -56,6 +56,30 @@ cudnnStatus_t cudnnOpTensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnOpTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnOpTensor(
+    cudnnHandle_t u0,
+    cudnnOpTensorDescriptor_t opDesc,
+    const void* alpha1,
+    cudnnTensorDescriptor_t aDesc,
+    const void* A,
+    const void* alpha2,
+    cudnnTensorDescriptor_t bDesc,
+    const void* B,
+    const void* beta,
+    cudnnTensorDescriptor_t cDesc,
+    void* C)
+{
+  VGRE_HOST_ARGS(alpha1, A, alpha2, B, beta, C);
+    DnnStage st(DnnStage::kFloats);
+    const void* A_s = st.in(aDesc, A);
+    const void* B_s = st.in(bDesc, B);
+    void* C_s = st.out(cDesc, C);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnOpTensor(u0, opDesc, alpha1, st.view(aDesc), A_s, alpha2, st.view(bDesc), B_s, beta, st.view(cDesc), C_s));
+}
+
+
 cudnnStatus_t cudnnGetReductionWorkspaceSize(
     cudnnHandle_t,
     cudnnReduceTensorDescriptor_t,
@@ -69,7 +93,7 @@ cudnnStatus_t cudnnGetReductionWorkspaceSize(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnReduceTensor(
+static cudnnStatus_t dnnImpl_cudnnReduceTensor(
     cudnnHandle_t,
     cudnnReduceTensorDescriptor_t reduceDesc,
     void* /*indices*/, size_t /*indicesSizeInBytes*/,
@@ -230,7 +254,31 @@ cudnnStatus_t cudnnReduceTensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnTransformTensor(
+// cudnnReduceTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnReduceTensor(
+    cudnnHandle_t u0,
+    cudnnReduceTensorDescriptor_t reduceDesc,
+    void* indices,
+    size_t indicesSizeInBytes,
+    void* workspace,
+    size_t workspaceSizeInBytes,
+    const void* alpha,
+    cudnnTensorDescriptor_t aDesc,
+    const void* A,
+    const void* beta,
+    cudnnTensorDescriptor_t cDesc,
+    void* C)
+{
+  VGRE_HOST_ARGS(alpha, A, beta, C, indices, workspace);
+    DnnStage st(DnnStage::kFloats);
+    const void* A_s = st.in(aDesc, A);
+    void* C_s = st.out(cDesc, C);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnReduceTensor(u0, reduceDesc, indices, indicesSizeInBytes, workspace, workspaceSizeInBytes, alpha, st.view(aDesc), A_s, beta, st.view(cDesc), C_s));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnTransformTensor(
     cudnnHandle_t,
     const void* alpha,
     cudnnTensorDescriptor_t xDesc, const void* x,
@@ -261,11 +309,30 @@ cudnnStatus_t cudnnTransformTensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnTransformTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnTransformTensor(
+    cudnnHandle_t u0,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha, x, beta, y);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnTransformTensor(u0, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+}
+
+
 // ── cudnnAddTensor ─────────────────────────────────────────────────────────────
 // y = alpha * A + beta * y  (A is broadcast to match y's N/H/W dimensions)
 // Typical use: bias addition where A=(1,C,1,1) and y=(N,C,H,W).
 
-cudnnStatus_t cudnnAddTensor(
+static cudnnStatus_t dnnImpl_cudnnAddTensor(
     cudnnHandle_t /*handle*/,
     const void* alpha,
     cudnnTensorDescriptor_t aDesc, const void* A,
@@ -307,9 +374,28 @@ cudnnStatus_t cudnnAddTensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnAddTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnAddTensor(
+    cudnnHandle_t handle,
+    const void* alpha,
+    cudnnTensorDescriptor_t aDesc,
+    const void* A,
+    const void* beta,
+    cudnnTensorDescriptor_t cDesc,
+    void* C)
+{
+  VGRE_HOST_ARGS(alpha, A, beta, C);
+    DnnStage st(DnnStage::kFloats);
+    const void* A_s = st.in(aDesc, A);
+    void* C_s = st.out(cDesc, C);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnAddTensor(handle, alpha, st.view(aDesc), A_s, beta, st.view(cDesc), C_s));
+}
+
+
 // ── cudnnScaleTensor ──────────────────────────────────────────────────────────
 // Multiply every element of y in-place by alpha.
-cudnnStatus_t cudnnScaleTensor(
+static cudnnStatus_t dnnImpl_cudnnScaleTensor(
     cudnnHandle_t /*handle*/,
     cudnnTensorDescriptor_t yDesc, void* y,
     const void* alpha)
@@ -330,9 +416,24 @@ cudnnStatus_t cudnnScaleTensor(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnScaleTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnScaleTensor(
+    cudnnHandle_t handle,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    const void* alpha)
+{
+  VGRE_HOST_ARGS(y, alpha);
+    DnnStage st(DnnStage::kFloats);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnScaleTensor(handle, st.view(yDesc), y_s, alpha));
+}
+
+
 // ── cudnnSetTensor ────────────────────────────────────────────────────────────
 // Set every element of y to the scalar value pointed to by valuePtr.
-cudnnStatus_t cudnnSetTensor(
+static cudnnStatus_t dnnImpl_cudnnSetTensor(
     cudnnHandle_t /*handle*/,
     cudnnTensorDescriptor_t yDesc, void* y,
     const void* valuePtr)
@@ -352,5 +453,20 @@ cudnnStatus_t cudnnSetTensor(
 
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnSetTensor with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnSetTensor(
+    cudnnHandle_t handle,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    const void* valuePtr)
+{
+  VGRE_HOST_ARGS(y, valuePtr);
+    DnnStage st(DnnStage::kFloats);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnSetTensor(handle, st.view(yDesc), y_s, valuePtr));
+}
+
 
 } // extern "C"

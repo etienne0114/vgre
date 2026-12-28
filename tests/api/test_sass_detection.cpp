@@ -260,15 +260,35 @@ int main() {
         Api::cudaResourceDesc queriedResource{};
         Api::cudaTextureDesc queriedTexture{};
         Api::CUDA_RESOURCE_VIEW_DESC queriedView{};
-        CHECK(cudaGetTextureObjectResourceDesc(&queriedResource, object) ==
-                  vgre::api::cudaErrorNotSupported &&
-              cudaGetTextureObjectTextureDesc(&queriedTexture, object) ==
-                  vgre::api::cudaErrorNotSupported &&
-              cudaGetTextureObjectResourceViewDesc(&queriedView, object) ==
-                  vgre::api::cudaErrorNotSupported,
-              "texture introspection rejects descriptors it cannot reconstruct exactly");
+        CHECK(cudaGetTextureObjectResourceDesc(&queriedResource, object) == vgre::api::cudaSuccess &&
+                  std::memcmp(&queriedResource, &resource, sizeof resource) == 0,
+              "texture introspection returns the resource descriptor it was created with");
+        CHECK(cudaGetTextureObjectTextureDesc(&queriedTexture, object) == vgre::api::cudaSuccess &&
+                  std::memcmp(&queriedTexture, &texture, sizeof texture) == 0,
+              "texture introspection returns the texture descriptor it was created with");
+        CHECK(cudaGetTextureObjectResourceViewDesc(&queriedView, object) == vgre::api::cudaErrorInvalidValue,
+              "an object created without a resource view has none to return");
         CHECK(cudaDestroyTextureObject(object) == vgre::api::cudaSuccess,
               "texture object destruction succeeds after introspection");
+        CHECK(cudaGetTextureObjectResourceDesc(&queriedResource, object) == vgre::api::cudaErrorInvalidValue,
+              "destroyed texture handles are rejected by introspection");
+        texture.addressMode[0] = 1;   // clamp
+        texture.filterMode = 0;
+        Api::CUDA_RESOURCE_VIEW_DESC view{};
+        view.width = 1;
+        view.lastMipmapLevel = 0;
+        Api::cudaTextureObject_t viewed = 0;
+        CHECK(cudaCreateTextureObject(&viewed, &resource, &texture, &view) == vgre::api::cudaSuccess,
+              "texture object with a resource view");
+        Api::CUDA_RESOURCE_VIEW_DESC back{};
+        std::memset(&back, 0x5a, sizeof back);
+        CHECK(cudaGetTextureObjectResourceViewDesc(&back, viewed) == vgre::api::cudaSuccess &&
+                  back.width == 1 && back.height == 0 && back.reserved[0] == 0x5a5a5a5au,
+              "the resource view comes back as given (the runtime struct: reserved words untouched)");
+        CHECK(cudaGetTextureObjectTextureDesc(&queriedTexture, viewed) == vgre::api::cudaSuccess &&
+                  queriedTexture.addressMode[0] == 1,
+              "each object keeps its own texture descriptor");
+        cudaDestroyTextureObject(viewed);
     }
 
     {

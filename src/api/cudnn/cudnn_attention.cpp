@@ -6,7 +6,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnMultiHeadAttnForward(
+static cudnnStatus_t dnnImpl_cudnnMultiHeadAttnForward(
     cudnnHandle_t,
     cudnnMultiHeadAttnDescriptor_t attnDesc,
     int seqLen, int batchSize,
@@ -107,6 +107,35 @@ cudnnStatus_t cudnnMultiHeadAttnForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnMultiHeadAttnForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnMultiHeadAttnForward(
+    cudnnHandle_t u0,
+    cudnnMultiHeadAttnDescriptor_t attnDesc,
+    int seqLen,
+    int batchSize,
+    const void* weights,
+    cudnnTensorDescriptor_t qDesc,
+    const void* q,
+    cudnnTensorDescriptor_t kDesc,
+    const void* k,
+    cudnnTensorDescriptor_t vDesc,
+    const void* v,
+    cudnnTensorDescriptor_t oDesc,
+    void* o,
+    void* workspace,
+    size_t workspaceSizeInBytes)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), weights, q, k, v, o, workspace);
+    DnnStage st(DnnStage::kF32);
+    const void* q_s = st.in(qDesc, q);
+    const void* k_s = st.in(kDesc, k);
+    const void* v_s = st.in(vDesc, v);
+    void* o_s = st.out(oDesc, o);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnMultiHeadAttnForward(u0, attnDesc, seqLen, batchSize, weights, st.view(qDesc), q_s, st.view(kDesc), k_s, st.view(vDesc), v_s, st.view(oDesc), o_s, workspace, workspaceSizeInBytes));
+}
+
+
 // Backward through attention: full gradient through softmax(Q·K^T·scale)·V.
 //
 // Forward recap (per batch b, query position tq):
@@ -126,7 +155,7 @@ cudnnStatus_t cudnnMultiHeadAttnForward(
 //   dQ_proj = scale · dS · K_proj
 //   dK_proj = scale · dS^T · Q_proj
 //   dq      = Wq^T · dQ_proj + Wk^T · dK_proj + Wv^T · dV_proj
-cudnnStatus_t cudnnMultiHeadAttnBackwardData(
+static cudnnStatus_t dnnImpl_cudnnMultiHeadAttnBackwardData(
     cudnnHandle_t,
     cudnnMultiHeadAttnDescriptor_t attnDesc,
     int seqLen, int batchSize,
@@ -288,6 +317,44 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardData(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnMultiHeadAttnBackwardData with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnMultiHeadAttnBackwardData(
+    cudnnHandle_t u0,
+    cudnnMultiHeadAttnDescriptor_t attnDesc,
+    int seqLen,
+    int batchSize,
+    const void* weights,
+    cudnnTensorDescriptor_t qDesc,
+    const void* q,
+    cudnnTensorDescriptor_t kDesc,
+    const void* k,
+    cudnnTensorDescriptor_t vDesc,
+    const void* v,
+    cudnnTensorDescriptor_t doDesc,
+    const void* do_,
+    cudnnTensorDescriptor_t dqDesc,
+    void* dq,
+    cudnnTensorDescriptor_t dkDesc,
+    void* dk,
+    cudnnTensorDescriptor_t dvDesc,
+    void* dv,
+    void* workspace,
+    size_t workspaceSizeInBytes)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), weights, q, k, v, do_, dq, dk, dv, workspace);
+    DnnStage st(DnnStage::kF32);
+    const void* q_s = st.in(qDesc, q);
+    const void* k_s = st.in(kDesc, k);
+    const void* v_s = st.in(vDesc, v);
+    const void* do__s = st.in(doDesc, do_);
+    void* dq_s = st.out(dqDesc, dq);
+    void* dk_s = st.out(dkDesc, dk);
+    void* dv_s = st.out(dvDesc, dv);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnMultiHeadAttnBackwardData(u0, attnDesc, seqLen, batchSize, weights, st.view(qDesc), q_s, st.view(kDesc), k_s, st.view(vDesc), v_s, st.view(doDesc), do__s, st.view(dqDesc), dq_s, st.view(dkDesc), dk_s, st.view(dvDesc), dv_s, workspace, workspaceSizeInBytes));
+}
+
+
 // Correct backward through all MHA weight matrices.
 //
 // Algorithm (same notation as BackwardData above):
@@ -310,7 +377,7 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardData(
 //     dbq[j]   += Σ_{b,t} dQp[b,t,j]
 //     dWk[j,i] += Σ_{b,t} k[b,t,i] · dKp[b,t,j]
 //     dbk[j]   += Σ_{b,t} dKp[b,t,j]
-cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(
+static cudnnStatus_t dnnImpl_cudnnMultiHeadAttnBackwardWeights(
     cudnnHandle_t,
     cudnnMultiHeadAttnDescriptor_t attnDesc,
     int seqLen, int batchSize,
@@ -483,5 +550,34 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(
     (void)qDesc; (void)kDesc; (void)vDesc; (void)doDesc;
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnMultiHeadAttnBackwardWeights with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(
+    cudnnHandle_t u0,
+    cudnnMultiHeadAttnDescriptor_t attnDesc,
+    int seqLen,
+    int batchSize,
+    cudnnTensorDescriptor_t qDesc,
+    const void* q,
+    cudnnTensorDescriptor_t kDesc,
+    const void* k,
+    cudnnTensorDescriptor_t vDesc,
+    const void* v,
+    cudnnTensorDescriptor_t doDesc,
+    const void* do_,
+    void* dw,
+    void* workspace,
+    size_t workspaceSizeInBytes)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), q, k, v, do_, dw, workspace);
+    DnnStage st(DnnStage::kF32);
+    const void* q_s = st.in(qDesc, q);
+    const void* k_s = st.in(kDesc, k);
+    const void* v_s = st.in(vDesc, v);
+    const void* do__s = st.in(doDesc, do_);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnMultiHeadAttnBackwardWeights(u0, attnDesc, seqLen, batchSize, st.view(qDesc), q_s, st.view(kDesc), k_s, st.view(vDesc), v_s, st.view(doDesc), do__s, dw, workspace, workspaceSizeInBytes));
+}
+
 
 } // extern "C"

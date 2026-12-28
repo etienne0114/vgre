@@ -14,7 +14,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnSoftmaxForward(cudnnHandle_t,
+static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(cudnnHandle_t,
     int algo, int mode,
     const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
     const void* beta,  cudnnTensorDescriptor_t yDesc, void* y)
@@ -77,7 +77,28 @@ cudnnStatus_t cudnnSoftmaxForward(cudnnHandle_t,
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnSoftmaxBackward(cudnnHandle_t,
+// cudnnSoftmaxForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnSoftmaxForward(
+    cudnnHandle_t u0,
+    int algo,
+    int mode,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha, x, beta, y);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnSoftmaxForward(u0, algo, mode, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
     int algo, int mode,
     const void* alpha,
     cudnnTensorDescriptor_t yDesc, const void* y,
@@ -158,5 +179,29 @@ cudnnStatus_t cudnnSoftmaxBackward(cudnnHandle_t,
     }
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnSoftmaxBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnSoftmaxBackward(
+    cudnnHandle_t u0,
+    int algo,
+    int mode,
+    const void* alpha,
+    cudnnTensorDescriptor_t yDesc,
+    const void* y,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    const void* beta,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx)
+{
+  VGRE_HOST_ARGS(alpha, y, dy, beta, dx);
+    DnnStage st(DnnStage::kFloats);
+    const void* y_s = st.in(yDesc, y);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnSoftmaxBackward(u0, algo, mode, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, beta, st.view(dxDesc), dx_s));
+}
+
 
 } // extern "C"

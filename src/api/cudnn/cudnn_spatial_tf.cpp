@@ -102,7 +102,7 @@ cudnnStatus_t cudnnSpatialTfGridGeneratorForward(
 // ── Sampler forward: bilinear interpolation ───────────────────────────────────
 // y[n,c,h_out,w_out] = alpha * bilinear(x[n,c,:,:], grid[n,h_out,w_out]) + beta * y
 
-cudnnStatus_t cudnnSpatialTfSamplerForward(
+static cudnnStatus_t dnnImpl_cudnnSpatialTfSamplerForward(
     cudnnHandle_t /*handle*/,
     cudnnSpatialTransformerDescriptor_t stDesc,
     const void* alpha_ptr,
@@ -161,12 +161,35 @@ cudnnStatus_t cudnnSpatialTfSamplerForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnSpatialTfSamplerForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnSpatialTfSamplerForward(
+    cudnnHandle_t handle,
+    cudnnSpatialTransformerDescriptor_t stDesc,
+    const void* alpha_ptr,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* grid,
+    const void* beta_ptr,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha_ptr, x, grid, beta_ptr, y);
+    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (yDesc && ((const TensorDesc*)yDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    DnnStage st(DnnStage::kF32);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnSpatialTfSamplerForward(handle, stDesc, alpha_ptr, st.view(xDesc), x_s, grid, beta_ptr, st.view(yDesc), y_s));
+}
+
+
 // ── Sampler backward ──────────────────────────────────────────────────────────
 // Computes dx (input gradient) and dgrid (grid coordinate gradient).
 // dx scatter-adds bilinear-weighted dy.
 // dgrid accumulates dy * d(bilinear)/d(gx) and d(bilinear)/d(gy).
 
-cudnnStatus_t cudnnSpatialTfSamplerBackward(
+static cudnnStatus_t dnnImpl_cudnnSpatialTfSamplerBackward(
     cudnnHandle_t /*handle*/,
     cudnnSpatialTransformerDescriptor_t stDesc,
     const void* alpha_ptr,
@@ -262,5 +285,35 @@ cudnnStatus_t cudnnSpatialTfSamplerBackward(
     }
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnSpatialTfSamplerBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnSpatialTfSamplerBackward(
+    cudnnHandle_t handle,
+    cudnnSpatialTransformerDescriptor_t stDesc,
+    const void* alpha_ptr,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta_ptr,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx,
+    const void* alphaDgrid_ptr,
+    const void* grid,
+    const void* betaDgrid_ptr,
+    void* dgrid,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy)
+{
+  VGRE_HOST_ARGS(alpha_ptr, x, beta_ptr, dx, alphaDgrid_ptr, grid, betaDgrid_ptr, dgrid, dy);
+    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (dxDesc && ((const TensorDesc*)dxDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (dyDesc && ((const TensorDesc*)dyDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+    DnnStage st(DnnStage::kF32);
+    const void* x_s = st.in(xDesc, x);
+    void* dx_s = st.out(dxDesc, dx);
+    const void* dy_s = st.in(dyDesc, dy);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnSpatialTfSamplerBackward(handle, stDesc, alpha_ptr, st.view(xDesc), x_s, beta_ptr, st.view(dxDesc), dx_s, alphaDgrid_ptr, grid, betaDgrid_ptr, dgrid, st.view(dyDesc), dy_s));
+}
+
 
 } // extern "C"

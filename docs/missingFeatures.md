@@ -22,8 +22,12 @@ Background and research basis: [`zeroBurdenRoadmap.md`](zeroBurdenRoadmap.md) §
 
 ## 2. Breadth — in-tree, buildable now
 
-No breadth items are currently open. Delivered model architectures and execution paths are
-listed in [`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`CHANGELOG.md`](CHANGELOG.md).
+Delivered model architectures and execution paths are listed in
+[`PROJECT_STATUS.md`](PROJECT_STATUS.md) and [`CHANGELOG.md`](CHANGELOG.md).
+
+| # | Item | Current state | Remaining work |
+|---|---|---|---|
+| 2.1 | **Drop-in ABI of the library shims** (intercept mode runs binaries built against NVIDIA's headers) | A comparison of every exported function with NVIDIA's CUDA 12.8 / 13 and cuDNN 9.19 headers (argument count, width and class; 2026-12-28) found signatures that differ — an unrelated argument read, or a 64-bit handle written into an `int` — in cuFFT (the `cufftHandle` is 64-bit; NVIDIA's is `int`), cuBLAS (`trmm` without its out-of-place `C`, `RotEx`), cuBLASLt (version getters), cuSOLVER (the 64-bit `cusolverDnX*` taking `int`), cuSPARSE (generic `SpMV` / `SpVV` / `Axpby` / `Gather` / `Scatter` / `Rot` / `CreateBsr`), NCCL (`ncclGetLastError`), cuDNN (multi-head attention, divisive normalization, LRN backward, the normalization calls, `cudnnGetVersion`, the backend API's enum numbering), the runtime API (graph node calls with an extra graph argument, `cudaGraphInstantiate`, `cudaGraphExecUpdate`, `cudaStreamGetCaptureInfo`, `cudaMemPoolCreate`, `cudaMallocMipmappedArray`, `cudaGraphExecGetFlags`) and the driver API (the `_v2` symbols `cuda.h` calls — `cuMemAlloc_v2`, `cuCtxCreate_v2`, … — are not exported; `cuMemcpyPeer` takes ints for its contexts). cuDNN's CTC loss is fixed. | Each library on NVIDIA's signatures, with the old ones kept where VGRE's own code calls them; a test per fixed call. |
 
 ## 3. Real GPU execution
 

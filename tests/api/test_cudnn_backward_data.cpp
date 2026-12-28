@@ -110,7 +110,7 @@ static bool runTest(
     cudnnCreateFilterDescriptor(&wDesc);
     cudnnSetFilter4dDescriptor(wDesc, CUDNN_DATA_FLOAT, CUDNN_TENSOR_NCHW, K,C,R,S);
     cudnnCreateConvolutionDescriptor(&convDesc);
-    cudnnSetConvolution2dDescriptor(convDesc, pad_h,pad_w,str_h,str_w,1,1,0,CUDNN_DATA_FLOAT);
+    cudnnSetConvolution2dDescriptor(convDesc, pad_h,pad_w,str_h,str_w,1,1,1 /* CUDNN_CROSS_CORRELATION */,CUDNN_DATA_FLOAT);
 
     float alpha = 1.0f, beta = 0.0f;
     auto r = cudnnConvolutionBackwardData(handle, &alpha, wDesc, w.data(),

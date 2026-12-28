@@ -10,9 +10,8 @@
  *         cudaBindTexture / cudaUnbindTexture / cudaBindTextureToArray /
  *         cudaBindTexture2D / cudaBindSurfaceToArray (legacy).
  *
- * VGRE's TextureManager stores TextureObject descriptors that contain all the
- * metadata needed to reconstruct the resource desc, texture desc, and resource
- * view desc.
+ * The descriptors a texture or surface object was created with are kept beside it
+ * and returned as given by the introspection calls.
  */
 
 #include "vgre/api/cuda_interceptor.h"
@@ -20,6 +19,7 @@
 #include "vgre/core/runtime_engine.h"
 #include "vgre/common/logger.h"
 
+#include <cstddef>
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
@@ -33,6 +33,28 @@ using cudaSurfaceObject_t = vgre::api::CUDAInterceptor::cudaSurfaceObject_t;
 namespace {
 std::mutex g_surfaceResourceDescMutex;
 std::unordered_map<cudaSurfaceObject_t, cudaResourceDesc> g_surfaceResourceDescs;
+
+// The descriptors a texture object was created with, returned by the introspection calls.
+// A resource view is the runtime API's cudaResourceViewDesc: CUDA_RESOURCE_VIEW_DESC up to
+// its reserved words, which only the driver API's struct has.
+using ViewDesc = CUDAInterceptor::CUDA_RESOURCE_VIEW_DESC;
+constexpr size_t kViewBytes = offsetof(ViewDesc, reserved);
+struct TextureDescs {
+    cudaResourceDesc res;
+    cudaTextureDesc tex;
+    bool hasView = false;
+    unsigned char view[kViewBytes];
+};
+std::mutex g_textureDescMutex;
+std::unordered_map<cudaTextureObject_t, TextureDescs> g_textureDescs;
+
+bool textureDescs(cudaTextureObject_t t, TextureDescs &out) {
+    std::lock_guard<std::mutex> lock(g_textureDescMutex);
+    auto it = g_textureDescs.find(t);
+    if (it == g_textureDescs.end()) return false;
+    out = it->second;
+    return true;
+}
 }
 
 // ── CUDA texture/surface object types already defined via using above ─────────
@@ -46,47 +68,56 @@ extern "C" cudaError_t cudaCreateTextureObject(
         const void *pResViewDesc) {
     if (!pTexObject || !pResDesc || !pTexDesc)
         return cudaErrorInvalidValue;
-    return CUDAInterceptor::instance().createTextureObject(
+    const cudaError_t status = CUDAInterceptor::instance().createTextureObject(
         pTexObject, pResDesc, pTexDesc, pResViewDesc);
+    if (status == cudaSuccess) {
+        TextureDescs d;
+        d.res = *pResDesc;
+        d.tex = *pTexDesc;
+        d.hasView = pResViewDesc != nullptr;
+        if (d.hasView) std::memcpy(d.view, pResViewDesc, kViewBytes);
+        std::lock_guard<std::mutex> lock(g_textureDescMutex);
+        g_textureDescs[*pTexObject] = d;
+    }
+    return status;
 }
 
 extern "C" cudaError_t cudaDestroyTextureObject(cudaTextureObject_t texObject) {
-    return CUDAInterceptor::instance().destroyTextureObject(texObject);
+    const cudaError_t status = CUDAInterceptor::instance().destroyTextureObject(texObject);
+    if (status == cudaSuccess) {
+        std::lock_guard<std::mutex> lock(g_textureDescMutex);
+        g_textureDescs.erase(texObject);
+    }
+    return status;
 }
 
 extern "C" cudaError_t cudaGetTextureObjectResourceDesc(
         cudaResourceDesc *pResDesc, cudaTextureObject_t texObject) {
     if (!pResDesc) return cudaErrorInvalidValue;
-    auto &tm = vgre::core::TextureManager::instance();
-    // Retrieve the texture object from the manager to reconstruct the resource desc.
-    // TextureManager does not preserve enough of the original CUDA resource
-    // descriptor to reconstruct it without inventing fields.
-    vgre::core::TextureId tid = static_cast<vgre::core::TextureId>(texObject);
-    vgre::core::TextureManager::TextureInfo info;
-    if (!tm.getTextureInfo(tid, info)) return cudaErrorInvalidValue;
-    return cudaErrorNotSupported;
+    TextureDescs d;
+    if (!textureDescs(texObject, d)) return cudaErrorInvalidValue;
+    *pResDesc = d.res;
+    return cudaSuccess;
 }
 
 extern "C" cudaError_t cudaGetTextureObjectTextureDesc(
         cudaTextureDesc *pTexDesc, cudaTextureObject_t texObject) {
     if (!pTexDesc) return cudaErrorInvalidValue;
-    auto &tm = vgre::core::TextureManager::instance();
-    vgre::core::TextureId tid = static_cast<vgre::core::TextureId>(texObject);
-
-    vgre::core::TextureManager::TextureInfo info;
-    if (!tm.getTextureInfo(tid, info)) return cudaErrorInvalidValue;
-    return cudaErrorNotSupported;
+    TextureDescs d;
+    if (!textureDescs(texObject, d)) return cudaErrorInvalidValue;
+    *pTexDesc = d.tex;
+    return cudaSuccess;
 }
 
 extern "C" cudaError_t cudaGetTextureObjectResourceViewDesc(
         CUDAInterceptor::CUDA_RESOURCE_VIEW_DESC *pResViewDesc,
         cudaTextureObject_t texObject) {
     if (!pResViewDesc) return cudaErrorInvalidValue;
-    auto &tm = vgre::core::TextureManager::instance();
-    vgre::core::TextureId tid = static_cast<vgre::core::TextureId>(texObject);
-    vgre::core::TextureManager::TextureInfo info;
-    if (!tm.getTextureInfo(tid, info)) return cudaErrorInvalidValue;
-    return cudaErrorNotSupported;
+    TextureDescs d;
+    // CUDA: no resource view was given for the object -> cudaErrorInvalidValue
+    if (!textureDescs(texObject, d) || !d.hasView) return cudaErrorInvalidValue;
+    std::memcpy(pResViewDesc, d.view, kViewBytes);   // the runtime struct: no reserved words
+    return cudaSuccess;
 }
 
 // ── Surface object APIs ───────────────────────────────────────────────────────
@@ -284,9 +315,10 @@ extern "C" cudaError_t cudaBindSurfaceToArray(
         const void *array,
         const cudaChannelFormatDesc *desc) {
     if (!surfref || !array || !desc) return cudaErrorInvalidValue;
-    // array is a TextureId.  We treat surface binding as a no-op for now —
-    // the array already exists in TextureManager and surface reads/writes
-    // will operate on its backing memory.
+    // array is a TextureId already in TextureManager. Surface references
+    // (`surface<>` in device code) were removed in CUDA 12 and no tier parses
+    // them, so there is nothing to bind them to: kernels use surface objects
+    // (cudaCreateSurfaceObject), which read and write the array's memory.
     (void)surfref;
     return cudaSuccess;
 }

@@ -76,6 +76,7 @@ enum cudnnBackendDescriptorType_t {
 enum cudnnBackendAttributeName_t {
     CUDNN_ATTR_POINTWISE_MODE                      = 0,
     CUDNN_ATTR_TENSOR_DIMENSIONS                    = 30,
+    CUDNN_ATTR_TENSOR_STRIDES                       = 31,
     CUDNN_ATTR_TENSOR_DATA_TYPE                     = 32,
     CUDNN_ATTR_CONVOLUTION_PRE_PADDINGS             = 13,
     CUDNN_ATTR_CONVOLUTION_STRIDES                  = 15,
@@ -481,6 +482,52 @@ static bool testSignalSetWait(cudnnHandle_t h, int& pass, int& total)
     return ok;
 }
 
+// The signal set's pass-through between tensors that are not packed: x in NHWC order
+// (strides {8, 1, 4, 2} for dims {1, 2, 2, 2}) copied into a packed NCHW y — element by
+// element at each tensor's strides (it returned NOT_SUPPORTED for any strided tensor).
+static bool testSignalStrided(cudnnHandle_t h, int& pass, int& total)
+{
+    int64_t flag = 0;
+    std::vector<float> x(8), y(8, -1.0f);
+    for (int i = 0; i < 8; ++i) x[(size_t)i] = 10.0f + (float)i;
+    void *flagDesc = nullptr, *xDesc = nullptr, *yDesc = nullptr, *op = nullptr, *ops = nullptr;
+    cudnnBackendCreateDescriptor(CUDNN_BACKEND_TENSOR_DESCRIPTOR, &flagDesc);
+    setDims(flagDesc, CUDNN_ATTR_TENSOR_DIMENSIONS, {1, 1, 1, 1});
+    { uint64_t dtype = CUDNN_DATA_INT64;
+      cudnnBackendSetAttribute(flagDesc, CUDNN_ATTR_TENSOR_DATA_TYPE, kAttrInt64, 1, &dtype); }
+    cudnnBackendFinalize(flagDesc);
+    cudnnBackendCreateDescriptor(CUDNN_BACKEND_TENSOR_DESCRIPTOR, &xDesc);
+    setDims(xDesc, CUDNN_ATTR_TENSOR_DIMENSIONS, {1, 2, 2, 2});
+    setDims(xDesc, CUDNN_ATTR_TENSOR_STRIDES, {8, 1, 4, 2});
+    cudnnBackendFinalize(xDesc);
+    cudnnBackendCreateDescriptor(CUDNN_BACKEND_TENSOR_DESCRIPTOR, &yDesc);
+    setDims(yDesc, CUDNN_ATTR_TENSOR_DIMENSIONS, {1, 2, 2, 2});
+    cudnnBackendFinalize(yDesc);
+    cudnnBackendCreateDescriptor(CUDNN_BACKEND_OPERATION_SIGNAL_DESCRIPTOR, &op);
+    setInt64(op, CUDNN_ATTR_OPERATION_SIGNAL_MODE, 0);
+    setHandle(op, CUDNN_ATTR_OPERATION_SIGNAL_FLAGDESC, flagDesc);
+    setInt64(op, CUDNN_ATTR_OPERATION_SIGNAL_VALUE, 5);
+    setHandle(op, CUDNN_ATTR_OPERATION_SIGNAL_XDESC, xDesc);
+    setHandle(op, CUDNN_ATTR_OPERATION_SIGNAL_YDESC, yDesc);
+    cudnnBackendFinalize(op);
+    cudnnBackendCreateDescriptor(CUDNN_BACKEND_OPERATIONSET_DESCRIPTOR, &ops);
+    { uint64_t opId = reinterpret_cast<uintptr_t>(op);
+      cudnnBackendSetAttribute(ops, CUDNN_ATTR_OPERATIONSET_OPS, kAttrHandle, 1, &opId); }
+    cudnnBackendFinalize(ops);
+    void *plan = buildPlan(h, ops);
+    void *pack = buildVariantPack({flagDesc, xDesc, yDesc}, {&flag, x.data(), y.data()});
+    ++total;
+    const cudnnStatus_t st = cudnnBackendExecute(h, plan, pack);
+    bool ok = st == CUDNN_STATUS_SUCCESS && flag == 5;
+    for (int c = 0; ok && c < 2; ++c)
+        for (int hh = 0; hh < 2; ++hh)
+            for (int w = 0; w < 2; ++w)
+                ok = y[(size_t)(c * 4 + hh * 2 + w)] == x[(size_t)(c + hh * 4 + w * 2)];
+    if (ok) { ++pass; std::cout << "  PASS SignalStrided (NHWC x into NCHW y)\n"; }
+    else std::cout << "  FAIL SignalStrided: status " << st << " y[1]=" << y[1] << "\n";
+    return ok;
+}
+
 static bool testPointwiseExactGelu(cudnnHandle_t h, int& pass, int& total)
 {
     const float invSqrtTwo = 0.7071067811865475f;
@@ -687,6 +734,7 @@ int main()
     testActivationForward(h, pass, total);
     testBNFinalize(h, pass, total);
     testSignalSetWait(h, pass, total);
+    testSignalStrided(h, pass, total);
     testPointwiseExactGelu(h, pass, total);
     testPoolingForward(h, pass, total);
     testMatmul(h, pass, total);

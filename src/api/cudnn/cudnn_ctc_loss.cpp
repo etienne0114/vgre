@@ -14,14 +14,20 @@
 #include <limits>
 
 // ── CTC descriptor ───────────────────────────────────────────────────────────
+// cuDNN's blank label is always 0; the labels of a batch are concatenated (each sample's
+// labelLengths[b] of them in turn). Probabilities and gradients are T x N x C tensors.
 struct CTCLossDesc {
-    int blankLabel = 0;
-    int gradMode = 0; // CUDNN_CTC_ZERO_DUPLICATE = 0
+    cudnnDataType_t compType = CUDNN_DATA_FLOAT;
+    int normMode = 0;       // CUDNN_LOSS_NORMALIZATION_NONE: probs are probabilities; 1 SOFTMAX: activations
+    int nanOpt = 0;         // cudnnNanPropagation_t (the v7/v8 setters' gradMode)
+    int gradMode = 0;       // CUDNN_CTC_ZERO_OOB_GRADIENTS = 0, CUDNN_CTC_SKIP_OOB_GRADIENTS = 1
+    int maxLabelLength = 0;
 };
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
 namespace {
+constexpr int kCtcBlank = 0;
 
 // Log-sum-exp for numerical stability
 inline float logSumExp(float a, float b) {
@@ -119,11 +125,110 @@ void ctcBackward(int T, int C, const float* probs,
 
 // ── Public cuDNN CTC API ────────────────────────────────────────────────────
 
+namespace {
+// The loss of each sample, and the gradient with respect to the unnormalized activations
+// (softmax(a) - posterior occupancy, for either normalization mode, as cuDNN).
+cudnnStatus_t ctcLoss(cudnnTensorDescriptor_t probsDesc, const void* probsIn, const int* labels,
+                      const int* labelLengths, const int* inputLengths, void* costs,
+                      cudnnTensorDescriptor_t gradientsDesc, void* gradientsOut, const CTCLossDesc& desc) {
+    if (!probsDesc || !probsIn || !labels || !labelLengths || !inputLengths || !costs)
+        return CUDNN_STATUS_BAD_PARAM;
+    const auto* td = static_cast<const TensorDesc*>(probsDesc);
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    if (dnnTensorShape(td, dims, strides) != 3) return CUDNN_STATUS_BAD_PARAM;
+    const int T = dims[0], N = dims[1], C = dims[2];
+    if (gradientsOut) {
+        if (!gradientsDesc) return CUDNN_STATUS_BAD_PARAM;
+        int gd[kDnnDimMax], gs[kDnnDimMax];
+        if (dnnTensorShape(static_cast<const TensorDesc*>(gradientsDesc), gd, gs) != 3 || gd[0] != T ||
+            gd[1] != N || gd[2] != C)
+            return CUDNN_STATUS_BAD_PARAM;
+    }
+    DnnStage st(DnnStage::kFloats);
+    const float* probsF = static_cast<const float*>(st.in(probsDesc, probsIn));
+    float* gradsF = gradientsOut ? static_cast<float*>(st.out(gradientsDesc, gradientsOut)) : nullptr;
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    float* costsF = static_cast<float*>(costs);
+
+    std::vector<int> labelStart(N + 1, 0);
+    for (int b = 0; b < N; ++b) {
+        if (labelLengths[b] < 0 || inputLengths[b] < 0 || inputLengths[b] > T) return CUDNN_STATUS_BAD_PARAM;
+        labelStart[b + 1] = labelStart[b] + labelLengths[b];
+    }
+    for (int i = 0; i < labelStart[N]; ++i)
+        if (labels[i] <= kCtcBlank || labels[i] >= C) return CUDNN_STATUS_BAD_PARAM;
+
+    #ifdef _OPENMP
+    #pragma omp parallel for if (N > 2)
+    #endif
+    for (int b = 0; b < N; ++b) {
+        const int L = labelLengths[b], Tb = inputLengths[b];
+        const int* batchLabels = labels + labelStart[b];
+        int repeats = 0;
+        for (int i = 1; i < L; ++i) repeats += batchLabels[i] == batchLabels[i - 1];
+        // Probabilities of this sample: [Tb][C] (softmax of the activations under SOFTMAX).
+        std::vector<float> y(static_cast<size_t>(Tb) * C);
+        for (int t = 0; t < Tb; ++t) {
+            const float* row = probsF + (static_cast<size_t>(t) * N + b) * C;
+            float* yr = y.data() + static_cast<size_t>(t) * C;
+            if (desc.normMode == 1) {
+                float m = row[0];
+                for (int c = 1; c < C; ++c) m = std::max(m, row[c]);
+                double sum = 0.0;
+                for (int c = 0; c < C; ++c) { yr[c] = std::exp(row[c] - m); sum += yr[c]; }
+                for (int c = 0; c < C; ++c) yr[c] = static_cast<float>(yr[c] / sum);
+            } else {
+                for (int c = 0; c < C; ++c) yr[c] = row[c];
+            }
+        }
+        auto gradRow = [&](int t) { return gradsF + (static_cast<size_t>(t) * N + b) * C; };
+        if (Tb == 0 || Tb < L + repeats) {   // no alignment: probability 0
+            costsF[b] = std::numeric_limits<float>::infinity();
+            if (gradsF && desc.gradMode == 0)
+                for (int t = 0; t < T; ++t) std::fill(gradRow(t), gradRow(t) + C, 0.0f);
+            continue;
+        }
+        std::vector<int> extLabels = extendLabels(batchLabels, L, kCtcBlank);
+        const int S = static_cast<int>(extLabels.size());
+        std::vector<float> alpha(static_cast<size_t>(Tb) * S), beta(static_cast<size_t>(Tb) * S);
+        float loss = 0.f;
+        ctcForward(Tb, C, y.data(), extLabels, S, alpha.data(), &loss);
+        costsF[b] = loss;
+        if (!gradsF) continue;
+        ctcBackward(Tb, C, y.data(), extLabels, S, beta.data());
+        // grad[t][c] = y[t][c] - sum_{s: ext[s] == c} alpha[t][s] beta[t][s] / p(l|x)
+        std::vector<float> occ(C);
+        for (int t = 0; t < Tb; ++t) {
+            std::fill(occ.begin(), occ.end(), 0.0f);
+            for (int s = 0; s < S; ++s) {
+                const float lg = alpha[static_cast<size_t>(t) * S + s] + beta[static_cast<size_t>(t) * S + s];
+                if (lg != -std::numeric_limits<float>::infinity()) occ[extLabels[s]] += std::exp(lg + loss);
+            }
+            float* g = gradRow(t);
+            for (int c = 0; c < C; ++c) g[c] = y[static_cast<size_t>(t) * C + c] - occ[c];
+        }
+        for (int t = Tb; t < T; ++t) std::fill(gradRow(t), gradRow(t) + C, 0.0f);   // past the input
+    }
+    return st.finish(CUDNN_STATUS_SUCCESS);
+}
+
+cudnnStatus_t setCtc(void* d, cudnnDataType_t compType, int normMode, int nanOpt, int gradMode, int maxLabelLength) {
+    if (!d) return CUDNN_STATUS_BAD_PARAM;
+    if (compType != CUDNN_DATA_FLOAT || normMode < 0 || normMode > 1 || nanOpt < 0 || nanOpt > 1 ||
+        gradMode < 0 || gradMode > 1 || maxLabelLength < 0)
+        return CUDNN_STATUS_BAD_PARAM;
+    auto* c = static_cast<CTCLossDesc*>(d);
+    c->compType = compType; c->normMode = normMode; c->nanOpt = nanOpt; c->gradMode = gradMode;
+    c->maxLabelLength = maxLabelLength;
+    return CUDNN_STATUS_SUCCESS;
+}
+}  // namespace
+
 extern "C" {
 
 cudnnStatus_t cudnnCreateCTCLossDescriptor(void** ctcDesc) {
   VGRE_HOST_ACCESS();
-    if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
     *ctcDesc = new CTCLossDesc();
     return CUDNN_STATUS_SUCCESS;
 }
@@ -134,149 +239,120 @@ cudnnStatus_t cudnnDestroyCTCLossDescriptor(void* ctcDesc) {
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, int blankLabel) {
+cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, cudnnDataType_t compType) {
   VGRE_HOST_ARGS(ctcDesc);
-    if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
-    static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
+    return setCtc(ctcDesc, compType, 0, 0, 0, 0);
+}
+
+cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, cudnnDataType_t* compType) {
+  VGRE_HOST_ACCESS();
+    if (!ctcDesc || !compType) return CUDNN_STATUS_BAD_PARAM;
+    *compType = static_cast<CTCLossDesc*>(ctcDesc)->compType;
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, int* blankLabel) {
-  VGRE_HOST_ARGS(ctcDesc, blankLabel);
-    if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
-    *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// Extended descriptor (gradMode)
-cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int blankLabel,
-                                          int /*gradMode*/, int /*paddingMode*/) {
+// gradMode: a cudnnNanPropagation_t
+cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, cudnnDataType_t compType, int normMode, int gradMode) {
   VGRE_HOST_ARGS(ctcDesc);
-    if (!ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
-    static_cast<CTCLossDesc*>(ctcDesc)->blankLabel = blankLabel;
+    return setCtc(ctcDesc, compType, normMode, gradMode, 0, 0);
+}
+
+cudnnStatus_t cudnnGetCTCLossDescriptorEx(void* ctcDesc, cudnnDataType_t* compType, int* normMode, int* gradMode) {
+  VGRE_HOST_ACCESS();
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (compType) *compType = c->compType;
+    if (normMode) *normMode = c->normMode;
+    if (gradMode) *gradMode = c->nanOpt;
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptorEx(void* ctcDesc, int* blankLabel,
-                                          int* /*gradMode*/, int* /*paddingMode*/) {
-  VGRE_HOST_ARGS(ctcDesc, blankLabel);
-    if (!ctcDesc || !blankLabel) return CUDNN_STATUS_INVALID_VALUE;
-    *blankLabel = static_cast<CTCLossDesc*>(ctcDesc)->blankLabel;
+cudnnStatus_t cudnnSetCTCLossDescriptor_v8(void* ctcDesc, cudnnDataType_t compType, int normMode, int gradMode,
+                                           int maxLabelLength) {
+  VGRE_HOST_ARGS(ctcDesc);
+    return setCtc(ctcDesc, compType, normMode, gradMode, 0, maxLabelLength);
+}
+
+cudnnStatus_t cudnnGetCTCLossDescriptor_v8(void* ctcDesc, cudnnDataType_t* compType, int* normMode,
+                                           int* gradMode, int* maxLabelLength) {
+  VGRE_HOST_ACCESS();
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (compType) *compType = c->compType;
+    if (normMode) *normMode = c->normMode;
+    if (gradMode) *gradMode = c->nanOpt;
+    if (maxLabelLength) *maxLabelLength = c->maxLabelLength;
     return CUDNN_STATUS_SUCCESS;
 }
 
+// ctcGradMode: CUDNN_CTC_ZERO_OOB_GRADIENTS (0) or CUDNN_CTC_SKIP_OOB_GRADIENTS (1)
+cudnnStatus_t cudnnSetCTCLossDescriptor_v9(void* ctcDesc, cudnnDataType_t compType, int normMode,
+                                           int ctcGradMode, int maxLabelLength) {
+  VGRE_HOST_ARGS(ctcDesc);
+    return setCtc(ctcDesc, compType, normMode, 0, ctcGradMode, maxLabelLength);
+}
+
+cudnnStatus_t cudnnGetCTCLossDescriptor_v9(void* ctcDesc, cudnnDataType_t* compType, int* normMode,
+                                           int* ctcGradMode, int* maxLabelLength) {
+  VGRE_HOST_ACCESS();
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (compType) *compType = c->compType;
+    if (normMode) *normMode = c->normMode;
+    if (ctcGradMode) *ctcGradMode = c->gradMode;
+    if (maxLabelLength) *maxLabelLength = c->maxLabelLength;
+    return CUDNN_STATUS_SUCCESS;
+}
+
+// The loss works in its own buffers: no workspace.
 cudnnStatus_t cudnnGetCTCLossWorkspaceSize(
-    cudnnHandle_t /*handle*/,
-    const void* /*probsDesc*/,
-    const void* /*gradientsDesc*/,
-    const int* /*labels*/,
-    const int* /*labelLengths*/,
-    const int* /*inputLengths*/,
-    void* ctcDesc,
+    cudnnHandle_t /*handle*/, cudnnTensorDescriptor_t /*probsDesc*/, cudnnTensorDescriptor_t /*gradientsDesc*/,
+    const int* labels, const int* labelLengths, const int* inputLengths, int /*algo*/, void* ctcDesc,
     size_t* sizeInBytes)
 {
+  VGRE_HOST_ARGS(labels, labelLengths, inputLengths, ctcDesc, sizeInBytes);
+    if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    *sizeInBytes = 0;
+    return CUDNN_STATUS_SUCCESS;
+}
+
+cudnnStatus_t cudnnGetCTCLossWorkspaceSize_v8(
+    cudnnHandle_t /*handle*/, int /*algo*/, void* ctcDesc, cudnnTensorDescriptor_t /*probsDesc*/,
+    cudnnTensorDescriptor_t /*gradientsDesc*/, size_t* sizeInBytes)
+{
   VGRE_HOST_ARGS(ctcDesc, sizeInBytes);
-    if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_INVALID_VALUE;
-    // Workspace is not used in our reference implementation (allocs internally)
+    if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_BAD_PARAM;
     *sizeInBytes = 0;
     return CUDNN_STATUS_SUCCESS;
 }
 
 cudnnStatus_t cudnnCTCLoss(
     cudnnHandle_t /*handle*/,
-    const void* probsDesc,
-    const void* probs,
-    const int* labels,
-    const int* labelLengths,
-    const int* inputLengths,
-    void* ctcDesc,
-    void* /*workspace*/,
-    size_t /*workSpaceSizeInBytes*/,
+    cudnnTensorDescriptor_t probsDesc, const void* probs,
+    const int* hostLabels, const int* hostLabelLengths, const int* hostInputLengths,
     void* costs,
-    const void* gradientsDesc,
-    void* gradients)
+    cudnnTensorDescriptor_t gradientsDesc, void* gradients,
+    int /*algo*/, void* ctcDesc,
+    void* workspace, size_t /*workSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ARGS(probsDesc, probs, labels, labelLengths, inputLengths, ctcDesc, costs, gradientsDesc, gradients);
-    if (!probsDesc || !probs || !labels || !labelLengths || !inputLengths ||
-        !ctcDesc || !costs || !gradientsDesc || !gradients)
-        return CUDNN_STATUS_INVALID_VALUE;
+  VGRE_HOST_ARGS(probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradients, ctcDesc, workspace);
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    return ctcLoss(probsDesc, probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradientsDesc,
+                   gradients, *static_cast<const CTCLossDesc*>(ctcDesc));
+}
 
-    const CTCLossDesc& desc = *static_cast<CTCLossDesc*>(ctcDesc);
-    const TensorDesc& td = *static_cast<const TensorDesc*>(probsDesc);
-    const TensorDesc& gd = *static_cast<const TensorDesc*>(gradientsDesc);
-    (void)gd; // gradient descriptor has same shape as probs
-
-    // probsDesc is [T, N, C] or [N, T, C] depending on format.
-    // For simplicity, assume [T, N, C] layout (batch = N, time = T, classes = C).
-    int T = td.n; // time steps
-    int N = td.c; // batch size
-    int C = td.h * td.w; // number of classes (flatten h*w)
-    if (C == 0) C = td.h;
-
-    float* costsF = static_cast<float*>(costs);
-    float* gradsF = static_cast<float*>(gradients);
-    const float* probsF = static_cast<const float*>(probs);
-
-    // Process each batch item
-    #ifdef _OPENMP
-    #pragma omp parallel for if (N > 2)
-    #endif
-    for (int b = 0; b < N; ++b) {
-        int L = labelLengths[b];
-        int Tb = inputLengths[b];
-        if (Tb <= 0 || L < 0 || L > Tb) {
-            costsF[b] = 0.f;
-            continue;
-        }
-
-        const int* batchLabels = labels + b * L; // labels packed per batch
-        std::vector<int> extLabels = extendLabels(batchLabels, L, desc.blankLabel);
-        int S = static_cast<int>(extLabels.size());
-
-        // Extract probabilities for this batch item: [Tb][C]
-        std::vector<float> batchProbs(Tb * C);
-        for (int t = 0; t < Tb; ++t)
-            for (int c = 0; c < C; ++c)
-                batchProbs[t * C + c] = probsF[((t * N + b) * C + c)];
-
-        // Forward (alpha)
-        std::vector<float> alpha(Tb * S);
-        float loss = 0.f;
-        ctcForward(Tb, C, batchProbs.data(), extLabels, S, alpha.data(), &loss);
-        costsF[b] = loss;
-
-        // Backward (beta)
-        std::vector<float> beta(Tb * S);
-        ctcBackward(Tb, C, batchProbs.data(), extLabels, S, beta.data());
-
-        // Compute gradient
-        // For each time t and class c:
-        //   grad[t][c] = y[t][c] - sum_{s: extLabels[s]==c} (alpha[t][s]*beta[t][s]) / Z[t]
-        // where Z[t] = sum_s alpha[t][s]*beta[t][s]
-        for (int t = 0; t < Tb; ++t) {
-            // Compute Z[t] in log domain then convert
-            float logZ = -std::numeric_limits<float>::infinity();
-            for (int s = 0; s < S; ++s) {
-                logZ = logSumExp(logZ, alpha[t * S + s] + beta[t * S + s]);
-            }
-            float Z = std::exp(logZ);
-
-            // Accumulate per-class numerator
-            std::vector<float> numer(C, 0.f);
-            for (int s = 0; s < S; ++s) {
-                int c = extLabels[s];
-                numer[c] += std::exp(alpha[t * S + s] + beta[t * S + s]);
-            }
-
-            for (int c = 0; c < C; ++c) {
-                float y = batchProbs[t * C + c];
-                float grad = y - numer[c] / Z;
-                gradsF[((t * N + b) * C + c)] = grad;
-            }
-        }
-    }
-
-    return CUDNN_STATUS_SUCCESS;
+cudnnStatus_t cudnnCTCLoss_v8(
+    cudnnHandle_t /*handle*/, int /*algo*/, void* ctcDesc,
+    cudnnTensorDescriptor_t probsDesc, const void* probs,
+    const int* labels, const int* labelLengths, const int* inputLengths,
+    void* costs,
+    cudnnTensorDescriptor_t gradientsDesc, void* gradients,
+    size_t /*workSpaceSizeInBytes*/, void* workspace)
+{
+  VGRE_HOST_ARGS(ctcDesc, probs, labels, labelLengths, inputLengths, costs, gradients, workspace);
+    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    return ctcLoss(probsDesc, probs, labels, labelLengths, inputLengths, costs, gradientsDesc, gradients,
+                   *static_cast<const CTCLossDesc*>(ctcDesc));
 }
 
 } // extern "C"

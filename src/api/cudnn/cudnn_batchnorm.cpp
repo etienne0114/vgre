@@ -7,7 +7,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnBatchNormalizationForwardInference(
+static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardInference(
     cudnnHandle_t, int /*mode*/,
     const void* alpha, const void* beta,
     cudnnTensorDescriptor_t xDesc, const void* x,
@@ -37,7 +37,37 @@ cudnnStatus_t cudnnBatchNormalizationForwardInference(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnBatchNormalizationForwardTraining(
+// cudnnBatchNormalizationForwardInference with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnBatchNormalizationForwardInference(
+    cudnnHandle_t u0,
+    int mode,
+    const void* alpha,
+    const void* beta,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    cudnnTensorDescriptor_t bnDesc,
+    const void* scale,
+    const void* bias,
+    const void* mean,
+    const void* var,
+    double eps)
+{
+  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, mean, var);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    const void* scale_s = st.in(bnDesc, scale);
+    const void* bias_s = st.in(bnDesc, bias);
+    const void* mean_s = st.in(bnDesc, mean);
+    const void* var_s = st.in(bnDesc, var);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnBatchNormalizationForwardInference(u0, mode, alpha, beta, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(bnDesc), scale_s, bias_s, mean_s, var_s, eps));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardTraining(
     cudnnHandle_t,
     cudnnBatchNormMode_t mode,
     const void* alpha, const void* beta,
@@ -169,7 +199,42 @@ cudnnStatus_t cudnnBatchNormalizationForwardTraining(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnBatchNormalizationBackward(
+// cudnnBatchNormalizationForwardTraining with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnBatchNormalizationForwardTraining(
+    cudnnHandle_t u0,
+    cudnnBatchNormMode_t mode,
+    const void* alpha,
+    const void* beta,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
+    const void* scale,
+    const void* bias,
+    double exponentialAverageFactor,
+    void* resultRunningMean,
+    void* resultRunningVariance,
+    double epsilon,
+    void* resultSaveMean,
+    void* resultSaveInvVariance)
+{
+  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    const void* scale_s = st.in(bnScaleBiasMeanVarDesc, scale);
+    const void* bias_s = st.in(bnScaleBiasMeanVarDesc, bias);
+    void* resultRunningMean_s = st.out(bnScaleBiasMeanVarDesc, resultRunningMean);
+    void* resultRunningVariance_s = st.out(bnScaleBiasMeanVarDesc, resultRunningVariance);
+    void* resultSaveMean_s = st.out(bnScaleBiasMeanVarDesc, resultSaveMean);
+    void* resultSaveInvVariance_s = st.out(bnScaleBiasMeanVarDesc, resultSaveInvVariance);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnBatchNormalizationForwardTraining(u0, mode, alpha, beta, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(bnScaleBiasMeanVarDesc), scale_s, bias_s, exponentialAverageFactor, resultRunningMean_s, resultRunningVariance_s, epsilon, resultSaveMean_s, resultSaveInvVariance_s));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnBatchNormalizationBackward(
     cudnnHandle_t,
     cudnnBatchNormMode_t mode,
     const void* alphaDataDiff, const void* betaDataDiff,
@@ -298,6 +363,43 @@ cudnnStatus_t cudnnBatchNormalizationBackward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnBatchNormalizationBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnBatchNormalizationBackward(
+    cudnnHandle_t u0,
+    cudnnBatchNormMode_t mode,
+    const void* alphaDataDiff,
+    const void* betaDataDiff,
+    const void* alphaParamDiff,
+    const void* betaParamDiff,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx,
+    cudnnTensorDescriptor_t dBnScaleBiasDesc,
+    const void* bnScale,
+    void* dBnScaleResult,
+    void* dBnBiasResult,
+    double epsilon,
+    const void* savedMean,
+    const void* savedInvVariance)
+{
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult, savedMean, savedInvVariance);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    const void* bnScale_s = st.in(dBnScaleBiasDesc, bnScale);
+    void* dBnScaleResult_s = st.out(dBnScaleBiasDesc, dBnScaleResult);
+    void* dBnBiasResult_s = st.out(dBnScaleBiasDesc, dBnBiasResult);
+    const void* savedMean_s = st.in(dBnScaleBiasDesc, savedMean);
+    const void* savedInvVariance_s = st.in(dBnScaleBiasDesc, savedInvVariance);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnBatchNormalizationBackward(u0, mode, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, st.view(xDesc), x_s, st.view(dyDesc), dy_s, st.view(dxDesc), dx_s, st.view(dBnScaleBiasDesc), bnScale_s, dBnScaleResult_s, dBnBiasResult_s, epsilon, savedMean_s, savedInvVariance_s));
+}
+
+
 // ── cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize ──────────────────
 // Returns the required workspace size for the Ex variant.  VGRE's in-place
 // algorithm needs no extra workspace — returns 0.
@@ -357,7 +459,7 @@ cudnnStatus_t cudnnGetBatchNormalizationTrainingExReserveSpaceSize(
 // Extended BN forward: optionally fuses activation (ReLU) after normalisation.
 // bnOps = 0 (BN only), 1 (BN + activation), 2 (BN + add + activation).
 // VGRE implements full per-mode logic; the workspace/reserveSpace are unused.
-cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
+static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardTrainingEx(
     cudnnHandle_t handle,
     cudnnBatchNormMode_t mode,
     cudnnBatchNormOps_t bnOps,
@@ -415,11 +517,55 @@ cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnBatchNormalizationForwardTrainingEx with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
+    cudnnHandle_t handle,
+    cudnnBatchNormMode_t mode,
+    cudnnBatchNormOps_t bnOps,
+    const void* alpha,
+    const void* beta,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t zDesc,
+    const void* z,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
+    const void* scale,
+    const void* bias,
+    double exponentialAverageFactor,
+    void* resultRunningMean,
+    void* resultRunningVariance,
+    double epsilon,
+    void* resultSaveMean,
+    void* resultSaveInvVariance,
+    cudnnActivationDescriptor_t activationDesc,
+    void* workspace,
+    size_t workSpaceSizeInBytes,
+    void* reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_HOST_ARGS(alpha, beta, x, z, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance, workspace, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* z_s = st.in(zDesc, z);
+    void* y_s = st.out(yDesc, y);
+    const void* scale_s = st.in(bnScaleBiasMeanVarDesc, scale);
+    const void* bias_s = st.in(bnScaleBiasMeanVarDesc, bias);
+    void* resultRunningMean_s = st.out(bnScaleBiasMeanVarDesc, resultRunningMean);
+    void* resultRunningVariance_s = st.out(bnScaleBiasMeanVarDesc, resultRunningVariance);
+    void* resultSaveMean_s = st.out(bnScaleBiasMeanVarDesc, resultSaveMean);
+    void* resultSaveInvVariance_s = st.out(bnScaleBiasMeanVarDesc, resultSaveInvVariance);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnBatchNormalizationForwardTrainingEx(handle, mode, bnOps, alpha, beta, st.view(xDesc), x_s, st.view(zDesc), z_s, st.view(yDesc), y_s, st.view(bnScaleBiasMeanVarDesc), scale_s, bias_s, exponentialAverageFactor, resultRunningMean_s, resultRunningVariance_s, epsilon, resultSaveMean_s, resultSaveInvVariance_s, activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+}
+
+
 // ── cudnnBatchNormalizationBackwardEx ─────────────────────────────────────────
 // Extended BN backward: mirrors ForwardTrainingEx but for gradients.
 // When bnOps >= 1, dz (gradient w.r.t. the skip/z input) is written.
 // The activation backward is applied to dy before entering BN backward.
-cudnnStatus_t cudnnBatchNormalizationBackwardEx(
+static cudnnStatus_t dnnImpl_cudnnBatchNormalizationBackwardEx(
     cudnnHandle_t handle,
     cudnnBatchNormMode_t mode,
     cudnnBatchNormOps_t bnOps,
@@ -516,5 +662,56 @@ cudnnStatus_t cudnnBatchNormalizationBackwardEx(
 
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnBatchNormalizationBackwardEx with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnBatchNormalizationBackwardEx(
+    cudnnHandle_t handle,
+    cudnnBatchNormMode_t mode,
+    cudnnBatchNormOps_t bnOps,
+    const void* alphaDataDiff,
+    const void* betaDataDiff,
+    const void* alphaParamDiff,
+    const void* betaParamDiff,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t yDesc,
+    const void* y,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnTensorDescriptor_t dzDesc,
+    void* dz,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx,
+    cudnnTensorDescriptor_t dBnScaleBiasDesc,
+    const void* scale,
+    const void* bias,
+    void* dScale,
+    void* dBias,
+    double epsilon,
+    const void* savedMean,
+    const void* savedInvVariance,
+    cudnnActivationDescriptor_t activationDesc,
+    void* workspace,
+    size_t workSpaceSizeInBytes,
+    void* reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, scale, bias, dScale, dBias, savedMean, savedInvVariance, workspace, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* y_s = st.in(yDesc, y);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dz_s = st.out(dzDesc, dz);
+    void* dx_s = st.out(dxDesc, dx);
+    const void* scale_s = st.in(dBnScaleBiasDesc, scale);
+    const void* bias_s = st.in(dBnScaleBiasDesc, bias);
+    void* dScale_s = st.out(dBnScaleBiasDesc, dScale);
+    void* dBias_s = st.out(dBnScaleBiasDesc, dBias);
+    const void* savedMean_s = st.in(dBnScaleBiasDesc, savedMean);
+    const void* savedInvVariance_s = st.in(dBnScaleBiasDesc, savedInvVariance);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnBatchNormalizationBackwardEx(handle, mode, bnOps, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(dzDesc), dz_s, st.view(dxDesc), dx_s, st.view(dBnScaleBiasDesc), scale_s, bias_s, dScale_s, dBias_s, epsilon, savedMean_s, savedInvVariance_s, activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+}
+
 
 } // extern "C"

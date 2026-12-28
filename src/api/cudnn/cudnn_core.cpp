@@ -44,18 +44,90 @@ cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
     cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n,int c,int h,int w)
 {
   VGRE_HOST_ACCESS();
-    auto* t=(TensorDesc*)d; t->n=n; t->c=c; t->h=h; t->w=w; t->dtype=dtype; t->fmt=fmt;
-    return CUDNN_STATUS_SUCCESS;
+    if (!d) return CUDNN_STATUS_BAD_PARAM;
+    const int dims[4] = {n, c, h, w};
+    return dnnSetTensor((TensorDesc*)d, dtype, fmt, 4, dims, nullptr);
+}
+cudnnStatus_t cudnnSetTensor4dDescriptorEx(cudnnTensorDescriptor_t d, cudnnDataType_t dtype,
+    int n, int c, int h, int w, int nStride, int cStride, int hStride, int wStride)
+{
+  VGRE_HOST_ACCESS();
+    if (!d) return CUDNN_STATUS_BAD_PARAM;
+    const int dims[4] = {n, c, h, w}, strides[4] = {nStride, cStride, hStride, wStride};
+    return dnnSetTensor((TensorDesc*)d, dtype, CUDNN_TENSOR_NCHW, 4, dims, strides);
+}
+cudnnStatus_t cudnnSetTensorNdDescriptor(cudnnTensorDescriptor_t d, cudnnDataType_t dtype,
+    int nbDims, const int* dimA, const int* strideA)
+{
+  VGRE_HOST_ARGS(dimA, strideA);
+    if (!d || !strideA) return CUDNN_STATUS_BAD_PARAM;
+    return dnnSetTensor((TensorDesc*)d, dtype, CUDNN_TENSOR_NCHW, nbDims, dimA, strideA);
+}
+cudnnStatus_t cudnnSetTensorNdDescriptorEx(cudnnTensorDescriptor_t d, cudnnTensorFormat_t fmt,
+    cudnnDataType_t dtype, int nbDims, const int* dimA)
+{
+  VGRE_HOST_ARGS(dimA);
+    if (!d) return CUDNN_STATUS_BAD_PARAM;
+    return dnnSetTensor((TensorDesc*)d, dtype, fmt, nbDims, dimA, nullptr);
 }
 cudnnStatus_t cudnnGetTensor4dDescriptor(cudnnTensorDescriptor_t d,
     cudnnDataType_t* dtype, int* n,int* c,int* h,int* w,
     int* ns,int* cs,int* hs,int* ws)
 {
   VGRE_HOST_ACCESS();
+    if (!d) return CUDNN_STATUS_BAD_PARAM;
     auto* t=(TensorDesc*)d;
-    if(dtype)*dtype=t->dtype; if(n)*n=t->n; if(c)*c=t->c; if(h)*h=t->h; if(w)*w=t->w;
-    if(ws)*ws=1; if(hs)*hs=t->w; if(cs)*cs=t->h*t->w; if(ns)*ns=t->c*t->h*t->w;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(t, dims, strides);
+    if (nb != 4) return CUDNN_STATUS_BAD_PARAM;
+    if(dtype)*dtype=t->dtype; if(n)*n=dims[0]; if(c)*c=dims[1]; if(h)*h=dims[2]; if(w)*w=dims[3];
+    if(ns)*ns=strides[0]; if(cs)*cs=strides[1]; if(hs)*hs=strides[2]; if(ws)*ws=strides[3];
     return CUDNN_STATUS_SUCCESS;
+}
+cudnnStatus_t cudnnGetTensorNdDescriptor(cudnnTensorDescriptor_t d, int nbDimsRequested,
+    cudnnDataType_t* dtype, int* nbDims, int* dimA, int* strideA)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || nbDimsRequested < 0) return CUDNN_STATUS_BAD_PARAM;
+    auto* t=(TensorDesc*)d;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(t, dims, strides);
+    if (dtype) *dtype = t->dtype;
+    if (nbDims) *nbDims = nb;
+    for (int i = 0; i < nb && i < nbDimsRequested; ++i) {
+        if (dimA) dimA[i] = dims[i];
+        if (strideA) strideA[i] = strides[i];
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+// The bytes the tensor spans: its furthest element's offset plus one element.
+cudnnStatus_t cudnnGetTensorSizeInBytes(cudnnTensorDescriptor_t d, size_t* size)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || !size) return CUDNN_STATUS_BAD_PARAM;
+    auto* t=(TensorDesc*)d;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(t, dims, strides);
+    size_t last = 0;
+    for (int i = 0; i < nb; ++i) last += static_cast<size_t>(dims[i] - 1) * static_cast<size_t>(strides[i]);
+    *size = (last + 1) * dnnTypeSize(t->dtype);
+    return CUDNN_STATUS_SUCCESS;
+}
+// Batch normalization's scale / bias / mean / variance tensor for x: 1 x C x 1 x 1 (spatial)
+// or 1 x C x H x W (per activation), as many dims as x, packed, x's type (float for half).
+cudnnStatus_t cudnnDeriveBNTensorDescriptor(cudnnTensorDescriptor_t derived,
+    cudnnTensorDescriptor_t xDesc, int mode)
+{
+  VGRE_HOST_ACCESS();
+    if (!derived || !xDesc) return CUDNN_STATUS_BAD_PARAM;
+    auto* x=(TensorDesc*)xDesc;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(x, dims, strides);
+    dims[0] = 1;
+    if (mode != 0) for (int i = 2; i < nb; ++i) dims[i] = 1;   // 1 / 2: spatial (persistent)
+    const cudnnDataType_t t = x->dtype == CUDNN_DATA_HALF || x->dtype == CUDNN_DATA_BFLOAT16
+                                  ? CUDNN_DATA_FLOAT : x->dtype;
+    return dnnSetTensor((TensorDesc*)derived, t, CUDNN_TENSOR_NCHW, nb, dims, nullptr);
 }
 
 // ── Filter descriptor ─────────────────────────────────────────────────────────
@@ -67,11 +139,58 @@ cudnnStatus_t cudnnDestroyFilterDescriptor(cudnnFilterDescriptor_t d) {
   VGRE_HOST_ACCESS();
     delete (FilterDesc*)d; return CUDNN_STATUS_SUCCESS;
 }
+// K, C and the spatial dims, stored KCRS (NCHW) or KRSC (NHWC).
+static cudnnStatus_t setFilter(FilterDesc* f, cudnnDataType_t dtype, cudnnTensorFormat_t fmt, int nb,
+                               const int* dims) {
+    if (!f || !dims || nb < 3 || nb > 5 || dnnTypeSize(dtype) == 0) return CUDNN_STATUS_BAD_PARAM;
+    if (fmt != CUDNN_TENSOR_NCHW && fmt != CUDNN_TENSOR_NHWC) return CUDNN_STATUS_NOT_SUPPORTED;
+    for (int i = 0; i < nb; ++i) if (dims[i] <= 0) return CUDNN_STATUS_BAD_PARAM;
+    f->nbDims = nb;
+    for (int i = 0; i < kDnnDimMax; ++i) f->dims[i] = i < nb ? dims[i] : 0;
+    f->k = dims[0]; f->c = dims[1]; f->s = dims[nb - 1];
+    f->r = 1;
+    for (int i = 2; i < nb - 1; ++i) f->r *= dims[i];
+    f->dtype = dtype;
+    f->fmt = fmt;
+    return CUDNN_STATUS_SUCCESS;
+}
 cudnnStatus_t cudnnSetFilter4dDescriptor(cudnnFilterDescriptor_t d,
-    cudnnDataType_t dtype, cudnnTensorFormat_t /*fmt*/, int k,int c,int r,int s)
+    cudnnDataType_t dtype, cudnnTensorFormat_t fmt, int k,int c,int r,int s)
 {
   VGRE_HOST_ACCESS();
-    auto* f=(FilterDesc*)d; f->k=k; f->c=c; f->r=r; f->s=s; f->dtype=dtype;
+    const int dims[4] = {k, c, r, s};
+    return setFilter((FilterDesc*)d, dtype, fmt, 4, dims);
+}
+cudnnStatus_t cudnnSetFilterNdDescriptor(cudnnFilterDescriptor_t d, cudnnDataType_t dtype,
+    cudnnTensorFormat_t fmt, int nbDims, const int* filterDimA)
+{
+  VGRE_HOST_ARGS(filterDimA);
+    return setFilter((FilterDesc*)d, dtype, fmt, nbDims, filterDimA);
+}
+cudnnStatus_t cudnnGetFilterNdDescriptor(cudnnFilterDescriptor_t d, int nbDimsRequested,
+    cudnnDataType_t* dtype, cudnnTensorFormat_t* fmt, int* nbDims, int* filterDimA)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || nbDimsRequested < 0) return CUDNN_STATUS_BAD_PARAM;
+    auto* f=(FilterDesc*)d;
+    const int nb = f->nbDims ? f->nbDims : 4;
+    const int legacy[4] = {f->k, f->c, f->r, f->s};
+    if (dtype) *dtype = f->dtype;
+    if (fmt) *fmt = f->fmt;
+    if (nbDims) *nbDims = nb;
+    for (int i = 0; i < nb && i < nbDimsRequested; ++i)
+        if (filterDimA) filterDimA[i] = f->nbDims ? f->dims[i] : legacy[i];
+    return CUDNN_STATUS_SUCCESS;
+}
+cudnnStatus_t cudnnGetFilterSizeInBytes(cudnnFilterDescriptor_t d, size_t* size)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || !size) return CUDNN_STATUS_BAD_PARAM;
+    auto* f=(FilterDesc*)d;
+    size_t n = 1;
+    if (f->nbDims) for (int i = 0; i < f->nbDims; ++i) n *= static_cast<size_t>(f->dims[i]);
+    else n = static_cast<size_t>(f->k) * f->c * f->r * f->s;
+    *size = n * dnnTypeSize(f->dtype);
     return CUDNN_STATUS_SUCCESS;
 }
 
@@ -84,11 +203,73 @@ cudnnStatus_t cudnnDestroyConvolutionDescriptor(cudnnConvolutionDescriptor_t d) 
   VGRE_HOST_ACCESS();
     delete (ConvDesc*)d; return CUDNN_STATUS_SUCCESS;
 }
+static cudnnStatus_t setConv(ConvDesc* c, int nb, const int* pad, const int* str, const int* dil, int mode,
+                             cudnnDataType_t computeType) {
+    if (!c || !pad || !str || !dil || nb < 1 || nb > 3) return CUDNN_STATUS_BAD_PARAM;
+    if (mode != 0 && mode != 1) return CUDNN_STATUS_BAD_PARAM;
+    for (int i = 0; i < nb; ++i)
+        if (pad[i] < 0 || str[i] <= 0 || dil[i] <= 0) return CUDNN_STATUS_BAD_PARAM;
+    c->nbSpatial = nb;
+    for (int i = 0; i < 3; ++i) {
+        c->pad[i] = i < nb ? pad[i] : 0; c->str[i] = i < nb ? str[i] : 1; c->dil[i] = i < nb ? dil[i] : 1;
+    }
+    // the 2-d view: a 1-d convolution is one over H = 1
+    c->pad_h = nb >= 2 ? pad[nb - 2] : 0; c->str_h = nb >= 2 ? str[nb - 2] : 1; c->dil_h = nb >= 2 ? dil[nb - 2] : 1;
+    c->pad_w = pad[nb - 1]; c->str_w = str[nb - 1]; c->dil_w = dil[nb - 1];
+    c->mode = mode;
+    c->computeType = computeType;
+    return CUDNN_STATUS_SUCCESS;
+}
 cudnnStatus_t cudnnSetConvolution2dDescriptor(cudnnConvolutionDescriptor_t d,
-    int ph,int pw,int sh,int sw,int dh,int dw,int /*mode*/,cudnnDataType_t)
+    int ph,int pw,int sh,int sw,int dh,int dw,int mode,cudnnDataType_t computeType)
 {
   VGRE_HOST_ACCESS();
-    auto* c=(ConvDesc*)d; c->pad_h=ph; c->pad_w=pw; c->str_h=sh; c->str_w=sw; c->dil_h=dh; c->dil_w=dw;
+    const int pad[2] = {ph, pw}, str[2] = {sh, sw}, dil[2] = {dh, dw};
+    return setConv((ConvDesc*)d, 2, pad, str, dil, mode, computeType);
+}
+cudnnStatus_t cudnnSetConvolutionNdDescriptor(cudnnConvolutionDescriptor_t d, int arrayLength,
+    const int* padA, const int* strideA, const int* dilationA, int mode, cudnnDataType_t computeType)
+{
+  VGRE_HOST_ARGS(padA, strideA, dilationA);
+    return setConv((ConvDesc*)d, arrayLength, padA, strideA, dilationA, mode, computeType);
+}
+cudnnStatus_t cudnnGetConvolutionNdDescriptor(cudnnConvolutionDescriptor_t d, int arrayLengthRequested,
+    int* arrayLength, int* padA, int* strideA, int* dilationA, int* mode, cudnnDataType_t* computeType)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || arrayLengthRequested < 0) return CUDNN_STATUS_BAD_PARAM;
+    auto* c=(ConvDesc*)d;
+    if (arrayLength) *arrayLength = c->nbSpatial;
+    for (int i = 0; i < c->nbSpatial && i < arrayLengthRequested; ++i) {
+        if (padA) padA[i] = c->pad[i];
+        if (strideA) strideA[i] = c->str[i];
+        if (dilationA) dilationA[i] = c->dil[i];
+    }
+    if (mode) *mode = c->mode;
+    if (computeType) *computeType = c->computeType;
+    return CUDNN_STATUS_SUCCESS;
+}
+// The output of x convolved with the filter: N, K, then (in + 2 pad - dil (k - 1) - 1) / str + 1
+// per spatial dim.
+cudnnStatus_t cudnnGetConvolutionNdForwardOutputDim(cudnnConvolutionDescriptor_t cd,
+    cudnnTensorDescriptor_t td, cudnnFilterDescriptor_t fd, int nbDims, int* tensorOutputDimA)
+{
+  VGRE_HOST_ARGS(tensorOutputDimA);
+    if (!cd || !td || !fd || !tensorOutputDimA) return CUDNN_STATUS_BAD_PARAM;
+    auto* t=(TensorDesc*)td; auto* f=(FilterDesc*)fd; auto* cv=(ConvDesc*)cd;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(t, dims, strides);
+    const int fnb = f->nbDims ? f->nbDims : 4;
+    if (nbDims != nb || fnb != nb || cv->nbSpatial != nb - 2) return CUDNN_STATUS_BAD_PARAM;
+    const int legacy[4] = {f->k, f->c, f->r, f->s};
+    tensorOutputDimA[0] = dims[0];
+    tensorOutputDimA[1] = f->nbDims ? f->dims[0] : f->k;
+    for (int i = 2; i < nb; ++i) {
+        const int k = f->nbDims ? f->dims[i] : legacy[i];
+        const int o = (dims[i] + 2 * cv->pad[i - 2] - cv->dil[i - 2] * (k - 1) - 1) / cv->str[i - 2] + 1;
+        if (o <= 0) return CUDNN_STATUS_BAD_PARAM;
+        tensorOutputDimA[i] = o;
+    }
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnGetConvolution2dForwardOutputDim(
@@ -113,22 +294,78 @@ cudnnStatus_t cudnnDestroyPoolingDescriptor(cudnnPoolingDescriptor_t d) {
   VGRE_HOST_ACCESS();
     delete (PoolDesc*)d; return CUDNN_STATUS_SUCCESS;
 }
+static cudnnStatus_t setPool(PoolDesc* p, cudnnPoolingMode_t mode, int nanOpt, int nb, const int* win,
+                             const int* pad, const int* str) {
+    if (!p || !win || !pad || !str || nb < 1 || nb > 3) return CUDNN_STATUS_BAD_PARAM;
+    if (mode < CUDNN_POOLING_MAX || mode > CUDNN_POOLING_MAX_DETERMINISTIC ||
+        !isSupportedNanPropagation(static_cast<cudnnNanPropagation_t>(nanOpt)))
+        return CUDNN_STATUS_BAD_PARAM;
+    for (int i = 0; i < nb; ++i)
+        if (win[i] <= 0 || pad[i] < 0 || str[i] <= 0) return CUDNN_STATUS_BAD_PARAM;
+    p->mode = mode;
+    p->nanOpt = static_cast<cudnnNanPropagation_t>(nanOpt);
+    p->nbSpatial = nb;
+    for (int i = 0; i < 3; ++i) {
+        p->win[i] = i < nb ? win[i] : 1; p->pad[i] = i < nb ? pad[i] : 0; p->str[i] = i < nb ? str[i] : 1;
+    }
+    p->win_h = nb >= 2 ? win[nb - 2] : 1; p->pad_h = nb >= 2 ? pad[nb - 2] : 0; p->str_h = nb >= 2 ? str[nb - 2] : 1;
+    p->win_w = win[nb - 1]; p->pad_w = pad[nb - 1]; p->str_w = str[nb - 1];
+    return CUDNN_STATUS_SUCCESS;
+}
 cudnnStatus_t cudnnSetPooling2dDescriptor(
-    cudnnPoolingDescriptor_t d, cudnnPoolingMode_t mode, int /*nanOpt*/,
+    cudnnPoolingDescriptor_t d, cudnnPoolingMode_t mode, int nanOpt,
     int winH, int winW, int padH, int padW, int strH, int strW)
 {
   VGRE_HOST_ACCESS();
-    auto* p=(PoolDesc*)d; p->mode=mode;
-    p->win_h=winH; p->win_w=winW; p->pad_h=padH; p->pad_w=padW;
-    p->str_h=strH; p->str_w=strW;
+    const int win[2] = {winH, winW}, pad[2] = {padH, padW}, str[2] = {strH, strW};
+    return setPool((PoolDesc*)d, mode, nanOpt, 2, win, pad, str);
+}
+cudnnStatus_t cudnnSetPoolingNdDescriptor(cudnnPoolingDescriptor_t d, cudnnPoolingMode_t mode, int nanOpt,
+    int nbDims, const int* windowDimA, const int* paddingA, const int* strideA)
+{
+  VGRE_HOST_ARGS(windowDimA, paddingA, strideA);
+    return setPool((PoolDesc*)d, mode, nanOpt, nbDims, windowDimA, paddingA, strideA);
+}
+cudnnStatus_t cudnnGetPoolingNdDescriptor(cudnnPoolingDescriptor_t d, int nbDimsRequested,
+    cudnnPoolingMode_t* mode, int* nanOpt, int* nbDims, int* windowDimA, int* paddingA, int* strideA)
+{
+  VGRE_HOST_ACCESS();
+    if (!d || nbDimsRequested < 0) return CUDNN_STATUS_BAD_PARAM;
+    auto* p=(PoolDesc*)d;
+    if (mode) *mode = p->mode;
+    if (nanOpt) *nanOpt = p->nanOpt;
+    if (nbDims) *nbDims = p->nbSpatial;
+    for (int i = 0; i < p->nbSpatial && i < nbDimsRequested; ++i) {
+        if (windowDimA) windowDimA[i] = p->win[i];
+        if (paddingA) paddingA[i] = p->pad[i];
+        if (strideA) strideA[i] = p->str[i];
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+cudnnStatus_t cudnnGetPoolingNdForwardOutputDim(cudnnPoolingDescriptor_t pd, cudnnTensorDescriptor_t xDesc,
+    int nbDims, int* outDimA)
+{
+  VGRE_HOST_ARGS(outDimA);
+    if (!pd || !xDesc || !outDimA) return CUDNN_STATUS_BAD_PARAM;
+    auto* p=(PoolDesc*)pd; auto* t=(TensorDesc*)xDesc;
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(t, dims, strides);
+    if (nbDims != nb || p->nbSpatial != nb - 2) return CUDNN_STATUS_BAD_PARAM;
+    outDimA[0] = dims[0]; outDimA[1] = dims[1];
+    for (int i = 2; i < nb; ++i) {
+        const int o = (dims[i] + 2 * p->pad[i - 2] - p->win[i - 2]) / p->str[i - 2] + 1;
+        if (o <= 0) return CUDNN_STATUS_BAD_PARAM;
+        outDimA[i] = o;
+    }
     return CUDNN_STATUS_SUCCESS;
 }
 cudnnStatus_t cudnnGetPooling2dDescriptor(
-    cudnnPoolingDescriptor_t d, cudnnPoolingMode_t* mode, int* /*nanOpt*/,
+    cudnnPoolingDescriptor_t d, cudnnPoolingMode_t* mode, int* nanOpt,
     int* winH, int* winW, int* padH, int* padW, int* strH, int* strW)
 {
   VGRE_HOST_ACCESS();
     auto* p=(PoolDesc*)d;
+    if(nanOpt)*nanOpt=p->nanOpt;
     if(mode)*mode=p->mode; if(winH)*winH=p->win_h; if(winW)*winW=p->win_w;
     if(padH)*padH=p->pad_h; if(padW)*padW=p->pad_w;
     if(strH)*strH=p->str_h; if(strW)*strW=p->str_w;
@@ -404,7 +641,7 @@ cudnnStatus_t cudnnGetConvolution2dDescriptor(
     if (dilH)        *dilH        = c->dil_h;
     if (dilW)        *dilW        = c->dil_w;
     if (mode)        *mode        = c->mode;
-    if (computeType) *computeType = CUDNN_DATA_FLOAT;
+    if (computeType) *computeType = c->computeType;
     return CUDNN_STATUS_SUCCESS;
 }
 

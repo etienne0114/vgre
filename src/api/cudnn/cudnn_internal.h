@@ -17,7 +17,9 @@
 #include <limits>
 #include <algorithm>
 #include <vector>
+#include <deque>
 #include <random>
+#include "vgre/xla/half.h"
 // SIMD is RUNTIME-DISPATCHED: the AVX2 Winograd kernel is compiled
 // unconditionally (target attribute) and selected at runtime via CPUID.
 #include "vgre/common/simd_dispatch.h"
@@ -172,25 +174,45 @@ static inline int8_t vgre_round_sat_i8(float value) {
 }
 
 // ── Descriptor structs ────────────────────────────────────────────────────────
+// n, c, h, w are the 4-d view the operations index (packed NCHW once DnnStage has staged
+// the tensor): dims 0 and 1, the product of the middle dims, the last dim. nbDims / dims /
+// strides are the tensor as set (strides in elements); nbDims 0 is the packed NCHW tensor
+// n, c, h, w (descriptors built inside the shim).
+static constexpr int kDnnDimMax = 8;
 struct TensorDesc {
     int n, c, h, w;
     cudnnDataType_t dtype;
     cudnnTensorFormat_t fmt;
+    int nbDims = 0;
+    int dims[kDnnDimMax] = {0};
+    int strides[kDnnDimMax] = {0};
 };
+// k, c, r, s: the 4-d view (r the product of the spatial dims but the last). nbDims / dims are
+// the filter as set, K and C first then the spatial dims; fmt NHWC stores it K, spatial, C.
 struct FilterDesc {
     int k, c, r, s;
     cudnnDataType_t dtype;
     cudnnTensorFormat_t fmt = CUDNN_TENSOR_NCHW;
+    int nbDims = 0;
+    int dims[kDnnDimMax] = {0};
 };
+// The 2-d fields are what the 2-d operations read; nbSpatial / pad / str / dil hold every
+// spatial dim as set (2 or 3 of them; for 2 they equal the 2-d fields).
 struct ConvDesc {
     int pad_h = 0, pad_w = 0, str_h = 1, str_w = 1, dil_h = 1, dil_w = 1;
     int groupCount = 1;
     int mathType   = 0; // 0 = CUDNN_DEFAULT_MATH
-    int mode       = 1; // 1 = CUDNN_CROSS_CORRELATION
+    int mode       = 1; // 0 = CUDNN_CONVOLUTION (filter flipped), 1 = CUDNN_CROSS_CORRELATION
+    cudnnDataType_t computeType = CUDNN_DATA_FLOAT;
+    int nbSpatial = 2;
+    int pad[3] = {0, 0, 0}, str[3] = {1, 1, 1}, dil[3] = {1, 1, 1};
 };
 struct PoolDesc {
     cudnnPoolingMode_t mode;
     int win_h, win_w, pad_h, pad_w, str_h, str_w;
+    cudnnNanPropagation_t nanOpt = CUDNN_NOT_PROPAGATE_NAN;
+    int nbSpatial = 2;
+    int win[3] = {1, 1, 1}, pad[3] = {0, 0, 0}, str[3] = {1, 1, 1};
 };
 struct ActDesc {
     cudnnActivationMode_t mode = static_cast<cudnnActivationMode_t>(-1);
@@ -221,6 +243,458 @@ struct HandleCtx {
     int   deviceId = 0;
     bool  deterministicAlgorithms = false;
 };
+
+// ── Tensor layouts and data types ─────────────────────────────────────────────
+static inline size_t dnnTypeSize(cudnnDataType_t t) {
+    switch (t) {
+    case CUDNN_DATA_FLOAT: case CUDNN_DATA_INT32: return 4;
+    case CUDNN_DATA_DOUBLE: case CUDNN_DATA_INT64: return 8;
+    case CUDNN_DATA_HALF: case CUDNN_DATA_BFLOAT16: return 2;
+    case CUDNN_DATA_INT8: case CUDNN_DATA_UINT8: return 1;
+    case CUDNN_DATA_INT8x4: case CUDNN_DATA_UINT8x4: return 4;
+    case CUDNN_DATA_INT8x32: return 32;
+    default: return 0;
+    }
+}
+
+// Sets a tensor descriptor from its dims and strides (nullptr: packed in `fmt` order, NCHW
+// row-major or NHWC channels-last). Checks them as cuDNN does.
+static inline cudnnStatus_t dnnSetTensor(TensorDesc* t, cudnnDataType_t dt, cudnnTensorFormat_t fmt,
+                                         int nb, const int* dims, const int* strides) {
+    if (!t || !dims || nb < 3 || nb > kDnnDimMax || dnnTypeSize(dt) == 0) return CUDNN_STATUS_BAD_PARAM;
+    if (fmt != CUDNN_TENSOR_NCHW && fmt != CUDNN_TENSOR_NHWC) return CUDNN_STATUS_NOT_SUPPORTED;
+    long long elems = 1;
+    for (int i = 0; i < nb; ++i) {
+        if (dims[i] <= 0 || (strides && strides[i] <= 0)) return CUDNN_STATUS_BAD_PARAM;
+        elems *= dims[i];
+        if (elems > std::numeric_limits<int>::max()) return CUDNN_STATUS_NOT_SUPPORTED;
+    }
+    int st[kDnnDimMax];
+    if (strides) {
+        for (int i = 0; i < nb; ++i) st[i] = strides[i];
+    } else if (fmt == CUDNN_TENSOR_NHWC) {   // C fastest, then the spatial dims, N slowest
+        int s = 1;
+        st[1] = s; s *= dims[1];
+        for (int i = nb - 1; i >= 2; --i) { st[i] = s; s *= dims[i]; }
+        st[0] = s;
+    } else {
+        int s = 1;
+        for (int i = nb - 1; i >= 0; --i) { st[i] = s; s *= dims[i]; }
+    }
+    t->nbDims = nb;
+    for (int i = 0; i < kDnnDimMax; ++i) { t->dims[i] = i < nb ? dims[i] : 0; t->strides[i] = i < nb ? st[i] : 0; }
+    t->n = dims[0]; t->c = dims[1]; t->w = dims[nb - 1];
+    t->h = 1;
+    for (int i = 2; i < nb - 1; ++i) t->h *= dims[i];
+    t->dtype = dt;
+    t->fmt = fmt;
+    return CUDNN_STATUS_SUCCESS;
+}
+
+// The tensor's dims and strides (the legacy n, c, h, w when it was built packed in the shim).
+static inline int dnnTensorShape(const TensorDesc* t, int* dims, int* strides) {
+    if (t->nbDims > 0) {
+        for (int i = 0; i < t->nbDims; ++i) { dims[i] = t->dims[i]; strides[i] = t->strides[i]; }
+        return t->nbDims;
+    }
+    dims[0] = t->n; dims[1] = t->c; dims[2] = t->h; dims[3] = t->w;
+    strides[3] = 1; strides[2] = t->w; strides[1] = t->h * t->w; strides[0] = t->c * t->h * t->w;
+    return 4;
+}
+
+// Packed row-major over its dims: the layout the operations read through n, c, h, w.
+static inline bool dnnTensorPacked(const TensorDesc* t) {
+    if (t->nbDims == 0) return true;
+    long long s = 1;
+    for (int i = t->nbDims - 1; i >= 0; --i) {
+        if (t->dims[i] != 1 && t->strides[i] != s) return false;
+        s *= t->dims[i];
+    }
+    return true;
+}
+
+// One element as double, and back (rounded to the type), for the types the stage converts.
+static inline double dnnLoad(cudnnDataType_t t, const void* base, long long i) {
+    switch (t) {
+    case CUDNN_DATA_FLOAT: return static_cast<const float*>(base)[i];
+    case CUDNN_DATA_DOUBLE: return static_cast<const double*>(base)[i];
+    case CUDNN_DATA_HALF: return vgre::xla::f16_to_f32(static_cast<const uint16_t*>(base)[i]);
+    case CUDNN_DATA_BFLOAT16: return vgre::xla::bf16_to_f32(static_cast<const uint16_t*>(base)[i]);
+    default: return 0.0;
+    }
+}
+static inline void dnnStore(cudnnDataType_t t, void* base, long long i, double v) {
+    switch (t) {
+    case CUDNN_DATA_FLOAT: static_cast<float*>(base)[i] = static_cast<float>(v); break;
+    case CUDNN_DATA_DOUBLE: static_cast<double*>(base)[i] = v; break;
+    case CUDNN_DATA_HALF: static_cast<uint16_t*>(base)[i] = vgre::xla::f32_to_f16(static_cast<float>(v)); break;
+    case CUDNN_DATA_BFLOAT16: static_cast<uint16_t*>(base)[i] = vgre::xla::f32_to_bf16(static_cast<float>(v)); break;
+    default: break;
+    }
+}
+
+// Visits every element of a tensor of `nb` dims in row-major index order: fn(packed index,
+// offset at `strides`).
+template <typename F>
+static inline void dnnForEach(int nb, const int* dims, const int* strides, F&& fn) {
+    long long total = 1;
+    for (int i = 0; i < nb; ++i) total *= dims[i];
+    int idx[kDnnDimMax] = {0};
+    long long off = 0;
+    for (long long e = 0; e < total; ++e) {
+        fn(e, off);
+        for (int d = nb - 1; d >= 0; --d) {
+            off += strides[d];
+            if (++idx[d] < dims[d]) break;
+            off -= static_cast<long long>(strides[d]) * dims[d];
+            idx[d] = 0;
+        }
+    }
+}
+
+// The tensors of one call as its operation reads them: packed NCHW, and float where the
+// data is half or bfloat16 (the operations compute in float, as cuDNN does for those types).
+// A tensor already in the form the operation takes is used in place; any other (strides,
+// NHWC, half, bfloat16) is copied into a packed buffer before the operation, and the outputs
+// copied back into the caller's layout and type after it. A data type the operation does not
+// implement is refused (CUDNN_STATUS_NOT_SUPPORTED) instead of being read as another.
+// Filters likewise (K, C, spatial; NHWC filters are K, spatial, C).
+class DnnStage {
+public:
+    enum : unsigned { kF32 = 1, kF16 = 2, kBF16 = 4, kI8 = 8, kF64 = 16, kI8Vec = 32, kFloats = kF32 | kF16 | kBF16 };
+    explicit DnnStage(unsigned allow) : allow_(allow) {}
+    DnnStage(const DnnStage&) = delete;
+    DnnStage& operator=(const DnnStage&) = delete;
+
+    const void* in(cudnnTensorDescriptor_t d, const void* p) { return tensor(d, const_cast<void*>(p), false); }
+    void* out(cudnnTensorDescriptor_t d, void* p) { return tensor(d, p, true); }
+    // flip: the spatial dims reversed (a CUDNN_CONVOLUTION, which is a cross-correlation
+    // with the flipped filter).
+    const void* filter(cudnnFilterDescriptor_t d, const void* p, bool flip = false) {
+        return filt(d, const_cast<void*>(p), false, flip);
+    }
+    void* filterOut(cudnnFilterDescriptor_t d, void* p, bool flip = false) { return filt(d, p, true, flip); }
+    // The descriptor the operation reads (the caller's, when its tensors are used in place).
+    cudnnTensorDescriptor_t view(cudnnTensorDescriptor_t d) {
+        for (auto& v : tviews_) if (v.orig == d) return &v.desc;
+        return d;
+    }
+    cudnnFilterDescriptor_t viewFilter(cudnnFilterDescriptor_t d) {
+        for (auto& v : fviews_) if (v.orig == d) return &v.desc;
+        return d;
+    }
+    cudnnStatus_t status() const { return status_; }
+    // After the operation: copies the staged outputs back (only when it succeeded).
+    cudnnStatus_t finish(cudnnStatus_t s) {
+        if (s != CUDNN_STATUS_SUCCESS) return s;
+        for (auto& b : bufs_) {
+            if (!b.out) continue;
+            const auto* src = b.buf.data();
+            dnnForEach(b.nb, b.dims, b.strides, [&](long long e, long long off) {
+                off += b.base;
+                if (b.convert) dnnStore(b.type, b.user, off, reinterpret_cast<const float*>(src)[e]);
+                else std::memcpy(static_cast<uint8_t*>(b.user) + off * b.esz, src + e * b.esz, b.esz);
+            });
+        }
+        return s;
+    }
+
+private:
+    struct TView { cudnnTensorDescriptor_t orig; TensorDesc desc; };
+    struct FView { cudnnFilterDescriptor_t orig; FilterDesc desc; };
+    struct Buf {
+        void* user; bool out, convert; cudnnDataType_t type; size_t esz; long long base;
+        int nb; int dims[kDnnDimMax]; int strides[kDnnDimMax];
+        std::vector<uint8_t> buf;
+    };
+    bool allowed(cudnnDataType_t t) const {
+        switch (t) {
+        case CUDNN_DATA_FLOAT: return allow_ & kF32;
+        case CUDNN_DATA_HALF: return allow_ & kF16;
+        case CUDNN_DATA_BFLOAT16: return allow_ & kBF16;
+        case CUDNN_DATA_INT8: return allow_ & kI8;
+        case CUDNN_DATA_DOUBLE: return allow_ & kF64;
+        case CUDNN_DATA_INT8x4: case CUDNN_DATA_INT8x32: return allow_ & kI8Vec;
+        default: return false;
+        }
+    }
+    // `base`: the element offset of index 0 (strides may be negative).
+    void* stageData(void* p, bool out, cudnnDataType_t type, bool convert, int nb, const int* dims,
+                    const int* strides, long long base = 0) {
+        if (!p) return p;
+        Buf b;
+        b.user = p; b.out = out; b.convert = convert; b.type = type; b.nb = nb; b.base = base;
+        b.esz = convert ? sizeof(float) : dnnTypeSize(type);
+        long long total = 1;
+        for (int i = 0; i < nb; ++i) { b.dims[i] = dims[i]; b.strides[i] = strides[i]; total *= dims[i]; }
+        b.buf.resize(static_cast<size_t>(total) * b.esz);
+        uint8_t* dst = b.buf.data();
+        const size_t inEsz = dnnTypeSize(type);
+        dnnForEach(nb, dims, strides, [&](long long e, long long off) {
+            off += base;
+            if (convert) reinterpret_cast<float*>(dst)[e] = static_cast<float>(dnnLoad(type, p, off));
+            else std::memcpy(dst + e * inEsz, static_cast<const uint8_t*>(p) + off * inEsz, inEsz);
+        });
+        bufs_.push_back(std::move(b));
+        return bufs_.back().buf.data();
+    }
+    void* tensor(cudnnTensorDescriptor_t d, void* p, bool out) {
+        if (!d || status_ != CUDNN_STATUS_SUCCESS) return p;
+        const auto* t = static_cast<const TensorDesc*>(d);
+        if (!allowed(t->dtype)) { status_ = CUDNN_STATUS_NOT_SUPPORTED; return p; }
+        if (t->dtype == CUDNN_DATA_INT8x4 || t->dtype == CUDNN_DATA_INT8x32) return p;   // the op's own layout
+        const bool convert = t->dtype == CUDNN_DATA_HALF || t->dtype == CUDNN_DATA_BFLOAT16;
+        if (!convert && dnnTensorPacked(t)) return p;
+        int dims[kDnnDimMax], strides[kDnnDimMax];
+        const int nb = dnnTensorShape(t, dims, strides);
+        bool have = false;
+        for (auto& v : tviews_) have |= v.orig == d;
+        if (!have) {
+            TView v{d, *t};
+            if (convert) v.desc.dtype = CUDNN_DATA_FLOAT;
+            for (int i = nb - 1, s = 1; i >= 0; --i) { v.desc.strides[i] = s; s *= dims[i]; }   // packed
+            v.desc.fmt = CUDNN_TENSOR_NCHW;
+            tviews_.push_back(v);
+        }
+        return stageData(p, out, t->dtype, convert, nb, dims, strides);
+    }
+    void* filt(cudnnFilterDescriptor_t d, void* p, bool out, bool flip) {
+        if (!d || status_ != CUDNN_STATUS_SUCCESS) return p;
+        const auto* f = static_cast<const FilterDesc*>(d);
+        if (!allowed(f->dtype)) { status_ = CUDNN_STATUS_NOT_SUPPORTED; return p; }
+        if (f->dtype == CUDNN_DATA_INT8x4 || f->dtype == CUDNN_DATA_INT8x32) return p;
+        const bool convert = f->dtype == CUDNN_DATA_HALF || f->dtype == CUDNN_DATA_BFLOAT16;
+        const bool nhwc = f->fmt == CUDNN_TENSOR_NHWC;
+        if (!convert && !nhwc && !flip) return p;
+        // dims K, C, spatial...; strides of the stored layout (NCHW: as dims; NHWC: K, spatial, C)
+        int dims[kDnnDimMax], strides[kDnnDimMax];
+        int nb = f->nbDims;
+        if (nb == 0) { nb = 4; dims[0] = f->k; dims[1] = f->c; dims[2] = f->r; dims[3] = f->s; }
+        else for (int i = 0; i < nb; ++i) dims[i] = f->dims[i];
+        int s = 1;
+        if (nhwc) {
+            strides[1] = s; s *= dims[1];
+            for (int i = nb - 1; i >= 2; --i) { strides[i] = s; s *= dims[i]; }
+            strides[0] = s;
+        } else {
+            for (int i = nb - 1; i >= 0; --i) { strides[i] = s; s *= dims[i]; }
+        }
+        long long base = 0;
+        if (flip)
+            for (int i = 2; i < nb; ++i) { base += static_cast<long long>(dims[i] - 1) * strides[i]; strides[i] = -strides[i]; }
+        bool have = false;
+        for (auto& v : fviews_) have |= v.orig == d;
+        if (!have) {
+            FView v{d, *f};
+            if (convert) v.desc.dtype = CUDNN_DATA_FLOAT;
+            v.desc.fmt = CUDNN_TENSOR_NCHW;
+            fviews_.push_back(v);
+        }
+        return stageData(p, out, f->dtype, convert, nb, dims, strides, base);
+    }
+    unsigned allow_;
+    cudnnStatus_t status_ = CUDNN_STATUS_SUCCESS;
+    std::deque<TView> tviews_;   // deques: the views handed out stay where they are
+    std::deque<FView> fviews_;
+    std::deque<Buf> bufs_;
+};
+
+// ── N-d (3 spatial dims) convolution and pooling ───────────────────────────────
+// On packed float tensors N, C, D, H, W (as DnnStage hands them over), filters K, C/groups,
+// T, R, S; cross-correlation (a CUDNN_CONVOLUTION's filter comes flipped from the stage).
+// dst = alpha * result + beta * dst, as everywhere in cuDNN.
+// A tensor's dims (4 for the legacy descriptors) against an operation's spatial dims + 2.
+static inline bool dnnRankIs(cudnnTensorDescriptor_t td, int nbSpatial) {
+    const auto* t = static_cast<const TensorDesc*>(td);
+    return !t || (t->nbDims ? t->nbDims : 4) == nbSpatial + 2;
+}
+struct DnnShape3 { int n, c, d, h, w; };
+static inline bool dnnShape3(cudnnTensorDescriptor_t td, DnnShape3& s) {
+    const auto* t = static_cast<const TensorDesc*>(td);
+    if (!t || t->nbDims != 5) return false;
+    s = {t->dims[0], t->dims[1], t->dims[2], t->dims[3], t->dims[4]};
+    return true;
+}
+static inline void dnnBlend(float* dst, const float* r, size_t n, const void* alpha, const void* beta) {
+    const float a = *static_cast<const float*>(alpha), b = *static_cast<const float*>(beta);
+    for (size_t i = 0; i < n; ++i) dst[i] = a * r[i] + (b != 0.0f ? b * dst[i] : 0.0f);
+}
+// The checks the three convolution directions share; the output's spatial dims.
+static inline cudnnStatus_t dnnConv3Check(const DnnShape3& x, const FilterDesc* f, const ConvDesc* cv,
+                                          const DnnShape3& y, int& T, int& R, int& S) {
+    if (!f || f->nbDims != 5 || cv->nbSpatial != 3) return CUDNN_STATUS_BAD_PARAM;
+    const int g = cv->groupCount > 0 ? cv->groupCount : 1;
+    T = f->dims[2]; R = f->dims[3]; S = f->dims[4];
+    if (x.c != f->dims[1] * g || f->dims[0] % g || y.c != f->dims[0] || y.n != x.n) return CUDNN_STATUS_BAD_PARAM;
+    const int in[3] = {x.d, x.h, x.w}, k[3] = {T, R, S}, out[3] = {y.d, y.h, y.w};
+    for (int i = 0; i < 3; ++i)
+        if (out[i] != (in[i] + 2 * cv->pad[i] - cv->dil[i] * (k[i] - 1) - 1) / cv->str[i] + 1)
+            return CUDNN_STATUS_BAD_PARAM;
+    return CUDNN_STATUS_SUCCESS;
+}
+// Visits every (output position, filter tap, input position) of the convolution: fn(yi, wi, xi).
+template <typename F>
+static inline void dnnConv3Taps(const DnnShape3& x, const DnnShape3& y, int K, int Cg, int T, int R, int S,
+                                const ConvDesc* cv, F&& fn) {
+    const int g = cv->groupCount > 0 ? cv->groupCount : 1, Kg = K / g;
+    for (int n = 0; n < y.n; ++n)
+    for (int k = 0; k < K; ++k)
+    for (int od = 0; od < y.d; ++od)
+    for (int oh = 0; oh < y.h; ++oh)
+    for (int ow = 0; ow < y.w; ++ow) {
+        const size_t yi = ((((size_t)n * K + k) * y.d + od) * y.h + oh) * y.w + ow;
+        for (int c = 0; c < Cg; ++c) {
+            const int xc = (k / Kg) * Cg + c;
+            for (int t = 0; t < T; ++t) {
+                const int id = od * cv->str[0] - cv->pad[0] + t * cv->dil[0];
+                if (id < 0 || id >= x.d) continue;
+                for (int r = 0; r < R; ++r) {
+                    const int ih = oh * cv->str[1] - cv->pad[1] + r * cv->dil[1];
+                    if (ih < 0 || ih >= x.h) continue;
+                    for (int s = 0; s < S; ++s) {
+                        const int iw = ow * cv->str[2] - cv->pad[2] + s * cv->dil[2];
+                        if (iw < 0 || iw >= x.w) continue;
+                        const size_t wi = ((((size_t)k * Cg + c) * T + t) * R + r) * S + s;
+                        const size_t xi = ((((size_t)n * x.c + xc) * x.d + id) * x.h + ih) * x.w + iw;
+                        fn(yi, wi, xi);
+                    }
+                }
+            }
+        }
+    }
+}
+static inline cudnnStatus_t dnnConvNdForward(const void* alpha, const void* beta, cudnnTensorDescriptor_t xd,
+                                             const void* x, cudnnFilterDescriptor_t wd, const void* w,
+                                             const ConvDesc* cv, cudnnTensorDescriptor_t yd, void* y) {
+    DnnShape3 xs, ys;
+    if (!alpha || !beta || !x || !w || !y || !dnnShape3(xd, xs) || !dnnShape3(yd, ys)) return CUDNN_STATUS_BAD_PARAM;
+    const auto* f = static_cast<const FilterDesc*>(wd);
+    if (static_cast<const TensorDesc*>(xd)->dtype != CUDNN_DATA_FLOAT) return CUDNN_STATUS_NOT_SUPPORTED;
+    int T, R, S;
+    if (cudnnStatus_t e = dnnConv3Check(xs, f, cv, ys, T, R, S)) return e;
+    std::vector<float> acc((size_t)ys.n * ys.c * ys.d * ys.h * ys.w, 0.0f);
+    const float* xf = static_cast<const float*>(x); const float* wf = static_cast<const float*>(w);
+    dnnConv3Taps(xs, ys, f->dims[0], f->dims[1], T, R, S, cv,
+                 [&](size_t yi, size_t wi, size_t xi) { acc[yi] += wf[wi] * xf[xi]; });
+    dnnBlend(static_cast<float*>(y), acc.data(), acc.size(), alpha, beta);
+    return CUDNN_STATUS_SUCCESS;
+}
+static inline cudnnStatus_t dnnConvNdBackwardData(const void* alpha, const void* beta, cudnnFilterDescriptor_t wd,
+                                                  const void* w, cudnnTensorDescriptor_t dyd, const void* dy,
+                                                  const ConvDesc* cv, cudnnTensorDescriptor_t dxd, void* dx) {
+    DnnShape3 xs, ys;
+    if (!alpha || !beta || !w || !dy || !dx || !dnnShape3(dxd, xs) || !dnnShape3(dyd, ys)) return CUDNN_STATUS_BAD_PARAM;
+    const auto* f = static_cast<const FilterDesc*>(wd);
+    int T, R, S;
+    if (cudnnStatus_t e = dnnConv3Check(xs, f, cv, ys, T, R, S)) return e;
+    std::vector<float> acc((size_t)xs.n * xs.c * xs.d * xs.h * xs.w, 0.0f);
+    const float* dyf = static_cast<const float*>(dy); const float* wf = static_cast<const float*>(w);
+    dnnConv3Taps(xs, ys, f->dims[0], f->dims[1], T, R, S, cv,
+                 [&](size_t yi, size_t wi, size_t xi) { acc[xi] += wf[wi] * dyf[yi]; });
+    dnnBlend(static_cast<float*>(dx), acc.data(), acc.size(), alpha, beta);
+    return CUDNN_STATUS_SUCCESS;
+}
+static inline cudnnStatus_t dnnConvNdBackwardFilter(const void* alpha, const void* beta, cudnnTensorDescriptor_t xd,
+                                                    const void* x, cudnnTensorDescriptor_t dyd, const void* dy,
+                                                    const ConvDesc* cv, cudnnFilterDescriptor_t dwd, void* dw) {
+    DnnShape3 xs, ys;
+    if (!alpha || !beta || !x || !dy || !dw || !dnnShape3(xd, xs) || !dnnShape3(dyd, ys)) return CUDNN_STATUS_BAD_PARAM;
+    const auto* f = static_cast<const FilterDesc*>(dwd);
+    int T, R, S;
+    if (cudnnStatus_t e = dnnConv3Check(xs, f, cv, ys, T, R, S)) return e;
+    std::vector<float> acc((size_t)f->dims[0] * f->dims[1] * T * R * S, 0.0f);
+    const float* xf = static_cast<const float*>(x); const float* dyf = static_cast<const float*>(dy);
+    dnnConv3Taps(xs, ys, f->dims[0], f->dims[1], T, R, S, cv,
+                 [&](size_t yi, size_t wi, size_t xi) { acc[wi] += xf[xi] * dyf[yi]; });
+    dnnBlend(static_cast<float*>(dw), acc.data(), acc.size(), alpha, beta);
+    return CUDNN_STATUS_SUCCESS;
+}
+
+// 3-d pooling: fn(output index, window's input indices) per output; `cnt` the divisor of an
+// average (the in-bounds taps, or every tap within the padded tensor).
+template <typename F>
+static inline cudnnStatus_t dnnPool3Windows(const PoolDesc* p, const DnnShape3& x, const DnnShape3& y, F&& fn) {
+    const int in[3] = {x.d, x.h, x.w}, out[3] = {y.d, y.h, y.w};
+    for (int i = 0; i < 3; ++i)
+        if (out[i] != (in[i] + 2 * p->pad[i] - p->win[i]) / p->str[i] + 1) return CUDNN_STATUS_BAD_PARAM;
+    if (y.n != x.n || y.c != x.c) return CUDNN_STATUS_BAD_PARAM;
+    std::vector<size_t> taps;
+    for (int n = 0; n < x.n; ++n)
+    for (int c = 0; c < x.c; ++c)
+    for (int od = 0; od < y.d; ++od)
+    for (int oh = 0; oh < y.h; ++oh)
+    for (int ow = 0; ow < y.w; ++ow) {
+        taps.clear();
+        int padded = 0;
+        for (int t = 0; t < p->win[0]; ++t)
+        for (int r = 0; r < p->win[1]; ++r)
+        for (int s = 0; s < p->win[2]; ++s) {
+            const int id = od * p->str[0] - p->pad[0] + t, ih = oh * p->str[1] - p->pad[1] + r,
+                      iw = ow * p->str[2] - p->pad[2] + s;
+            if (id < -p->pad[0] || id >= x.d + p->pad[0] || ih < -p->pad[1] || ih >= x.h + p->pad[1] ||
+                iw < -p->pad[2] || iw >= x.w + p->pad[2]) continue;   // beyond the padding
+            ++padded;
+            if (id < 0 || id >= x.d || ih < 0 || ih >= x.h || iw < 0 || iw >= x.w) continue;
+            taps.push_back(((((size_t)n * x.c + c) * x.d + id) * x.h + ih) * x.w + iw);
+        }
+        const size_t yi = ((((size_t)n * y.c + c) * y.d + od) * y.h + oh) * y.w + ow;
+        const int cnt = p->mode == CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING ? padded : (int)taps.size();
+        fn(yi, taps, cnt);
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+static inline bool dnnPoolIsMax(const PoolDesc* p) {
+    return p->mode == CUDNN_POOLING_MAX || p->mode == CUDNN_POOLING_MAX_DETERMINISTIC;
+}
+// The window's maximum: its first, as the 2-d pooling; a NaN wins under CUDNN_PROPAGATE_NAN.
+static inline size_t dnnPoolArgMax(const PoolDesc* p, const float* xf, const std::vector<size_t>& taps) {
+    size_t best = taps[0];
+    for (size_t i = 1; i < taps.size(); ++i) {
+        const float v = xf[taps[i]], m = xf[best];
+        if (p->nanOpt == CUDNN_PROPAGATE_NAN && std::isnan(m)) break;
+        if (v > m || (p->nanOpt == CUDNN_PROPAGATE_NAN && std::isnan(v))) best = taps[i];
+    }
+    return best;
+}
+static inline cudnnStatus_t dnnPoolNdForward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t xd,
+                                             const void* x, const void* beta, cudnnTensorDescriptor_t yd, void* y) {
+    DnnShape3 xs, ys;
+    if (!alpha || !beta || !x || !y || !dnnShape3(xd, xs) || !dnnShape3(yd, ys)) return CUDNN_STATUS_BAD_PARAM;
+    if (static_cast<const TensorDesc*>(xd)->dtype != CUDNN_DATA_FLOAT) return CUDNN_STATUS_NOT_SUPPORTED;
+    const float* xf = static_cast<const float*>(x);
+    std::vector<float> r((size_t)ys.n * ys.c * ys.d * ys.h * ys.w, 0.0f);
+    const cudnnStatus_t st = dnnPool3Windows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int cnt) {
+        if (taps.empty()) return;
+        if (dnnPoolIsMax(p)) { r[yi] = xf[dnnPoolArgMax(p, xf, taps)]; return; }
+        float s = 0.0f;
+        for (size_t t : taps) s += xf[t];
+        r[yi] = s / static_cast<float>(cnt);
+    });
+    if (st != CUDNN_STATUS_SUCCESS) return st;
+    dnnBlend(static_cast<float*>(y), r.data(), r.size(), alpha, beta);
+    return CUDNN_STATUS_SUCCESS;
+}
+static inline cudnnStatus_t dnnPoolNdBackward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t yd,
+                                              const void* y, cudnnTensorDescriptor_t dyd, const void* dy,
+                                              cudnnTensorDescriptor_t xd, const void* x, const void* beta,
+                                              cudnnTensorDescriptor_t dxd, void* dx) {
+    DnnShape3 xs, ys, dys, dxs;
+    if (!alpha || !beta || !y || !dy || !x || !dx || !dnnShape3(xd, xs) || !dnnShape3(yd, ys) ||
+        !dnnShape3(dyd, dys) || !dnnShape3(dxd, dxs))
+        return CUDNN_STATUS_BAD_PARAM;
+    if (static_cast<const TensorDesc*>(xd)->dtype != CUDNN_DATA_FLOAT) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (std::memcmp(&ys, &dys, sizeof ys) || std::memcmp(&xs, &dxs, sizeof xs)) return CUDNN_STATUS_BAD_PARAM;
+    const float* xf = static_cast<const float*>(x); const float* dyf = static_cast<const float*>(dy);
+    std::vector<float> r((size_t)xs.n * xs.c * xs.d * xs.h * xs.w, 0.0f);
+    const cudnnStatus_t st = dnnPool3Windows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int cnt) {
+        if (taps.empty()) return;
+        if (dnnPoolIsMax(p)) { r[dnnPoolArgMax(p, xf, taps)] += dyf[yi]; return; }
+        for (size_t t : taps) r[t] += dyf[yi] / static_cast<float>(cnt);
+    });
+    if (st != CUDNN_STATUS_SUCCESS) return st;
+    dnnBlend(static_cast<float*>(dx), r.data(), r.size(), alpha, beta);
+    return CUDNN_STATUS_SUCCESS;
+}
 
 // ── LRN descriptor ───────────────────────────────────────────────────────────
 enum cudnnLRNMode_t {

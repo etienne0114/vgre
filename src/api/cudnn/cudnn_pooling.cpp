@@ -7,7 +7,7 @@
 
 extern "C" {
 
-cudnnStatus_t cudnnPoolingForward(
+static cudnnStatus_t dnnImpl_cudnnPoolingForward(
     cudnnHandle_t,
     cudnnPoolingDescriptor_t pd,
     const void* alpha,
@@ -78,7 +78,29 @@ cudnnStatus_t cudnnPoolingForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnPoolingBackward(
+// cudnnPoolingForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnPoolingForward(
+    cudnnHandle_t u0,
+    cudnnPoolingDescriptor_t pd,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha, x, beta, y);
+    if (pd && !dnnRankIs(xDesc, ((const PoolDesc*)pd)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    if (pd && ((const PoolDesc*)pd)->nbSpatial == 3) return st.finish(dnnPoolNdForward((const PoolDesc*)pd, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+    return st.finish(dnnImpl_cudnnPoolingForward(u0, pd, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnPoolingBackward(
     cudnnHandle_t,
     cudnnPoolingDescriptor_t pd,
     const void* alpha,
@@ -198,5 +220,33 @@ cudnnStatus_t cudnnPoolingBackward(
     }
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnPoolingBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnPoolingBackward(
+    cudnnHandle_t u0,
+    cudnnPoolingDescriptor_t pd,
+    const void* alpha,
+    cudnnTensorDescriptor_t yDesc,
+    const void* y,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    const void* beta,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx)
+{
+  VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
+    if (pd && !dnnRankIs(xDesc, ((const PoolDesc*)pd)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
+    const void* y_s = st.in(yDesc, y);
+    const void* dy_s = st.in(dyDesc, dy);
+    const void* x_s = st.in(xDesc, x);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    if (pd && ((const PoolDesc*)pd)->nbSpatial == 3) return st.finish(dnnPoolNdBackward((const PoolDesc*)pd, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s));
+    return st.finish(dnnImpl_cudnnPoolingBackward(u0, pd, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s));
+}
+
 
 } // extern "C"

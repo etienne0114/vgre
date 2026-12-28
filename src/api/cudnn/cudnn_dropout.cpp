@@ -40,7 +40,7 @@ cudnnStatus_t cudnnGetDropoutReserveSpaceSize(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnDropoutForward(
+static cudnnStatus_t dnnImpl_cudnnDropoutForward(
     cudnnHandle_t,
     cudnnDropoutDescriptor_t desc,
     cudnnTensorDescriptor_t xDesc,
@@ -85,7 +85,27 @@ cudnnStatus_t cudnnDropoutForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnDropoutBackward(
+// cudnnDropoutForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnDropoutForward(
+    cudnnHandle_t u0,
+    cudnnDropoutDescriptor_t desc,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t yDesc,
+    void* y,
+    void* reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), x, y, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnDropoutForward(u0, desc, st.view(xDesc), x_s, st.view(yDesc), y_s, reserveSpace, reserveSpaceSizeInBytes));
+}
+
+
+static cudnnStatus_t dnnImpl_cudnnDropoutBackward(
     cudnnHandle_t,
     cudnnDropoutDescriptor_t desc,
     cudnnTensorDescriptor_t dyDesc,
@@ -118,5 +138,25 @@ cudnnStatus_t cudnnDropoutBackward(
     }
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnDropoutBackward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnDropoutBackward(
+    cudnnHandle_t u0,
+    cudnnDropoutDescriptor_t desc,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx,
+    void* reserveSpace,
+    size_t reserveSpaceSizeInBytes)
+{
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), dy, dx, reserveSpace);
+    DnnStage st(DnnStage::kFloats);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnDropoutBackward(u0, desc, st.view(dyDesc), dy_s, st.view(dxDesc), dx_s, reserveSpace, reserveSpaceSizeInBytes));
+}
+
 
 } // extern "C"

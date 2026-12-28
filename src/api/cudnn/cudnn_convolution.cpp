@@ -128,7 +128,7 @@ cudnnStatus_t cudnnGetConvolutionForwardAlgorithm_v7(
         convDesc, yDesc, requestedCount, returnedCount, results);
 }
 
-cudnnStatus_t cudnnConvolutionForward(
+static cudnnStatus_t dnnImpl_cudnnConvolutionForward(
     cudnnHandle_t, const void* alpha,
     cudnnTensorDescriptor_t xDesc, const void* x,
     cudnnFilterDescriptor_t wDesc, const void* w,
@@ -275,6 +275,35 @@ cudnnStatus_t cudnnConvolutionForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnConvolutionForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnConvolutionForward(
+    cudnnHandle_t u0,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnFilterDescriptor_t wDesc,
+    const void* w,
+    cudnnConvolutionDescriptor_t convDesc,
+    int algo,
+    void* workspace,
+    size_t wsSize,
+    const void* beta,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha, x, w, beta, y, workspace);
+    const bool flipped = convDesc && ((const ConvDesc*)convDesc)->mode == 0;   // CUDNN_CONVOLUTION
+    if (convDesc && !dnnRankIs(xDesc, ((const ConvDesc*)convDesc)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
+    const void* x_s = st.in(xDesc, x);
+    const void* w_s = st.filter(wDesc, w, flipped);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    if (convDesc && ((const ConvDesc*)convDesc)->nbSpatial == 3) return st.finish(dnnConvNdForward(alpha, beta, st.view(xDesc), x_s, st.viewFilter(wDesc), w_s, (const ConvDesc*)convDesc, st.view(yDesc), y_s));
+    return st.finish(dnnImpl_cudnnConvolutionForward(u0, alpha, st.view(xDesc), x_s, st.viewFilter(wDesc), w_s, convDesc, algo, workspace, wsSize, beta, st.view(yDesc), y_s));
+}
+
+
 cudnnStatus_t cudnnGetConvolutionBackwardDataWorkspaceSize(
     cudnnHandle_t,
     cudnnFilterDescriptor_t, cudnnTensorDescriptor_t,
@@ -303,7 +332,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardDataAlgorithm(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnConvolutionBackwardData(
+static cudnnStatus_t dnnImpl_cudnnConvolutionBackwardData(
     cudnnHandle_t,
     const void* alpha,
     cudnnFilterDescriptor_t wDesc, const void* w,
@@ -362,6 +391,35 @@ cudnnStatus_t cudnnConvolutionBackwardData(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnConvolutionBackwardData with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnConvolutionBackwardData(
+    cudnnHandle_t u0,
+    const void* alpha,
+    cudnnFilterDescriptor_t wDesc,
+    const void* w,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnConvolutionDescriptor_t convDesc,
+    cudnnConvolutionBwdDataAlgo_t algo,
+    void* workspace,
+    size_t wsSize,
+    const void* beta,
+    cudnnTensorDescriptor_t dxDesc,
+    void* dx)
+{
+  VGRE_HOST_ARGS(alpha, w, dy, beta, dx, workspace);
+    const bool flipped = convDesc && ((const ConvDesc*)convDesc)->mode == 0;   // CUDNN_CONVOLUTION
+    if (convDesc && !dnnRankIs(dyDesc, ((const ConvDesc*)convDesc)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats);
+    const void* w_s = st.filter(wDesc, w, flipped);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dx_s = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    if (convDesc && ((const ConvDesc*)convDesc)->nbSpatial == 3) return st.finish(dnnConvNdBackwardData(alpha, beta, st.viewFilter(wDesc), w_s, st.view(dyDesc), dy_s, (const ConvDesc*)convDesc, st.view(dxDesc), dx_s));
+    return st.finish(dnnImpl_cudnnConvolutionBackwardData(u0, alpha, st.viewFilter(wDesc), w_s, st.view(dyDesc), dy_s, convDesc, algo, workspace, wsSize, beta, st.view(dxDesc), dx_s));
+}
+
+
 cudnnStatus_t cudnnGetConvolutionBackwardFilterWorkspaceSize(
     cudnnHandle_t,
     cudnnTensorDescriptor_t, cudnnTensorDescriptor_t,
@@ -390,7 +448,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardFilterAlgorithm(
     return CUDNN_STATUS_SUCCESS;
 }
 
-cudnnStatus_t cudnnConvolutionBackwardFilter(
+static cudnnStatus_t dnnImpl_cudnnConvolutionBackwardFilter(
     cudnnHandle_t,
     const void* alpha,
     cudnnTensorDescriptor_t xDesc, const void* x,
@@ -447,10 +505,39 @@ cudnnStatus_t cudnnConvolutionBackwardFilter(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnConvolutionBackwardFilter with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnConvolutionBackwardFilter(
+    cudnnHandle_t u0,
+    const void* alpha,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    cudnnConvolutionDescriptor_t convDesc,
+    cudnnConvolutionBwdFilterAlgo_t algo,
+    void* workspace,
+    size_t wsSize,
+    const void* beta,
+    cudnnFilterDescriptor_t dwDesc,
+    void* dw)
+{
+  VGRE_HOST_ARGS(alpha, x, dy, beta, dw, workspace);
+    const bool flipped = convDesc && ((const ConvDesc*)convDesc)->mode == 0;   // CUDNN_CONVOLUTION
+    if (convDesc && !dnnRankIs(xDesc, ((const ConvDesc*)convDesc)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* dw_s = st.filterOut(dwDesc, dw, flipped);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    if (convDesc && ((const ConvDesc*)convDesc)->nbSpatial == 3) return st.finish(dnnConvNdBackwardFilter(alpha, beta, st.view(xDesc), x_s, st.view(dyDesc), dy_s, (const ConvDesc*)convDesc, st.viewFilter(dwDesc), dw_s));
+    return st.finish(dnnImpl_cudnnConvolutionBackwardFilter(u0, alpha, st.view(xDesc), x_s, st.view(dyDesc), dy_s, convDesc, algo, workspace, wsSize, beta, st.viewFilter(dwDesc), dw_s));
+}
+
+
 // ── cudnnConvolutionBiasActivationForward ─────────────────────────────────────
 // Fused: y = activation(alpha1 * conv(x, w) + alpha2 * z + bias)
 // z is a residual tensor (same shape as y); bias is [1,k,1,1].
-cudnnStatus_t cudnnConvolutionBiasActivationForward(
+static cudnnStatus_t dnnImpl_cudnnConvolutionBiasActivationForward(
     cudnnHandle_t /*handle*/,
     const void* alpha1,
     cudnnTensorDescriptor_t xDesc,  const void* x,
@@ -530,10 +617,46 @@ cudnnStatus_t cudnnConvolutionBiasActivationForward(
     return CUDNN_STATUS_SUCCESS;
 }
 
+// cudnnConvolutionBiasActivationForward with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnConvolutionBiasActivationForward(
+    cudnnHandle_t handle,
+    const void* alpha1,
+    cudnnTensorDescriptor_t xDesc,
+    const void* x,
+    cudnnFilterDescriptor_t wDesc,
+    const void* w,
+    cudnnConvolutionDescriptor_t convDesc,
+    int algo,
+    void* workspace,
+    size_t workspaceSize,
+    const void* alpha2,
+    cudnnTensorDescriptor_t zDesc,
+    const void* z,
+    cudnnTensorDescriptor_t biasDesc,
+    const void* bias,
+    cudnnActivationDescriptor_t activationDesc,
+    cudnnTensorDescriptor_t yDesc,
+    void* y)
+{
+  VGRE_HOST_ARGS(alpha1, x, w, workspace, alpha2, z, bias, y);
+    const bool flipped = convDesc && ((const ConvDesc*)convDesc)->mode == 0;   // CUDNN_CONVOLUTION
+    if (convDesc && ((const ConvDesc*)convDesc)->nbSpatial == 3) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (convDesc && !dnnRankIs(xDesc, ((const ConvDesc*)convDesc)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+    DnnStage st(DnnStage::kFloats);
+    const void* x_s = st.in(xDesc, x);
+    const void* w_s = st.filter(wDesc, w, flipped);
+    const void* z_s = st.in(zDesc, z);
+    const void* bias_s = st.in(biasDesc, bias);
+    void* y_s = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnConvolutionBiasActivationForward(handle, alpha1, st.view(xDesc), x_s, st.viewFilter(wDesc), w_s, convDesc, algo, workspace, workspaceSize, alpha2, st.view(zDesc), z_s, st.view(biasDesc), bias_s, activationDesc, st.view(yDesc), y_s));
+}
+
+
 // ── cudnnConvolutionBackwardBias ───────────────────────────────────────────────
 // Gradient of the bias: db[k] = sum over (n, h, w) of dy[n, k, h, w]
 
-cudnnStatus_t cudnnConvolutionBackwardBias(
+static cudnnStatus_t dnnImpl_cudnnConvolutionBackwardBias(
     cudnnHandle_t /*handle*/,
     const void* alpha,
     cudnnTensorDescriptor_t dyDesc, const void* dy,
@@ -567,5 +690,24 @@ cudnnStatus_t cudnnConvolutionBackwardBias(
 
     return CUDNN_STATUS_SUCCESS;
 }
+
+// cudnnConvolutionBackwardBias with its tensors staged (DnnStage): the caller's layouts and types.
+cudnnStatus_t cudnnConvolutionBackwardBias(
+    cudnnHandle_t handle,
+    const void* alpha,
+    cudnnTensorDescriptor_t dyDesc,
+    const void* dy,
+    const void* beta,
+    cudnnTensorDescriptor_t dbDesc,
+    void* db)
+{
+  VGRE_HOST_ARGS(alpha, dy, beta, db);
+    DnnStage st(DnnStage::kFloats);
+    const void* dy_s = st.in(dyDesc, dy);
+    void* db_s = st.out(dbDesc, db);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    return st.finish(dnnImpl_cudnnConvolutionBackwardBias(handle, alpha, st.view(dyDesc), dy_s, beta, st.view(dbDesc), db_s));
+}
+
 
 } // extern "C"

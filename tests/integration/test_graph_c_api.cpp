@@ -15,6 +15,17 @@ int main() {
     return 1;
   }
 
+  {   // a device id out of range is reported as an invalid device (it used to read as an
+      // invalid value), and the current device is unchanged
+    int count = 0, cur = -1;
+    vgre_get_device_count(&count);
+    if (vgre_set_device(count + 7) != VGRE_ERROR_INVALID_DEVICE || vgre_get_device(&cur) != VGRE_SUCCESS ||
+        cur < 0 || cur >= count) {
+      std::cerr << "vgre_set_device(out of range) did not return VGRE_ERROR_INVALID_DEVICE" << std::endl;
+      return 1;
+    }
+  }
+
   const int N = 512;
   size_t size = N * sizeof(float);
   std::vector<float> h_a(N, 1.0f);

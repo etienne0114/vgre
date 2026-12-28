@@ -755,6 +755,13 @@ target_link_libraries(test_cudnn_ctc_loss PRIVATE vgre)
 add_test(NAME CudnnCTCLoss COMMAND test_cudnn_ctc_loss)
 set_tests_properties(CudnnCTCLoss PROPERTIES TIMEOUT 30)
 
+# cuDNN tensor layouts and types: N-d / strided descriptors, NHWC, half / bfloat16 staging,
+# 1-d and 3-d convolution and pooling, CUDNN_CONVOLUTION mode, double refused
+add_executable(test_cudnn_layouts api/test_cudnn_layouts.cpp)
+target_link_libraries(test_cudnn_layouts PRIVATE vgre)
+add_test(NAME CudnnLayouts COMMAND test_cudnn_layouts)
+set_tests_properties(CudnnLayouts PROPERTIES TIMEOUT 60)
+
 add_executable(test_cudnn_resample_bwd api/test_cudnn_resample_bwd.cpp)
 target_link_libraries(test_cudnn_resample_bwd PRIVATE vgre)
 add_test(NAME CudnnResampleBwd COMMAND test_cudnn_resample_bwd)
