@@ -107,7 +107,7 @@ int main() {
     {
         // Solve U*x = b where U = [2 3; 0 4], b = [14; 8]
         // x2 = 8/4 = 2, x1 = (14-3*2)/2 = 4
-        float A[4] = {2,3, 0,4}; // row-major: A[0]=2, A[1]=3, A[2]=0, A[3]=4
+        float A[4] = {2,0, 3,4}; // column-major: A(0,0)=2, A(1,0)=0, A(0,1)=3, A(1,1)=4
         float x[2] = {14,8};
         auto r = cublasStrsv_v2(handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                                 CUBLAS_DIAG_NON_UNIT, 2, A, 2, x, 1);
@@ -122,7 +122,7 @@ int main() {
     {
         // Solve L*x = b where L = [1 0; 2 1], b = [3; 7]
         // x1 = 3, x2 = 7-2*3 = 1
-        float A[4] = {1,0, 2,1};
+        float A[4] = {1,2, 0,1};   // column-major
         float x[2] = {3,7};
         auto r = cublasStrsv_v2(handle, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_N,
                                 CUBLAS_DIAG_UNIT, 2, A, 2, x, 1);
@@ -137,7 +137,7 @@ int main() {
     {
         // Solve U^T*x = b where U = [2 1; 0 3], b = [5; 9]
         // x1 = 5/2 = 2.5, x2 = (9-1*2.5)/3 = 2.1666...
-        double A[4] = {2,1, 0,3};
+        double A[4] = {2,0, 1,3};   // column-major
         double x[2] = {5,9};
         auto r = cublasDtrsv_v2(handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_T,
                                 CUBLAS_DIAG_NON_UNIT, 2, A, 2, x, 1);
@@ -150,15 +150,15 @@ int main() {
     // ── 4. SGER ────────────────────────────────────────────────────────────
     ++total;
     {
-        float A[4] = {1,2, 3,4};
+        float A[4] = {1,3, 2,4};   // column-major [1 2; 3 4]
         float x[2] = {1,2}, y[2] = {3,4};
         float alpha = 0.5f;
         auto r = cublasSger_v2(handle, 2, 2, &alpha, x, 1, y, 1, A, 2);
         // A += 0.5 * [1;2] * [3 4] = 0.5 * [3 4; 6 8] = [1.5 2; 3 4]
         // A becomes [1+1.5, 2+2, 3+3, 4+4] = [2.5, 4, 6, 8]
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
-                  approx_eq(A[0], 2.5f) && approx_eq(A[1], 4.0f) &&
-                  approx_eq(A[2], 6.0f) && approx_eq(A[3], 8.0f);
+                  approx_eq(A[0], 2.5f) && approx_eq(A[1], 6.0f) &&
+                  approx_eq(A[2], 4.0f) && approx_eq(A[3], 8.0f);   // column-major [2.5 4; 6 8]
         if (ok) { std::cout << "PASS [4] Sger\n"; ++pass; }
         else    std::cerr << "FAIL [4] Sger\n";
     }
@@ -182,7 +182,7 @@ int main() {
     {
         // A = [2 1; 1 3] (symmetric, upper stored)
         // y = 1.0 * A * [1; 2] + 0.0 * y = [2*1+1*2; 1*1+3*2] = [4; 7]
-        float A[4] = {2,1, 0,3}; // upper: A[0]=2, A[1]=1, A[3]=3
+        float A[4] = {2,0, 1,3}; // column-major upper: A(0,0)=2, A(0,1)=1, A(1,1)=3
         float x[2] = {1,2};
         float y[2] = {0,0};
         float alpha = 1.0f, beta = 0.0f;
@@ -198,7 +198,7 @@ int main() {
     ++total;
     {
         // A = [2 1; 1 3] (symmetric, lower stored)
-        double A[4] = {2,0, 1,3}; // lower: A[0]=2, A[2]=1, A[3]=3
+        double A[4] = {2,1, 0,3}; // column-major lower: A(0,0)=2, A(1,0)=1, A(1,1)=3
         double x[2] = {1,2};
         double y[2] = {0,0};
         double alpha = 1.0, beta = 0.0;
@@ -250,8 +250,8 @@ int main() {
         // A becomes [1+4, 0+6, 0+6, 1+9] = [5, 6, 6, 10]
         // But upper stored: A[0]=5, A[1]=6, A[2]=6, A[3]=10
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
-                  approx_eq(A[0], 5.0f) && approx_eq(A[1], 6.0f) &&
-                  approx_eq(A[3], 10.0f);
+                  approx_eq(A[0], 5.0f) && approx_eq(A[2], 6.0f) && approx_eq(A[1], 0.0f) &&
+                  approx_eq(A[3], 10.0f);   // column-major upper: A(1,0) untouched
         if (ok) { std::cout << "PASS [9] Ssyr upper\n"; ++pass; }
         else    std::cerr << "FAIL [9] Ssyr (A=" << A[0] << "," << A[1] << "," << A[2] << "," << A[3] << ")\n";
     }
@@ -268,8 +268,8 @@ int main() {
         //   = [6, 10; 10, 16]
         // Upper stored: A[0]=6, A[1]=10, A[2]=10, A[3]=16
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
-                  approx_eq(A[0], 6.0f) && approx_eq(A[1], 10.0f) &&
-                  approx_eq(A[3], 16.0f);
+                  approx_eq(A[0], 6.0f) && approx_eq(A[2], 10.0f) && approx_eq(A[1], 0.0f) &&
+                  approx_eq(A[3], 16.0f);   // column-major upper: A(1,0) untouched
         if (ok) { std::cout << "PASS [10] Ssyr2 upper\n"; ++pass; }
         else    std::cerr << "FAIL [10] Ssyr2 (A=" << A[0] << "," << A[1] << "," << A[2] << "," << A[3] << ")\n";
     }
@@ -277,7 +277,7 @@ int main() {
     // ── 11. STRMV (upper non-unit) ─────────────────────────────────────────
     ++total;
     {
-        float A[4] = {2,1, 0,3};
+        float A[4] = {2,0, 1,3};   // column-major upper [2 1; 0 3]
         float x[2] = {1,1};
         auto r = cublasStrmv_v2(handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                                  CUBLAS_DIAG_NON_UNIT, 2, A, 2, x, 1);
@@ -300,13 +300,13 @@ int main() {
     }
 
     // ── 13. SGEMV no-transpose (3×3) ──────────────────────────────────────────
-    // Math invariant (RowMajor, no-trans): y[i] = alpha * sum_j(A[i*lda+j]*x[j]) + beta*y[i]
+    // y = alpha A x + beta y, A column-major: A(i,j) = A[i + j*lda]
     ++total;
     {
-        // A = [[1,2,3],[4,5,6],[7,8,9]] (row-major, lda=3)
+        // A = [[1,2,3],[4,5,6],[7,8,9]] (stored column-major, lda=3)
         // x = [1,1,1], alpha=1, beta=0
         // y[0] = 1+2+3=6, y[1]=4+5+6=15, y[2]=7+8+9=24
-        float A[9] = {1,2,3, 4,5,6, 7,8,9};
+        float A[9] = {1,4,7, 2,5,8, 3,6,9};
         float x[3] = {1,1,1};
         float y[3] = {0,0,0};
         float alpha = 1.f, beta = 0.f;
@@ -318,13 +318,12 @@ int main() {
     }
 
     // ── 14. SGEMV transpose (3×3) ─────────────────────────────────────────────
-    // Math invariant (RowMajor, trans): y[j] = alpha * sum_i(A[i*lda+j]*x[i]) + beta*y[j]
-    // Non-CBLAS fallback: outer r=0..n-1, inner c=0..m-1, A[c*lda+r]*x[c]
+    // y = alpha A^T x + beta y
     ++total;
     {
-        // A = [[1,2,3],[4,5,6],[7,8,9]], x=[1,1,1]
+        // A = [[1,2,3],[4,5,6],[7,8,9]] (column-major), x=[1,1,1]
         // y[0]=1+4+7=12, y[1]=2+5+8=15, y[2]=3+6+9=18
-        float A[9] = {1,2,3, 4,5,6, 7,8,9};
+        float A[9] = {1,4,7, 2,5,8, 3,6,9};
         float x[3] = {1,1,1};
         float y[3] = {0,0,0};
         float alpha = 1.f, beta = 0.f;
@@ -336,14 +335,13 @@ int main() {
     }
 
     // ── 15. DGEMV no-transpose (3×3) ──────────────────────────────────────────
-    // Math invariant (RowMajor, no-trans): y[i] = alpha * sum_j(A[i*lda+j]*x[j]) + beta*y[i]
-    // O(m*n) time, O(1) additional space.
+    // y = alpha A x + beta y (column-major A)
     ++total;
     {
         // A = [[2,0,1],[1,3,0],[0,1,4]], x=[1,2,3], alpha=2, beta=1
         // Ax = [2*1+0*2+1*3, 1*1+3*2+0*3, 0*1+1*2+4*3] = [5, 7, 14]
         // y_init=[1,1,1], y_out = 2*[5,7,14] + 1*[1,1,1] = [11,15,29]
-        double A[9] = {2,0,1, 1,3,0, 0,1,4};
+        double A[9] = {2,1,0, 0,3,1, 1,0,4};   // column-major
         double x[3] = {1,2,3};
         double y[3] = {1,1,1};
         double alpha = 2.0, beta = 1.0;
@@ -355,13 +353,12 @@ int main() {
     }
 
     // ── 16. DGEMV transpose (3×3) ─────────────────────────────────────────────
-    // Math invariant (RowMajor, trans): y[j] = alpha * sum_i(A[i*lda+j]*x[i]) + beta*y[j]
-    // Non-CBLAS: outer r=0..n-1, inner c=0..m-1, A[c*lda+r]*x[c*incx]
+    // y = alpha A^T x + beta y (column-major A)
     ++total;
     {
         // A = [[2,0,1],[1,3,0],[0,1,4]], x=[1,2,3], alpha=1, beta=0
         // A^T*x: y[0]=2*1+1*2+0*3=4, y[1]=0*1+3*2+1*3=9, y[2]=1*1+0*2+4*3=13
-        double A[9] = {2,0,1, 1,3,0, 0,1,4};
+        double A[9] = {2,1,0, 0,3,1, 1,0,4};   // column-major
         double x[3] = {1,2,3};
         double y[3] = {0,0,0};
         double alpha = 1.0, beta = 0.0;

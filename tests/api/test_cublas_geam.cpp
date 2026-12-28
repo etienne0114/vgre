@@ -1,6 +1,6 @@
 // QUEUE-43: cuBLAS GEAM (general matrix add / transpose) tests.
 //
-// cublasSgeam_v2 / cublasDgeam_v2:
+// cublasSgeam / cublasDgeam:
 //   C = alpha * op(A) + beta * op(B)
 //   op(X) = X  (OP_N) or X^T (OP_T)
 //   C is m×n column-major (ldc >= m).
@@ -24,6 +24,7 @@ typedef int cublasStatus_t;
 typedef void* cublasHandle_t;
 typedef int cublasOperation_t;
 #define CUBLAS_STATUS_SUCCESS       0
+#define CUBLAS_STATUS_NOT_INITIALIZED 1
 #define CUBLAS_STATUS_INVALID_VALUE 7
 #define CUBLAS_OP_N 0
 #define CUBLAS_OP_T 1
@@ -31,10 +32,10 @@ typedef int cublasOperation_t;
 cublasStatus_t cublasCreate_v2(cublasHandle_t*);
 cublasStatus_t cublasDestroy_v2(cublasHandle_t);
 
-cublasStatus_t cublasSgeam_v2(cublasHandle_t, cublasOperation_t ta, cublasOperation_t tb,
+cublasStatus_t cublasSgeam(cublasHandle_t, cublasOperation_t ta, cublasOperation_t tb,
     int m, int n, const float *alpha, const float *A, int lda,
     const float *beta, const float *B, int ldb, float *C, int ldc);
-cublasStatus_t cublasDgeam_v2(cublasHandle_t, cublasOperation_t ta, cublasOperation_t tb,
+cublasStatus_t cublasDgeam(cublasHandle_t, cublasOperation_t ta, cublasOperation_t tb,
     int m, int n, const double *alpha, const double *A, int lda,
     const double *beta, const double *B, int ldb, double *C, int ldc);
 }
@@ -101,8 +102,8 @@ static int test_sgeam(cublasHandle_t h, int ta, int tb, int m, int n,
     for (auto& v : B) v = randf(seed);
 
     ref_sgeam(ta, tb, m, n, alpha, A.data(), lda, beta, B.data(), ldb, Cref.data(), ldc);
-    CHECK(cublasSgeam_v2(h, ta, tb, m, n, &alpha, A.data(), lda, &beta, B.data(), ldb, C.data(), ldc),
-          "cublasSgeam_v2");
+    CHECK(cublasSgeam(h, ta, tb, m, n, &alpha, A.data(), lda, &beta, B.data(), ldb, C.data(), ldc),
+          "cublasSgeam");
 
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < m; ++i)
@@ -132,8 +133,8 @@ static int test_dgeam(cublasHandle_t h, int ta, int tb, int m, int n,
     for (auto& v : B) v = randd(seed);
 
     ref_dgeam(ta, tb, m, n, alpha, A.data(), lda, beta, B.data(), ldb, Cref.data(), ldc);
-    CHECK(cublasDgeam_v2(h, ta, tb, m, n, &alpha, A.data(), lda, &beta, B.data(), ldb, C.data(), ldc),
-          "cublasDgeam_v2");
+    CHECK(cublasDgeam(h, ta, tb, m, n, &alpha, A.data(), lda, &beta, B.data(), ldb, C.data(), ldc),
+          "cublasDgeam");
 
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < m; ++i)
@@ -150,20 +151,23 @@ static int test_invalid_params(cublasHandle_t h) {
     float A[9] = {}, B[9] = {}, C[9] = {};
     float al = 1.f, be = 0.f;
 
-    if (cublasSgeam_v2(nullptr, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 3, &be, B, 3, C, 3)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("null handle");
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 0, 3, &al, A, 3, &be, B, 3, C, 3)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("m=0");
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 0, &al, A, 3, &be, B, 3, C, 3)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("n=0");
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, nullptr, A, 3, &be, B, 3, C, 3)
+    if (cublasSgeam(nullptr, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 3, &be, B, 3, C, 3)
+        != CUBLAS_STATUS_NOT_INITIALIZED) FAIL("null handle");
+    // m == 0 / n == 0: nothing to do (cuBLAS rejects only m < 0 / n < 0)
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 0, 3, &al, A, 3, &be, B, 3, C, 3)
+        != CUBLAS_STATUS_SUCCESS) FAIL("m=0");
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 0, &al, A, 3, &be, B, 3, C, 3)
+        != CUBLAS_STATUS_SUCCESS) FAIL("n=0");
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, -1, 3, &al, A, 3, &be, B, 3, C, 3)
+        != CUBLAS_STATUS_INVALID_VALUE) FAIL("m<0");
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, nullptr, A, 3, &be, B, 3, C, 3)
         != CUBLAS_STATUS_INVALID_VALUE) FAIL("null alpha");
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, nullptr, 3, &be, B, 3, C, 3)
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, nullptr, 3, &be, B, 3, C, 3)
         != CUBLAS_STATUS_INVALID_VALUE) FAIL("null A");
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 3, &be, B, 3, nullptr, 3)
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 3, &be, B, 3, nullptr, 3)
         != CUBLAS_STATUS_INVALID_VALUE) FAIL("null C");
     // lda < m (OP_N)
-    if (cublasSgeam_v2(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 2, &be, B, 3, C, 3)
+    if (cublasSgeam(h, CUBLAS_OP_N, CUBLAS_OP_N, 3, 3, &al, A, 2, &be, B, 3, C, 3)
         != CUBLAS_STATUS_INVALID_VALUE) FAIL("lda<m");
 
     PASS("invalid parameter checks");

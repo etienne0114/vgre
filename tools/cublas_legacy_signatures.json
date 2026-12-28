@@ -1,0 +1,5496 @@
+{
+"cublasAlloc": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"devicePtr",
+"void **"
+]
+],
+"ret": "cublasStatus_t"
+},
+"cublasCaxpy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCcopy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCdotc": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "cuComplex"
+},
+"cublasCdotu": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "cuComplex"
+},
+"cublasCgbmv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCgemm": {
+"params": [
+[
+"transa",
+"char"
+],
+[
+"transb",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCgemv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCgerc": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCgeru": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasChbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasChemm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasChemv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCher": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCher2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCher2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCherk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasChpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasChpr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"cuComplex *"
+]
+],
+"ret": "void"
+},
+"cublasChpr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"cuComplex *"
+]
+],
+"ret": "void"
+},
+"cublasCrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"float"
+],
+[
+"s",
+"cuComplex"
+]
+],
+"ret": "void"
+},
+"cublasCrotg": {
+"params": [
+[
+"ca",
+"cuComplex *"
+],
+[
+"cb",
+"cuComplex"
+],
+[
+"sc",
+"float *"
+],
+[
+"cs",
+"cuComplex *"
+]
+],
+"ret": "void"
+},
+"cublasCscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCsrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"float"
+],
+[
+"s",
+"float"
+]
+],
+"ret": "void"
+},
+"cublasCsscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCswap": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCsymm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCsyr2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCsyrk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"cuComplex"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtbsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtpsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtrmm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuComplex *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtrmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtrsm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuComplex"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuComplex *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasCtrsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDasum": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "double"
+},
+"cublasDaxpy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDcopy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDdot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "double"
+},
+"cublasDgbmv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDgemm": {
+"params": [
+[
+"transa",
+"char"
+],
+[
+"transb",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDgemv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDger": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDnrm2": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "double"
+},
+"cublasDrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+],
+[
+"sc",
+"double"
+],
+[
+"ss",
+"double"
+]
+],
+"ret": "void"
+},
+"cublasDrotg": {
+"params": [
+[
+"sa",
+"double *"
+],
+[
+"sb",
+"double *"
+],
+[
+"sc",
+"double *"
+],
+[
+"ss",
+"double *"
+]
+],
+"ret": "void"
+},
+"cublasDrotm": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+],
+[
+"sparam",
+"const double *"
+]
+],
+"ret": "void"
+},
+"cublasDrotmg": {
+"params": [
+[
+"sd1",
+"double *"
+],
+[
+"sd2",
+"double *"
+],
+[
+"sx1",
+"double *"
+],
+[
+"sy1",
+"const double *"
+],
+[
+"sparam",
+"double *"
+]
+],
+"ret": "void"
+},
+"cublasDsbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDspmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDspr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"double *"
+]
+],
+"ret": "void"
+},
+"cublasDspr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"double *"
+]
+],
+"ret": "void"
+},
+"cublasDswap": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsymm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsymv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsyr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsyr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsyr2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDsyrk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtbsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtpsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtrmm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"double *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtrmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtrsm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"double *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDtrsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasDzasum": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "double"
+},
+"cublasDznrm2": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "double"
+},
+"cublasFree": {
+"params": [
+[
+"devicePtr",
+"void *"
+]
+],
+"ret": "cublasStatus_t"
+},
+"cublasGetError": {
+"params": [],
+"ret": "cublasStatus_t"
+},
+"cublasGetVersion": {
+"params": [
+[
+"version",
+"int *"
+]
+],
+"ret": "cublasStatus_t"
+},
+"cublasIcamax": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIcamin": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIdamax": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIdamin": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasInit": {
+"params": [],
+"ret": "cublasStatus_t"
+},
+"cublasIsamax": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIsamin": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIzamax": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasIzamin": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "int"
+},
+"cublasSasum": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "float"
+},
+"cublasSaxpy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasScasum": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "float"
+},
+"cublasScnrm2": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "float"
+},
+"cublasScopy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSdot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "float"
+},
+"cublasSetKernelStream": {
+"params": [
+[
+"stream",
+"cudaStream_t"
+]
+],
+"ret": "cublasStatus_t"
+},
+"cublasSgbmv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSgemm": {
+"params": [
+[
+"transa",
+"char"
+],
+[
+"transb",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSgemv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSger": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasShutdown": {
+"params": [],
+"ret": "cublasStatus_t"
+},
+"cublasSnrm2": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "float"
+},
+"cublasSrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"sc",
+"float"
+],
+[
+"ss",
+"float"
+]
+],
+"ret": "void"
+},
+"cublasSrotg": {
+"params": [
+[
+"sa",
+"float *"
+],
+[
+"sb",
+"float *"
+],
+[
+"sc",
+"float *"
+],
+[
+"ss",
+"float *"
+]
+],
+"ret": "void"
+},
+"cublasSrotm": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"sparam",
+"const float *"
+]
+],
+"ret": "void"
+},
+"cublasSrotmg": {
+"params": [
+[
+"sd1",
+"float *"
+],
+[
+"sd2",
+"float *"
+],
+[
+"sx1",
+"float *"
+],
+[
+"sy1",
+"const float *"
+],
+[
+"sparam",
+"float *"
+]
+],
+"ret": "void"
+},
+"cublasSsbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSspmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSspr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"float *"
+]
+],
+"ret": "void"
+},
+"cublasSspr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"float *"
+]
+],
+"ret": "void"
+},
+"cublasSswap": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsymm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsymv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsyr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsyr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsyr2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasSsyrk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"float"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStbsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStpsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStrmm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"float *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStrmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStrsm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"float"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"float *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasStrsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZaxpy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZcopy": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZdotc": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "cuDoubleComplex"
+},
+"cublasZdotu": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "cuDoubleComplex"
+},
+"cublasZdrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"double"
+],
+[
+"s",
+"double"
+]
+],
+"ret": "void"
+},
+"cublasZdscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZgbmv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZgemm": {
+"params": [
+[
+"transa",
+"char"
+],
+[
+"transb",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZgemv": {
+"params": [
+[
+"trans",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZgerc": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZgeru": {
+"params": [
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZhbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZhemm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZhemv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZher": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZher2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZher2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZherk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"double"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZhpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZhpr": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"double"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+],
+"ret": "void"
+},
+"cublasZhpr2": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+],
+"ret": "void"
+},
+"cublasZrot": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"sc",
+"double"
+],
+[
+"cs",
+"cuDoubleComplex"
+]
+],
+"ret": "void"
+},
+"cublasZrotg": {
+"params": [
+[
+"ca",
+"cuDoubleComplex *"
+],
+[
+"cb",
+"cuDoubleComplex"
+],
+[
+"sc",
+"double *"
+],
+[
+"cs",
+"cuDoubleComplex *"
+]
+],
+"ret": "void"
+},
+"cublasZscal": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZswap": {
+"params": [
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZsymm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZsyr2k": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZsyrk": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"cuDoubleComplex"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtbmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtbsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtpmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtpsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtrmm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtrmv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtrsm": {
+"params": [
+[
+"side",
+"char"
+],
+[
+"uplo",
+"char"
+],
+[
+"transa",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"cuDoubleComplex"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+]
+],
+"ret": "void"
+},
+"cublasZtrsv": {
+"params": [
+[
+"uplo",
+"char"
+],
+[
+"trans",
+"char"
+],
+[
+"diag",
+"char"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+],
+"ret": "void"
+}
+}

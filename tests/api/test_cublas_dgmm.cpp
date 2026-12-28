@@ -1,6 +1,6 @@
 // QUEUE-42: cuBLAS DGMM (diagonal matrix scaling) tests.
 //
-// cublasSdgmm_v2 / cublasDdgmm_v2:
+// cublasSdgmm / cublasDdgmm:
 //   SIDE_LEFT:  C = diag(x) * A  →  C[i,j] = x[i*incx] * A[i,j]
 //   SIDE_RIGHT: C = A * diag(x)  →  C[i,j] = A[i,j] * x[j*incx]
 //
@@ -24,6 +24,7 @@ typedef int cublasStatus_t;
 typedef void* cublasHandle_t;
 typedef int cublasSideMode_t;
 #define CUBLAS_STATUS_SUCCESS       0
+#define CUBLAS_STATUS_NOT_INITIALIZED 1
 #define CUBLAS_STATUS_INVALID_VALUE 7
 #define CUBLAS_SIDE_LEFT  0
 #define CUBLAS_SIDE_RIGHT 1
@@ -31,10 +32,10 @@ typedef int cublasSideMode_t;
 cublasStatus_t cublasCreate_v2(cublasHandle_t*);
 cublasStatus_t cublasDestroy_v2(cublasHandle_t);
 
-cublasStatus_t cublasSdgmm_v2(cublasHandle_t, cublasSideMode_t,
+cublasStatus_t cublasSdgmm(cublasHandle_t, cublasSideMode_t,
     int m, int n, const float *A, int lda, const float *x, int incx,
     float *C, int ldc);
-cublasStatus_t cublasDdgmm_v2(cublasHandle_t, cublasSideMode_t,
+cublasStatus_t cublasDdgmm(cublasHandle_t, cublasSideMode_t,
     int m, int n, const double *A, int lda, const double *x, int incx,
     double *C, int ldc);
 }
@@ -97,8 +98,8 @@ static int test_sdgmm(cublasHandle_t h, cublasSideMode_t mode, int m, int n, int
     ref_dgmm_s(mode, m, n, A.data(), lda, x.data(), incx, Cref.data(), ldc);
 
     const float *Aptr = inplace ? C.data() : A.data();
-    CHECK(cublasSdgmm_v2(h, mode, m, n, Aptr, lda, x.data(), incx, C.data(), ldc),
-          "cublasSdgmm_v2");
+    CHECK(cublasSdgmm(h, mode, m, n, Aptr, lda, x.data(), incx, C.data(), ldc),
+          "cublasSdgmm");
 
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < m; ++i)
@@ -126,8 +127,8 @@ static int test_ddgmm(cublasHandle_t h, cublasSideMode_t mode, int m, int n, int
     for (auto& v : x) v = randd(seed);
 
     ref_dgmm_d(mode, m, n, A.data(), lda, x.data(), incx, Cref.data(), ldc);
-    CHECK(cublasDdgmm_v2(h, mode, m, n, A.data(), lda, x.data(), incx, C.data(), ldc),
-          "cublasDdgmm_v2");
+    CHECK(cublasDdgmm(h, mode, m, n, A.data(), lda, x.data(), incx, C.data(), ldc),
+          "cublasDdgmm");
 
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < m; ++i)
@@ -145,21 +146,26 @@ static int test_invalid_params(cublasHandle_t h) {
     float x[2] = {1, 2};
     float C[4] = {0};
 
-    if (cublasSdgmm_v2(nullptr, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
-        FAIL("null handle must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 0, 2, A, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
-        FAIL("m=0 must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 0, A, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
-        FAIL("n=0 must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 2, nullptr, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
+    if (cublasSdgmm(nullptr, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 1, C, 2) != CUBLAS_STATUS_NOT_INITIALIZED)
+        FAIL("null handle must return NOT_INITIALIZED");
+    // m == 0 / n == 0: nothing to do (cuBLAS rejects only m < 0 / n < 0)
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 0, 2, A, 2, x, 1, C, 2) != CUBLAS_STATUS_SUCCESS)
+        FAIL("m=0 must succeed");
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 0, A, 2, x, 1, C, 2) != CUBLAS_STATUS_SUCCESS)
+        FAIL("n=0 must succeed");
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, -1, 2, A, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
+        FAIL("m<0 must return INVALID_VALUE");
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 2, nullptr, 2, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
         FAIL("null A must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, nullptr, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, nullptr, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
         FAIL("null x must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 0, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
-        FAIL("incx=0 must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 2, A, 1, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
+    // incx == 0: every diagonal entry is x[0] (cuBLAS: dgmm with incx == 0 scales A by x[0])
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 0, C, 2) != CUBLAS_STATUS_SUCCESS ||
+        C[0] != 1.f || C[1] != 2.f || C[2] != 3.f || C[3] != 4.f)
+        FAIL("incx=0 must scale A by x[0]");
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 2, A, 1, x, 1, C, 2) != CUBLAS_STATUS_INVALID_VALUE)
         FAIL("lda<m must return INVALID_VALUE");
-    if (cublasSdgmm_v2(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 1, nullptr, 2) != CUBLAS_STATUS_INVALID_VALUE)
+    if (cublasSdgmm(h, CUBLAS_SIDE_LEFT, 2, 2, A, 2, x, 1, nullptr, 2) != CUBLAS_STATUS_INVALID_VALUE)
         FAIL("null C must return INVALID_VALUE");
 
     PASS("invalid parameter checks (INVALID_VALUE)");

@@ -188,9 +188,12 @@ int test_hemm_batched_invalid() {
     cuComplex alpha = {1.f, 0.f}, beta = {0.f, 0.f};
     cublasStatus_t st = cublasChemmBatched(h, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER,
         4, 4, &alpha, nullptr, 4, nullptr, 4, &beta, nullptr, 4, 0);
-    if (st == CUBLAS_STATUS_SUCCESS) FAIL("ChemmBatched should reject batchCount=0");
+    if (st != CUBLAS_STATUS_SUCCESS) FAIL("ChemmBatched with batchCount=0 has nothing to do");
+    st = cublasChemmBatched(h, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_LOWER,
+        4, 4, &alpha, nullptr, 4, nullptr, 4, &beta, nullptr, 4, -1);
+    if (st != CUBLAS_STATUS_INVALID_VALUE) FAIL("ChemmBatched should reject batchCount<0");
     cublasDestroy(h);
-    PASS("cublasChemmBatched rejects batchCount=0");
+    PASS("cublasChemmBatched: batchCount=0 succeeds, batchCount<0 rejected");
     return 0;
 }
 

@@ -48,6 +48,14 @@ verified today is in [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
            Apple GPUs through the Metal tier (MSL generated in-tree, Metal opened at run time)
 ```
 
+The library shims export NVIDIA's symbols on NVIDIA's signatures, checked against the real
+headers by `tools/check_library_abi.py <library>`. cuBLAS is generated:
+`tools/gen_cublas_api.py` writes `src/api/cublas/cublas_api.cpp` (every `cublas_api.h` and legacy
+`cublas.h` function: argument checks, residency hook, logging, then a call into the
+column-major engine `src/api/cublas/blas_engine.h`) and `include/vgre/api/cublas_shim.h` from the
+signatures in `tools/cublas_api_signatures.json` / `cublas_legacy_signatures.json`; float and
+double GEMM go to the blocked kernels of `cublas_level3.cpp`.
+
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
 **cluster layer** (`src/advanced`), described below.
 

@@ -74,8 +74,10 @@ static constexpr cublasOperation_t CUBLAS_OP_T = 1;  // transpose
 static constexpr cublasOperation_t CUBLAS_OP_C = 2;  // conjugate transpose
 
 // ── cuComplex types (minimal for Hermitian BLAS) ────────────────────────────
-struct cuComplex { float x, y; };
-struct cuDoubleComplex { double x, y; };
+// laid out as CUDA's float2 / double2 (8- / 16-byte aligned), as NVIDIA's cuComplex.h defines them:
+// the alignment decides how a complex passed by value travels (the legacy API takes them so)
+struct alignas(8) cuComplex { float x, y; };
+struct alignas(16) cuDoubleComplex { double x, y; };
 
 static inline cuComplex make_cuComplex(float x, float y) { return {x, y}; }
 static inline cuDoubleComplex make_cuDoubleComplex(double x, double y) { return {x, y}; }
@@ -137,6 +139,15 @@ struct cublasContext {
     int                deviceId    = 0;
     void*              workspace              = nullptr;
     size_t             workspaceSizeInBytes   = 0;
+    // cublasSetSmCountTarget (0: every SM) and the emulation settings of cublasSet*Emulation*:
+    // kept and reported back; the CPU computes every precision exactly as asked
+    int                smCountTarget          = 0;
+    int                emulationStrategy      = 0;   // CUBLAS_EMULATION_STRATEGY_DEFAULT
+    int                emulationSpecialValuesSupport = 0xFFFF;   // CUDA_EMULATION_SPECIAL_VALUES_SUPPORT_DEFAULT
+    int                fixedPointEmulationMantissaControl = 0;   // CUDA_EMULATION_MANTISSA_CONTROL_DYNAMIC
+    int                fixedPointEmulationMaxMantissaBitCount = 0;
+    int                fixedPointEmulationMantissaBitOffset   = 0;
+    int*               fixedPointEmulationMantissaBitCountPointer = nullptr;
 };
 
 #if HAVE_CBLAS

@@ -89,7 +89,7 @@ def main():
     b = torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])  # 3x2
     bv = b.to(dev)
     cref = a @ b
-    cv = av @ bv  # routed to vgre_mm → cublasSgemm
+    cv = av @ bv  # routed to vgre_mm → cublasSgemm_v2
     check("matmul via emulated cuBLAS matches reference", torch.allclose(cv.cpu(), cref, atol=1e-4))
     check("matmul result is on the vgre device", cv.device.type == "vgre")
 

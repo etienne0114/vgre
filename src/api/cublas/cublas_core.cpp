@@ -21,9 +21,12 @@ cublasStatus_t cublasDestroy_v2(cublasHandle_t handle) {
     return CUBLAS_STATUS_SUCCESS;
 }
 
-cublasStatus_t cublasGetVersion_v2(cublasHandle_t /*handle*/, int* version) {
+// CUBLAS_VERSION of the cublas_api.h this library implements (13.1.0)
+cublasStatus_t cublasGetVersion_v2(cublasHandle_t handle, int* version) {
   VGRE_HOST_ARGS(version);
-    if (version) *version = 12000;
+    if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
+    if (!version) return CUBLAS_STATUS_INVALID_VALUE;
+    *version = 130100;
     return CUBLAS_STATUS_SUCCESS;
 }
 
@@ -108,131 +111,9 @@ cublasStatus_t cublasGetWorkspaceSize(cublasHandle_t handle, size_t *workspaceSi
     return CUBLAS_STATUS_SUCCESS;
 }
 
-// ── SYR ──────────────────────────────────────────────────────────────────────
-cublasStatus_t cublasSsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n,
-    const float* alpha, const float* x, int incx, float* A, int lda)
-{
-  VGRE_HOST_ARGS(alpha, x, A);
-    if (!handle || !alpha || !x || !A) return CUBLAS_STATUS_INVALID_VALUE;
-#if HAVE_CBLAS
-    cblas_ssyr(CblasRowMajor, cublasToCblasUplo(uplo), n,
-               *alpha, x, incx, A, lda);
-#else
-    bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
-    #ifdef _OPENMP
-    #pragma omp parallel for if (n > 64)
-    #endif
-    for (int j = 0; j < n; ++j) {
-        float temp = (*alpha) * x[j*incx];
-        if (upper) {
-            for (int i = 0; i <= j; ++i)
-                A[i*lda+j] += x[i*incx] * temp;
-        } else {
-            for (int i = j; i < n; ++i)
-                A[i*lda+j] += x[i*incx] * temp;
-        }
-    }
-#endif
-    return CUBLAS_STATUS_SUCCESS;
-}
-
-cublasStatus_t cublasDsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n,
-    const double* alpha, const double* x, int incx, double* A, int lda)
-{
-  VGRE_HOST_ARGS(alpha, x, A);
-    if (!handle || !alpha || !x || !A) return CUBLAS_STATUS_INVALID_VALUE;
-#if HAVE_CBLAS
-    cblas_dsyr(CblasRowMajor, cublasToCblasUplo(uplo), n,
-               *alpha, x, incx, A, lda);
-#else
-    bool upper = (uplo == CUBLAS_FILL_MODE_UPPER);
-    #ifdef _OPENMP
-    #pragma omp parallel for if (n > 64)
-    #endif
-    for (int j = 0; j < n; ++j) {
-        double temp = (*alpha) * x[j*incx];
-        if (upper) {
-            for (int i = 0; i <= j; ++i)
-                A[i*lda+j] += x[i*incx] * temp;
-        } else {
-            for (int i = j; i < n; ++i)
-                A[i*lda+j] += x[i*incx] * temp;
-        }
-    }
-#endif
-    return CUBLAS_STATUS_SUCCESS;
-}
-
-
-// ── Legacy v1 aliases ─────────────────────────────────────────────────────────
+// cublas_v2.h maps cublasCreate / cublasDestroy to the _v2 symbols; these plain names
+// are VGRE extensions for code that calls them directly
 cublasStatus_t cublasCreate(cublasHandle_t* h)  { VGRE_HOST_ACCESS(); return cublasCreate_v2(h); }
 cublasStatus_t cublasDestroy(cublasHandle_t h)  { VGRE_HOST_ACCESS(); return cublasDestroy_v2(h); }
-
-// Unversioned alias — some frameworks call cublasGetVersion without _v2 suffix
-cublasStatus_t cublasGetVersion(cublasHandle_t h, int* version) {
-  VGRE_HOST_ARGS(version);
-    return cublasGetVersion_v2(h, version);
-}
-
-// ── Matrix / vector transfer helpers ─────────────────────────────────────────
-// These are data movement utilities that copy between row-major host storage
-// and column-major device storage. On CPU emulation both pointers are host
-// memory so we perform a strided copy respecting lda/ldb layout differences.
-cublasStatus_t cublasSetVector(int n, int elemSize, const void* x, int incx,
-                                void* y, int incy) {
-  VGRE_HOST_ARGS(x, y);
-    if (!x || !y || elemSize <= 0 || n < 0) return CUBLAS_STATUS_INVALID_VALUE;
-    const char* src = static_cast<const char*>(x);
-    char*       dst = static_cast<char*>(y);
-    for (int i = 0; i < n; ++i)
-        memcpy(dst + (size_t)i * incy * elemSize,
-                    src + (size_t)i * incx * elemSize,
-                    elemSize);
-    return CUBLAS_STATUS_SUCCESS;
-}
-
-cublasStatus_t cublasGetVector(int n, int elemSize, const void* x, int incx,
-                                void* y, int incy) {
-  VGRE_HOST_ARGS(x, y);
-    return cublasSetVector(n, elemSize, x, incx, y, incy);
-}
-
-// cublasSetMatrix: copy rows*cols matrix from host (lda columns per row)
-//   to device column-major storage (ldb rows per column).
-// CUDA convention: A is row-major on host (rows x cols, lda >= cols),
-//   DevA is column-major (ldb >= rows).
-cublasStatus_t cublasSetMatrix(int rows, int cols, int elemSize,
-                                const void* A, int lda,
-                                void* devA, int ldb) {
-  VGRE_HOST_ARGS(A, devA);
-    if (!A || !devA || elemSize <= 0 || rows < 0 || cols < 0)
-        return CUBLAS_STATUS_INVALID_VALUE;
-    const char* src = static_cast<const char*>(A);
-    char*       dst = static_cast<char*>(devA);
-    // copy column-by-column: dst col j starts at dst + j*ldb*elemSize
-    for (int j = 0; j < cols; ++j)
-        for (int i = 0; i < rows; ++i)
-            memcpy(dst + ((size_t)j*ldb + i)*elemSize,
-                        src + ((size_t)i*lda + j)*elemSize,
-                        elemSize);
-    return CUBLAS_STATUS_SUCCESS;
-}
-
-cublasStatus_t cublasGetMatrix(int rows, int cols, int elemSize,
-                                const void* devA, int lda,
-                                void* B, int ldb) {
-  VGRE_HOST_ARGS(devA, B);
-    if (!devA || !B || elemSize <= 0 || rows < 0 || cols < 0)
-        return CUBLAS_STATUS_INVALID_VALUE;
-    const char* src = static_cast<const char*>(devA);
-    char*       dst = static_cast<char*>(B);
-    // devA is column-major (lda >= rows), B is row-major (ldb >= cols)
-    for (int j = 0; j < cols; ++j)
-        for (int i = 0; i < rows; ++i)
-            memcpy(dst + ((size_t)i*ldb + j)*elemSize,
-                        src + ((size_t)j*lda + i)*elemSize,
-                        elemSize);
-    return CUBLAS_STATUS_SUCCESS;
-}
 
 } // extern "C"

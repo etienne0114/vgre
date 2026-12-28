@@ -53,10 +53,10 @@ cublasStatus_t cublasDsyr2k_v2(cublasHandle_t, cublasFillMode_t, cublasOperation
     int, int, const double*, const double*, int, const double*, int, const double*, double*, int);
 cublasStatus_t cublasStrmm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     cublasOperation_t, cublasDiagType_t, int, int, const float*, const float*, int,
-    float*, int);
+    const float*, int, float*, int);   // out of place: C = alpha op(A) B
 cublasStatus_t cublasDtrmm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     cublasOperation_t, cublasDiagType_t, int, int, const double*, const double*, int,
-    double*, int);
+    const double*, int, double*, int);   // out of place: C = alpha op(A) B
 cublasStatus_t cublasSsymm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     int, int, const float*, const float*, int, const float*, int, const float*, float*, int);
 cublasStatus_t cublasDsymm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
@@ -81,10 +81,10 @@ cublasStatus_t cublasZsyr2k_v2(cublasHandle_t, cublasFillMode_t, cublasOperation
     const cuDoubleComplex*, cuDoubleComplex*, int);
 cublasStatus_t cublasCtrmm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     cublasOperation_t, cublasDiagType_t, int, int, const cuComplex*, const cuComplex*, int,
-    cuComplex*, int);
+    const cuComplex*, int, cuComplex*, int);   // out of place: C = alpha op(A) B
 cublasStatus_t cublasZtrmm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     cublasOperation_t, cublasDiagType_t, int, int, const cuDoubleComplex*, const cuDoubleComplex*, int,
-    cuDoubleComplex*, int);
+    const cuDoubleComplex*, int, cuDoubleComplex*, int);   // out of place: C = alpha op(A) B
 cublasStatus_t cublasCtrsm_v2(cublasHandle_t, cublasSideMode_t, cublasFillMode_t,
     cublasOperation_t, cublasDiagType_t, int, int, const cuComplex*, const cuComplex*, int,
     cuComplex*, int);
@@ -101,6 +101,10 @@ static bool approx_eq(double a, double b, double eps = 1e-8) {
 }
 
 // Helper: make complex values from real components
+// cases 1-10 write their 2x2 matrices row-major: tr2 turns one into the column-major storage cuBLAS
+// reads (and a result back)
+template <class T> static void tr2(T* a) { T t = a[1]; a[1] = a[2]; a[2] = t; }
+
 static cuComplex C(float r, float i = 0.f) { return {r, i}; }
 static cuDoubleComplex Z(double r, double i = 0.0) { return {r, i}; }
 
@@ -130,9 +134,11 @@ int main() {
         float A[4] = {2,1, 0,3};
         float B[4] = {8,14, 6,15};
         float alpha = 1.0f;
+        tr2(A); tr2(B);
         auto r = cublasStrsm_v2(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
                                 2, 2, &alpha, A, 2, B, 2);
+        tr2(B);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(B[0], 3.0f) && approx_eq(B[1], 4.5f) &&
                   approx_eq(B[2], 2.0f) && approx_eq(B[3], 5.0f);
@@ -156,9 +162,11 @@ int main() {
         double A[4] = {1,0, 2,1};
         double B[4] = {3,0, 7,1};
         double alpha = 1.0;
+        tr2(A); tr2(B);
         auto r = cublasDtrsm_v2(handle, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_UNIT,
                                 2, 2, &alpha, A, 2, B, 2);
+        tr2(B);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(B[0], 3.0) && approx_eq(B[1], 0.0) &&
                   approx_eq(B[2], 5.0) && approx_eq(B[3], 1.0);
@@ -175,8 +183,10 @@ int main() {
         float A[4] = {1,2, 3,4};
         float C[4] = {0,0, 0,0};
         float alpha = 1.0f, beta = 0.0f;
+        tr2(A); tr2(C);
         auto r = cublasSsyrk_v2(handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                                 2, 2, &alpha, A, 2, &beta, C, 2);
+        tr2(C);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 5.0f) && approx_eq(C[1], 11.0f) &&
                   approx_eq(C[3], 25.0f);
@@ -193,8 +203,10 @@ int main() {
         double A[4] = {1,3, 2,4};
         double C[4] = {0,0, 0,0};
         double alpha = 1.0, beta = 0.0;
+        tr2(A); tr2(C);
         auto r = cublasDsyrk_v2(handle, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T,
                                 2, 2, &alpha, A, 2, &beta, C, 2);
+        tr2(C);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 5.0) && approx_eq(C[2], 11.0) &&
                   approx_eq(C[3], 25.0);
@@ -214,8 +226,10 @@ int main() {
         float B_[4] = {5,6, 7,8};
         float C[4] = {0,0, 0,0};
         float alpha = 1.0f, beta = 0.0f;
+        tr2(A); tr2(B_); tr2(C);
         auto r = cublasSsyr2k_v2(handle, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N,
                                  2, 2, &alpha, A, 2, B_, 2, &beta, C, 2);
+        tr2(C);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 34.0f) && approx_eq(C[1], 62.0f) &&
                   approx_eq(C[3], 106.0f);
@@ -255,8 +269,10 @@ int main() {
         double B_[4] = {2,0, 0,3};
         double C[4] = {0,0, 0,0};
         double alpha = 1.0, beta = 0.0;
+        tr2(A); tr2(B_); tr2(C);
         auto r = cublasDsyr2k_v2(handle, CUBLAS_FILL_MODE_LOWER, CUBLAS_OP_T,
                                  2, 2, &alpha, A, 2, B_, 2, &beta, C, 2);
+        tr2(C);
         // A^T*B + B^T*A = I*B + B*I = B + B = 2*B = [4, 0; 0, 6]
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 4.0) && approx_eq(C[2], 0.0) &&
@@ -273,9 +289,11 @@ int main() {
         float A[4] = {2,1, 0,3};
         float B[4] = {1,0, 0,1};
         float alpha = 1.0f;
+        tr2(A); tr2(B);
         auto r = cublasStrmm_v2(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
-                                2, 2, &alpha, A, 2, B, 2);
+                                2, 2, &alpha, A, 2, B, 2, B, 2);
+        tr2(B);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(B[0], 2.0f) && approx_eq(B[1], 1.0f) &&
                   approx_eq(B[2], 0.0f) && approx_eq(B[3], 3.0f);
@@ -291,9 +309,11 @@ int main() {
         double A[4] = {1,0, 2,1};
         double B[4] = {1,2, 3,4};
         double alpha = 1.0;
+        tr2(A); tr2(B);
         auto r = cublasDtrmm_v2(handle, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_UNIT,
-                                2, 2, &alpha, A, 2, B, 2);
+                                2, 2, &alpha, A, 2, B, 2, B, 2);
+        tr2(B);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(B[0], 5.0) && approx_eq(B[1], 2.0) &&
                   approx_eq(B[2], 11.0) && approx_eq(B[3], 4.0);
@@ -310,8 +330,10 @@ int main() {
         float B[4] = {1,0, 0,1};
         float C[4] = {0,0, 0,0};
         float alpha = 1.0f, beta = 0.0f;
+        tr2(A); tr2(B); tr2(C);
         auto r = cublasSsymm_v2(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                                 2, 2, &alpha, A, 2, B, 2, &beta, C, 2);
+        tr2(C);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 2.0f) && approx_eq(C[1], 1.0f) &&
                   approx_eq(C[2], 1.0f) && approx_eq(C[3], 3.0f);
@@ -328,8 +350,10 @@ int main() {
         double B[4] = {1,2, 3,4};
         double C[4] = {0,0, 0,0};
         double alpha = 1.0, beta = 0.0;
+        tr2(A); tr2(B); tr2(C);
         auto r = cublasDsymm_v2(handle, CUBLAS_SIDE_RIGHT, CUBLAS_FILL_MODE_LOWER,
                                 2, 2, &alpha, A, 2, B, 2, &beta, C, 2);
+        tr2(C);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq(C[0], 2.0) && approx_eq(C[1], 6.0) &&
                   approx_eq(C[2], 6.0) && approx_eq(C[3], 12.0);
@@ -481,7 +505,7 @@ int main() {
         cuComplex alpha = C(1);
         auto r = cublasCtrmm_v2(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
-                                2, 2, &alpha, A, 2, B, 2);
+                                2, 2, &alpha, A, 2, B, 2, B, 2);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq_c(B[0], C(2)) && approx_eq_c(B[1], C(0)) &&
                   approx_eq_c(B[2], C(1)) && approx_eq_c(B[3], C(3));
@@ -499,7 +523,7 @@ int main() {
         cuDoubleComplex alpha = Z(1);
         auto r = cublasZtrmm_v2(handle, CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER,
                                 CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
-                                2, 2, &alpha, A, 2, B, 2);
+                                2, 2, &alpha, A, 2, B, 2, B, 2);
         bool ok = (r == CUBLAS_STATUS_SUCCESS) &&
                   approx_eq_z(B[0], Z(2)) && approx_eq_z(B[1], Z(0)) &&
                   approx_eq_z(B[2], Z(1)) && approx_eq_z(B[3], Z(3));

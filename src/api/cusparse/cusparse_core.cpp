@@ -9,8 +9,8 @@
 #include "sparse_view.h"
 
 // ── Minimal complex types ─────────────────────────────────────────────────────
-struct cuComplex { float x, y; };
-struct cuDoubleComplex { double x, y; };
+struct alignas(8) cuComplex { float x, y; };          // CUDA's float2
+struct alignas(16) cuDoubleComplex { double x, y; };  // CUDA's double2
 inline cuComplex operator+(cuComplex a, cuComplex b) { return {a.x+b.x, a.y+b.y}; }
 inline cuComplex operator*(cuComplex a, cuComplex b) { return {a.x*b.x-a.y*b.y, a.x*b.y+a.y*b.x}; }
 inline cuComplex operator*(cuComplex a, float s) { return {a.x*s, a.y*s}; }

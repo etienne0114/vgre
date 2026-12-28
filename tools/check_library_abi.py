@@ -2,7 +2,7 @@
 """Compare the library shims' exported functions with NVIDIA's headers.
 
 usage: tools/check_library_abi.py <lib> [-v]
-  lib: cudnn cublas cublasLt cufft curand cusolver cusparse nccl cudart driver
+  lib: cudnn cublas cublas-legacy cublasLt cufft curand cusolver cusparse nccl cudart driver
 
 Intercept mode runs binaries built against NVIDIA's headers, so each shim function must take
 the arguments those headers pass. For every function the shim defines (clang's AST of each
@@ -41,6 +41,7 @@ OUT = os.path.join(REPO, 'build_portable', 'abi_check')
 LIBS = {
     'cudnn': (['cudnn.h'], 'cudnn', ['src/api/cudnn/*.cpp']),
     'cublas': (['cublas_v2.h'], 'cublas', ['src/api/cublas/*.cpp']),
+    'cublas-legacy': (['cublas.h'], 'cublas', ['src/api/cublas/*.cpp']),   # the cublas.h API
     'cublasLt': (['cublasLt.h'], 'cublasLt', ['src/api/cublaslt/*.cpp', 'src/api/cublas/*.cpp']),
     'cufft': (['cufft.h', 'cufftXt.h'], 'cufft', ['src/api/cufft/*.cpp']),
     'curand': (['curand.h'], 'curand', ['src/api/curand/*.cpp']),
@@ -125,7 +126,9 @@ class Types:
             return 'i32'
         if t == 'void':
             return 'void'
-        return 'struct:' + t.replace('struct ', '')
+        t = t.replace('struct ', '')
+        # cuComplex.h's complex types are CUDA's float2 / double2 (VGRE's have the same size and alignment)
+        return 'struct:' + {'cuComplex': 'float2', 'cuFloatComplex': 'float2', 'cuDoubleComplex': 'double2'}.get(t, t)
 
 
 def enums_of(objs):

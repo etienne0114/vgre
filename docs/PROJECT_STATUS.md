@@ -104,7 +104,7 @@ every library execution call syncs only the allocations it touches.
   memory (including managed, pitched, arrays, async pools), streams, events, graphs (all node
   types, capture, update), cooperative and dynamic-parallelism launches, texture/surface
   objects, IPC, external memory/semaphores, peer access, occupancy, device attributes.
-- **Libraries:** cuBLAS/cuBLASLt (L1–L3 real and complex, batched, `GemmEx`, epilogues), cuDNN
+- **Libraries:** cuBLAS (all 539 functions of NVIDIA's `cublas_api.h` and the 157 of the legacy `cublas.h` on their signatures, column-major as cuBLAS defines them), cuBLASLt (`GemmEx`-style matmul, epilogues), cuDNN
   (convolution, pooling, activations with exact GELU, normalization, softmax, dropout, RNN,
   attention, CTC, backend API), cuFFT (all 56 functions of NVIDIA's `cufft.h` / `cufftXt.h` on their
   signatures; multi-GPU plans over virtual devices), cuRAND, cuSOLVER (dense, plus an in-tree sparse LU/Cholesky), cuSPARSE,

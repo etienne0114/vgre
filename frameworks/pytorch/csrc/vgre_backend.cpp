@@ -3,7 +3,7 @@
 // Registers VGRE as a PyTorch device ("vgre"): tensor storage is allocated by
 // VGRE's emulated cudaMalloc (host-addressable device memory), host<->device
 // copies go through cudaMemcpy, and matmul is routed through VGRE's emulated
-// cuBLAS (cublasSgemm). All other ATen ops are covered by a CPU fallback that
+// cuBLAS (cublasSgemm_v2). All other ATen ops are covered by a CPU fallback that
 // transfers operands to CPU, runs the op, and copies results back.
 //
 // VGRE's cuda*/cublas* symbols are resolved by dlsym from the libvgre_cudart
@@ -56,9 +56,9 @@ const VgreRt& rt() {
         v.cudaMemcpy = reinterpret_cast<decltype(v.cudaMemcpy)>(sym("cudaMemcpy"));
         v.cudaDeviceSynchronize = reinterpret_cast<decltype(v.cudaDeviceSynchronize)>(sym("cudaDeviceSynchronize"));
         v.cudaGetDeviceCount = reinterpret_cast<decltype(v.cudaGetDeviceCount)>(sym("cudaGetDeviceCount"));
-        v.cublasCreate = reinterpret_cast<decltype(v.cublasCreate)>(sym("cublasCreate"));
-        v.cublasDestroy = reinterpret_cast<decltype(v.cublasDestroy)>(sym("cublasDestroy"));
-        v.cublasSgemm = reinterpret_cast<decltype(v.cublasSgemm)>(sym("cublasSgemm"));
+        v.cublasCreate = reinterpret_cast<decltype(v.cublasCreate)>(sym("cublasCreate_v2"));
+        v.cublasDestroy = reinterpret_cast<decltype(v.cublasDestroy)>(sym("cublasDestroy_v2"));
+        v.cublasSgemm = reinterpret_cast<decltype(v.cublasSgemm)>(sym("cublasSgemm_v2"));
         int n = 0;
         v.cudaGetDeviceCount(&n); // initialize the VGRE runtime
         return v;

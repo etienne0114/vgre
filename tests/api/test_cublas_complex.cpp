@@ -14,6 +14,7 @@
 extern "C" {
 typedef int cublasStatus_t;
 #define CUBLAS_STATUS_SUCCESS 0
+#define CUBLAS_STATUS_NOT_INITIALIZED 1
 #define CUBLAS_STATUS_INVALID_VALUE 7
 
 typedef void* cublasHandle_t;
@@ -367,7 +368,7 @@ int main() {
     {
         cuComplex x[1] = {mc(0,0)};
         cublasStatus_t r = cublasCcopy_v2(nullptr, 1, x, 1, x, 1);
-        CHECK("Null handle reject", r == CUBLAS_STATUS_INVALID_VALUE);
+        CHECK("Null handle reject", r == CUBLAS_STATUS_NOT_INITIALIZED);
     }
 
     // ── Hermitian Level-3 (QUEUE-44) ─────────────────────────────────────────

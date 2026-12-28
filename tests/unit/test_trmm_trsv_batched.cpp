@@ -37,8 +37,9 @@ static void test_strmm_strided() {
     const int N=4, batch=3;
     std::vector<float> A(N*N*batch,0.f), B(N*N*batch,0.f), C(N*N*batch,0.f);
     for (int b=0;b<batch;++b) for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
-        if (i<=j) A[b*N*N+i*N+j] = float(i*N+j+1+b);
-        B[b*N*N+i*N+j] = (i==j) ? 1.f : 0.f;
+        // column-major: A(i,j) = A[i + j*N]; upper triangle set, strictly lower left 0
+        if (i<=j) A[b*N*N+i+j*N] = float(i*N+j+1+b);
+        B[b*N*N+i+j*N] = (i==j) ? 1.f : 0.f;
     }
     float alpha=1.f;
     auto s = cublasStrmmStridedBatched(h,CUBLAS_SIDE_LEFT,CUBLAS_FILL_MODE_UPPER,
@@ -61,8 +62,8 @@ static void test_strsv_batched() {
     std::vector<const float*> Apt(batch); std::vector<float*> xpt(batch);
     for (int b=0;b<batch;++b) {
         for (int i=0;i<N;++i) {
-            Av[b][i*N+i] = float(i+2+b);
-            if (i+1<N) Av[b][i*N+i+1] = 0.5f;
+            Av[b][i+i*N] = float(i+2+b);                // column-major A(i,j) = A[i + j*N]
+            if (i+1<N) Av[b][i+(i+1)*N] = 0.5f;
             bv[b][i] = float(N-i+b); xv[b][i] = bv[b][i];
         }
         Apt[b]=Av[b].data(); xpt[b]=xv[b].data();
@@ -72,7 +73,7 @@ static void test_strsv_batched() {
     assert(s==CUBLAS_STATUS_SUCCESS);
     for (int b=0;b<batch;++b) {
         for (int i=0;i<N;++i) {
-            float ax=0.f; for(int j=0;j<N;++j) ax+=Av[b][i*N+j]*xv[b][j];
+            float ax=0.f; for(int j=0;j<N;++j) ax+=Av[b][i+j*N]*xv[b][j];
             ASSERT_EQ(ax, bv[b][i]);
         }
     }

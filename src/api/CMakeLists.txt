@@ -8,16 +8,8 @@ add_library(vgre_api OBJECT
     cuda_virtual_memory.cpp
     cuda_external_semaphore.cpp
     cublas/cublas_core.cpp
-    cublas/cublas_level1.cpp
-    cublas/cublas_level2.cpp
-    cublas/cublas_level2_packed.cpp
     cublas/cublas_level3.cpp
-    cublas/cublas_level3_blas3.cpp
-    cublas/cublas_gemm_ex.cpp
-    cublas/cublas_complex.cpp
-    cublas/cublas_complex_level2.cpp
-    cublas/cublas_complex_level3.cpp
-    cublas/cublas_hermitian.cpp
+    cublas/cublas_api.cpp
     cudnn/cudnn_core.cpp
     cudnn/cudnn_convolution.cpp
     cudnn/cudnn_activation.cpp

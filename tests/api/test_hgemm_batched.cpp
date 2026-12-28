@@ -17,6 +17,7 @@ typedef void* cublasHandle_t;
 typedef int   cublasStatus_t;
 typedef int   cublasOperation_t;
 #define CUBLAS_STATUS_SUCCESS       0
+#define CUBLAS_STATUS_NOT_INITIALIZED 1
 #define CUBLAS_STATUS_INVALID_VALUE 7
 #define CUBLAS_OP_N 0
 #define CUBLAS_OP_T 1
@@ -166,17 +167,20 @@ int test_invalid() {
     // null handle
     if (cublasHgemmBatched(nullptr, CUBLAS_OP_N, CUBLAS_OP_N,
             1, 1, 1, &alpha_h, &Ap, 1, &Ap, 1, &beta_h, &Cp, 1, 1)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("expected INVALID_VALUE for null handle (batched)");
+        != CUBLAS_STATUS_NOT_INITIALIZED) FAIL("expected NOT_INITIALIZED for null handle (batched)");
 
-    // batchCount = 0
+    // batchCount = 0: nothing to do; batchCount < 0: INVALID_VALUE
     if (cublasHgemmBatched(h, CUBLAS_OP_N, CUBLAS_OP_N,
             1, 1, 1, &alpha_h, &Ap, 1, &Ap, 1, &beta_h, &Cp, 1, 0)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("expected INVALID_VALUE for batchCount=0");
+        != CUBLAS_STATUS_SUCCESS) FAIL("expected SUCCESS for batchCount=0");
+    if (cublasHgemmBatched(h, CUBLAS_OP_N, CUBLAS_OP_N,
+            1, 1, 1, &alpha_h, &Ap, 1, &Ap, 1, &beta_h, &Cp, 1, -1)
+        != CUBLAS_STATUS_INVALID_VALUE) FAIL("expected INVALID_VALUE for batchCount=-1");
 
     // null handle (strided)
     if (cublasHgemmStridedBatched(nullptr, CUBLAS_OP_N, CUBLAS_OP_N,
             1, 1, 1, &alpha_h, dummy, 1, 1, dummy, 1, 1, &beta_h, dummy, 1, 1, 1)
-        != CUBLAS_STATUS_INVALID_VALUE) FAIL("expected INVALID_VALUE for null handle (strided)");
+        != CUBLAS_STATUS_NOT_INITIALIZED) FAIL("expected NOT_INITIALIZED for null handle (strided)");
 
     cublasDestroy_v2(h);
     PASS("invalid value guards");

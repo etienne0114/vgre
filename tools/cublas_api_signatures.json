@@ -1,0 +1,23924 @@
+{
+"cublasCreate_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t *"
+]
+]
+},
+"cublasDestroy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+]
+]
+},
+"cublasGetVersion_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"version",
+"int *"
+]
+]
+},
+"cublasGetProperty": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"type",
+"libraryPropertyType"
+],
+[
+"value",
+"int *"
+]
+]
+},
+"cublasGetCudartVersion": {
+"ret": "size_t",
+"params": []
+},
+"cublasSetWorkspace_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"workspace",
+"void *"
+],
+[
+"workspaceSizeInBytes",
+"size_t"
+]
+]
+},
+"cublasSetStream_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"streamId",
+"cudaStream_t"
+]
+]
+},
+"cublasGetStream_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"streamId",
+"cudaStream_t *"
+]
+]
+},
+"cublasGetPointerMode_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasPointerMode_t *"
+]
+]
+},
+"cublasSetPointerMode_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasPointerMode_t"
+]
+]
+},
+"cublasGetAtomicsMode": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasAtomicsMode_t *"
+]
+]
+},
+"cublasSetAtomicsMode": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasAtomicsMode_t"
+]
+]
+},
+"cublasGetMathMode": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasMath_t *"
+]
+]
+},
+"cublasSetMathMode": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasMath_t"
+]
+]
+},
+"cublasGetSmCountTarget": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"smCountTarget",
+"int *"
+]
+]
+},
+"cublasSetSmCountTarget": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"smCountTarget",
+"int"
+]
+]
+},
+"cublasGetEmulationStrategy": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"emulationStrategy",
+"cublasEmulationStrategy_t *"
+]
+]
+},
+"cublasSetEmulationStrategy": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"emulationStrategy",
+"cublasEmulationStrategy_t"
+]
+]
+},
+"cublasGetEmulationSpecialValuesSupport": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mask",
+"cudaEmulationSpecialValuesSupport *"
+]
+]
+},
+"cublasSetEmulationSpecialValuesSupport": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mask",
+"cudaEmulationSpecialValuesSupport"
+]
+]
+},
+"cublasGetFixedPointEmulationMantissaControl": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaControl",
+"cudaEmulationMantissaControl *"
+]
+]
+},
+"cublasSetFixedPointEmulationMantissaControl": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaControl",
+"cudaEmulationMantissaControl"
+]
+]
+},
+"cublasGetFixedPointEmulationMaxMantissaBitCount": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"maxMantissaBitCount",
+"int *"
+]
+]
+},
+"cublasSetFixedPointEmulationMaxMantissaBitCount": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"maxMantissaBitCount",
+"int"
+]
+]
+},
+"cublasGetFixedPointEmulationMantissaBitOffset": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaBitOffset",
+"int *"
+]
+]
+},
+"cublasSetFixedPointEmulationMantissaBitOffset": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaBitOffset",
+"int"
+]
+]
+},
+"cublasGetFixedPointEmulationMantissaBitCountPointer": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaBitCount",
+"int **"
+]
+]
+},
+"cublasSetFixedPointEmulationMantissaBitCountPointer": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mantissaBitCount",
+"int *"
+]
+]
+},
+"cublasGetStatusName": {
+"ret": "const char *",
+"params": [
+[
+"status",
+"cublasStatus_t"
+]
+]
+},
+"cublasGetStatusString": {
+"ret": "const char *",
+"params": [
+[
+"status",
+"cublasStatus_t"
+]
+]
+},
+"cublasLoggerConfigure": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"logIsOn",
+"int"
+],
+[
+"logToStdOut",
+"int"
+],
+[
+"logToStdErr",
+"int"
+],
+[
+"logFileName",
+"const char *"
+]
+]
+},
+"cublasSetLoggerCallback": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"userCallback",
+"cublasLogCallback"
+]
+]
+},
+"cublasGetLoggerCallback": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"userCallback",
+"cublasLogCallback *"
+]
+]
+},
+"cublasSetVector": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"incx",
+"int"
+],
+[
+"devicePtr",
+"void *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSetVector_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"devicePtr",
+"void *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasGetVector": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasGetVector_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSetMatrix": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int"
+],
+[
+"cols",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasSetMatrix_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int64_t"
+],
+[
+"cols",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasGetMatrix": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int"
+],
+[
+"cols",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasGetMatrix_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int64_t"
+],
+[
+"cols",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasSetVectorAsync": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"hostPtr",
+"const void *"
+],
+[
+"incx",
+"int"
+],
+[
+"devicePtr",
+"void *"
+],
+[
+"incy",
+"int"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasSetVectorAsync_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"hostPtr",
+"const void *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"devicePtr",
+"void *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasGetVectorAsync": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"devicePtr",
+"const void *"
+],
+[
+"incx",
+"int"
+],
+[
+"hostPtr",
+"void *"
+],
+[
+"incy",
+"int"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasGetVectorAsync_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"n",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"devicePtr",
+"const void *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"hostPtr",
+"void *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasSetMatrixAsync": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int"
+],
+[
+"cols",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasSetMatrixAsync_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int64_t"
+],
+[
+"cols",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasGetMatrixAsync": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int"
+],
+[
+"cols",
+"int"
+],
+[
+"elemSize",
+"int"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasGetMatrixAsync_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"rows",
+"int64_t"
+],
+[
+"cols",
+"int64_t"
+],
+[
+"elemSize",
+"int64_t"
+],
+[
+"A",
+"const void *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"void *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"stream",
+"cudaStream_t"
+]
+]
+},
+"cublasXerbla": {
+"ret": "void",
+"params": [
+[
+"srName",
+"const char *"
+],
+[
+"info",
+"int"
+]
+]
+},
+"cublasNrm2Ex": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasNrm2Ex_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasSnrm2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasSnrm2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasDnrm2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDnrm2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasScnrm2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasScnrm2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasDznrm2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDznrm2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDotEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasDotEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasDotcEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasDotcEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasSdot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasSdot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasDdot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDdot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasCdotu_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"cuComplex *"
+]
+]
+},
+"cublasCdotu_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"cuComplex *"
+]
+]
+},
+"cublasCdotc_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"cuComplex *"
+]
+]
+},
+"cublasCdotc_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"cuComplex *"
+]
+]
+},
+"cublasZdotu_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasZdotu_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasZdotc_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"result",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasZdotc_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"result",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasScalEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"alphaType",
+"cudaDataType"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasScalEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"alphaType",
+"cudaDataType"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"executionType",
+"cudaDataType"
+]
+]
+},
+"cublasSscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasSscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCsscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCsscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZdscal_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZdscal_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasAxpyEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"alphaType",
+"cudaDataType"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasAxpyEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"alphaType",
+"cudaDataType"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSaxpy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSaxpy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDaxpy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDaxpy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCaxpy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCaxpy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZaxpy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZaxpy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCopyEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCopyEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasScopy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasScopy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDcopy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDcopy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCcopy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCcopy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZcopy_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZcopy_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSswap_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSswap_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDswap_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDswap_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCswap_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCswap_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZswap_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZswap_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSwapEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSwapEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasIsamax_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIsamax_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIdamax_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIdamax_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIcamax_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIcamax_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIzamax_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIzamax_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIamaxEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIamaxEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIsamin_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIsamin_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIdamin_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIdamin_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIcamin_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIcamin_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIzamin_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIzamin_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasIaminEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"int *"
+]
+]
+},
+"cublasIaminEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"int64_t *"
+]
+]
+},
+"cublasAsumEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasAsumEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"void *"
+],
+[
+"resultType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSasum_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasSasum_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasDasum_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDasum_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasScasum_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasScasum_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"float *"
+]
+]
+},
+"cublasDzasum_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasDzasum_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"result",
+"double *"
+]
+]
+},
+"cublasSrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const float *"
+]
+]
+},
+"cublasSrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const float *"
+]
+]
+},
+"cublasDrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const double *"
+]
+]
+},
+"cublasDrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const double *"
+]
+]
+},
+"cublasCrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const cuComplex *"
+]
+]
+},
+"cublasCrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const cuComplex *"
+]
+]
+},
+"cublasCsrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const float *"
+]
+]
+},
+"cublasCsrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const float *"
+],
+[
+"s",
+"const float *"
+]
+]
+},
+"cublasZrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const cuDoubleComplex *"
+]
+]
+},
+"cublasZrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const cuDoubleComplex *"
+]
+]
+},
+"cublasZdrot_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const double *"
+]
+]
+},
+"cublasZdrot_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const double *"
+],
+[
+"s",
+"const double *"
+]
+]
+},
+"cublasRotEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+],
+[
+"c",
+"const void *"
+],
+[
+"s",
+"const void *"
+],
+[
+"csType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasRotEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"c",
+"const void *"
+],
+[
+"s",
+"const void *"
+],
+[
+"csType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSrotg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"a",
+"float *"
+],
+[
+"b",
+"float *"
+],
+[
+"c",
+"float *"
+],
+[
+"s",
+"float *"
+]
+]
+},
+"cublasDrotg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"a",
+"double *"
+],
+[
+"b",
+"double *"
+],
+[
+"c",
+"double *"
+],
+[
+"s",
+"double *"
+]
+]
+},
+"cublasCrotg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"a",
+"cuComplex *"
+],
+[
+"b",
+"cuComplex *"
+],
+[
+"c",
+"float *"
+],
+[
+"s",
+"cuComplex *"
+]
+]
+},
+"cublasZrotg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"a",
+"cuDoubleComplex *"
+],
+[
+"b",
+"cuDoubleComplex *"
+],
+[
+"c",
+"double *"
+],
+[
+"s",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasRotgEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"a",
+"void *"
+],
+[
+"b",
+"void *"
+],
+[
+"abType",
+"cudaDataType"
+],
+[
+"c",
+"void *"
+],
+[
+"s",
+"void *"
+],
+[
+"csType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSrotm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"param",
+"const float *"
+]
+]
+},
+"cublasSrotm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"param",
+"const float *"
+]
+]
+},
+"cublasDrotm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+],
+[
+"param",
+"const double *"
+]
+]
+},
+"cublasDrotm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"param",
+"const double *"
+]
+]
+},
+"cublasRotmEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int"
+],
+[
+"param",
+"const void *"
+],
+[
+"paramType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasRotmEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"x",
+"void *"
+],
+[
+"xType",
+"cudaDataType"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"void *"
+],
+[
+"yType",
+"cudaDataType"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"param",
+"const void *"
+],
+[
+"paramType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSrotmg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"d1",
+"float *"
+],
+[
+"d2",
+"float *"
+],
+[
+"x1",
+"float *"
+],
+[
+"y1",
+"const float *"
+],
+[
+"param",
+"float *"
+]
+]
+},
+"cublasDrotmg_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"d1",
+"double *"
+],
+[
+"d2",
+"double *"
+],
+[
+"x1",
+"double *"
+],
+[
+"y1",
+"const double *"
+],
+[
+"param",
+"double *"
+]
+]
+},
+"cublasRotmgEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"d1",
+"void *"
+],
+[
+"d1Type",
+"cudaDataType"
+],
+[
+"d2",
+"void *"
+],
+[
+"d2Type",
+"cudaDataType"
+],
+[
+"x1",
+"void *"
+],
+[
+"x1Type",
+"cudaDataType"
+],
+[
+"y1",
+"const void *"
+],
+[
+"y1Type",
+"cudaDataType"
+],
+[
+"param",
+"void *"
+],
+[
+"paramType",
+"cudaDataType"
+],
+[
+"executiontype",
+"cudaDataType"
+]
+]
+},
+"cublasSgemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSgemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDgemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDgemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCgemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCgemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZgemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZgemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSgbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSgbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"kl",
+"int64_t"
+],
+[
+"ku",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDgbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDgbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"kl",
+"int64_t"
+],
+[
+"ku",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCgbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCgbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"kl",
+"int64_t"
+],
+[
+"ku",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZgbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"kl",
+"int"
+],
+[
+"ku",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZgbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"kl",
+"int64_t"
+],
+[
+"ku",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasStrmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStrmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtrmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtrmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtrmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtrmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtrmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtrmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasStbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasStpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasStrsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStrsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtrsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtrsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtrsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtrsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtrsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtrsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasStpsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStpsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtpsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtpsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtpsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtpsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtpsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtpsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasStbsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasStbsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"float *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasDtbsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasDtbsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"double *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasCtbsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasCtbsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasZtbsv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+]
+]
+},
+"cublasZtbsv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+]
+]
+},
+"cublasSsymv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSsymv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDsymv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDsymv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasCsymv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasCsymv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZsymv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZsymv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasChemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasChemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZhemv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZhemv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSsbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSsbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDsbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDsbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasChbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasChbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZhbmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZhbmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSspmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasSspmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"AP",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasDspmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasDspmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"AP",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasChpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasChpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasZhpmv_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+]
+]
+},
+"cublasZhpmv_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+]
+]
+},
+"cublasSger_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasSger_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasDger_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasDger_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCgeru_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCgeru_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCgerc_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCgerc_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZgeru_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZgeru_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZgerc_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZgerc_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasSsyr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasSsyr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasDsyr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasDsyr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCsyr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCsyr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZsyr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZsyr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCher_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCher_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZher_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZher_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasSspr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"float *"
+]
+]
+},
+"cublasSspr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"AP",
+"float *"
+]
+]
+},
+"cublasDspr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"double *"
+]
+]
+},
+"cublasDspr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"AP",
+"double *"
+]
+]
+},
+"cublasChpr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"cuComplex *"
+]
+]
+},
+"cublasChpr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"AP",
+"cuComplex *"
+]
+]
+},
+"cublasZhpr_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasZhpr_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasSsyr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasSsyr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasDsyr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasDsyr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCsyr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCsyr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZsyr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZsyr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasCher2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCher2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasZher2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZher2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+]
+]
+},
+"cublasSspr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"float *"
+]
+]
+},
+"cublasSspr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"AP",
+"float *"
+]
+]
+},
+"cublasDspr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"double *"
+]
+]
+},
+"cublasDspr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"AP",
+"double *"
+]
+]
+},
+"cublasChpr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"cuComplex *"
+]
+]
+},
+"cublasChpr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"AP",
+"cuComplex *"
+]
+]
+},
+"cublasZhpr2_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasZhpr2_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"y",
+"const cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasSgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const float *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasSgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const float *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasDgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const double *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"yarray",
+"double *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasDgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const double *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"yarray",
+"double *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const cuComplex *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"yarray",
+"cuComplex *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const cuComplex *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"yarray",
+"cuComplex *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasZgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"Aarray",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const cuDoubleComplex *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"yarray",
+"cuDoubleComplex *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasZgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"Aarray",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const cuDoubleComplex *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"yarray",
+"cuDoubleComplex *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasHSHgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const __half *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"__half *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHSHgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const __half *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"__half *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasHSSgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const __half *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHSSgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const __half *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasTSTgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"__nv_bfloat16 *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasTSTgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"__nv_bfloat16 *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasTSSgemvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"xarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"incx",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasTSSgemvBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"xarray",
+"const __nv_bfloat16 *const *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"yarray",
+"float *const *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasSgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasSgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasDgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasDgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const double *"
+],
+[
+"y",
+"double *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"y",
+"cuComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasZgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasZgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"y",
+"cuDoubleComplex *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasHSHgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __half *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"__half *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHSHgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __half *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"__half *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasHSSgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __half *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHSSgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __half *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasTSTgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __nv_bfloat16 *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __nv_bfloat16 *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"__nv_bfloat16 *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasTSTgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __nv_bfloat16 *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __nv_bfloat16 *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"__nv_bfloat16 *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasTSSgemvStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __nv_bfloat16 *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __nv_bfloat16 *"
+],
+[
+"incx",
+"int"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasTSSgemvStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const __nv_bfloat16 *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"x",
+"const __nv_bfloat16 *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"stridex",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"y",
+"float *"
+],
+[
+"incy",
+"int64_t"
+],
+[
+"stridey",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasSgemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSgemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDgemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDgemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCgemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCgemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCgemm3m": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCgemm3m_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCgemm3mEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCgemm3mEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZgemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZgemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZgemm3m": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZgemm3m_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasHgemm": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const __half *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"C",
+"__half *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasHgemm_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const __half *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"C",
+"__half *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSgemmEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSgemmEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasGemmEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const void *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasGemmEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const void *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasCgemmEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCgemmEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSsyrk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSsyrk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDsyrk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDsyrk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsyrk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsyrk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZsyrk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZsyrk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsyrkEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsyrkEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsyrk3mEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsyrk3mEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCherk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCherk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZherk_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZherk_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCherkEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCherkEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCherk3mEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCherk3mEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSsyr2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSsyr2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDsyr2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDsyr2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsyr2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsyr2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZsyr2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZsyr2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCher2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCher2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZher2k_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZher2k_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSsyrkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSsyrkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDsyrkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDsyrkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsyrkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsyrkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZsyrkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZsyrkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCherkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCherkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZherkx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZherkx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSsymm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSsymm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDsymm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDsymm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCsymm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCsymm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZsymm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZsymm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasChemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasChemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZhemm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZhemm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasStrsm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"float *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasStrsm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"float *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasDtrsm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"double *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasDtrsm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"double *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasCtrsm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuComplex *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasCtrsm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasZtrsm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+]
+]
+},
+"cublasZtrsm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+]
+]
+},
+"cublasStrmm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasStrmm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDtrmm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDtrmm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCtrmm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCtrmm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZtrmm_v2": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZtrmm_v2_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasHgemmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const __half *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"Carray",
+"__half *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHgemmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"Aarray",
+"const __half *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const __half *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"Carray",
+"__half *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasSgemmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const float *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"Carray",
+"float *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasSgemmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const float *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"Carray",
+"float *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasDgemmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const double *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"Carray",
+"double *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasDgemmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const double *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"Carray",
+"double *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const cuComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"Carray",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const cuComplex *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"Carray",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemm3mBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const cuComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"Carray",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemm3mBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const cuComplex *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"Carray",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasZgemmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"Aarray",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const cuDoubleComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"Carray",
+"cuDoubleComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasZgemmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"Aarray",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const cuDoubleComplex *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"Carray",
+"cuDoubleComplex *const *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasHgemmStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const __half *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"C",
+"__half *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasHgemmStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const __half *"
+],
+[
+"A",
+"const __half *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const __half *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const __half *"
+],
+[
+"C",
+"__half *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasSgemmStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasSgemmStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const float *"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasDgemmStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasDgemmStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const double *"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemmStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemmStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCgemm3mStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCgemm3mStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasZgemmStridedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasZgemmStridedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasGemmBatchedEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"Aarray",
+"const void *const *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"Barray",
+"const void *const *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"beta",
+"const void *"
+],
+[
+"Carray",
+"void *const *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+],
+[
+"batchCount",
+"int"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasGemmBatchedEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"Aarray",
+"const void *const *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"Barray",
+"const void *const *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"beta",
+"const void *"
+],
+[
+"Carray",
+"void *const *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasGemmStridedBatchedEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const void *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasGemmStridedBatchedEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"k",
+"int64_t"
+],
+[
+"alpha",
+"const void *"
+],
+[
+"A",
+"const void *"
+],
+[
+"Atype",
+"cudaDataType"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"strideA",
+"long long"
+],
+[
+"B",
+"const void *"
+],
+[
+"Btype",
+"cudaDataType"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"strideB",
+"long long"
+],
+[
+"beta",
+"const void *"
+],
+[
+"C",
+"void *"
+],
+[
+"Ctype",
+"cudaDataType"
+],
+[
+"ldc",
+"int64_t"
+],
+[
+"strideC",
+"long long"
+],
+[
+"batchCount",
+"int64_t"
+],
+[
+"computeType",
+"cublasComputeType_t"
+],
+[
+"algo",
+"cublasGemmAlgo_t"
+]
+]
+},
+"cublasSgemmGroupedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int *"
+],
+[
+"n_array",
+"const int *"
+],
+[
+"k_array",
+"const int *"
+],
+[
+"alpha_array",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda_array",
+"const int *"
+],
+[
+"Barray",
+"const float *const *"
+],
+[
+"ldb_array",
+"const int *"
+],
+[
+"beta_array",
+"const float *"
+],
+[
+"Carray",
+"float *const *"
+],
+[
+"ldc_array",
+"const int *"
+],
+[
+"group_count",
+"int"
+],
+[
+"group_size",
+"const int *"
+]
+]
+},
+"cublasSgemmGroupedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int64_t *"
+],
+[
+"n_array",
+"const int64_t *"
+],
+[
+"k_array",
+"const int64_t *"
+],
+[
+"alpha_array",
+"const float *"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda_array",
+"const int64_t *"
+],
+[
+"Barray",
+"const float *const *"
+],
+[
+"ldb_array",
+"const int64_t *"
+],
+[
+"beta_array",
+"const float *"
+],
+[
+"Carray",
+"float *const *"
+],
+[
+"ldc_array",
+"const int64_t *"
+],
+[
+"group_count",
+"int64_t"
+],
+[
+"group_size",
+"const int64_t *"
+]
+]
+},
+"cublasDgemmGroupedBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int *"
+],
+[
+"n_array",
+"const int *"
+],
+[
+"k_array",
+"const int *"
+],
+[
+"alpha_array",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda_array",
+"const int *"
+],
+[
+"Barray",
+"const double *const *"
+],
+[
+"ldb_array",
+"const int *"
+],
+[
+"beta_array",
+"const double *"
+],
+[
+"Carray",
+"double *const *"
+],
+[
+"ldc_array",
+"const int *"
+],
+[
+"group_count",
+"int"
+],
+[
+"group_size",
+"const int *"
+]
+]
+},
+"cublasDgemmGroupedBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int64_t *"
+],
+[
+"n_array",
+"const int64_t *"
+],
+[
+"k_array",
+"const int64_t *"
+],
+[
+"alpha_array",
+"const double *"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda_array",
+"const int64_t *"
+],
+[
+"Barray",
+"const double *const *"
+],
+[
+"ldb_array",
+"const int64_t *"
+],
+[
+"beta_array",
+"const double *"
+],
+[
+"Carray",
+"double *const *"
+],
+[
+"ldc_array",
+"const int64_t *"
+],
+[
+"group_count",
+"int64_t"
+],
+[
+"group_size",
+"const int64_t *"
+]
+]
+},
+"cublasGemmGroupedBatchedEx": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int *"
+],
+[
+"n_array",
+"const int *"
+],
+[
+"k_array",
+"const int *"
+],
+[
+"alpha_array",
+"const void *"
+],
+[
+"Aarray",
+"const void *const *"
+],
+[
+"Atype",
+"cudaDataType_t"
+],
+[
+"lda_array",
+"const int *"
+],
+[
+"Barray",
+"const void *const *"
+],
+[
+"Btype",
+"cudaDataType_t"
+],
+[
+"ldb_array",
+"const int *"
+],
+[
+"beta_array",
+"const void *"
+],
+[
+"Carray",
+"void *const *"
+],
+[
+"Ctype",
+"cudaDataType_t"
+],
+[
+"ldc_array",
+"const int *"
+],
+[
+"group_count",
+"int"
+],
+[
+"group_size",
+"const int *"
+],
+[
+"computeType",
+"cublasComputeType_t"
+]
+]
+},
+"cublasGemmGroupedBatchedEx_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa_array",
+"const cublasOperation_t *"
+],
+[
+"transb_array",
+"const cublasOperation_t *"
+],
+[
+"m_array",
+"const int64_t *"
+],
+[
+"n_array",
+"const int64_t *"
+],
+[
+"k_array",
+"const int64_t *"
+],
+[
+"alpha_array",
+"const void *"
+],
+[
+"Aarray",
+"const void *const *"
+],
+[
+"Atype",
+"cudaDataType_t"
+],
+[
+"lda_array",
+"const int64_t *"
+],
+[
+"Barray",
+"const void *const *"
+],
+[
+"Btype",
+"cudaDataType_t"
+],
+[
+"ldb_array",
+"const int64_t *"
+],
+[
+"beta_array",
+"const void *"
+],
+[
+"Carray",
+"void *const *"
+],
+[
+"Ctype",
+"cudaDataType_t"
+],
+[
+"ldc_array",
+"const int64_t *"
+],
+[
+"group_count",
+"int64_t"
+],
+[
+"group_size",
+"const int64_t *"
+],
+[
+"computeType",
+"cublasComputeType_t"
+]
+]
+},
+"cublasSgeam": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const float *"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSgeam_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const float *"
+],
+[
+"B",
+"const float *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDgeam": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const double *"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDgeam_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const double *"
+],
+[
+"B",
+"const double *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCgeam": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCgeam_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuComplex *"
+],
+[
+"B",
+"const cuComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZgeam": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZgeam_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"beta",
+"const cuDoubleComplex *"
+],
+[
+"B",
+"const cuDoubleComplex *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasStrsmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"float *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasStrsmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const float *"
+],
+[
+"A",
+"const float *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"float *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasDtrsmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"double *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasDtrsmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const double *"
+],
+[
+"A",
+"const double *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"double *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasCtrsmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasCtrsmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuComplex *"
+],
+[
+"A",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"cuComplex *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasZtrsmBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"cuDoubleComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"batchCount",
+"int"
+]
+]
+},
+"cublasZtrsmBatched_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"side",
+"cublasSideMode_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"diag",
+"cublasDiagType_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"alpha",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"B",
+"cuDoubleComplex *const *"
+],
+[
+"ldb",
+"int64_t"
+],
+[
+"batchCount",
+"int64_t"
+]
+]
+},
+"cublasSdgmm": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasSdgmm_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const float *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"C",
+"float *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasDdgmm": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasDdgmm_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const double *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"C",
+"double *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasCdgmm": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasCdgmm_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"C",
+"cuComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasZdgmm": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int"
+]
+]
+},
+"cublasZdgmm_64": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"mode",
+"cublasSideMode_t"
+],
+[
+"m",
+"int64_t"
+],
+[
+"n",
+"int64_t"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int64_t"
+],
+[
+"x",
+"const cuDoubleComplex *"
+],
+[
+"incx",
+"int64_t"
+],
+[
+"C",
+"cuDoubleComplex *"
+],
+[
+"ldc",
+"int64_t"
+]
+]
+},
+"cublasSmatinvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Ainv",
+"float *const *"
+],
+[
+"lda_inv",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDmatinvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Ainv",
+"double *const *"
+],
+[
+"lda_inv",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCmatinvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Ainv",
+"cuComplex *const *"
+],
+[
+"lda_inv",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZmatinvBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Ainv",
+"cuDoubleComplex *const *"
+],
+[
+"lda_inv",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasSgeqrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"Aarray",
+"float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"TauArray",
+"float *const *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDgeqrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"Aarray",
+"double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"TauArray",
+"double *const *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCgeqrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"Aarray",
+"cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"TauArray",
+"cuComplex *const *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZgeqrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"Aarray",
+"cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"TauArray",
+"cuDoubleComplex *const *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasSgelsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Carray",
+"float *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"devInfoArray",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDgelsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Carray",
+"double *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"devInfoArray",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCgelsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Carray",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"devInfoArray",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZgelsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"Carray",
+"cuDoubleComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"devInfoArray",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasStpttr": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const float *"
+],
+[
+"A",
+"float *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasDtpttr": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const double *"
+],
+[
+"A",
+"double *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasCtpttr": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuComplex *"
+],
+[
+"A",
+"cuComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasZtpttr": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"AP",
+"const cuDoubleComplex *"
+],
+[
+"A",
+"cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+]
+]
+},
+"cublasStrttp": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *"
+],
+[
+"lda",
+"int"
+],
+[
+"AP",
+"float *"
+]
+]
+},
+"cublasDtrttp": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *"
+],
+[
+"lda",
+"int"
+],
+[
+"AP",
+"double *"
+]
+]
+},
+"cublasCtrttp": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"AP",
+"cuComplex *"
+]
+]
+},
+"cublasZtrttp": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"uplo",
+"cublasFillMode_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *"
+],
+[
+"lda",
+"int"
+],
+[
+"AP",
+"cuDoubleComplex *"
+]
+]
+},
+"cublasSgetrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"int *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDgetrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"int *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCgetrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"int *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZgetrfBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"int *"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasSgetriBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"const int *"
+],
+[
+"C",
+"float *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDgetriBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"const int *"
+],
+[
+"C",
+"double *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCgetriBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"const int *"
+],
+[
+"C",
+"cuComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZgetriBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"n",
+"int"
+],
+[
+"A",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"P",
+"const int *"
+],
+[
+"C",
+"cuDoubleComplex *const *"
+],
+[
+"ldc",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasSgetrsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"const float *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"devIpiv",
+"const int *"
+],
+[
+"Barray",
+"float *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasDgetrsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"const double *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"devIpiv",
+"const int *"
+],
+[
+"Barray",
+"double *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasCgetrsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"const cuComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"devIpiv",
+"const int *"
+],
+[
+"Barray",
+"cuComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasZgetrsBatched": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"trans",
+"cublasOperation_t"
+],
+[
+"n",
+"int"
+],
+[
+"nrhs",
+"int"
+],
+[
+"Aarray",
+"const cuDoubleComplex *const *"
+],
+[
+"lda",
+"int"
+],
+[
+"devIpiv",
+"const int *"
+],
+[
+"Barray",
+"cuDoubleComplex *const *"
+],
+[
+"ldb",
+"int"
+],
+[
+"info",
+"int *"
+],
+[
+"batchSize",
+"int"
+]
+]
+},
+"cublasUint8gemmBias": {
+"ret": "cublasStatus_t",
+"params": [
+[
+"handle",
+"cublasHandle_t"
+],
+[
+"transa",
+"cublasOperation_t"
+],
+[
+"transb",
+"cublasOperation_t"
+],
+[
+"transc",
+"cublasOperation_t"
+],
+[
+"m",
+"int"
+],
+[
+"n",
+"int"
+],
+[
+"k",
+"int"
+],
+[
+"A",
+"const unsigned char *"
+],
+[
+"A_bias",
+"int"
+],
+[
+"lda",
+"int"
+],
+[
+"B",
+"const unsigned char *"
+],
+[
+"B_bias",
+"int"
+],
+[
+"ldb",
+"int"
+],
+[
+"C",
+"unsigned char *"
+],
+[
+"C_bias",
+"int"
+],
+[
+"ldc",
+"int"
+],
+[
+"C_mult",
+"int"
+],
+[
+"C_shift",
+"int"
+]
+]
+}
+}

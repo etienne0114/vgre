@@ -1,5 +1,5 @@
 // QUEUE-63: cublasStrsmStridedBatched / cublasDtrsmStridedBatched.
-// VGRE TRSM uses row-major layout (matches refStrsm in cublas_internal.h).
+// cuBLAS is column-major: element (i, j) of a matrix with leading dimension ld is at [i + j*ld].
 // Verify ||A*X - alpha*B||_F < 1e-5 for 4-batch triangular solve.
 #include <cassert>
 #include <cmath>
@@ -44,37 +44,37 @@ cublasStatus_t cublasDtrsmStridedBatched(cublasHandle_t,
 static inline cublasStatus_t cublasCreate(cublasHandle_t* h) { return cublasCreate_v2(h); }
 static inline cublasStatus_t cublasDestroy(cublasHandle_t h)  { return cublasDestroy_v2(h); }
 
-// Frobenius residual ||A*X - alpha*B||_F in row-major.
-// A is n×n upper triangular (row-major, stride lda).
-// X and B are n×n (row-major, stride n).
-static double residual_upper_rowmajor(const float* A, const float* X,
+// Frobenius residual ||A*X - alpha*B||_F, all column-major.
+// A is n×n upper triangular (leading dimension n).
+// X and B are n×n (leading dimension n).
+static double residual_upper(const float* A, const float* X,
                                       const float* B_orig, float alpha, int n) {
     double res = 0;
     for (int i = 0; i < n; ++i)
         for (int j = 0; j < n; ++j) {
-            // (A*X)[i,j] in row-major: sum_{k=i}^{n-1} A[i*n+k] * X[k*n+j]
+            // (A*X)(i,j) = sum_{k=i}^{n-1} A(i,k) X(k,j)
             double ax = 0;
             for (int k = i; k < n; ++k)
-                ax += (double)A[i*n + k] * X[k*n + j];
-            double d = ax - (double)alpha * B_orig[i*n + j];
+                ax += (double)A[i + k*n] * X[k + j*n];
+            double d = ax - (double)alpha * B_orig[i + j*n];
             res += d * d;
         }
     return std::sqrt(res);
 }
 
-// ── 1. Strsm strided-batched: 4 batches of 4×4, row-major ───────────────
+// ── 1. Strsm strided-batched: 4 batches of 4×4 ──────────────────────────
 int test_strsm_strided_batched() {
     cublasHandle_t h = nullptr;
     cublasCreate(&h);
     const int N = 4, BATCH = 4;
-    // A is 4×4 upper triangular, row-major: A[i*N+j]
-    //   diagonal = [2,3,4,5], upper = 1
+    // A is 4×4 upper triangular, column-major: A(i,j) = A[i + j*N]
+    //   diagonal = [2,3,4,5], upper = 1, lower = 9 (not referenced)
     float A_one[N*N] = {};
     for (int i = 0; i < N; ++i) {
-        A_one[i*N + i] = (float)(i + 2);
-        for (int j = i+1; j < N; ++j) A_one[i*N + j] = 1.f;
+        A_one[i + i*N] = (float)(i + 2);
+        for (int j = i+1; j < N; ++j) { A_one[i + j*N] = 1.f; A_one[j + i*N] = 9.f; }
     }
-    // B is N×N diagonal (row-major): B[i*N+i] = scale
+    // B is N×N diagonal: B(i,i) = scale
     const long long strideA = N * N, strideB = N * N;
     std::vector<float> A_batch(BATCH * N * N), B_batch(BATCH * N * N), B_orig(BATCH * N * N);
     for (int b = 0; b < BATCH; ++b) {
@@ -103,7 +103,7 @@ int test_strsm_strided_batched() {
         float *Ab = A_batch.data() + b * strideA;
         float *Xb = B_batch.data() + b * strideB;
         float *Bo = B_orig.data()  + b * strideB;
-        double res = residual_upper_rowmajor(Ab, Xb, Bo, alpha, N);
+        double res = residual_upper(Ab, Xb, Bo, alpha, N);
         if (res > 1e-4)
             FAIL("Strsm batch " + std::to_string(b) + " residual " + std::to_string(res));
     }
@@ -113,17 +113,17 @@ int test_strsm_strided_batched() {
     return 0;
 }
 
-// ── 2. Dtrsm strided-batched: 2 batches of 2×2, row-major ───────────────
+// ── 2. Dtrsm strided-batched: 2 batches of 2×2 ──────────────────────────
 int test_dtrsm_strided_batched() {
     cublasHandle_t h = nullptr;
     cublasCreate(&h);
     const int N = 2, BATCH = 2;
-    // A = [2 1; 0 3] (row-major), B = [8 14; 6 15] (row-major)
+    // A = [2 1; 0 3], B = [8 14; 6 15] (stored column-major)
     // X = [3 4.5; 2 5] (from test_cublas_level3.cpp test 1)
     const long long strideA = N * N, strideB = N * N;
     std::vector<double> A_batch(BATCH * N * N), B_batch(BATCH * N * N), B_orig(BATCH * N * N);
-    double A_ref[N*N] = {2,1, 0,3};  // row-major
-    double B_ref[N*N] = {8,14, 6,15};
+    double A_ref[N*N] = {2,0, 1,3};  // column-major
+    double B_ref[N*N] = {8,6, 14,15};
     for (int b = 0; b < BATCH; ++b) {
         for (int idx = 0; idx < N*N; ++idx) {
             A_batch[b*strideA + idx] = A_ref[idx];
@@ -144,8 +144,8 @@ int test_dtrsm_strided_batched() {
     for (int b = 0; b < BATCH; ++b) {
         double *Xb = B_batch.data() + b * strideB;
         if (!NEAR(Xb[0], 3.0,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[0,0]");
-        if (!NEAR(Xb[1], 4.5,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[0,1]");
-        if (!NEAR(Xb[2], 2.0,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[1,0]");
+        if (!NEAR(Xb[2], 4.5,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[0,1]");
+        if (!NEAR(Xb[1], 2.0,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[1,0]");
         if (!NEAR(Xb[3], 5.0,   1e-8)) FAIL("Dtrsm batch " + std::to_string(b) + " X[1,1]");
     }
 
@@ -162,10 +162,18 @@ int test_strsm_strided_invalid() {
     float alpha = 1.f;
     cublasStatus_t st = cublasStrsmStridedBatched(h,
         CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
-        2, 2, &alpha, A, 2, 4, B, 2, 4, 0);  // batchCount=0
-    if (st == CUBLAS_STATUS_SUCCESS) FAIL("should reject batchCount=0");
+        2, 2, &alpha, A, 2, 4, B, 2, 4, 0);  // batchCount=0: nothing to do
+    if (st != CUBLAS_STATUS_SUCCESS) FAIL("batchCount=0 should succeed");
+    st = cublasStrsmStridedBatched(h,
+        CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
+        2, 2, &alpha, A, 2, 4, B, 2, 4, -1);
+    if (st != CUBLAS_STATUS_INVALID_VALUE) FAIL("should reject batchCount<0");
+    st = cublasStrsmStridedBatched(h,
+        CUBLAS_SIDE_LEFT, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, CUBLAS_DIAG_NON_UNIT,
+        2, 2, &alpha, A, 1, 4, B, 2, 4, 1);
+    if (st != CUBLAS_STATUS_INVALID_VALUE) FAIL("should reject lda < m");
     cublasDestroy(h);
-    PASS("cublasStrsmStridedBatched rejects batchCount=0");
+    PASS("cublasStrsmStridedBatched: batchCount=0 succeeds, batchCount<0 and lda<m rejected");
     return 0;
 }
 

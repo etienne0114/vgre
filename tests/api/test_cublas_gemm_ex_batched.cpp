@@ -320,7 +320,8 @@ int test_int8_batched() {
         Aptr[b] = A[b].data(); Bptr[b] = Bmat[b].data(); Cptr[b] = C[b].data();
     }
 
-    float alpha = 1.f, beta = 0.f;
+    // CUBLAS_COMPUTE_32I scales with int32 alpha / beta (cublasGemmEx's scaleType CUDA_R_32I)
+    int32_t alpha = 1, beta = 0;
     cublasStatus_t st = cublasGemmBatchedEx(h, CUBLAS_OP_N, CUBLAS_OP_N,
         M, N, K, &alpha,
         Aptr, CUDA_R_8I, M,
