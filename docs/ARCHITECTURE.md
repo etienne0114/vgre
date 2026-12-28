@@ -67,7 +67,10 @@ hook, logging, then a call into `dn_engine.h` / `dn_irs.h`, which check argument
 numbering). The numerics are in-tree templates over S / D / C / Z — `la_dense.h` (factorizations
 and reductions), `la_eig.h` (eigensolvers, SVDs, `geev`), `la_irs.h` (low-format rounding,
 refinement, flexible GMRES); the handle, modes, logger, IRS params and the 64-bit X API are in
-`cusolver_dn.cpp`.
+`cusolver_dn.cpp`. cuSolverSP (`cusolver_sp.cpp`) runs on `sp_engine.h` — Gilbert-Peierls LU,
+up-looking Cholesky, George-Heath Givens QR with recorded rotations, rank-revealing least squares,
+MC21 — and `sp_order.h` (RCM, quotient-graph minimum degree exact and approximate, nested
+dissection), all over 0-based CSR after the descriptor's index base is removed.
 
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
 **cluster layer** (`src/advanced`), described below.

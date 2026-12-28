@@ -4,6 +4,44 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-28 — cuSolverSP: all of cusolverSp.h on an in-tree sparse engine
+
+- cuSolverSP had 12 of its 62 functions, and two of them disagreed with the documentation:
+  `csrlsvchol` factored the whole matrix (cuSolverSP reads only the lower triangle when
+  `reorder` is 0, A = L + D + L^H), and `csreigvsi` updated its eigenvalue estimate from the
+  iteration instead of taking the Rayleigh quotient x^H A x and stopping on ||A x - mu x|| < tol.
+  All 62 functions of `cusolverSp.h` now exist on NVIDIA's signatures, for S / D / C / Z, over a
+  new engine (`src/api/cusolver/sp_engine.h`, `sp_order.h`; `sparse_lu.cpp` is gone):
+  - LU with partial pivoting (Gilbert-Peierls: the pattern of each column from a depth-first
+    search over L, so the work follows the flops), up-looking Cholesky over the elimination
+    tree, and a row-merging Givens QR (George-Heath) that records its rotations so Q^H b can be
+    applied again; `csrlsvlu(Host)`, `csrlsvqr(Host)`, `csrlsvchol(Host)` solve P A P^T with
+    `reorder` 0-3 and report `singularity` as the documentation defines it (the first U(j,j) /
+    R(j,j) at or below the tolerance, the first k where A(0:k, 0:k) is not positive definite).
+  - `csrlsqvqrHost`: rank-revealing Householder QR that moves a column whose remaining part is
+    within the tolerance to the end (P = I for a full-rank A), the minimum-norm solution of a
+    rank-deficient problem, `min_norm` = ||c2||.
+  - `csreigvsi(Host)`: the documented shift-inverse iteration (a shift equal to an eigenvalue
+    is moved by sqrt(eps) max(1, |mu0|)); `csreigsHost`: the winding number of det(A - z I)
+    along the box's boundary at 1200 uniformly spaced points, from the LU's pivots and sign.
+  - The orderings: `symrcm` (George-Liu pseudo-peripheral nodes), `symmdq` (quotient-graph
+    minimum degree, exact degrees), `symamd` (Amestoy-Davis-Duff approximate degrees),
+    `metisnd` (nested dissection by middle BFS levels; METIS's options are not interpreted);
+    `csrzfdHost` (MC21 maximum transversal; an explicit zero is not a nonzero),
+    `csrperm(_bufferSize)Host` (B = A(p, q) in place with the value map, 128-byte buffer
+    alignment checked), `csrissymHost` (four-array CSR).
+  - The batched QR: `CreateCsrqrInfo` / `DestroyCsrqrInfo`, `XcsrqrAnalysisBatched` (symbolic R),
+    `csrqrBufferInfoBatched` (remembers the batch size), `csrqrsvBatched` (square systems and
+    least squares; a pattern other than the analyzed one, or a larger batch, is invalid).
+  - Every call checks what the documentation lists: m, n, nnz <= 0, the index base, a
+    non-general matrix type (`MATRIX_TYPE_NOT_SUPPORTED`), `reorder` outside 0-3.
+- `test_cusolver_sp` rewritten (`CusolverSparse`): every function for all four types, against
+  residuals, normal equations, the closed-form minimum-norm solution, known spectra, the fill and
+  envelope the orderings exist to reduce, and the documentation's `csrperm` example; 392 checks,
+  25 of 29 mutations caught (the survivors change only ordering quality, or are equivalent);
+  the engine runs clean under AddressSanitizer and UBSan over random permutations.
+  `tools/check_library_abi.py cusolver`: 441 of 441 defined functions match.
+
 ## 2026-12-28 — cuSolverDN on NVIDIA's ABI and LAPACK definitions
 
 - The old cuSOLVER took `int` sizes in the 64-bit `cusolverDnX*` calls, `char` options where
