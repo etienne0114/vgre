@@ -10,6 +10,7 @@
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cusparse_shim.h"
+#include "sp_api.h"
 #include "sp_engine.h"
 #include "sp_order.h"
 
@@ -21,59 +22,12 @@
 #include <limits>
 #include <vector>
 
-struct cusolverSpContext {
-    cudaStream_t stream = nullptr;
-};
-// the batched QR's analysis and size query
-struct csrqrInfo {
-    bool analyzed = false;
-    int m = 0, n = 0, nnz = 0;
-    std::vector<int> rp, ci;   // the analyzed pattern (0-based)
-    size_t nnzR = 0;           // R's nonzeros from the symbolic merge
-    int maxBatch = 0;          // set by csrqrBufferInfoBatched
-};
-
 namespace {
 using vgre_la::real_t;
 template <class T> using Csr = vgre_sp::Csr<T>;
 
-// the checks every cuSolverSP call makes: handle, sizes, descriptor (index base, general type)
-cusolverStatus_t checkDescr(cusolverSpHandle_t h, int m, int n, int nnz, const cusparseMatDescr_t d) {
-    if (!h) return CUSOLVER_STATUS_NOT_INITIALIZED;
-    if (m <= 0 || n <= 0 || nnz <= 0 || !d) return CUSOLVER_STATUS_INVALID_VALUE;
-    const cusparseIndexBase_t b = cusparseGetMatIndexBase(d);
-    if (b != CUSPARSE_INDEX_BASE_ZERO && b != CUSPARSE_INDEX_BASE_ONE) return CUSOLVER_STATUS_INVALID_VALUE;
-    if (cusparseGetMatType(d) != CUSPARSE_MATRIX_TYPE_GENERAL) return CUSOLVER_STATUS_MATRIX_TYPE_NOT_SUPPORTED;
-    return CUSOLVER_STATUS_SUCCESS;
-}
-int baseOf(const cusparseMatDescr_t d) { return cusparseGetMatIndexBase(d) == CUSPARSE_INDEX_BASE_ONE ? 1 : 0; }
-// A's pattern 0-based, or false when the arrays are inconsistent
-bool pattern(int m, int n, int nnz, const cusparseMatDescr_t d, const int* rowPtr, const int* colInd, std::vector<int>& rp,
-             std::vector<int>& ci) {
-    if (!rowPtr || !colInd) return false;
-    const int base = baseOf(d);
-    if (rowPtr[m] - rowPtr[0] != nnz) return false;
-    rp.resize(static_cast<size_t>(m) + 1);
-    for (int r = 0; r <= m; ++r) {
-        rp[static_cast<size_t>(r)] = rowPtr[r] - rowPtr[0];
-        if (r > 0 && rp[static_cast<size_t>(r)] < rp[static_cast<size_t>(r) - 1]) return false;
-    }
-    ci.resize(static_cast<size_t>(nnz));
-    for (int q = 0; q < nnz; ++q) {
-        ci[static_cast<size_t>(q)] = colInd[q] - base;
-        if (ci[static_cast<size_t>(q)] < 0 || ci[static_cast<size_t>(q)] >= n) return false;
-    }
-    return true;
-}
-template <class T, class C> cusolverStatus_t load(int m, int n, int nnz, const cusparseMatDescr_t d, const C* val, const int* rowPtr,
-                                                  const int* colInd, Csr<T>& A) {
-    if (!val || !pattern(m, n, nnz, d, rowPtr, colInd, A.rp, A.ci)) return CUSOLVER_STATUS_INVALID_VALUE;
-    A.m = m;
-    A.n = n;
-    const T* v = reinterpret_cast<const T*>(val);
-    A.v.assign(v, v + nnz);
-    return CUSOLVER_STATUS_SUCCESS;
-}
+using namespace vgre_spapi;   // checkDescr, baseOf, pattern, load, symbolicR (sp_api.h)
+
 template <class R> R nonneg(R tol) { return tol > R(0) ? tol : R(0); }
 
 enum class Method { Lu, Qr, Chol };
@@ -281,31 +235,6 @@ bool isPermutation(const int* p, int n) {
         seen[static_cast<size_t>(p[i])] = 1;
     }
     return true;
-}
-
-// the symbolic Givens merge: R's pattern size for the analyzed pattern
-size_t symbolicR(int m, int n, const std::vector<int>& rp, const std::vector<int>& ci) {
-    std::vector<std::vector<int>> R(static_cast<size_t>(n));
-    std::vector<int> row, un;
-    for (int r = 0; r < m; ++r) {
-        row.assign(ci.begin() + rp[static_cast<size_t>(r)], ci.begin() + rp[static_cast<size_t>(r) + 1]);
-        std::sort(row.begin(), row.end());
-        row.erase(std::unique(row.begin(), row.end()), row.end());
-        while (!row.empty()) {
-            auto& Rc = R[static_cast<size_t>(row.front())];
-            if (Rc.empty()) {
-                Rc = row;
-                break;
-            }
-            un.clear();
-            std::set_union(Rc.begin(), Rc.end(), row.begin(), row.end(), std::back_inserter(un));
-            Rc = un;
-            row.assign(un.begin() + 1, un.end());
-        }
-    }
-    size_t s = 0;
-    for (auto& r : R) s += r.size();
-    return s;
 }
 
 template <class T, class C> cusolverStatus_t qrBufferInfo(cusolverSpHandle_t h, int m, int n, int nnz, const cusparseMatDescr_t d, const C* val,
