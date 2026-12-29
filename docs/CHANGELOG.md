@@ -4,6 +4,18 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-29 — Vulkan tier: the 64-bit atomic spin lock orders its critical section
+
+- On Apple GPUs (MoltenVK) VulkanBackend's `structatom`, `i64atomic` and `i64lock` lost a 64-bit
+  atomic update now and then (macOS CI, 12-16 and 12-29). All three run under the SPIR-V spin
+  lock (a kernel mixing split and locked emulated 64-bit atomics puts every one under it), which
+  relied only on Acquire on its compare-and-swap and Release on its unlocking store. Metal's
+  atomics are relaxed only, so the next holder could read the value from before the previous
+  holder's write. Device-scope `OpMemoryBarrier`s (AcquireRelease) now follow taking the lock and
+  precede releasing it, the pair the Metal tier already emits (`VGRE_FENCE64`). Checked on Intel
+  and lavapipe with `VGRE_VULKAN_INT64_EMULATION=1`, which takes Apple's lock path; those drivers
+  honor the atomics' semantics, so only the macOS runs can show the difference.
+
 ## 2026-12-29 — cuSolverMG: all of cusolverMg.h
 
 - cuSolverMG was declared but not defined. All 19 functions of `cusolverMg.h` now exist on

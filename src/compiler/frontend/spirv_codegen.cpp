@@ -3879,6 +3879,13 @@ private:
         body(OpBranchConditional, {won.id, crit, after});
         fn_.open = false;
         label(crit);
+        // Device-scope fences after taking the lock and before releasing it order the critical
+        // section's reads and writes against the lock: the CAS's Acquire and the store's Release
+        // alone are lost where atomics are only relaxed (Metal, under MoltenVK), and the next
+        // holder then reads a value from before the last update (a lost update). The Metal tier's
+        // VGRE_FENCE64 is the same pair.
+        const uint32_t fenceSem = constU(0x8 | 0x40 | 0x100);   // AcquireRelease | Uniform | Workgroup memory
+        body(OpMemoryBarrier, {dev, fenceSem});
         Val old;
         if (L.whole) {
             old = plainLoad();
@@ -3890,6 +3897,7 @@ private:
             body(OpAtomicStore, {L.lo, dataScope, relaxed, word64(w.id, 0).id});
             body(OpAtomicStore, {L.hi, dataScope, relaxed, word64(w.id, 1).id});
         }
+        body(OpMemoryBarrier, {dev, fenceSem});
         body(OpAtomicStore, {lp, dev, rel, constU(0)});
         body(OpStore, {oldVar, old.id});
         body(OpStore, {doneVar, constBool(true)});
