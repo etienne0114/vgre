@@ -70,7 +70,10 @@ refinement, flexible GMRES); the handle, modes, logger, IRS params and the 64-bi
 `cusolver_dn.cpp`. cuSolverSP (`cusolver_sp.cpp`) runs on `sp_engine.h` — Gilbert-Peierls LU,
 up-looking Cholesky, George-Heath Givens QR with recorded rotations, rank-revealing least squares,
 MC21 — and `sp_order.h` (RCM, quotient-graph minimum degree exact and approximate, nested
-dissection), all over 0-based CSR after the descriptor's index base is removed.
+dissection), all over 0-based CSR after the descriptor's index base is removed. cuSolverRF
+(`cusolver_rf.cpp`) keeps the pattern of M = L + U checked closed under fill at setup, a level
+schedule of its rows from Analyze, and refactors each new A(P, Q) on that pattern (Doolittle or
+Crout by the unit-diagonal setting).
 
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
 **cluster layer** (`src/advanced`), described below.

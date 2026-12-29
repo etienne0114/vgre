@@ -4,6 +4,35 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-29 — cuSolverRF: all of cusolverRf.h
+
+- cuSolverRF was declared (from NVIDIA's header) but not defined: a program calling it did not
+  link. All 26 functions of `cusolverRf.h` now exist on NVIDIA's signatures
+  (`src/api/cusolver/cusolver_rf.cpp`):
+  - Setup (host and device) takes A, the factors L and U of A(P, Q) and the permutations; it
+    checks that L is lower and U upper, that the unit diagonal is stored or absent as the
+    unit-diagonal setting says, that A(P, Q) lies inside the factors' pattern and that the
+    pattern is closed under the fill of LU without pivoting, so every later matrix factors in it.
+  - Analyze builds the rows' level schedule; Refactor runs the row-oriented elimination over it
+    on the fixed pattern — unit L (Doolittle) for the `*_L` settings, unit U (Crout) for the
+    `*_U` ones. A pivot with |pivot| <= `zero` is a zero pivot (`CUSOLVER_STATUS_ZERO_PIVOT`),
+    or is replaced by `boost` when boost > 0 (`GetNumericBoostReport`). Solve computes
+    z = f(P), L U y = z, x(Q) = y for any number of right-hand sides, using `Temp`.
+  - ResetValues checks the sizes and, unless fast mode is on, that the pattern and permutations
+    are setup's. CSR and CSC formats apply to Setup, ResetValues and the extractions;
+    `ExtractBundledFactorsHost` (M = (L - I) + U, or L + (U - I)), `ExtractSplitFactorsHost`
+    (with or without the unit diagonal), `AccessBundledFactorsDevice` (device arrays the handle
+    owns, updated by each later refactorization).
+  - The batched calls (CSR only, as documented): one pattern, each matrix's values;
+    `BatchZeroPivot` gives each matrix's first zero-pivot row. The documented compatible
+    factorization / solve algorithm pairs are enforced (the others are `INVALID_VALUE`).
+- `test_cusolver_rf` (`CusolverRefactorization`): every function; each refactorization compared
+  entry by entry with an independent dense LU without pivoting of the new A(P, Q), each solve
+  with its residual and a dense solve, both formats, all four unit-diagonal settings, host and
+  device setup, zero pivots and boosting, the batched calls with a matrix failing at a known
+  row; 1234 checks, 29 of 29 mutations caught. `tools/check_library_abi.py cusolver`: 467 of 467
+  defined functions match.
+
 ## 2026-12-28 — cuSolverSP: all of cusolverSp.h on an in-tree sparse engine
 
 - cuSolverSP had 12 of its 62 functions, and two of them disagreed with the documentation:

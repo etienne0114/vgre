@@ -1273,6 +1273,7 @@ set(_VGRE_CUDART_SOURCES
     src/api/cusolver/cusolver_dn.cpp
     src/api/cusolver/cusolver_dn_api.cpp
     src/api/cusolver/cusolver_sp.cpp
+    src/api/cusolver/cusolver_rf.cpp
     src/api/cublaslt/cublaslt.cpp
     src/api/nvtx_shim.cpp
     src/api/vgre_c_api.cpp
