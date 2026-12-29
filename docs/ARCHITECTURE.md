@@ -73,7 +73,9 @@ MC21 — and `sp_order.h` (RCM, quotient-graph minimum degree exact and approxim
 dissection), all over 0-based CSR after the descriptor's index base is removed. cuSolverRF
 (`cusolver_rf.cpp`) keeps the pattern of M = L + U checked closed under fill at setup, a level
 schedule of its rows from Analyze, and refactors each new A(P, Q) on that pattern (Doolittle or
-Crout by the unit-diagonal setting).
+Crout by the unit-diagonal setting). cuSolverMG (`cusolver_mg.cpp`) gathers sub(A) from the
+documented 1-D column block-cyclic layout over the grid's devices, runs the same `la_dense.h` /
+`la_eig.h` code as cuSolverDN, and scatters the result back.
 
 Alongside the CUDA path sit the **in-tree ML stack** (`src/xla`, `include/vgre/core`) and the
 **cluster layer** (`src/advanced`), described below.

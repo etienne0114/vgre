@@ -4,6 +4,32 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-29 — cuSolverMG: all of cusolverMg.h
+
+- cuSolverMG was declared but not defined. All 19 functions of `cusolverMg.h` now exist on
+  NVIDIA's signatures (`src/api/cusolver/cusolver_mg.cpp`): the handle and `DeviceSelect`
+  (up to 32 logical devices; a physical device may repeat), device grids (1 x G) and matrix
+  descriptors (`numRows == rowBlockSize`, S / D / C / Z), and `potrf` / `potrs` / `potri` /
+  `getrf` / `getrs` / `syevd` with their `_bufferSize` queries.
+- Matrices are in the documented layout: 1-D column block cyclic, PACKED, local leading
+  dimension equal to the global row count, column tile t on grid device t mod G. `IA` / `JA`
+  locate sub(A); getrf's pivots are a distributed 1 x N array laid out like A's columns holding
+  global row numbers (ScaLAPACK's convention), and getrs reads them back the same way. Each
+  routine gathers sub(A) from the devices' memory, runs the in-tree LAPACK shared with
+  cuSolverDN, and writes the result back in place; the other triangle and everything outside
+  sub(A) are left alone.
+- Arguments are checked with NVIDIA's numbering (`info = -i`), including what the documentation
+  does not support (uplo other than lower, `TRANS` other than N, syevd's IA = JA = 1, tiles over
+  512 / 1024), its type combinations, a grid that does not match `DeviceSelect`, and `lwork`
+  below the `_bufferSize` answer (one tile column per device).
+- `test_cusolver_mg` (`CusolverMultiGpu`, three virtual devices): every routine for all four
+  types on three logical devices of one GPU, on one device, and on distinct devices, with a
+  distribution written independently of the library and tiles split unevenly; potrf against
+  L L^H, potri against A X = I, potrs / getrs by residual, getrf against P A = L U with and
+  without pivoting, syevd against A V = V W and V^H V = I; 455 checks, 24 of 24 mutations caught,
+  valgrind clean. `tools/check_library_abi.py cusolver` now reads `cusolverMg.h` too: 486 of
+  486 defined functions match.
+
 ## 2026-12-29 — cuSolverRF: all of cusolverRf.h
 
 - cuSolverRF was declared (from NVIDIA's header) but not defined: a program calling it did not

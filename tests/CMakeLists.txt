@@ -646,6 +646,12 @@ add_executable(test_cusolver_rf api/test_cusolver_rf.cpp)
 target_link_libraries(test_cusolver_rf PRIVATE vgre_cudart)
 add_test(NAME CusolverRefactorization COMMAND test_cusolver_rf)
 
+add_executable(test_cusolver_mg api/test_cusolver_mg.cpp)
+target_link_libraries(test_cusolver_mg PRIVATE vgre_cudart)
+add_test(NAME CusolverMultiGpu COMMAND test_cusolver_mg)
+# three virtual devices: grids of logical devices on one GPU and of distinct GPUs
+set_tests_properties(CusolverMultiGpu PROPERTIES ENVIRONMENT "VGRE_VIRTUAL_DEVICE_COUNT=3")
+
 add_executable(test_cusparse api/test_cusparse.cpp)
 target_link_libraries(test_cusparse PRIVATE vgre_cudart)
 add_test(NAME CuSPARSEFunctional COMMAND test_cusparse)

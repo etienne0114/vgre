@@ -45,7 +45,7 @@ LIBS = {
     'cublasLt': (['cublasLt.h'], 'cublasLt', ['src/api/cublaslt/*.cpp', 'src/api/cublas/*.cpp']),
     'cufft': (['cufft.h', 'cufftXt.h'], 'cufft', ['src/api/cufft/*.cpp']),
     'curand': (['curand.h'], 'curand', ['src/api/curand/*.cpp']),
-    'cusolver': (['cusolverDn.h', 'cusolverSp.h', 'cusolverRf.h'], 'cusolver', ['src/api/cusolver/*.cpp']),
+    'cusolver': (['cusolverDn.h', 'cusolverSp.h', 'cusolverRf.h', 'cusolverMg.h'], 'cusolver', ['src/api/cusolver/*.cpp']),
     'cusparse': (['cusparse.h'], 'cusparse', ['src/api/cusparse/*.cpp']),
     'nccl': (['nccl.h'], 'nccl', ['src/api/nccl/*.cpp']),
     'cudart': (['cuda_runtime_api.h'], 'cuda', ['src/api/cudart/*.cpp', 'src/api/*.cpp']),
