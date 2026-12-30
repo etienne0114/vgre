@@ -107,7 +107,7 @@ public:
   std::vector<SymbolInfo> getGlobalSymbols() const {
     std::vector<SymbolInfo> results;
     if (!isValid()) return results;
-    SectionHeader table, strings;
+    SectionHeader table{}, strings{};
     bool have = false;
     for (size_t i = 0; i < header().shnum; ++i) {
       SectionHeader sh;
@@ -150,7 +150,7 @@ private:
   }
 
   bool find(const char* name, SectionHeader& out) const {
-    SectionHeader names;
+    SectionHeader names{};
     if (!section(header().shstrndx, names)) return false;
     for (size_t i = 0; i < header().shnum; ++i)
       if (section(i, out) && string(names, out.name) == name) return true;

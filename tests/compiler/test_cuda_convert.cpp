@@ -105,9 +105,9 @@ static void checkConversion(const std::string& fn, const char* from, const char*
 template <typename To, typename From>
 static To toInt(From v, int mode) {
     if (std::isnan(v)) return 0;
-    std::fesetround(mode);
-    const long double r = std::nearbyint((long double)v);
-    std::fesetround(FE_TONEAREST);
+    // (not nearbyint under fesetround: compilers move it across the mode change)
+    const long double x = (long double)v;
+    const long double r = mode == FE_UPWARD ? std::ceil(x) : mode == FE_DOWNWARD ? std::floor(x) : mode == FE_TOWARDZERO ? std::trunc(x) : std::nearbyint(x);
     const long double lo = (long double)std::numeric_limits<To>::min(), top = std::ldexp((long double)1, std::numeric_limits<To>::digits);
     return r >= top ? std::numeric_limits<To>::max() : r <= lo ? std::numeric_limits<To>::min() : (To)r;
 }
