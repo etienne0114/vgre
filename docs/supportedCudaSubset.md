@@ -348,9 +348,10 @@ kernel or launch the Metal tier declines. The Metal subset:
   per threadgroup for shared memory) that one lane of a SIMD-group at a time takes and releases
   in a single loop iteration, so no lane waits on its own SIMD-group. Device-scope fences (MSL
   3.2) order the critical sections. A kernel with both kinds runs every one under the lock.
-  Locked atomics on one address run one at a time: tens of thousands of them on one address in
-  a launch can exceed the GPU's command-buffer watchdog (on the CI runner's GPU, 32,768 did),
-  and the launch then fails. Statements (the split form) have no such limit.
+  Locked atomics on one address run one at a time. A launch that uses them runs in several
+  command buffers, blocks of the grid at a time (8,192 threads first, then more or fewer by the
+  time the last one took), so that threads contending for one address stay few and none reaches
+  the GPU's command-buffer watchdog; a single block still can. Statements run as one.
 - Warp intrinsics as SIMD-group functions: `__shfl_sync` / `_up` / `_down` / `_xor` (with a
   width), `__ballot_sync`, `__any_sync`, `__all_sync`, `__reduce_{add,min,max,and,or,xor}_sync`,
   `__syncwarp` (32-bit values; the device's SIMD-groups must be 32 wide, as Apple GPUs' are);

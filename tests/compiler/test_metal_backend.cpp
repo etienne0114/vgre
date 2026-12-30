@@ -13,6 +13,7 @@
 #include "vgre/common/device_printf.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
+#include "vgre/compiler/frontend/msl_codegen.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/core/texture_manager.h"
 #include "vgre/xla/half.h"
@@ -2071,6 +2072,73 @@ extern "C" __global__ void dshfl(const double* a, const long long* l, double* o,
     }
 }
 
+// A launch with locked 64-bit atomics runs in several dispatches: together they cover every
+// block once, and each thread sees its place in the whole grid.
+static void batches(bool device) {
+    for (uint32_t gx : {1u, 5u, 8u})
+        for (uint32_t gy : {1u, 3u, 7u})
+            for (uint32_t gz : {1u, 4u})
+                for (uint64_t budget = 0; budget <= (uint64_t)gx * gy * gz + 1; ++budget) {
+                    std::vector<int> seen((size_t)gx * gy * gz, 0);
+                    bool ok = true;
+                    uint64_t done = 0;
+                    while (ok && done < seen.size()) {
+                        const fe::MslBatch b = fe::mslNextBatch(gx, gy, gz, done, budget);
+                        ok = b.blocks() >= 1 && b.blocks() <= std::max<uint64_t>(budget, 1) && b.base[0] + b.size[0] <= gx &&
+                             b.base[1] + b.size[1] <= gy && b.base[2] + b.size[2] <= gz;
+                        for (uint32_t z = 0; ok && z < b.size[2]; ++z)
+                            for (uint32_t y = 0; y < b.size[1]; ++y)
+                                for (uint32_t x = 0; x < b.size[0]; ++x)
+                                    ++seen[(size_t)((b.base[2] + z) * gy + b.base[1] + y) * gx + b.base[0] + x];
+                        done += b.blocks();
+                    }
+                    ok = ok && std::all_of(seen.begin(), seen.end(), [](int n) { return n == 1; });
+                    CHECK(ok, "batches cover a " + std::to_string(gx) + "x" + std::to_string(gy) + "x" + std::to_string(gz) +
+                                  " grid once, budget " + std::to_string(budget));
+                }
+    const char* src = R"(
+extern "C" __global__ void parts(unsigned long long* c, unsigned long long* olds, int* where) {
+  int b = (blockIdx.z * gridDim.y + blockIdx.y) * gridDim.x + blockIdx.x;
+  int i = b * blockDim.x + threadIdx.x;
+  olds[i] = atomicExch(&c[threadIdx.x], (unsigned long long)b + 1ull);
+  where[i] = blockIdx.x + 100 * blockIdx.y + 10000 * blockIdx.z + 1000000 * (gridDim.x + gridDim.y + gridDim.z);
+})";
+    std::string msl, err;
+    CHECK(fe::MetalKernel::translate(src, "parts", msl, err), "parts translates: " + err);
+    CHECK(msl.find("vgre_bid + uint3(*(constant packed_uint3*)(vgre_args + 24))") != std::string::npos &&
+              msl.find("uint3(*(constant packed_uint3*)(vgre_args + 36))") != std::string::npos,
+          "the first block and the grid come from the argument block");
+    if (!device) return;
+    auto gk = fe::MetalKernel::compileSource(src, "parts", err);
+    CHECK(gk != nullptr, "parts compiles: " + err);
+    if (!gk) return;
+    const uint32_t gx = 7, gy = 5, gz = 9, t = 64;   // 20160 threads: more than the first command buffer runs
+    const size_t blocks = (size_t)gx * gy * gz, n = blocks * t;
+    std::vector<uint64_t> c(t, 0), olds(n, ~0ull);
+    std::vector<int> where(n, -1);
+    Arena arena;
+    arena.add(c.data(), c.size() * 8);
+    arena.add(olds.data(), olds.size() * 8);
+    arena.add(where.data(), where.size() * 4);
+    void *pc = c.data(), *po = olds.data(), *pw = where.data();
+    void* args[] = {&pc, &po, &pw};
+    std::string why;
+    CHECK(gk->launch({gx, gy, gz}, {t, 1, 1}, args, 3, 0, arena.resolver(), &why), "parts launch: " + why);
+    bool place = true, once = true;
+    for (size_t b = 0; b < blocks; ++b)
+        for (size_t k = 0; k < t; ++k)
+            place = place && where[b * t + k] == (int)(b % gx + 100 * (b / gx % gy) + 10000 * (b / (gx * gy)) + 1000000 * (gx + gy + gz));
+    for (size_t k = 0; k < t; ++k) {   // each lane's word held 0 and every block's value, each given back once
+        std::vector<int> seen(blocks + 1, 0);
+        for (size_t b = 0; b < blocks; ++b)
+            if (olds[b * t + k] <= blocks) ++seen[(size_t)olds[b * t + k]]; else once = false;
+        if (c[k] <= blocks) ++seen[(size_t)c[k]]; else once = false;
+        once = once && std::all_of(seen.begin(), seen.end(), [](int v) { return v == 1; });
+    }
+    CHECK(place, "parts: blockIdx and gridDim are the whole launch's");
+    CHECK(once, "parts: every block ran once");
+}
+
 int main() {
     buildCases();
     doubleCases();
@@ -2081,8 +2149,9 @@ int main() {
     for (Case& c : g_cases) runCase(c, device);
     printfCase(device);
     textureCases(device);
+    batches(device);
     hotAtomics(device, 1 << 13);
-    hotAtomics(device, 1 << 15);   // one lock per thread ran past the CI GPU's watchdog here
+    hotAtomics(device, 1 << 15);   // in one command buffer it ran past the CI GPU's watchdog
 
     // Kernels outside the subset are rejected, with the reason.
     struct Out { const char* src; const char* why; };

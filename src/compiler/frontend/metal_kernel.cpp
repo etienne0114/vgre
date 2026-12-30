@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -548,72 +549,86 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         off += allocs[(size_t)bufOf[i]].slack;
         std::memcpy(argBlock.data() + mk.params[i].offset, &off, 8);
     }
+    // Every buffer first, so that a missing one leaves nothing half encoded.
     id placeholder = nullptr;
-    id cb = r.msg<id>(r.queue, "commandBuffer");
-    id enc = cb ? r.msg<id>(cb, "computeCommandEncoder") : nullptr;
-    if (!enc) { releaseOwned(); return decline("no Metal command encoder"); }
-    r.msg<void>(enc, "setComputePipelineState:", impl_->pipeline);
-    for (size_t i = 0; i < mk.params.size(); ++i) {
-        if (!mk.params[i].pointer) continue;
-        id b = nullptr;
-        if (bufOf[i] >= 0) b = bufs[(size_t)bufOf[i]];
-        else {
-            if (!placeholder) placeholder = r.msg<id>(r.device, "newBufferWithLength:options:", (NSUInteger)16, (NSUInteger)0);
-            b = placeholder;
-        }
-        r.msg<void>(enc, "setBuffer:offset:atIndex:", b, (NSUInteger)0, (NSUInteger)mk.params[i].buffer);
-    }
+    id locks = nullptr;
+    id printfBuf = nullptr;
+    auto giveUp = [&](const std::string& m) {
+        releaseOwned();
+        r.release(placeholder);
+        r.release(printfBuf);
+        return decline(m);
+    };
+    for (size_t i = 0; i < mk.params.size() && !placeholder; ++i)
+        if (mk.params[i].pointer && bufOf[i] < 0)
+            placeholder = r.msg<id>(r.device, "newBufferWithLength:options:", (NSUInteger)16, (NSUInteger)0);
     for (size_t j = 0; j < texBinds.size(); ++j) {
         const TexBind& tb = texBinds[j];
         const void* src = tb.surf ? tb.surf : tb.bytes.data();
         const size_t n = tb.surf ? tb.surfBytes : tb.bytes.size();
         texOwned[j] = r.msg<id>(r.device, "newBufferWithBytes:length:options:", src, (NSUInteger)n, (NSUInteger)0);
-        if (!texOwned[j]) {
-            r.msg<void>(enc, "endEncoding");
-            releaseOwned();
-            r.release(placeholder);
-            return decline("no Metal buffer for a texture or surface");
-        }
-        r.msg<void>(enc, "setBuffer:offset:atIndex:", texOwned[j], (NSUInteger)0, (NSUInteger)tb.buffer);
+        if (!texOwned[j]) return giveUp("no Metal buffer for a texture or surface");
     }
-    r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)argBlock.data(), (NSUInteger)argBlock.size(),
-                (NSUInteger)mk.argBuffer);
-    if (mk.lockBuffer >= 0) {
-        id locks = lockWords();
-        if (!locks) {
-            r.msg<void>(enc, "endEncoding");
-            releaseOwned();
-            r.release(placeholder);
-            return decline("no Metal buffer for the 64-bit atomics' locks");
-        }
-        r.msg<void>(enc, "setBuffer:offset:atIndex:", locks, (NSUInteger)0, (NSUInteger)mk.lockBuffer);
-    }
+    if (mk.lockBuffer >= 0 && !(locks = lockWords())) return giveUp("no Metal buffer for the 64-bit atomics' locks");
     // Device printf: a zeroed record buffer per launch (word 1: the words records may use).
-    id printfBuf = nullptr;
     uint32_t* printfWords = nullptr;
     size_t printfCap = 0;
     if (mk.printfBuffer >= 0) {
         printfCap = common::devicePrintfBufferBytes("VGRE_METAL_PRINTF_BYTES") / 4;
         printfBuf = r.msg<id>(r.device, "newBufferWithLength:options:", (NSUInteger)((printfCap + 2) * 4), (NSUInteger)0);
-        if (!printfBuf) {
-            r.msg<void>(enc, "endEncoding");
-            releaseOwned();
-            r.release(placeholder);
-            return decline("no Metal buffer for printf's records");
-        }
+        if (!printfBuf) return giveUp("no Metal buffer for printf's records");
         printfWords = static_cast<uint32_t*>(r.msg<void*>(printfBuf, "contents"));
         std::memset(printfWords, 0, (printfCap + 2) * 4);
         printfWords[1] = (uint32_t)printfCap;
-        r.msg<void>(enc, "setBuffer:offset:atIndex:", printfBuf, (NSUInteger)0, (NSUInteger)mk.printfBuffer);
     }
-    if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
-    const MTLSize g{grid.x, grid.y, grid.z}, t{block.x, block.y, block.z};
-    r.msg<void>(enc, "dispatchThreadgroups:threadsPerThreadgroup:", g, t);
-    r.msg<void>(enc, "endEncoding");
-    r.msg<void>(cb, "commit");
-    r.msg<void>(cb, "waitUntilCompleted");
-    const NSInteger status = r.msg<NSInteger>(cb, "status");
-    const bool ok = status == 4;   // MTLCommandBufferStatusCompleted
+
+    // One command buffer runs the whole grid; with locked 64-bit atomics, several run a part
+    // each (mslNextBatch), sized by the time the last one took.
+    const uint64_t blocks = (uint64_t)grid.x * grid.y * grid.z;
+    uint64_t budget = mk.gridOffset >= 0 ? std::max<uint64_t>(1, kMslFirstBatchThreads / threads) : blocks;
+    bool ok = true;
+    std::string gpuError;
+    for (uint64_t done = 0; ok && done < blocks;) {
+        MslBatch batch{{0, 0, 0}, {grid.x, grid.y, grid.z}};
+        if (mk.gridOffset >= 0) {
+            batch = mslNextBatch(grid.x, grid.y, grid.z, done, budget);
+            const uint32_t w[6] = {batch.base[0], batch.base[1], batch.base[2], grid.x, grid.y, grid.z};
+            std::memcpy(argBlock.data() + mk.gridOffset, w, sizeof w);
+        }
+        Pool batchPool(r);
+        id cb = r.msg<id>(r.queue, "commandBuffer");
+        id enc = cb ? r.msg<id>(cb, "computeCommandEncoder") : nullptr;
+        if (!enc) {
+            if (done == 0) return giveUp("no Metal command encoder");
+            ok = false;
+            gpuError = "no Metal command encoder for the rest of the launch";
+            break;
+        }
+        r.msg<void>(enc, "setComputePipelineState:", impl_->pipeline);
+        for (size_t i = 0; i < mk.params.size(); ++i)
+            if (mk.params[i].pointer)
+                r.msg<void>(enc, "setBuffer:offset:atIndex:", bufOf[i] >= 0 ? bufs[(size_t)bufOf[i]] : placeholder,
+                            (NSUInteger)0, (NSUInteger)mk.params[i].buffer);
+        for (size_t j = 0; j < texBinds.size(); ++j)
+            r.msg<void>(enc, "setBuffer:offset:atIndex:", texOwned[j], (NSUInteger)0, (NSUInteger)texBinds[j].buffer);
+        r.msg<void>(enc, "setBytes:length:atIndex:", (const void*)argBlock.data(), (NSUInteger)argBlock.size(),
+                    (NSUInteger)mk.argBuffer);
+        if (locks) r.msg<void>(enc, "setBuffer:offset:atIndex:", locks, (NSUInteger)0, (NSUInteger)mk.lockBuffer);
+        if (printfBuf) r.msg<void>(enc, "setBuffer:offset:atIndex:", printfBuf, (NSUInteger)0, (NSUInteger)mk.printfBuffer);
+        if (mk.dynamicShared) r.msg<void>(enc, "setThreadgroupMemoryLength:atIndex:", (NSUInteger)(dyn ? dyn : 16), (NSUInteger)0);
+        const MTLSize g{batch.size[0], batch.size[1], batch.size[2]}, t{block.x, block.y, block.z};
+        const auto t0 = std::chrono::steady_clock::now();
+        r.msg<void>(enc, "dispatchThreadgroups:threadsPerThreadgroup:", g, t);
+        r.msg<void>(enc, "endEncoding");
+        r.msg<void>(cb, "commit");
+        r.msg<void>(cb, "waitUntilCompleted");
+        const auto took = std::chrono::steady_clock::now() - t0;
+        ok = r.msg<NSInteger>(cb, "status") == 4;   // MTLCommandBufferStatusCompleted
+        if (!ok) gpuError = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
+        done += batch.blocks();
+        if (took < std::chrono::milliseconds(20)) budget *= 2;
+        else if (took > std::chrono::milliseconds(200)) budget = std::max<uint64_t>(1, budget / 2);
+    }
     // Resident allocations the kernel may have written: the buffer is newer (on a GPU
     // error the host bytes are still what the kernel was given, and the buffer may be
     // partly written: it is refreshed from the host before its next use).
@@ -626,11 +641,7 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
         // caller must not run it again elsewhere on those inputs (lastFailureWroteInPlace).
         for (const Alloc& a : allocs) t_failWroteInPlace |= a.inPlace && a.write;
         if (mk.lockBuffer >= 0) clearLockWords();   // a lock the failed kernel held stays free
-        const std::string m = "the GPU reported an error: " + r.errorText(r.msg<id>(cb, "error"));
-        releaseOwned();
-        r.release(placeholder);
-        r.release(printfBuf);
-        return decline(m);
+        return giveUp(gpuError);
     }
     // the records, in the order the GPU reserved them (none after an error: the launch then
     // runs on the CPU tier, or fails)

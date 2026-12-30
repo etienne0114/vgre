@@ -69,6 +69,10 @@ struct MslKernel {
     bool warp = false;           // uses warp intrinsics: needs 32-wide SIMD-groups
     int lockBuffer = -1;         // buffer index of the 64-bit atomics' lock words (kMslLockWords
                                  // zeroed 32-bit words, shared by every launch), or -1
+    // With lock words, the byte offset in the argument block of six 32-bit words: the first
+    // block of this dispatch and the launch's grid (the launch runs in several dispatches, see
+    // mslNextBatch); else -1.
+    int gridOffset = -1;
     // Device printf: buffer index of the record buffer (word 0: the words reserved, word 1:
     // the words available for records, records from word 2; see common::DevicePrintfCall),
     // or -1; the calls, indexed by a record's first word - 1.
@@ -85,6 +89,36 @@ constexpr unsigned kMslLockWords = kMslGlobalLocks + kMslGroupLocks;
 // Most waits (relaxed loads) of a SIMD-group that failed to take a 64-bit atomic's lock in
 // device memory, doubling from 1 after each failed attempt.
 constexpr unsigned kMslBackoffCap = 1023;
+
+// A launch with locked 64-bit atomics runs in several command buffers, blocks of the grid at a
+// time: blocks may run in any order, the threads that contend for a lock are fewer (a contended
+// compare-and-swap loop costs far more than its share with more of them), and none runs into
+// the GPU's watchdog. The next box of blocks: at most `budget` of them (at least one), `done`
+// blocks in x-major order being behind.
+struct MslBatch {
+    uint32_t base[3];
+    uint32_t size[3];
+    uint64_t blocks() const { return (uint64_t)size[0] * size[1] * size[2]; }
+};
+inline MslBatch mslNextBatch(uint32_t gx, uint32_t gy, uint32_t gz, uint64_t done, uint64_t budget) {
+    const uint64_t slice = (uint64_t)gx * gy;
+    MslBatch b{{(uint32_t)(done % gx), (uint32_t)(done / gx % gy), (uint32_t)(done / slice)}, {1, 1, 1}};
+    if (budget < 1) budget = 1;
+    auto least = [](uint64_t a, uint64_t c) { return (uint32_t)(a < c ? a : c); };
+    if (b.base[0] == 0 && b.base[1] == 0 && budget >= slice) {
+        b.size[0] = gx;
+        b.size[1] = gy;
+        b.size[2] = least(budget / slice, gz - b.base[2]);
+    } else if (b.base[0] == 0 && budget >= gx) {
+        b.size[0] = gx;
+        b.size[1] = least(budget / gx, gy - b.base[1]);
+    } else {
+        b.size[0] = least(budget, gx - b.base[0]);
+    }
+    return b;
+}
+// Threads of the first command buffer; the next ones are larger or smaller by its time.
+constexpr uint64_t kMslFirstBatchThreads = 8192;
 
 bool emitMsl(const Module& m, const Kernel& k, MslKernel& out, std::string& err);
 

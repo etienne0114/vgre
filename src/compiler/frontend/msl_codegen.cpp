@@ -176,6 +176,8 @@ public:
         if (usedLocked64_) {   // the lock words of locked 64-bit atomics: the next buffer index
             if (buffers >= kMslArgBuffer) reject("no buffer index left for the 64-bit atomics' locks");
             out.lockBuffer = buffers;
+            out.gridOffset = (int)out.argBytes;   // the launch may run in several dispatches
+            out.argBytes += 24;
             sig += "device atomic_uint* vgre_locks [[buffer(" + std::to_string(buffers) + ")]], ";
         }
         if (!out.printfs.empty()) {   // device printf's record buffer: the index after those
@@ -188,9 +190,14 @@ public:
                "uint3 vgre_bdim [[threads_per_threadgroup]], uint3 vgre_gdim [[threadgroups_per_grid]], "
                "uint vgre_lane [[thread_index_in_simdgroup]])";
 
+        std::string blockIdx = "vgre_bid", gridDim = "vgre_gdim";
+        if (out.gridOffset >= 0) {
+            blockIdx += " + uint3(*(constant packed_uint3*)(vgre_args + " + std::to_string(out.gridOffset) + "))";
+            gridDim = "uint3(*(constant packed_uint3*)(vgre_args + " + std::to_string(out.gridOffset + 12) + "))";
+        }
         out.source = prelude(dblUsed_) + (dblMathUsed_ ? dblMathPrelude() : std::string()) + dblFns_ +
                      (texUsed_ ? std::string(texPrelude()) : std::string()) + structs_ + makers_ + printfFns_ + protos_ + bodies_ + sig + " {\n" +
-                     "    const vgre_ctx ctx = {vgre_tid, vgre_bid, vgre_bdim, vgre_gdim, vgre_lane, " +
+                     "    const vgre_ctx ctx = {vgre_tid, " + blockIdx + ", vgre_bdim, " + gridDim + ", vgre_lane, " +
                      (usedLocked64_ ? "vgre_locks" : "nullptr") + ", " + (out.printfs.empty() ? "nullptr" : "vgre_pf") +
                      "};\n" +
                      hoisted_ + decls + body + "}\n";
