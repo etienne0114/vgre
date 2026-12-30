@@ -331,7 +331,7 @@ St spmmCheck(cusparseHandle_t h, cusparseOperation_t opA, cusparseOperation_t op
     const int64_t bk = opB == CUSPARSE_OPERATION_NON_TRANSPOSE ? B->rows : B->cols, n = opB == CUSPARSE_OPERATION_NON_TRANSPOSE ? B->cols : B->rows;
     if (bk != k || C->rows != m || C->cols != n || !spMatReady(A)) return kBad;
     if (!batchesFit(A->batchCount, B->batchCount, C->batchCount)) return kBad;
-    if ((B->rows * B->cols && !B->values) || (C->rows * C->cols && !C->values)) return kBad;
+    if ((B->rows * B->cols != 0 && !B->values) || (C->rows * C->cols != 0 && !C->values)) return kBad;
     return kOk;
 }
 size_t spmmBuffer(const cusparseSpMatDescr*, cusparseSpMMAlg_t) { return 0; }
@@ -1070,7 +1070,7 @@ static St s2dCheck(cusparseHandle_t h, const cusparseSpMatDescr* A, const cuspar
     if (alg != CUSPARSE_SPARSETODENSE_ALG_DEFAULT) return kBad;
     if (A->format != CUSPARSE_FORMAT_CSR && A->format != CUSPARSE_FORMAT_CSC && A->format != CUSPARSE_FORMAT_COO) return kNo;
     if (A->type != B->type || !convertType(A->type)) return kNo;
-    if (A->rows != B->rows || A->cols != B->cols || !spMatReady(A) || (A->rows * A->cols && !B->values)) return kBad;
+    if (A->rows != B->rows || A->cols != B->cols || !spMatReady(A) || (A->rows * A->cols != 0 && !B->values)) return kBad;
     return kOk;
 }
 cusparseStatus_t cusparseSparseToDense_bufferSize(cusparseHandle_t handle, cusparseConstSpMatDescr_t matA, cusparseDnMatDescr_t matB,
@@ -1104,7 +1104,7 @@ static St d2sCheck(cusparseHandle_t h, const cusparseDnMatDescr* A, const cuspar
         B->format != CUSPARSE_FORMAT_BLOCKED_ELL)
         return kNo;
     if (A->type != B->type || !convertType(A->type)) return kNo;
-    if (A->rows != B->rows || A->cols != B->cols || (A->rows * A->cols && !A->values)) return kBad;
+    if (A->rows != B->rows || A->cols != B->cols || (A->rows * A->cols != 0 && !A->values)) return kBad;
     return kOk;
 }
 cusparseStatus_t cusparseDenseToSparse_bufferSize(cusparseHandle_t handle, cusparseConstDnMatDescr_t matA, cusparseSpMatDescr_t matB,

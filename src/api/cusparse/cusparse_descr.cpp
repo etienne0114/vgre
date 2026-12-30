@@ -477,6 +477,7 @@ static St newSpMat(const void* out, cusparseFormat_t format, int64_t rows, int64
     *made = d;
     return kOk;
 }
+extern "C++" {   // overloads: C++ linkage (GCC rejects overloaded functions with C linkage)
 static St publish(cusparseSpMatDescr_t* out, St st, cusparseSpMatDescr* made) {
     if (st == kOk) *out = made;
     return st;
@@ -484,6 +485,7 @@ static St publish(cusparseSpMatDescr_t* out, St st, cusparseSpMatDescr* made) {
 static St publish(cusparseConstSpMatDescr_t* out, St st, cusparseSpMatDescr* made) {
     if (st == kOk) *out = made;
     return st;
+}
 }
 cusparseStatus_t cusparseCreateCsr(cusparseSpMatDescr_t* spMatDescr, int64_t rows, int64_t cols, int64_t nnz, void* csrRowOffsets,
                                    void* csrColInd, void* csrValues, cusparseIndexType_t csrRowOffsetsType,
