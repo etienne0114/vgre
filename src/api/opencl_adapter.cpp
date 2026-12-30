@@ -259,7 +259,7 @@ cl_int OpenCLAdapter::enqueueWriteBuffer(cl_command_queue queue, cl_mem buffer,
                                                                        priority);
 
   // Submit async copy to preserve queue ordering semantics
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
     auto &mmLocal = core::RuntimeEngine::instance().getMemoryManager();
@@ -304,7 +304,7 @@ cl_int OpenCLAdapter::enqueueReadBuffer(cl_command_queue queue, cl_mem buffer,
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                        priority);
 
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
     auto &mmLocal = core::RuntimeEngine::instance().getMemoryManager();

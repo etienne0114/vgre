@@ -23,42 +23,7 @@
 
 static constexpr double EPS = 1e-4;
 
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-
-enum cudnnStatus_t { CUDNN_STATUS_SUCCESS=0, CUDNN_STATUS_INVALID_VALUE=6 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW=0 };
-enum cudnnDataType_t { CUDNN_DATA_FLOAT=0 };
-enum cudnnNormMode_t { CUDNN_NORM_PER_ACTIVATION=0, CUDNN_NORM_PER_CHANNEL=1 };
-enum cudnnNormOps_t  { CUDNN_NORM_OPS_NORM=0 };
-enum cudnnNormAlgo_t { CUDNN_NORM_ALGO_STANDARD=0 };
-
-typedef void* cudnnActivationDescriptor_t;
-
-extern "C" {
-cudnnStatus_t cudnnCreate(cudnnHandle_t*);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t);
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t*);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t,
-    cudnnTensorFormat_t, cudnnDataType_t, int,int,int,int);
-cudnnStatus_t cudnnNormalizationBackward(
-    cudnnHandle_t, cudnnNormMode_t, cudnnNormOps_t, cudnnNormAlgo_t,
-    const void*, const void*, const void*, const void*,
-    const cudnnTensorDescriptor_t, const void*,
-    const cudnnTensorDescriptor_t, const void*,
-    const cudnnTensorDescriptor_t, const void*,
-    const cudnnTensorDescriptor_t, void*,
-    const cudnnTensorDescriptor_t, void*,
-    const cudnnTensorDescriptor_t,
-    const void*, const void*,
-    void*, void*,
-    double,
-    const cudnnTensorDescriptor_t,
-    const void*, const void*,
-    const cudnnActivationDescriptor_t,
-    void*, size_t, void*, size_t);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static cudnnHandle_t mkHandle() {
     cudnnHandle_t h = nullptr; cudnnCreate(&h); return h;
@@ -97,7 +62,7 @@ int test_n1_c1_hw4() {
         &aD, &bD, &aP, &bP,
         xD,x, xD,nullptr, xD,dy, nullptr,nullptr, xD,dx,
         sD, sc, nullptr, dsc, dbi, 1e-8,
-        sD, mu, iv, nullptr, nullptr,0,nullptr,0);
+        sD, mu, iv, nullptr, nullptr,0,nullptr,0, 1);
     cudnnDestroyTensorDescriptor(xD); cudnnDestroyTensorDescriptor(sD);
     cudnnDestroy(h);
 
@@ -135,7 +100,7 @@ int test_n2_c1_hw2() {
         &aD, &bD, &aP, &bP,
         xD,x, xD,nullptr, xD,dy, nullptr,nullptr, xD,dx,
         sD, sc, nullptr, dsc, dbi, 1e-8,
-        sD, mu, iv, nullptr, nullptr,0,nullptr,0);
+        sD, mu, iv, nullptr, nullptr,0,nullptr,0, 1);
     cudnnDestroyTensorDescriptor(xD); cudnnDestroyTensorDescriptor(sD);
     cudnnDestroy(h);
 
@@ -179,7 +144,7 @@ int test_n2_c2_hw1() {
         &aD, &bD, &aP, &bP,
         xD,x, xD,nullptr, xD,dy, nullptr,nullptr, xD,dx,
         sD, sc, nullptr, dsc, dbi, 1e-8,
-        sD, mu, iv, nullptr, nullptr,0,nullptr,0);
+        sD, mu, iv, nullptr, nullptr,0,nullptr,0, 1);
     cudnnDestroyTensorDescriptor(xD); cudnnDestroyTensorDescriptor(sD);
     cudnnDestroy(h);
 
@@ -216,7 +181,7 @@ int test_beta_accum() {
         &aD, &bD, &aP, &bP,
         xD,x, xD,nullptr, xD,dy, nullptr,nullptr, xD,dx,
         sD, sc, nullptr, dsc, dbi, 1e-8,
-        sD, mu, iv, nullptr, nullptr,0,nullptr,0);
+        sD, mu, iv, nullptr, nullptr,0,nullptr,0, 1);
     cudnnDestroyTensorDescriptor(xD); cudnnDestroyTensorDescriptor(sD);
     cudnnDestroy(h);
 
@@ -257,7 +222,7 @@ int test_dx_sum_zero() {
         &aD, &bD, &aP, &bP,
         xD,x, xD,nullptr, xD,dy, nullptr,nullptr, xD,dx,
         sD, sc, nullptr, dsc, dbi, 1e-8,
-        sD, mu, iv, nullptr, nullptr,0,nullptr,0);
+        sD, mu, iv, nullptr, nullptr,0,nullptr,0, 1);
     cudnnDestroyTensorDescriptor(xD); cudnnDestroyTensorDescriptor(sD);
     cudnnDestroy(h);
 

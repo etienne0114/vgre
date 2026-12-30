@@ -5,6 +5,7 @@
 #include "vgre/common/types.h"
 #include "vgre/core/fib_heap.h"
 
+#include <chrono>
 #include <atomic>
 #include <condition_variable>
 #include <functional>
@@ -306,11 +307,18 @@ public:
                                          int priority = 0);
 
   // Control
-  void waitAll();
-  void waitStream(StreamId stream);
+  // Both wait for as long as the work takes. A task cannot wait for itself: on a worker thread
+  // waitAll, and waitStream for the stream the thread is running, return ERR_BUSY at once.
+  VGREResult waitAll();
+  VGREResult waitStream(StreamId stream);
+  // For teardown only: true if everything finished within the limit.
+  bool waitAllFor(std::chrono::milliseconds limit);
   bool isStreamIdle(StreamId stream) const;
   // True on a scheduler worker thread (inside a stream or graph task).
   static bool onWorkerThread();
+  // Runs a wait for other work. On a worker thread a spare thread takes the worker's place
+  // meanwhile, so tasks that wait for each other never run out of threads.
+  static void blockOn(const std::function<void()> &wait);
   int getThreadCount() const;
   void setThreadCount(int n);
 
@@ -398,6 +406,9 @@ private:
 
   void buildNumaTopology();
   void workerLoop(int workerIdx);
+  void spareLoop(int spareIdx);
+  bool takeQueued(WorkItem &item);   // from the shared queues or another worker's deque
+  void runItem(WorkItem &item);
   struct StreamQueue;
   void tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId stream);
 
@@ -409,6 +420,10 @@ private:
   bool hasNumaNode(int numaNode) const;
 
   std::vector<std::thread> workers_;
+  // Threads that stand in for workers blocked in blockOn(); guarded by mutex_. As many of them
+  // take work as there are blocked workers.
+  std::vector<std::thread> spares_;
+  int blockedWorkers_ = 0;
   std::vector<std::unique_ptr<ChaseLevDeque<WorkItem*>>> workerDeques_;
   IndexedHeap queue_;
 
@@ -431,7 +446,8 @@ private:
     int streamPriority = 0;
     std::queue<std::shared_ptr<StreamTaskNode>> pendingTasks;
     bool isProcessing = false;
-    std::mutex streamMutex;
+    std::mutex streamMutex;            // guards every field above
+    std::condition_variable idle;      // signalled under streamMutex when the stream empties
   };
   std::unordered_map<StreamId, std::shared_ptr<StreamQueue>> streamQueues_;
 

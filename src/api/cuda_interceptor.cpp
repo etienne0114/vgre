@@ -339,12 +339,13 @@ cudaError_t CUDAInterceptor::streamWaitEvent(cudaStream_t stream,
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                        priority);
 
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  // The recording as of this call: recording the event again, or destroying it, changes nothing.
+  auto recording = event->pending();
+  if (!recording.valid())
+    return cudaSuccess;   // never recorded: nothing to wait for
+  (void)core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
-      [event]() {
-        // This blocks the stream's worker thread until the event is ready.
-        (void)event->synchronize();
-      },
+      [recording]() { core::Scheduler::blockOn([&recording]() { recording.wait(); }); },
       priority);
 
   // We don't wait for the submission itself to complete here (async).
@@ -371,7 +372,7 @@ cudaError_t CUDAInterceptor::streamAddCallback(
   // Enqueue a task that executes the callback after all prior stream work.
   // By the time this task runs, all previous tasks in the stream have
   // completed, so the status is cudaSuccess.
-  (void)core::Scheduler::instance().submitStreamTask(
+  (void)core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [stream, callback, userData]() {
         callback(stream, cudaSuccess, userData);
@@ -397,7 +398,7 @@ cudaError_t CUDAInterceptor::launchHostFunc(cudaStream_t stream,
                                                                        priority);
 
   // Enqueue a host-function task that runs after all prior stream work.
-  (void)core::Scheduler::instance().submitStreamTask(
+  (void)core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [fn, userData]() { fn(userData); },
       priority);
@@ -846,6 +847,8 @@ cudaError_t CUDAInterceptor::convertResult(VGREResult r) {
     return cudaErrorNotInitialized;
   case VGREResult::ERR_LAUNCH_FAILURE:
     return cudaErrorLaunchFailure;
+  case VGREResult::ERR_BUSY:   // a stream callback waiting for its own stream
+    return cudaErrorNotPermitted;
   case VGREResult::ERR_IO:
     return cudaErrorFileNotFound;
   default:

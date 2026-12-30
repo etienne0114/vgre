@@ -27,6 +27,7 @@ add_library(vgre_api OBJECT
     cudnn/cudnn_lrn.cpp
     cudnn/cudnn_divisive_norm.cpp
     cudnn/cudnn_spatial_tf.cpp
+    cudnn/cudnn_fused_ops.cpp
     cusparse/cusparse_descr.cpp
     cusparse/cusparse_generic.cpp
     cusparse/cusparse_legacy.cpp

@@ -254,9 +254,17 @@ void AdaptiveExecutionEngine::runBenchmark() {
     // Stage 1: Peak GFLOPS (Compute-Bound, Register-Saturated via VectorEngine)
     if (shuttingDown_.load()) return;
     VGRE_LOG_INFO("AdaptiveExecutionEngine", "Calibrating Peak GFLOPS via specialized SIMD benchmark...");
-    double gflops = ve.benchmarkFMA(1024 * 1024, 100);
-    if (shuttingDown_.load()) return;
-    double bf16_gflops = ve.benchmarkBF16(1024 * 1024, 100);
+    // In slices, so that a process that ends meanwhile does not wait for the rest. The best
+    // slice is the peak: the others shared the core with something.
+    double gflops = 0.0, bf16_gflops = 0.0;
+    for (int slice = 0; slice < 10; ++slice) {
+        if (shuttingDown_.load()) return;
+        gflops = std::max(gflops, ve.benchmarkFMA(1024 * 1024, 10));
+    }
+    for (int slice = 0; slice < 10; ++slice) {
+        if (shuttingDown_.load()) return;
+        bf16_gflops = std::max(bf16_gflops, ve.benchmarkBF16(1024 * 1024, 10));
+    }
 
     VGRE_LOG_INFO("AdaptiveExecutionEngine", "  Peak FP32: " + std::to_string(gflops) + " GFLOPS");
     VGRE_LOG_INFO("AdaptiveExecutionEngine", "  Peak BF16: " + std::to_string(bf16_gflops) + " GFLOPS");

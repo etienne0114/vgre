@@ -62,7 +62,8 @@ VGREResult GraphManager::addMemsetNode(GraphId id, void *dst, int value,
 VGREResult GraphManager::addHostNode(GraphId id, void (*fn)(void *),
                                      void *userData,
                                      const std::vector<uint64_t> &deps,
-                                     uint64_t &outNodeId) {
+                                     uint64_t &outNodeId,
+                                     std::shared_ptr<void> owner) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto it = graphs_.find(id);
     if (it == graphs_.end())
@@ -76,6 +77,7 @@ VGREResult GraphManager::addHostNode(GraphId id, void (*fn)(void *),
     node.deps         = deps;
     node.hostFn       = fn;
     node.hostUserData = userData;
+    node.hostOwner    = std::move(owner);
 
     outNodeId = node.nodeId;
     it->second->nodeIndex[outNodeId] = it->second->nodes.size();
@@ -297,7 +299,8 @@ VGREResult GraphManager::updateMemsetNodeInGraph(GraphId id, uint64_t nodeId,
 
 VGREResult GraphManager::updateHostNodeInGraph(GraphId id, uint64_t nodeId,
                                                void (*fn)(void *),
-                                               void *userData) {
+                                               void *userData,
+                                               std::shared_ptr<void> owner) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto git = graphs_.find(id);
     if (git == graphs_.end()) return VGREResult::ERR_INVALID_VALUE;
@@ -309,6 +312,7 @@ VGREResult GraphManager::updateHostNodeInGraph(GraphId id, uint64_t nodeId,
 
     n.hostFn       = fn;
     n.hostUserData = userData;
+    n.hostOwner    = std::move(owner);
     return VGREResult::SUCCESS;
 }
 

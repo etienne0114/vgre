@@ -4,6 +4,62 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-30 — Streams wait for as long as the work takes
+
+- `cudaStreamSynchronize` returned success after 5 seconds, and `cudaDeviceSynchronize` after 30,
+  with the kernel still running. Both now wait for the work, on the stream's own lock (its state
+  was read without one).
+- An asynchronous copy queued behind more than 5 seconds of work was made at once, out of order,
+  and a second time when its turn came. It keeps its place now.
+- `cudaStreamWaitEvent` let its stream go on after 5 seconds, and `cudaEventSynchronize` failed. The
+  wait is for the event's recording at the time of the call, so the event can be recorded again
+  or destroyed. `VGRE_EVENT_TIMEOUT_MS` is gone.
+- Tasks waiting for events cannot use up the worker threads: a spare thread takes a waiting
+  worker's place (`Scheduler::blockOn`).
+- A stream callback that waits for its own stream gets `cudaErrorNotPermitted` at once.
+- With several virtual devices, asynchronous copies, events and callbacks went to device 0's
+  queue, unordered with the kernels of the same stream on another device. They use the stream's.
+- A process using the runtime took up to 5 seconds to exit: shutdown waited for the cluster's
+  worker announcer without waking it, and for the CPU measurement made at start-up. It now
+  takes about half a second.
+- Idle workers woke 100 times a second each; they wake 10 times a second and still see work
+  queued on another worker at once.
+- `VGRE_DEFAULT_MEMORY_GB` and `VGRE_MAX_MEMORY_GB` set the memory of the virtual devices; both
+  were read and then ignored.
+- `test_stream_wait_event` covers the waits; `test_scheduler` and a stress test ran under
+  ThreadSanitizer.
+
+## 2026-12-30 — cuDNN on NVIDIA's API
+
+- `include/vgre/api/cudnn_shim.h` is generated from NVIDIA's headers (`tools/extract_cudnn_interface.py`
+  → `cudnn_interface.json` → `gen_cudnn_header.py`), with every enum on its value.
+  `tools/check_library_abi.py cudnn`: 220 of 220 functions of cuDNN 9.19 match (14 differed and
+  74 were missing). The RNN calls that cuDNN 9 removed stay, on their cuDNN 8 signatures.
+- New or rewritten: multi-head attention and sequence data, RNNs (every cell, direction, bias
+  mode, layout, projection and peephole, with weight parameters and temporary space), fused ops,
+  LRN and divisive normalization (its parameters came from environment variables), the
+  normalization and spatial-transformer calls, tensor transforms, im2col, filter reordering,
+  convolution with bias and activation, algorithm lists, error strings, callbacks.
+- The backend graph API is one graph engine: attributes, finalization checks, plans, kernel
+  caches and device properties as JSON, ragged and vectorized tensors, shape overrides, and
+  graphs captured into or added to a CUDA graph (which owns what its host nodes refer to).
+- NVIDIA's `cudnn_frontend` 1.13, compiled unchanged against the real headers, runs on it:
+  convolution, layer and batch normalization, attention and softmax graphs, also after
+  serialization. It found two mistakes, now fixed: a null array in `cudnnBackendGetAttribute`
+  asks for the count whatever count is requested, and a plan made from an engine
+  configuration needs no handle.
+- Pooling is one implementation for 1-d, 2-d and 3-d. The 2-d backward pass divided by the
+  elements inside the tensor for `AVERAGE_COUNT_INCLUDE_PADDING` too; 8-bit integers were scaled
+  by `alpha` and ignored `beta`; `INT8x4` read a quarter of its data; NaN handling was ignored.
+- Softmax with `beta` 0 read its destination, so uninitialized memory there could turn into NaN.
+- `cudnnSetCallback` could deadlock when the callback was called for the call itself.
+- A process that loads both `libvgre` and `libvgre_cudart`, as an application using cuDNN and the
+  CUDA runtime does, crashed at exit: three variables were built and destroyed by each library.
+  `test_cudnn_with_cudart` runs cuDNN on the runtime's memory, stream and graphs.
+- `tools/check_library_abi.py` reads the declarations it needs one at a time: about 220 MB
+  and 7 seconds for cuDNN, where it kept whole syntax trees before (over 6 GB of memory and 63 GB of
+  cache files).
+
 ## 2026-12-30 — Metal tier: launches with locked 64-bit atomics run in several command buffers
 
 - `hot64` (32,768 threads adding, exchanging and compare-and-swapping one word) ran past the CI

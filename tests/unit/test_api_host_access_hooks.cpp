@@ -43,6 +43,7 @@ static const std::regex kExempt(
     R"(cuda(?:Malloc|Free|LaunchKernel|LaunchCooperativeKernel|DeviceSynchronize|ThreadSynchronize|StreamSynchronize|Stream|Event|Get|Peek|SetDevice|DeviceGet|DeviceSet|DriverGetVersion|RuntimeGetVersion|FuncGet|FuncSet|Occupancy|PointerGetAttributes|MemGetInfo|ChooseDevice|Profiler|ConfigureCall|SetupArgument|PushCallConfiguration|PopCallConfiguration|Register|Unregister|InitDevice|SetValidDevices|SetDeviceFlags)\w*)"
     R"(|cuda(?:Memcpy|MemcpyAsync|Memset|MemsetAsync|GraphLaunch))"
     R"(|cuGraphLaunch|vgre_graphLaunch)"
+    R"(|cudnn(?:Get(?:|MaxDevice|Cudart)Version|(?:Graph|Ops|Cnn|Adv)VersionCheck|GetErrorString))"
     R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"
     R"(|cu(?:MemcpyHtoD|MemcpyDtoH|MemcpyDtoD|MemcpyHtoDAsync|MemcpyDtoHAsync|MemcpyDtoDAsync)(?:_v2)?)"
     R"(|vgre_(?:set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
@@ -76,9 +77,9 @@ static std::vector<std::string> splitParams(std::string p) {
 static const std::regex kArgsExcludedFile(
     R"(.*/(cudnn_backend_api|cudnn_graph)\.cpp$)");
 static const std::regex kHoldsPointers(
-    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|MultiHeadAttn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(MatmulDesc|EmulationDesc)_t|ncclComm_t)\b)");
+    R"(\b(cusparse(?!MatDescr_t|SpGEMMDescr_t|SpSVDescr_t|SpSMDescr_t)\w*Descr_t|cudnn(Dropout|RNN|RNNData|Attn|SeqData)Descriptor_t|cudnnBackendDescriptor_t|cudnnFusedOps(ConstParamPack|VariantParamPack|Plan)_t|cudaLibXtDesc\w*|cublasLt(MatmulDesc|EmulationDesc)_t|ncclComm_t)\b)");
 static const std::regex kValuePointee(
-    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t|cusolver_int_t|FILE|cublasLt(MatmulAlgo|MatmulHeuristicResult)_t)$)");
+    R"(^(void|bool|char|short|int|long|long long|long int|long long int|size_t|ptrdiff_t|u?int(8|16|32|64)_t|float|double|__half|half|__nv_bfloat16|cuComplex|cuDoubleComplex|cuFloatComplex|cufftComplex|cufftDoubleComplex|cufftReal|cufftDoubleReal|cublasOperation_t|cusolver_int_t|FILE|cudnn(Status|MathType|SeqDataAxis)_t|cublasLt(MatmulAlgo|MatmulHeuristicResult)_t)$)");
 
 // A library's operand macro: its calls list their pointer arguments and their data
 // descriptors wrapped (the wrapper syncs the device memory the descriptor refers to).
@@ -92,15 +93,14 @@ static const std::regex kValuePointee(
 //   holds the other ranks' buffers, which their own calls synced before publishing them,
 //   and a rank writes only its own buffers (nccl_internal.h)
 //   cufftXt: each cudaLibXtDesc* as vgre_xt::desc(d), syncing the allocations it holds
-//   cuDNN's backend API and graph: descriptors as vgre_dnn::backend(d) and attribute arrays as
-//   vgre_dnn::hostData(p) (host data: nothing synced), variant packs as vgre_dnn::pack(vp)
-//   (every data pointer, intermediate and workspace it holds); the only operand macro allowed
-//   in those files
-//   cuDNN dropout, RNN and multi-head attention: the descriptors as vgre_dnn::dropout(d) /
-//   vgre_dnn::rnn(d), which sync nothing, and vgre_dnn::attn(d), which syncs the weights the
-//   descriptor keeps from its last forward call — dropout forward and backward never read its `states` buffer (set / restore
-//   take `states` as an argument), an RNN descriptor holds no device memory; tensor, filter
-//   and RNN-data descriptors (or host arrays of them) hold only shapes and are not named
+//   cuDNN's backend API and graph: descriptors, the handle and a CUDA graph as vgre_dnn::backend(d)
+//   and attribute arrays as vgre_dnn::hostData(p) (host data: nothing synced), the variant pack of an
+//   execution as vgre_dnn::pack(vp) (every data pointer it holds; a plan in a CUDA graph syncs the
+//   pointers its node bound when the node runs); the only operand macro allowed in those files
+//   cuDNN dropout, RNN, multi-head attention and fused operations: the descriptors as
+//   vgre_dnn::dropout(d), rnn(d) and attn(d), which sync the generator states dropout keeps, and
+//   vgre_dnn::fused(pack), which syncs every pointer in a variant pack; tensor, filter, RNN-data and
+//   sequence descriptors (or host arrays of them) and fused plans hold only shapes and are not named
 struct OperandMacro {
     const char* macro;
     std::regex file, descr;
@@ -126,15 +126,17 @@ static const std::vector<OperandMacro>& operandMacros() {
         {"VGRE_NCCL_OPERANDS(", std::regex(R"(^src/api/nccl/[^/]*\.cpp$)"),
          std::regex(R"(\bncclComm_t\b)"), {"vgre_nccl::comm("}},
         {"VGRE_DNN_OPERANDS(", std::regex(R"(^src/api/cudnn/[^/]*\.cpp$)"),
-         std::regex(R"(\bcudnn(Dropout|RNN|MultiHeadAttn)Descriptor_t\b)"), {"vgre_dnn::dropout(", "vgre_dnn::rnn(", "vgre_dnn::attn("},
-         std::regex(R"(\bcudnn(Tensor|Filter|RNNData)Descriptor_t\b)")},
+         std::regex(R"(\bcudnn(Dropout|RNN|Attn)Descriptor_t\b|\bcudnnFusedOpsVariantParamPack_t\b)"),
+         {"vgre_dnn::dropout(", "vgre_dnn::rnn(", "vgre_dnn::attn(", "vgre_dnn::fused("},
+         std::regex(R"(\bcudnn((Tensor|Filter|RNNData|SeqData)Descriptor|FusedOpsPlan)_t\b)")},
         {"VGRE_XT_OPERANDS(", std::regex(R"(^src/api/cufft/[^/]*\.cpp$)"), std::regex(R"(\bcudaLibXtDesc\b)"),
          {"vgre_xt::desc(", "vgre_xt::copyDst(", "vgre_xt::copySrc("}, std::regex("$^"), 1},
-        // cuDNN's backend API and graph: every void* / CudnnGraph* is a backend descriptor
-        // (vgre_dnn::backend), host data (vgre_dnn::hostData) or a variant pack (vgre_dnn::pack)
+        // cuDNN's backend API and graph: descriptors, the handle and a CUDA graph as vgre_dnn::backend,
+        // host data (attribute arrays, counts, created descriptors) as vgre_dnn::hostData, and the
+        // variant pack an execution reads and writes as vgre_dnn::pack
         {"VGRE_DNN_BACKEND_OPERANDS(", std::regex(R"(^src/api/cudnn/cudnn_(backend_api|graph)\.cpp$)"),
-         std::regex(R"(\b(void|CudnnGraph)\s*\*)"), {"vgre_dnn::backend(", "vgre_dnn::hostData(", "vgre_dnn::pack("},
-         std::regex("$^"), 1, true, "vgre_dnn::hostData("},
+         std::regex(R"(\bcudnnBackendDescriptor_t\b)"), {"vgre_dnn::backend(", "vgre_dnn::hostData(", "vgre_dnn::pack("},
+         std::regex("$^"), 0, true, "vgre_dnn::hostData("},
     };
     return m;
 }
@@ -206,6 +208,11 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
         if (std::regex_search(p, kHoldsPointers)) return "a handle holding device pointers (" + p + ")";
         const bool pointer = p.find('*') != std::string::npos || p.find('[') != std::string::npos;
         if (!pointer) continue;
+        if (om) {   // wrapped by itself: the wrapper's type says what it points to
+            bool wrapped = false;
+            for (const std::string& w : om->wrappers) wrapped |= has(w + name + ")");
+            if (wrapped) continue;
+        }
         // An array of pointers (T** / T* const* / T* const name[]): named with its length as
         // VGRE_PTR_ARRAY(name, count); its entries must point to plain values.
         const long stars = std::count(p.begin(), p.end(), '*') + (p.find('[') != std::string::npos ? 1 : 0);

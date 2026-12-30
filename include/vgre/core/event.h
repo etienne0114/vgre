@@ -21,7 +21,7 @@ namespace core {
  */
 // CUDA event creation flags — subset supported by VGRE.
 static constexpr unsigned kEventDefault       = 0x00;
-static constexpr unsigned kEventBlockingSync  = 0x01;  // fut.wait_for blocks kernel-side
+static constexpr unsigned kEventBlockingSync  = 0x01;  // sleep while waiting (always the case here)
 static constexpr unsigned kEventDisableTiming = 0x02;  // skip timestamp recording
 
 class Event {
@@ -45,6 +45,12 @@ public:
    */
   VGREResult record(StreamId stream);
 
+  /**
+   * @brief Completes the event on the calling thread: for a task that has already waited for
+   *        everything the event stands for (a graph's event-record node).
+   */
+  void recordNow();
+
   // ── Operations ───────────────────────────────────────────────────────────
 
   /**
@@ -52,6 +58,12 @@ public:
    * @return VGREResult SUCCESS or an error code if recording failed.
    */
   VGREResult synchronize() const;
+
+  /**
+   * @brief The latest recording, invalid if there is none. It stays usable when the event is
+   *        recorded again or destroyed, as CUDA requires of cudaStreamWaitEvent.
+   */
+  std::shared_future<TimePoint> pending() const;
 
   /**
    * @brief Calculates the elapsed time in milliseconds between a start event
@@ -75,11 +87,6 @@ public:
 
 private:
   mutable std::mutex mutex_;
-  // cv_ is heap-allocated and shared with task lambdas so it outlives the Event.
-  // Worker threads call cv_->notify_all() after set_value(); without shared ownership
-  // the destructor could race with an in-flight notify_all (TSan Race 2).
-  mutable std::shared_ptr<std::condition_variable> cv_ =
-      std::make_shared<std::condition_variable>();
   std::shared_future<TimePoint> future_;
   bool recorded_;
   unsigned int flags_ = kEventDefault;  // creation flags

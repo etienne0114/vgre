@@ -12,17 +12,22 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+// alpha * v + beta * old; what a zero beta multiplies is not read (it may be a NaN).
+inline float blend(float a, float v, float b, float old) { return a * v + (b != 0.0f ? b * old : 0.0f); }
+}  // namespace
+
 extern "C" {
 
-static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(cudnnHandle_t,
-    int algo, int mode,
-    const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,  cudnnTensorDescriptor_t yDesc, void* y)
+static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(
+    cudnnHandle_t /*handle*/, cudnnSoftmaxAlgorithm_t algo, cudnnSoftmaxMode_t mode, const void *alpha,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
+    void *y)
 {
   VGRE_HOST_ARGS(alpha, x, beta, y);
-    if (!xDesc || !yDesc || !x || !y || !alpha || !beta) return CUDNN_STATUS_INVALID_VALUE;
+    if (!xDesc || !yDesc || !x || !y || !alpha || !beta) return CUDNN_STATUS_BAD_PARAM;
     auto* t=(TensorDesc*)xDesc; auto* ty=(TensorDesc*)yDesc;
-    if (t->n*t->c*t->h*t->w != ty->n*ty->c*ty->h*ty->w) return CUDNN_STATUS_INVALID_VALUE;
+    if (t->n*t->c*t->h*t->w != ty->n*ty->c*ty->h*ty->w) return CUDNN_STATUS_BAD_PARAM;
     int N=t->n, C=t->c, HW=t->h*t->w;
     float a=*(const float*)alpha, b=*(const float*)beta;
     const float* xf=(const float*)x; float* yf=(float*)y;
@@ -44,9 +49,9 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(cudnnHandle_t,
             for (int i=0; i<VEC; ++i) sum += expf(row[i] - maxv);
             if (doLog) {
                 float logSum = maxv + logf(sum);
-                for (int i=0; i<VEC; ++i) out[i] = a*(row[i] - logSum) + b*out[i];
+                for (int i=0; i<VEC; ++i) out[i] = blend(a, (row[i] - logSum), b, out[i]);
             } else {
-                for (int i=0; i<VEC; ++i) out[i] = a*(expf(row[i]-maxv)/sum) + b*out[i];
+                for (int i=0; i<VEC; ++i) out[i] = blend(a, (expf(row[i]-maxv)/sum), b, out[i]);
             }
         }
     } else {
@@ -63,13 +68,13 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(cudnnHandle_t,
                 float logSum = maxv + logf(sum);
                 for (int c=0; c<C; ++c) {
                     int idx = n*C*HW + c*HW + hw;
-                    yf[idx] = a*(xf[idx] - logSum) + b*yf[idx];
+                    yf[idx] = blend(a, (xf[idx] - logSum), b, yf[idx]);
                 }
             } else {
                 for (int c=0; c<C; ++c) {
                     int idx = n*C*HW + c*HW + hw;
                     float v = expf(xf[idx] - maxv) / sum;
-                    yf[idx] = a*v + b*yf[idx];
+                    yf[idx] = blend(a, v, b, yf[idx]);
                 }
             }
         }
@@ -79,42 +84,33 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxForward(cudnnHandle_t,
 
 // cudnnSoftmaxForward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnSoftmaxForward(
-    cudnnHandle_t u0,
-    int algo,
-    int mode,
-    const void* alpha,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t yDesc,
-    void* y)
+    cudnnHandle_t u0, cudnnSoftmaxAlgorithm_t algo, cudnnSoftmaxMode_t mode, const void *alpha,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
+    void *y)
 {
   VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats);
     const void* x_s = st.in(xDesc, x);
     void* y_s = st.out(yDesc, y);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnSoftmaxForward(u0, algo, mode, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(dnnImpl_cudnnSoftmaxForward(u0, algo, mode, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s)));
 }
 
 
-static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
-    int algo, int mode,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc, const void* y,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc, void* dx)
+static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(
+    cudnnHandle_t /*handle*/, cudnnSoftmaxAlgorithm_t algo, cudnnSoftmaxMode_t mode, const void *alpha,
+    const cudnnTensorDescriptor_t yDesc, const void *y, const cudnnTensorDescriptor_t dyDesc, const void *dy,
+    const void *beta, const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
   VGRE_HOST_ARGS(alpha, y, dy, beta, dx);
     if (!yDesc || !dyDesc || !dxDesc || !y || !dy || !dx || !alpha || !beta)
-        return CUDNN_STATUS_INVALID_VALUE;
+        return CUDNN_STATUS_BAD_PARAM;
 
     auto* ty=(TensorDesc*)yDesc; auto* tdy=(TensorDesc*)dyDesc; auto* tdx=(TensorDesc*)dxDesc;
     int Ny = ty->n*ty->c*ty->h*ty->w;
     int Nd = tdy->n*tdy->c*tdy->h*tdy->w;
     int Ndx = tdx->n*tdx->c*tdx->h*tdx->w;
-    if (Ny != Nd || Ny != Ndx) return CUDNN_STATUS_INVALID_VALUE;
+    if (Ny != Nd || Ny != Ndx) return CUDNN_STATUS_BAD_PARAM;
 
     int N=ty->n, C=ty->c, HW=ty->h*ty->w;
     float a=*(const float*)alpha, b=*(const float*)beta;
@@ -137,7 +133,7 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
                 for (int i=0; i<VEC; ++i) sum_dy += dyf[n*VEC+i];
                 for (int i=0; i<VEC; ++i) {
                     float v = dyf[n*VEC+i] - expf(yf[n*VEC+i]) * sum_dy;
-                    dxf[n*VEC+i] = a*v + b*dxf[n*VEC+i];
+                    dxf[n*VEC+i] = blend(a, v, b, dxf[n*VEC+i]);
                 }
             } else {
                 float sum_dy_y = 0.f;
@@ -145,7 +141,7 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
                     sum_dy_y += dyf[n*VEC+i] * yf[n*VEC+i];
                 for (int i=0; i<VEC; ++i) {
                     float v = yf[n*VEC+i] * (dyf[n*VEC+i] - sum_dy_y);
-                    dxf[n*VEC+i] = a*v + b*dxf[n*VEC+i];
+                    dxf[n*VEC+i] = blend(a, v, b, dxf[n*VEC+i]);
                 }
             }
         }
@@ -161,7 +157,7 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
                 for (int c=0; c<C; ++c) {
                     int idx = n*C*HW + c*HW + hw;
                     float v = dyf[idx] - expf(yf[idx]) * sum_dy;
-                    dxf[idx] = a*v + b*dxf[idx];
+                    dxf[idx] = blend(a, v, b, dxf[idx]);
                 }
             } else {
                 float sum_dy_y = 0.f;
@@ -172,7 +168,7 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
                 for (int c=0; c<C; ++c) {
                     int idx = n*C*HW + c*HW + hw;
                     float v = yf[idx] * (dyf[idx] - sum_dy_y);
-                    dxf[idx] = a*v + b*dxf[idx];
+                    dxf[idx] = blend(a, v, b, dxf[idx]);
                 }
             }
         }
@@ -182,25 +178,17 @@ static cudnnStatus_t dnnImpl_cudnnSoftmaxBackward(cudnnHandle_t,
 
 // cudnnSoftmaxBackward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnSoftmaxBackward(
-    cudnnHandle_t u0,
-    int algo,
-    int mode,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc,
-    const void* y,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx)
+    cudnnHandle_t u0, cudnnSoftmaxAlgorithm_t algo, cudnnSoftmaxMode_t mode, const void *alpha,
+    const cudnnTensorDescriptor_t yDesc, const void *y, const cudnnTensorDescriptor_t dyDesc, const void *dy,
+    const void *beta, const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
   VGRE_HOST_ARGS(alpha, y, dy, beta, dx);
     DnnStage st(DnnStage::kFloats);
     const void* y_s = st.in(yDesc, y);
     const void* dy_s = st.in(dyDesc, dy);
     void* dx_s = st.out(dxDesc, dx);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnSoftmaxBackward(u0, algo, mode, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, beta, st.view(dxDesc), dx_s));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(dnnImpl_cudnnSoftmaxBackward(u0, algo, mode, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, beta, st.view(dxDesc), dx_s)));
 }
 
 

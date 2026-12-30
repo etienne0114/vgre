@@ -306,8 +306,7 @@ cuSPARSE's generic API (the arrays its matrix and vector descriptors refer to) a
 the allocations they use (other GPU-written data stays on the GPU), NCCL's collectives and
 point-to-point calls sync each rank's own send and receive buffers (each rank's call syncs its
 buffers before the communicator hands them to the other ranks, and a rank writes only its own), cuDNN dropout syncs its tensors, mask and `states` buffer, cuDNN's RNN calls their data,
-weights, states and reserve space, multi-head attention its tensors and weights (backward-weights
-also the weights its descriptor kept from the forward call), `cufftXtExecDescriptor` the
+weights, states and reserve space, multi-head attention its tensors, sequence lengths, weights and reserve space, its fused ops every pointer of their variant packs, `cufftXtExecDescriptor` the
 data of its two descriptors (allocated by `cufftXtMalloc` as device memory), cuDNN's backend
 API (`cudnnBackendExecute`) and graph execution every pointer their variant pack holds (data,
 intermediates, workspace; descriptor and attribute calls sync nothing),

@@ -31,6 +31,7 @@ ConfigRegistry::ConfigRegistry() {
     registerInt("VGRE_METRICS_PORT", 1, 65535, 0, "Prometheus /metrics port (unset = off).");
     registerInt("VGRE_MAX_CONCURRENT_COMPILES", 1, 4096, 0, "Host-wide concurrent clang JIT cap.");
     registerInt("VGRE_TP_DEGREE", 0, 8, 0, "Tensor-parallel same-process rank count.");
+    registerInt("VGRE_DEFAULT_MEMORY_GB", 1, 1048576, 0, "Memory of each virtual device (GB).");
     registerInt("VGRE_MAX_MEMORY_GB", 1, 1048576, 0, "Per-device virtual memory cap (GB).");
     registerInt("VGRE_GRAPH_FUSION_THRESHOLD", 1, 1000000, 3, "Replays before dynamic graph fusion.");
     registerInt("VGRE_GRPC_PORT", 1, 65535, 0, "gRPC transport port.");

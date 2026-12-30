@@ -1,252 +1,184 @@
-// cuDNN pooling forward + backward
-
-#include "vgre/core/device_residency.h"
+// cuDNN pooling, forward and backward, over one, two or three spatial dimensions.
+//
+// Computed on packed N, C, D, H, W tensors in float (DnnStage hands them over). An 8-bit
+// integer tensor is pooled on its integer values; its result is rounded and saturated. A
+// vector type (INT8x4, INT8x32) is pooled lane by lane: C counts its vectors.
 #include "cudnn_internal.h"
 
 #include "vgre/common/openmp_helper.h"
+#include "vgre/core/device_residency.h"
+
+namespace {
+
+// A tensor's dims under a pooling's: the missing leading spatial ones are 1.
+bool poolShape(cudnnTensorDescriptor_t td, const PoolDesc* p, DnnShape3& s) {
+    const auto* t = static_cast<const TensorDesc*>(td);
+    if (!t || !dnnRankIs(td, p->nbSpatial)) return false;
+    int dims[kDnnDimMax], strides[kDnnDimMax], sp[3] = {1, 1, 1};
+    const int nb = dnnTensorShape(t, dims, strides);
+    for (int i = 2; i < nb; ++i) sp[3 - (nb - 2) + (i - 2)] = dims[i];
+    s = {dims[0], dims[1], sp[0], sp[1], sp[2]};
+    return true;
+}
+bool sameShape(const DnnShape3& a, const DnnShape3& b) { return a.n == b.n && a.c == b.c && a.d == b.d && a.h == b.h && a.w == b.w; }
+
+bool isMax(const PoolDesc* p) { return p->mode == CUDNN_POOLING_MAX || p->mode == CUDNN_POOLING_MAX_DETERMINISTIC; }
+
+// The window's maximum, its first one. A NaN is passed over, unless CUDNN_PROPAGATE_NAN lets it win.
+size_t argMax(const PoolDesc* p, const float* x, const std::vector<size_t>& taps) {
+    size_t best = taps[0];
+    for (size_t t : taps) {
+        const bool old = std::isnan(x[best]), now = std::isnan(x[t]);
+        if (p->nanOpt == CUDNN_PROPAGATE_NAN) {
+            if (old) break;
+            if (now || x[t] > x[best]) best = t;
+        } else if (!now && (old || x[t] > x[best])) {
+            best = t;
+        }
+    }
+    return best;
+}
+
+// Calls fn(y index, x indices of the window's elements inside x, divisor of an average) for
+// every window. The divisor counts those elements, or all within the padded tensor.
+template <typename F>
+cudnnStatus_t forWindows(const PoolDesc* p, const DnnShape3& x, const DnnShape3& y, F&& fn) {
+    const int in[3] = {x.d, x.h, x.w}, out[3] = {y.d, y.h, y.w}, lead = 3 - p->nbSpatial;
+    int win[3] = {1, 1, 1}, pad[3] = {0, 0, 0}, str[3] = {1, 1, 1};
+    for (int i = lead; i < 3; ++i) { win[i] = p->win[i - lead]; pad[i] = p->pad[i - lead]; str[i] = p->str[i - lead]; }
+    for (int i = 0; i < 3; ++i)
+        if (in[i] + 2 * pad[i] < win[i] || out[i] != (in[i] + 2 * pad[i] - win[i]) / str[i] + 1) return CUDNN_STATUS_BAD_PARAM;
+    if (y.n != x.n || y.c != x.c) return CUDNN_STATUS_BAD_PARAM;
+    const size_t xs = static_cast<size_t>(x.d) * x.h * x.w, ys = static_cast<size_t>(y.d) * y.h * y.w;
+    const int planes = x.n * x.c, full = win[0] * win[1] * win[2];
+    // a window writes only within its own image and channel, in y and in x
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) if (planes > 1 && planes * ys * full > 4096)
+#endif
+    for (int q = 0; q < planes; ++q) {
+        std::vector<size_t> taps;
+        size_t yi = q * ys;
+        for (int od = 0; od < y.d; ++od)
+        for (int oh = 0; oh < y.h; ++oh)
+        for (int ow = 0; ow < y.w; ++ow, ++yi) {
+            const int d0 = od * str[0] - pad[0], h0 = oh * str[1] - pad[1], w0 = ow * str[2] - pad[2];
+            taps.clear();
+            for (int d = std::max(d0, 0); d < std::min(d0 + win[0], x.d); ++d)
+            for (int h = std::max(h0, 0); h < std::min(h0 + win[1], x.h); ++h)
+            for (int w = std::max(w0, 0); w < std::min(w0 + win[2], x.w); ++w)
+                taps.push_back(q * xs + (static_cast<size_t>(d) * x.h + h) * x.w + w);
+            // no window reaches beyond the padding: the output size above leaves such ones out
+            if (!taps.empty()) fn(yi, taps, p->mode == CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING ? full : static_cast<int>(taps.size()));
+        }
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+
+// The operands of one lane, in float: in place, or read from and written back to integers.
+struct Lane {
+    int length, index;
+    std::vector<float> read(const void* p, size_t n) const {
+        std::vector<float> v(n);
+        for (size_t i = 0; i < n; ++i) v[i] = static_cast<const int8_t*>(p)[i * length + index];
+        return v;
+    }
+    void write(void* p, const std::vector<float>& r, float a, float b) const {
+        for (size_t i = 0; i < r.size(); ++i) {
+            int8_t& v = static_cast<int8_t*>(p)[i * length + index];
+            v = vgre_round_sat_i8(a * r[i] + (b != 0.0f ? b * v : 0.0f));
+        }
+    }
+};
+size_t elements(const DnnShape3& s) { return static_cast<size_t>(s.n) * s.c * s.d * s.h * s.w; }
+cudnnDataType_t typeOf(cudnnTensorDescriptor_t d) { return static_cast<const TensorDesc*>(d)->dtype; }
+
+// The integer types: the operation refuses a strided vector tensor, which the stage passes as it is.
+bool vectorsPacked(cudnnTensorDescriptor_t d) { return dnnVectorLength(typeOf(d)) == 1 || dnnTensorPacked(static_cast<const TensorDesc*>(d)); }
+
+cudnnStatus_t poolForward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t xd, const void* x, const void* beta,
+                          cudnnTensorDescriptor_t yd, void* y) {
+    DnnShape3 xs, ys;
+    if (!p || !alpha || !beta || !x || !y || !poolShape(xd, p, xs) || !poolShape(yd, p, ys) || typeOf(xd) != typeOf(yd)) return CUDNN_STATUS_BAD_PARAM;
+    if (!vectorsPacked(xd) || !vectorsPacked(yd)) return CUDNN_STATUS_NOT_SUPPORTED;
+    std::vector<float> r(elements(ys), 0.0f);
+    const auto pool = [&](const float* xf) {
+        return forWindows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int divisor) {
+            if (isMax(p)) { r[yi] = xf[argMax(p, xf, taps)]; return; }
+            float s = 0.0f;
+            for (size_t t : taps) s += xf[t];
+            r[yi] = s / static_cast<float>(divisor);
+        });
+    };
+    if (typeOf(xd) == CUDNN_DATA_FLOAT) {
+        const cudnnStatus_t e = pool(static_cast<const float*>(x));
+        if (e == CUDNN_STATUS_SUCCESS) dnnBlend(static_cast<float*>(y), r.data(), r.size(), alpha, beta);
+        return e;
+    }
+    const int length = dnnVectorLength(typeOf(xd));
+    for (int i = 0; i < length; ++i) {
+        const Lane lane{length, i};
+        std::fill(r.begin(), r.end(), 0.0f);
+        if (cudnnStatus_t e = pool(lane.read(x, elements(xs)).data())) return e;
+        lane.write(y, r, *static_cast<const float*>(alpha), *static_cast<const float*>(beta));
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+
+cudnnStatus_t poolBackward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t yd, const void* y, cudnnTensorDescriptor_t dyd,
+                           const void* dy, cudnnTensorDescriptor_t xd, const void* x, const void* beta, cudnnTensorDescriptor_t dxd, void* dx) {
+    DnnShape3 xs, ys, dys, dxs;
+    if (!p || !alpha || !beta || !y || !dy || !x || !dx || !poolShape(xd, p, xs) || !poolShape(yd, p, ys) || !poolShape(dyd, p, dys) ||
+        !poolShape(dxd, p, dxs) || !sameShape(ys, dys) || !sameShape(xs, dxs) || typeOf(xd) != typeOf(dxd) || typeOf(xd) != typeOf(dyd) ||
+        typeOf(xd) != typeOf(yd))
+        return CUDNN_STATUS_BAD_PARAM;
+    if (!vectorsPacked(xd) || !vectorsPacked(dxd) || !vectorsPacked(dyd)) return CUDNN_STATUS_NOT_SUPPORTED;
+    std::vector<float> r(elements(xs), 0.0f);
+    const auto pool = [&](const float* xf, const float* dyf) {
+        return forWindows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int divisor) {
+            if (isMax(p)) { r[argMax(p, xf, taps)] += dyf[yi]; return; }
+            for (size_t t : taps) r[t] += dyf[yi] / static_cast<float>(divisor);
+        });
+    };
+    if (typeOf(xd) == CUDNN_DATA_FLOAT) {
+        const cudnnStatus_t e = pool(static_cast<const float*>(x), static_cast<const float*>(dy));
+        if (e == CUDNN_STATUS_SUCCESS) dnnBlend(static_cast<float*>(dx), r.data(), r.size(), alpha, beta);
+        return e;
+    }
+    const int length = dnnVectorLength(typeOf(xd));
+    for (int i = 0; i < length; ++i) {
+        const Lane lane{length, i};
+        std::fill(r.begin(), r.end(), 0.0f);
+        if (cudnnStatus_t e = pool(lane.read(x, elements(xs)).data(), lane.read(dy, elements(ys)).data())) return e;
+        lane.write(dx, r, *static_cast<const float*>(alpha), *static_cast<const float*>(beta));
+    }
+    return CUDNN_STATUS_SUCCESS;
+}
+
+}  // namespace
 
 extern "C" {
 
-static cudnnStatus_t dnnImpl_cudnnPoolingForward(
-    cudnnHandle_t,
-    cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t /*yDesc*/, void* y)
-{
-  VGRE_HOST_ARGS(alpha, x, beta, y);
-    if (!pd || !xDesc || !x || !y || !alpha || !beta)
-        return CUDNN_STATUS_INVALID_VALUE;
-    auto* p=(PoolDesc*)pd; auto* xt=(TensorDesc*)xDesc;
-    float a=*(const float*)alpha, b=*(const float*)beta;
-    const float* xf=(const float*)x; float* yf=(float*)y;
-
-    bool isInt8 = (xt->dtype == CUDNN_DATA_INT8 || xt->dtype == CUDNN_DATA_INT8x4 ||
-                   xt->dtype == CUDNN_DATA_INT8x32);
-    int xElem = xt->n * xt->c * xt->h * xt->w;
-    std::vector<float> xFloat;
-    if (isInt8) {
-        float scale = (a > 1e-8f) ? a : (1.f / 128.f);
-        xFloat.resize(xElem);
-        const int8_t* xi = (const int8_t*)x;
-        for (int i = 0; i < xElem; ++i) xFloat[i] = vgre_dequant_i8(xi[i], scale);
-        xf = xFloat.data();
-    }
-
-    int outH=(xt->h+2*p->pad_h-p->win_h)/p->str_h+1;
-    int outW=(xt->w+2*p->pad_w-p->win_w)/p->str_w+1;
-    bool isMax=(p->mode==CUDNN_POOLING_MAX||p->mode==CUDNN_POOLING_MAX_DETERMINISTIC);
-    bool excludePad=(p->mode==CUDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING);
-
-    std::vector<float> tmp(xt->n * xt->c * outH * outW, 0.f);
-    #ifdef _OPENMP
-    #pragma omp parallel for OMP_COLLAPSE(2) schedule(static) if (xt->n * xt->c * outH * outW > 1024)
-    #endif
-    for(int n=0; n<xt->n; ++n)
-    for(int c=0; c<xt->c; ++c)
-    for(int oh=0; oh<outH; ++oh)
-    for(int ow=0; ow<outW; ++ow) {
-        float acc=isMax?-1e38f:0.f; int cnt=0;
-        for(int kh=0; kh<p->win_h; ++kh)
-        for(int kw=0; kw<p->win_w; ++kw) {
-            int ih=oh*p->str_h-p->pad_h+kh;
-            int iw=ow*p->str_w-p->pad_w+kw;
-            bool inBounds=(ih>=0&&ih<xt->h&&iw>=0&&iw<xt->w);
-            if(!inBounds) { if(!excludePad && !isMax) ++cnt; continue; }
-            float v=xf[((n*xt->c+c)*xt->h+ih)*xt->w+iw];
-            if(isMax) { if(v>acc) acc=v; }
-            else { acc+=v; ++cnt; }
-        }
-        if(!isMax && cnt>0) acc/=static_cast<float>(cnt);
-        else if(!isMax && cnt==0) acc=0.f;
-        int oi=((n*xt->c+c)*outH+oh)*outW+ow;
-        tmp[oi] = acc;
-    }
-
-    int yElem = xt->n * xt->c * outH * outW;
-    if (isInt8) {
-        float outScale = (a > 1e-8f) ? a : (1.f / 128.f);
-        float invOutScale = 1.f / outScale;
-        int8_t* yi = (int8_t*)y;
-        for (int i = 0; i < yElem; ++i)
-            yi[i] = vgre_quant_f32_to_i8(tmp[i], invOutScale);
-    } else {
-        for (int i = 0; i < yElem; ++i)
-            yf[i] = a * tmp[i] + b * yf[i];
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnPoolingForward with its tensors staged (DnnStage): the caller's layouts and types.
-cudnnStatus_t cudnnPoolingForward(
-    cudnnHandle_t u0,
-    cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t yDesc,
-    void* y)
-{
-  VGRE_HOST_ARGS(alpha, x, beta, y);
-    if (pd && !dnnRankIs(xDesc, ((const PoolDesc*)pd)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+cudnnStatus_t cudnnPoolingForward(cudnnHandle_t /*handle*/, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t xDesc,
+                                  const void* x, const void* beta, const cudnnTensorDescriptor_t yDesc, void* y) {
+    VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
-    const void* x_s = st.in(xDesc, x);
-    void* y_s = st.out(yDesc, y);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    if (pd && ((const PoolDesc*)pd)->nbSpatial == 3) return st.finish(dnnPoolNdForward((const PoolDesc*)pd, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
-    return st.finish(dnnImpl_cudnnPoolingForward(u0, pd, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+    const void* xs = st.in(xDesc, x);
+    void* ys = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(poolForward(pd, alpha, st.view(xDesc), xs, beta, st.view(yDesc), ys)));
 }
 
-
-static cudnnStatus_t dnnImpl_cudnnPoolingBackward(
-    cudnnHandle_t,
-    cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc, const void* y,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc, void* dx)
-{
-  VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
-    if (!pd || !yDesc || !dyDesc || !xDesc || !dxDesc || !y || !dy || !x || !dx || !alpha || !beta)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* p=(PoolDesc*)pd;
-    auto* xt=(TensorDesc*)xDesc; auto* yt=(TensorDesc*)yDesc;
-    auto* dyt=(TensorDesc*)dyDesc; auto* dxt=(TensorDesc*)dxDesc;
-    float a=*(const float*)alpha, b=*(const float*)beta;
-    const float* xf=(const float*)x;
-    const float* dyf=(const float*)dy;
-    float* dxf=(float*)dx;
-
-    bool isInt8 = (xt->dtype == CUDNN_DATA_INT8 || xt->dtype == CUDNN_DATA_INT8x4 ||
-                   xt->dtype == CUDNN_DATA_INT8x32);
-    int xElem = xt->n * xt->c * xt->h * xt->w;
-    int yElem = yt->n * yt->c * yt->h * yt->w;
-    std::vector<float> xFloat, dyFloat;
-    if (isInt8) {
-        float scale = (a > 1e-8f) ? a : (1.f / 128.f);
-        xFloat.resize(xElem);
-        dyFloat.resize(yElem);
-        const int8_t* xi = (const int8_t*)x;
-        const int8_t* dyi = (const int8_t*)dy;
-        for (int i = 0; i < xElem; ++i) xFloat[i] = vgre_dequant_i8(xi[i], scale);
-        for (int i = 0; i < yElem; ++i) dyFloat[i] = vgre_dequant_i8(dyi[i], scale);
-        xf = xFloat.data();
-        dyf = dyFloat.data();
-        dxf = nullptr; // accumulate into tmp, quantize at end
-    }
-
-    int outH=(xt->h+2*p->pad_h-p->win_h)/p->str_h+1;
-    int outW=(xt->w+2*p->pad_w-p->win_w)/p->str_w+1;
-    bool isMax=(p->mode==CUDNN_POOLING_MAX||p->mode==CUDNN_POOLING_MAX_DETERMINISTIC);
-    bool excludePad=(p->mode==CUDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING);
-
-    if (yt->n != xt->n || yt->c != xt->c || yt->h != outH || yt->w != outW)
-        return CUDNN_STATUS_INVALID_VALUE;
-    if (dyt->n != xt->n || dyt->c != xt->c || dyt->h != outH || dyt->w != outW)
-        return CUDNN_STATUS_INVALID_VALUE;
-    if (dxt->n != xt->n || dxt->c != xt->c || dxt->h != xt->h || dxt->w != xt->w)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    int xSize = xt->n * xt->c * xt->h * xt->w;
-    std::vector<float> dxFloat(xSize, 0.f);
-    float* dxPtr = isInt8 ? dxFloat.data() : dxf;
-    if (!isInt8) {
-        if (b != 0.0f) {
-            for (int i=0; i<xSize; ++i) dxf[i] = b * dxf[i];
-        } else {
-            memset(dxf, 0, xSize*sizeof(float));
-        }
-    }
-
-    std::vector<float> tmp(xSize, 0.f);
-
-    for(int n=0; n<xt->n; ++n)
-    for(int c=0; c<xt->c; ++c)
-    for(int oh=0; oh<outH; ++oh)
-    for(int ow=0; ow<outW; ++ow) {
-        int oi=((n*xt->c+c)*outH+oh)*outW+ow;
-        float dyVal = dyf[oi];
-
-        if (isMax) {
-            float maxv = -1e38f;
-            int maxIh = -1, maxIw = -1;
-            for(int kh=0; kh<p->win_h; ++kh)
-            for(int kw=0; kw<p->win_w; ++kw) {
-                int ih=oh*p->str_h-p->pad_h+kh;
-                int iw=ow*p->str_w-p->pad_w+kw;
-                if (ih<0 || ih>=xt->h || iw<0 || iw>=xt->w) continue;
-                int xi=((n*xt->c+c)*xt->h+ih)*xt->w+iw;
-                if (xf[xi] > maxv) {
-                    maxv = xf[xi];
-                    maxIh = ih; maxIw = iw;
-                }
-            }
-            if (maxIh >= 0) {
-                int xi=((n*xt->c+c)*xt->h+maxIh)*xt->w+maxIw;
-                tmp[xi] += a * dyVal;
-            }
-        } else {
-            int cnt=0;
-            for(int kh=0; kh<p->win_h; ++kh)
-            for(int kw=0; kw<p->win_w; ++kw) {
-                int ih=oh*p->str_h-p->pad_h+kh;
-                int iw=ow*p->str_w-p->pad_w+kw;
-                if (ih>=0 && ih<xt->h && iw>=0 && iw<xt->w) ++cnt;
-            }
-            float divisor = (cnt>0) ? static_cast<float>(cnt) : 1.f;
-            for(int kh=0; kh<p->win_h; ++kh)
-            for(int kw=0; kw<p->win_w; ++kw) {
-                int ih=oh*p->str_h-p->pad_h+kh;
-                int iw=ow*p->str_w-p->pad_w+kw;
-                if (ih<0 || ih>=xt->h || iw<0 || iw>=xt->w) continue;
-                int xi=((n*xt->c+c)*xt->h+ih)*xt->w+iw;
-                tmp[xi] += a * dyVal / divisor;
-            }
-        }
-    }
-
-    for (int i=0; i<xSize; ++i) dxPtr[i] += tmp[i];
-    if (isInt8) {
-        float outScale = (a > 1e-8f) ? a : (1.f / 128.f);
-        float invOutScale = 1.f / outScale;
-        int8_t* dxi = (int8_t*)dx;
-        for (int i = 0; i < xSize; ++i)
-            dxi[i] = vgre_quant_f32_to_i8(dxPtr[i], invOutScale);
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnPoolingBackward with its tensors staged (DnnStage): the caller's layouts and types.
-cudnnStatus_t cudnnPoolingBackward(
-    cudnnHandle_t u0,
-    cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc,
-    const void* y,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx)
-{
-  VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
-    if (pd && !dnnRankIs(xDesc, ((const PoolDesc*)pd)->nbSpatial)) return CUDNN_STATUS_BAD_PARAM;
+cudnnStatus_t cudnnPoolingBackward(cudnnHandle_t /*handle*/, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t yDesc,
+                                   const void* y, const cudnnTensorDescriptor_t dyDesc, const void* dy, const cudnnTensorDescriptor_t xDesc,
+                                   const void* x, const void* beta, const cudnnTensorDescriptor_t dxDesc, void* dx) {
+    VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
-    const void* y_s = st.in(yDesc, y);
-    const void* dy_s = st.in(dyDesc, dy);
-    const void* x_s = st.in(xDesc, x);
-    void* dx_s = st.out(dxDesc, dx);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    if (pd && ((const PoolDesc*)pd)->nbSpatial == 3) return st.finish(dnnPoolNdBackward((const PoolDesc*)pd, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s));
-    return st.finish(dnnImpl_cudnnPoolingBackward(u0, pd, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s));
+    const void* ys = st.in(yDesc, y);
+    const void* dys = st.in(dyDesc, dy);
+    const void* xs = st.in(xDesc, x);
+    void* dxs = st.out(dxDesc, dx);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(poolBackward(pd, alpha, st.view(yDesc), ys, st.view(dyDesc), dys, st.view(xDesc), xs, beta, st.view(dxDesc), dxs)));
 }
 
-
-} // extern "C"
+}  // extern "C"

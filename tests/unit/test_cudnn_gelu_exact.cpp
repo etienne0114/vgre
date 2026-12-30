@@ -19,39 +19,17 @@
 #define FAIL(msg) do { std::cerr << "[FAIL] " << msg << "\n"; return 1; } while(0)
 #define NEAR(a, b, eps) (std::fabs((float)(a) - (float)(b)) < (float)(eps))
 
-extern "C" {
-    typedef int    cudnnStatus_t;
-    typedef void*  cudnnHandle_t;
-    typedef void*  cudnnActivationDescriptor_t;
-    typedef void*  cudnnTensorDescriptor_t;
+#include "vgre/api/cudnn_shim.h"
 
-    cudnnStatus_t cudnnCreateActivationDescriptor(cudnnActivationDescriptor_t*);
-    cudnnStatus_t cudnnSetActivationDescriptor(cudnnActivationDescriptor_t, int, int, double);
-    cudnnStatus_t cudnnDestroyActivationDescriptor(cudnnActivationDescriptor_t);
-    cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t*);
-    cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t, int, int, int,int,int,int);
-    cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t);
-    cudnnStatus_t cudnnActivationForward(cudnnHandle_t, cudnnActivationDescriptor_t,
-        const void*, cudnnTensorDescriptor_t, const void*,
-        const void*, cudnnTensorDescriptor_t, void*);
-    cudnnStatus_t cudnnActivationBackward(cudnnHandle_t, cudnnActivationDescriptor_t,
-        const void*, cudnnTensorDescriptor_t, const void*,
-        cudnnTensorDescriptor_t, const void*,
-        cudnnTensorDescriptor_t, const void*,
-        const void*, cudnnTensorDescriptor_t, void*);
-}
-
-static constexpr int CUDNN_ACTIVATION_GELU = 7;
-static constexpr int CUDNN_ACTIVATION_RELU = 1;
 
 // Helper: run one scalar value through the GELU forward shim.
 static float gelu_fwd(float x) {
     cudnnActivationDescriptor_t act{};
     cudnnTensorDescriptor_t td{};
     cudnnCreateActivationDescriptor(&act);
-    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 0, 1.0);
+    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, CUDNN_NOT_PROPAGATE_NAN, 1.0);
     cudnnCreateTensorDescriptor(&td);
-    cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, 1);
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, 1);
     float y = 0.f;
     float alpha = 1.f, beta = 0.f;
     cudnnActivationForward(nullptr, act, &alpha, td, &x, &beta, td, &y);
@@ -65,9 +43,9 @@ static float gelu_bwd(float x) {
     cudnnActivationDescriptor_t act{};
     cudnnTensorDescriptor_t td{};
     cudnnCreateActivationDescriptor(&act);
-    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 0, 1.0);
+    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, CUDNN_NOT_PROPAGATE_NAN, 1.0);
     cudnnCreateTensorDescriptor(&td);
-    cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, 1);
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, 1);
     float y  = gelu_fwd(x);
     float dy = 1.f;
     float dx = 0.f;
@@ -188,15 +166,13 @@ int test_large_inputs() {
 }
 
 int test_nan_and_descriptor_contract() {
-    constexpr int kSuccess = 0;
-    constexpr int kBadParam = 3;
-    constexpr int kNotSupported = 9;
+    constexpr cudnnStatus_t kSuccess = CUDNN_STATUS_SUCCESS, kBadParam = CUDNN_STATUS_BAD_PARAM, kNotSupported = CUDNN_STATUS_NOT_SUPPORTED;
     cudnnActivationDescriptor_t act{};
     cudnnTensorDescriptor_t td{};
     if (cudnnCreateActivationDescriptor(&act) != kSuccess ||
         cudnnCreateTensorDescriptor(&td) != kSuccess)
         FAIL("descriptor creation failed");
-    cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, 1);
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, 1);
 
     const float alpha = 1.f, beta = 0.f;
     float y = 7.f;
@@ -205,10 +181,10 @@ int test_nan_and_descriptor_contract() {
         y != 7.f)
         FAIL("uninitialized activation descriptor was accepted");
 
-    if (cudnnSetActivationDescriptor(act, 5, 0, 0.0) != kSuccess ||
+    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_IDENTITY, CUDNN_NOT_PROPAGATE_NAN, 0.0) != kSuccess ||
         cudnnActivationForward(nullptr, act, &alpha, td, &nan, &beta, td, &y) != kNotSupported)
         FAIL("identity mode was accepted by direct activation API");
-    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 1, 0.0) != kSuccess)
+    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, CUDNN_PROPAGATE_NAN, 0.0) != kSuccess)
         FAIL("valid GELU descriptor rejected");
     if (cudnnActivationForward(nullptr, act, &alpha, td, &nan, &beta, td, &y) != kSuccess ||
         !std::isnan(y))
@@ -220,7 +196,7 @@ int test_nan_and_descriptor_contract() {
         !std::isnan(dx))
         FAIL("propagating NaN mode did not preserve NaN in backward");
 
-    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 0, 0.0) != kSuccess)
+    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, CUDNN_NOT_PROPAGATE_NAN, 0.0) != kSuccess)
         FAIL("valid non-propagating GELU descriptor rejected");
     y = nan;
     if (cudnnActivationForward(nullptr, act, &alpha, td, &nan, &beta, td, &y) != kSuccess ||
@@ -232,14 +208,14 @@ int test_nan_and_descriptor_contract() {
         dx != 0.f)
         FAIL("non-propagating mode did not suppress NaN in backward");
 
-    if (cudnnSetActivationDescriptor(act, 999, 0, 0.0) != kBadParam ||
-        cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 999, 0.0) != kBadParam)
+    if (cudnnSetActivationDescriptor(act, static_cast<cudnnActivationMode_t>(999), CUDNN_NOT_PROPAGATE_NAN, 0.0) != kBadParam ||
+        cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, static_cast<cudnnNanPropagation_t>(999), 0.0) != kBadParam)
         FAIL("invalid activation or NaN mode was accepted");
 
-    cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, 1);
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, 1);
     const float reluInput = 3.f;
     float reluOutput = 0.f;
-    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, 0, 2.0) != kSuccess ||
+    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, CUDNN_NOT_PROPAGATE_NAN, 2.0) != kSuccess ||
         cudnnActivationForward(nullptr, act, &alpha, td, &reluInput, &beta, td,
                                &reluOutput) != kSuccess || reluOutput != 2.f)
         FAIL("ReLU descriptor upper bound was not applied");
@@ -249,13 +225,13 @@ int test_nan_and_descriptor_contract() {
                                 td, &reluInput, &beta, td, &reluDx) != kSuccess ||
         reluDx != 0.f)
         FAIL("capped ReLU derivative did not become zero above the cap");
-    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, 0, 0.0) != kSuccess ||
+    if (cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, CUDNN_NOT_PROPAGATE_NAN, 0.0) != kSuccess ||
         cudnnActivationForward(nullptr, act, &alpha, td, &reluInput, &beta, td,
                                &reluOutput) != kSuccess || reluOutput != reluInput)
         FAIL("zero ReLU coefficient did not preserve the unbounded ReLU mode");
 
-    cudnnSetTensor4dDescriptor(td, 0, 3, 1, 1, 1, 2); // CUDNN_DATA_INT8
-    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, 0, 0.0);
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_INT8, 1, 1, 1, 2); // CUDNN_DATA_INT8
+    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_RELU, CUDNN_NOT_PROPAGATE_NAN, 0.0);
     const float int8Alpha = 0.5f, int8Beta = 0.25f;
     int8_t int8Input[] = {-4, 4};
     int8_t int8Output[] = {8, -8};
@@ -270,9 +246,9 @@ int test_nan_and_descriptor_contract() {
                                 td, int8Dx) != kSuccess ||
         int8Dx[0] != 1 || int8Dx[1] != 4)
         FAIL("INT8 ReLU backward did not apply alpha/beta");
-    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, 0, 0.0);
+    cudnnSetActivationDescriptor(act, CUDNN_ACTIVATION_GELU, CUDNN_NOT_PROPAGATE_NAN, 0.0);
 
-    cudnnSetTensor4dDescriptor(td, 0, 1, 1, 1, 1, 1); // CUDNN_DATA_DOUBLE (half is staged through float)
+    cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_DOUBLE, 1, 1, 1, 1); // CUDNN_DATA_DOUBLE (half is staged through float)
     y = 19.f;
     if (cudnnActivationForward(nullptr, act, &alpha, td, &nan, &beta, td, &y) != kNotSupported ||
         y != 19.f)

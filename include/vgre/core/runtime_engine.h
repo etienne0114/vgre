@@ -255,7 +255,8 @@ public:
   VGREResult graphAddHostNode(GraphId graph, void (*fn)(void *),
                               void *userData,
                               const std::vector<uint64_t> &deps,
-                              uint64_t &outNodeId);
+                              uint64_t &outNodeId,
+                              std::shared_ptr<void> owner = nullptr);
   VGREResult graphAddChildGraphNode(GraphId graph, GraphId childGraph,
                                     const std::vector<uint64_t> &deps,
                                     uint64_t &outNodeId);
@@ -317,7 +318,8 @@ public:
                                       size_t pitch, size_t width,
                                       size_t height, size_t depth);
   VGREResult graphHostNodeSetParams(GraphId graph, uint64_t nodeId,
-                                    void (*fn)(void *), void *userData);
+                                    void (*fn)(void *), void *userData,
+                                    std::shared_ptr<void> owner = nullptr);
   VGREResult graphExecKernelNodeSetParams(GraphExecId execId, uint64_t nodeId,
                                           void **args,
                                           const std::vector<ArgType> &argTypes);

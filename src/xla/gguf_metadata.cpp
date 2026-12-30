@@ -10,7 +10,10 @@ namespace vgre {
 namespace xla {
 
 // Static metadata key mappings for different GGUF format variations
-const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataReader::METADATA_KEYS = {
+// (a function's static: libvgre and libvgre_cudart both contain it, and a process that loads
+// both must build and destroy it once)
+const std::unordered_map<std::string, std::vector<std::string>>& GGUFMetadataReader::metadataKeys() {
+    static const std::unordered_map<std::string, std::vector<std::string>> keys = {
     // Number of transformer layers/blocks
     {"block_count", {
         "llama.block_count",
@@ -116,7 +119,9 @@ const std::unordered_map<std::string, std::vector<std::string>> GGUFMetadataRead
         "llama.attention.key_length",
         "phi3.attention.key_length"
     }}
-};
+    };
+    return keys;
+}
 
 namespace {
 
@@ -152,11 +157,11 @@ GGUFMetadataReader::GGUFMetadataReader(std::unique_ptr<GGUF> gguf_loader)
 }
 
 std::optional<int32_t> GGUFMetadataReader::getBlockCount() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("block_count"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("block_count"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getEmbeddingLength() const {
-    auto value = getNumericMetadata<int32_t>(METADATA_KEYS.at("embedding_length"));
+    auto value = getNumericMetadata<int32_t>(metadataKeys().at("embedding_length"));
     if (value) return value;
     if (!gguf_loader_) return std::nullopt;
     const auto* embedding = gguf_loader_->info("token_embd.weight");
@@ -167,35 +172,35 @@ std::optional<int32_t> GGUFMetadataReader::getEmbeddingLength() const {
 }
 
 std::optional<int32_t> GGUFMetadataReader::getHeadCount() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("head_count"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("head_count"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getHeadCountKV() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("head_count_kv"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("head_count_kv"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getHeadDimension() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("head_dim"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("head_dim"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getExpertCount() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("expert_count"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("expert_count"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getExpertUsedCount() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("expert_used_count"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("expert_used_count"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getExpertFeedForwardLength() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("expert_feed_forward_length"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("expert_feed_forward_length"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getExpertSharedFeedForwardLength() const {
-    return getNumericMetadata<int32_t>(METADATA_KEYS.at("expert_shared_feed_forward_length"));
+    return getNumericMetadata<int32_t>(metadataKeys().at("expert_shared_feed_forward_length"));
 }
 
 std::optional<int32_t> GGUFMetadataReader::getFeedForwardLength() const {
-    auto value = getNumericMetadata<int32_t>(METADATA_KEYS.at("feed_forward_length"));
+    auto value = getNumericMetadata<int32_t>(metadataKeys().at("feed_forward_length"));
     if (value) return value;
     if (!gguf_loader_) return std::nullopt;
     const auto* down = gguf_loader_->info("blk.0.ffn_down.weight");
@@ -250,11 +255,11 @@ bool GGUFMetadataReader::hasOutputWeight() const {
 }
 
 std::optional<float> GGUFMetadataReader::getRopeFreqBase() const {
-    return getNumericMetadata<float>(METADATA_KEYS.at("rope_freq_base"));
+    return getNumericMetadata<float>(metadataKeys().at("rope_freq_base"));
 }
 
 std::optional<float> GGUFMetadataReader::getNormEps() const {
-    return getNumericMetadata<float>(METADATA_KEYS.at("norm_eps"));
+    return getNumericMetadata<float>(metadataKeys().at("norm_eps"));
 }
 
 bool GGUFMetadataReader::isValid() const {

@@ -9,6 +9,7 @@ namespace vgre {
 namespace core {
 
 extern thread_local int t_workerIdx;
+extern thread_local const void *t_streamQueue;
 
 // ── Submit Generic Stream Task ─────────────────────────────────────────────
 std::future<VGREResult>
@@ -62,7 +63,7 @@ Scheduler::submitStreamTask(StreamId stream, std::function<void()> taskFn,
 void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId stream) {
   if (sq->pendingTasks.empty()) {
     sq->isProcessing = false;
-    cv_.notify_all();
+    sq->idle.notify_all();
     return;
   }
 
@@ -73,6 +74,8 @@ void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId strea
   item.streamId = stream;
   item.priority = sq->streamPriority;
   item.execute = [node, stream, sq, this]() {
+    const void *const outer = t_streamQueue;   // see waitStream()
+    t_streamQueue = sq.get();
     try {
       if (node->task) {
         node->task();
@@ -91,11 +94,12 @@ void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId strea
       }
     }
 
+    t_streamQueue = outer;
     {
       std::lock_guard<std::mutex> sqLock(sq->streamMutex);
       if (sq->pendingTasks.empty()) {
         sq->isProcessing = false;
-        this->cv_.notify_all();
+        sq->idle.notify_all();
         return;
       }
       sq->pendingTasks.pop();
@@ -104,7 +108,7 @@ void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId strea
         sq->isProcessing = true;
         this->tryProcessStream(sq, stream);
       } else {
-        this->cv_.notify_all();
+        sq->idle.notify_all();
       }
     }
   };
@@ -139,8 +143,8 @@ Scheduler::submitConcurrentTask(std::function<void()> taskFn, int priority) {
     }
   };
 
+  pending_++;   // before the item can run and count itself down
   Scheduler::enqueueWithWorkerFallback(t_workerIdx, std::move(item), workerDeques_, queue_, mutex_);
-  pending_++;
   cv_.notify_all();
 
   return future;
@@ -186,6 +190,7 @@ Scheduler::submitNumaTask(StreamId stream, std::function<void()> taskFn,
     }
   };
 
+  pending_++;
   if (t_workerIdx != -1 && t_workerIdx < numThreads_) {
     Scheduler::enqueueWithWorkerFallback(t_workerIdx, std::move(item), workerDeques_, queue_, mutex_);
   } else {
@@ -196,7 +201,6 @@ Scheduler::submitNumaTask(StreamId stream, std::function<void()> taskFn,
       queue_.push(std::move(item));
     }
   }
-  pending_++;
   cv_.notify_all();
 
   return future;

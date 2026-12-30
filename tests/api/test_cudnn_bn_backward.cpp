@@ -10,57 +10,7 @@
 #include <cstring>
 #include <vector>
 
-extern "C" {
-typedef int cudnnStatus_t;
-#define CUDNN_STATUS_SUCCESS 0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-
-enum cudnnDataType_t { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-
-enum cudnnBatchNormMode_t {
-    CUDNN_BATCHNORM_PER_ACTIVATION = 0,
-    CUDNN_BATCHNORM_SPATIAL        = 1
-};
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t* handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-cudnnStatus_t cudnnBatchNormalizationForwardTraining(
-    cudnnHandle_t,
-    cudnnBatchNormMode_t mode,
-    const void* alpha, const void* beta,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t yDesc, void* y,
-    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
-    const void* bnScale, const void* bnBias,
-    double exponentialAverageFactor,
-    void* resultRunningMean, void* resultRunningVariance,
-    double epsilon,
-    void* resultSaveMean, void* resultSaveInvVariance);
-
-cudnnStatus_t cudnnBatchNormalizationBackward(
-    cudnnHandle_t,
-    cudnnBatchNormMode_t mode,
-    const void* alphaDataDiff, const void* betaDataDiff,
-    const void* alphaParamDiff, const void* betaParamDiff,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t dxDesc, void* dx,
-    cudnnTensorDescriptor_t dBnScaleBiasDesc,
-    const void* bnScale,
-    void* dBnScaleResult, void* dBnBiasResult,
-    double epsilon,
-    const void* savedMean, const void* savedInvVariance);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static bool approx_eq(float a, float b, float eps = 1e-3f) {
     if (std::isinf(a) && std::isinf(b)) return (a > 0) == (b > 0);
@@ -219,7 +169,7 @@ int main() {
             nullptr,
             nullptr, nullptr, nullptr,
             1e-5, nullptr, nullptr);
-        if (r == CUDNN_STATUS_INVALID_VALUE) {
+        if (r == CUDNN_STATUS_BAD_PARAM) {
             std::cout << "PASS [Null pointer rejected]\n"; ++pass;
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";

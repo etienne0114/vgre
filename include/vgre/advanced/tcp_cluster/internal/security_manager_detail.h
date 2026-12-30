@@ -28,7 +28,9 @@ struct SecurityMetrics {
     std::unordered_map<std::string, uint32_t> violation_counts;
     std::unordered_map<std::string, uint64_t> last_violation_time;
 };
-extern SecurityMetrics g_metrics;
+// A function's static, not a namespace's variable: libvgre and libvgre_cudart both contain it,
+// and in a process that loads both it must be built and destroyed once.
+SecurityMetrics& metrics();
 
 // Handshake receive timeout (seconds), from VGRE_CLUSTER_HANDSHAKE_TIMEOUT_SEC.
 extern const int HANDSHAKE_TIMEOUT_SEC;

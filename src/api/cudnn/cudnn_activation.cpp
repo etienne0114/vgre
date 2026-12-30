@@ -7,25 +7,26 @@
 
 extern "C" {
 
-static cudnnStatus_t dnnImpl_cudnnActivationForward(cudnnHandle_t, cudnnActivationDescriptor_t actDesc,
-    const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,  cudnnTensorDescriptor_t yDesc, void* y)
+static cudnnStatus_t dnnImpl_cudnnActivationForward(
+    cudnnHandle_t /*handle*/, cudnnActivationDescriptor_t actDesc, const void *alpha,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
+    void *y)
 {
   VGRE_HOST_ARGS(alpha, x, beta, y);
     if (!actDesc || !xDesc || !yDesc || !x || !y || !alpha || !beta)
-        return CUDNN_STATUS_INVALID_VALUE;
+        return CUDNN_STATUS_BAD_PARAM;
     auto* tx=(TensorDesc*)xDesc; auto* ty=(TensorDesc*)yDesc; auto* act=(ActDesc*)actDesc;
     if (!isValidActivationDescriptor(*act))
         return CUDNN_STATUS_BAD_PARAM;
     if (act->mode == CUDNN_ACTIVATION_IDENTITY) return CUDNN_STATUS_NOT_SUPPORTED;
     if (tx->n != ty->n || tx->c != ty->c || tx->h != ty->h || tx->w != ty->w ||
         tx->dtype != ty->dtype)
-        return CUDNN_STATUS_INVALID_VALUE;
+        return CUDNN_STATUS_BAD_PARAM;
     if (tx->dtype != CUDNN_DATA_FLOAT && tx->dtype != CUDNN_DATA_INT8)
         return CUDNN_STATUS_NOT_SUPPORTED;
     int Nx = tx->n*tx->c*tx->h*tx->w;
     int Ny = ty->n*ty->c*ty->h*ty->w;
-    if (Nx <= 0 || Nx != Ny) return CUDNN_STATUS_INVALID_VALUE;
+    if (Nx <= 0 || Nx != Ny) return CUDNN_STATUS_BAD_PARAM;
     float a=*(const float*)alpha, b=*(const float*)beta;
     const float* xf=(const float*)x; float* yf=(float*)y;
 
@@ -66,33 +67,28 @@ static cudnnStatus_t dnnImpl_cudnnActivationForward(cudnnHandle_t, cudnnActivati
 
 // cudnnActivationForward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnActivationForward(
-    cudnnHandle_t u0,
-    cudnnActivationDescriptor_t actDesc,
-    const void* alpha,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t yDesc,
-    void* y)
+    cudnnHandle_t u0, cudnnActivationDescriptor_t actDesc, const void *alpha,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
+    void *y)
 {
   VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8);
     const void* x_s = st.in(xDesc, x);
     void* y_s = st.out(yDesc, y);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnActivationForward(u0, actDesc, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(dnnImpl_cudnnActivationForward(u0, actDesc, alpha, st.view(xDesc), x_s, beta, st.view(yDesc), y_s)));
 }
 
 
-static cudnnStatus_t dnnImpl_cudnnActivationBackward(cudnnHandle_t, cudnnActivationDescriptor_t actDesc,
-    const void* alpha, cudnnTensorDescriptor_t yDesc, const void* y,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta, cudnnTensorDescriptor_t dxDesc, void* dx)
+static cudnnStatus_t dnnImpl_cudnnActivationBackward(
+    cudnnHandle_t /*handle*/, cudnnActivationDescriptor_t actDesc, const void *alpha,
+    const cudnnTensorDescriptor_t yDesc, const void *y, const cudnnTensorDescriptor_t dyDesc, const void *dy,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
+    const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
   VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     if (!actDesc || !xDesc || !yDesc || !dyDesc || !dxDesc || !x || !y || !dy || !dx || !alpha || !beta)
-        return CUDNN_STATUS_INVALID_VALUE;
+        return CUDNN_STATUS_BAD_PARAM;
 
     auto* tx=(TensorDesc*)xDesc; auto* ty=(TensorDesc*)yDesc; auto* tdy=(TensorDesc*)dyDesc; auto* tdx=(TensorDesc*)dxDesc;
     auto* act=(ActDesc*)actDesc;
@@ -103,14 +99,14 @@ static cudnnStatus_t dnnImpl_cudnnActivationBackward(cudnnHandle_t, cudnnActivat
         tx->n != tdy->n || tx->c != tdy->c || tx->h != tdy->h || tx->w != tdy->w ||
         tx->n != tdx->n || tx->c != tdx->c || tx->h != tdx->h || tx->w != tdx->w ||
         tx->dtype != ty->dtype || tx->dtype != tdy->dtype || tx->dtype != tdx->dtype)
-        return CUDNN_STATUS_INVALID_VALUE;
+        return CUDNN_STATUS_BAD_PARAM;
     if (tx->dtype != CUDNN_DATA_FLOAT && tx->dtype != CUDNN_DATA_INT8)
         return CUDNN_STATUS_NOT_SUPPORTED;
     int Nx = tx->n*tx->c*tx->h*tx->w;
     int Ny = ty->n*ty->c*ty->h*ty->w;
     int Nd = tdy->n*tdy->c*tdy->h*tdy->w;
     int Ndx = tdx->n*tdx->c*tdx->h*tdx->w;
-    if (Nx <= 0 || Nx != Ny || Nx != Nd || Nx != Ndx) return CUDNN_STATUS_INVALID_VALUE;
+    if (Nx <= 0 || Nx != Ny || Nx != Nd || Nx != Ndx) return CUDNN_STATUS_BAD_PARAM;
 
     float a = *(const float*)alpha, b = *(const float*)beta;
     const float* xf = (const float*)x; const float* yf = (const float*)y;
@@ -155,18 +151,10 @@ static cudnnStatus_t dnnImpl_cudnnActivationBackward(cudnnHandle_t, cudnnActivat
 
 // cudnnActivationBackward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnActivationBackward(
-    cudnnHandle_t u0,
-    cudnnActivationDescriptor_t actDesc,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc,
-    const void* y,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx)
+    cudnnHandle_t u0, cudnnActivationDescriptor_t actDesc, const void *alpha,
+    const cudnnTensorDescriptor_t yDesc, const void *y, const cudnnTensorDescriptor_t dyDesc, const void *dy,
+    const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
+    const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
   VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8);
@@ -174,8 +162,8 @@ cudnnStatus_t cudnnActivationBackward(
     const void* dy_s = st.in(dyDesc, dy);
     const void* x_s = st.in(xDesc, x);
     void* dx_s = st.out(dxDesc, dx);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnActivationBackward(u0, actDesc, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    return vgre_dnn::done(__func__, st.finish(dnnImpl_cudnnActivationBackward(u0, actDesc, alpha, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(xDesc), x_s, beta, st.view(dxDesc), dx_s)));
 }
 
 

@@ -782,6 +782,14 @@ add_executable(test_cudnn_graph_v9 api/test_cudnn_graph_v9.cpp)
 target_link_libraries(test_cudnn_graph_v9 PRIVATE vgre)
 add_test(NAME CudnnGraphV9 COMMAND test_cudnn_graph_v9)
 
+# Both libraries in one process share one engine through ELF symbol interposition; Mach-O and
+# PE bind each library to its own copy (docs/missingFeatures.md, 2.1).
+if(UNIX AND NOT APPLE)
+    add_executable(test_cudnn_with_cudart api/test_cudnn_with_cudart.cpp)
+    target_link_libraries(test_cudnn_with_cudart PRIVATE vgre vgre_cudart)
+    add_test(NAME CudnnWithCudart COMMAND test_cudnn_with_cudart)
+endif()
+
 # Track Q: Nsight .nsys-rep export (links SQLite for read-back verification).
 add_executable(test_profiler_timeline unit/test_profiler_timeline.cpp)
 target_link_libraries(test_profiler_timeline PRIVATE vgre)

@@ -65,7 +65,7 @@ extern "C" cudaError_t cudaMemset2DAsync(void *devPtr, size_t pitch,
             memset(base + row * pitch, fill, width);
     };
 
-    auto &sched = vgre::core::Scheduler::instance();
+    auto &sched = vgre::core::RuntimeEngine::instance().getScheduler();
     sched.submitStreamTask(static_cast<vgre::StreamId>(stream),
                            std::move(task));
     return cudaSuccess;
@@ -134,7 +134,7 @@ extern "C" cudaError_t cudaMemset3DAsync(struct cudaPitchedPtr pitchedDevPtr,
         }
     };
 
-    auto &sched = vgre::core::Scheduler::instance();
+    auto &sched = vgre::core::RuntimeEngine::instance().getScheduler();
     sched.submitStreamTask(static_cast<vgre::StreamId>(stream),
                            std::move(task));
     return cudaSuccess;

@@ -28,12 +28,12 @@ using namespace secmgr_detail;
 
 VGREResult SecurityManager::performServerHandshake(std::shared_ptr<TCPClusterManager::ClientConnection> clientPtr) {
   if (!clientPtr) return VGREResult::ERR_INVALID_VALUE;
-  auto& client = *clientPtr; g_metrics.handshakes_attempted++;
+  auto& client = *clientPtr; metrics().handshakes_attempted++;
 
   if (!client.security_enabled || !parent_->security_enabled_) { logSecurityEvent("HANDSHAKE_SKIPPED", client.ip_address, "security_disabled"); return VGREResult::SUCCESS; }
   // Rate-limit: reject immediately if this IP is within its exponential backoff window.
   if (isRateLimited(client.ip_address)) {
-    g_metrics.auth_failures++; g_metrics.handshakes_failed++;
+    metrics().auth_failures++; metrics().handshakes_failed++;
     VGRE_LOG_WARN("TCPCluster.Security", "Handshake rejected (rate-limited): " + client.ip_address);
     return VGREResult::ERR_AUTH_FAILED;
   }
@@ -45,13 +45,13 @@ VGREResult SecurityManager::performServerHandshake(std::shared_ptr<TCPClusterMan
     std::lock_guard<std::recursive_mutex> lock(parent_->auth_token_mutex_);
     return parent_->auth_token_str_;
   }() : client.effective_auth_token;
-  if (token.empty()) { g_metrics.auth_failures++; g_metrics.handshakes_failed++; recordViolation(client.ip_address, "MISSING_TOKEN"); VGRE_LOG_ERROR("TCPCluster", "Master: No auth token configured"); return VGREResult::ERR_AUTH_FAILED; }
+  if (token.empty()) { metrics().auth_failures++; metrics().handshakes_failed++; recordViolation(client.ip_address, "MISSING_TOKEN"); VGRE_LOG_ERROR("TCPCluster", "Master: No auth token configured"); return VGREResult::ERR_AUTH_FAILED; }
 
   // Generate and send master nonce
   SecureHandshakePacket shpkt{}; SecureChannel::generateNonce(shpkt.nonce);
   computeKeyVerification(token, "VGRE_KEYVER_MASTER_v1", shpkt.nonce, shpkt.key_verification);
   if (parent_->send_packet_direct(client.socket_fd, PacketType::SECURE_HANDSHAKE, &shpkt, sizeof(SecureHandshakePacket), client.secure_channel.get()) != VGREResult::SUCCESS) {
-    g_metrics.network_errors++; g_metrics.handshakes_failed++; recordViolation(client.ip_address, "SEND_FAILED"); return VGREResult::ERR_IO;
+    metrics().network_errors++; metrics().handshakes_failed++; recordViolation(client.ip_address, "SEND_FAILED"); return VGREResult::ERR_IO;
   }
 
   // Receive response with timeout
@@ -60,18 +60,18 @@ VGREResult SecurityManager::performServerHandshake(std::shared_ptr<TCPClusterMan
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(HANDSHAKE_TIMEOUT_SEC);
 
   while (rx.size() < expectedLen) {
-    if (std::chrono::steady_clock::now() > deadline) { g_metrics.timeout_failures++; g_metrics.handshakes_failed++; recordViolation(client.ip_address, "TIMEOUT"); return VGREResult::ERR_TIMEOUT; }
+    if (std::chrono::steady_clock::now() > deadline) { metrics().timeout_failures++; metrics().handshakes_failed++; recordViolation(client.ip_address, "TIMEOUT"); return VGREResult::ERR_TIMEOUT; }
     int remaining_ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count());
     if (remaining_ms <= 0) break;
     VGREResult wr = parent_->waitForData(client.socket_fd, remaining_ms);
     if (wr == VGREResult::ERR_TIMEOUT) continue;
-    if (wr != VGREResult::SUCCESS) { g_metrics.network_errors++; g_metrics.handshakes_failed++; return VGREResult::ERR_IO; }
+    if (wr != VGREResult::SUCCESS) { metrics().network_errors++; metrics().handshakes_failed++; return VGREResult::ERR_IO; }
 
     uint8_t buf[256]; size_t toRead = std::min(sizeof(buf), expectedLen - rx.size());
     int n = recv(client.socket_fd, reinterpret_cast<char*>(buf), static_cast<int>(toRead), 0);
     if (n > 0) { rx.insert(rx.end(), buf, buf + n); }
-    else if (n == 0) { g_metrics.network_errors++; g_metrics.handshakes_failed++; recordViolation(client.ip_address, "CONNECTION_CLOSED"); return VGREResult::ERR_IO; }
-    else { g_metrics.network_errors++; g_metrics.handshakes_failed++; return VGREResult::ERR_IO; }
+    else if (n == 0) { metrics().network_errors++; metrics().handshakes_failed++; recordViolation(client.ip_address, "CONNECTION_CLOSED"); return VGREResult::ERR_IO; }
+    else { metrics().network_errors++; metrics().handshakes_failed++; return VGREResult::ERR_IO; }
   }
 
   // Validate packet
@@ -103,7 +103,7 @@ VGREResult SecurityManager::performServerHandshake(std::shared_ptr<TCPClusterMan
     vgre::common::vgre_close_socket(client.socket_fd);
     client.socket_fd = vgre::common::VGRE_INVALID_SOCKET;
     client.active = false;
-    g_metrics.auth_failures++; g_metrics.handshakes_failed++;
+    metrics().auth_failures++; metrics().handshakes_failed++;
     recordAuthFailure(client.ip_address);  // exponential backoff penalty
     return VGREResult::ERR_AUTH_FAILED;
   }
@@ -112,7 +112,7 @@ VGREResult SecurityManager::performServerHandshake(std::shared_ptr<TCPClusterMan
   client.secure_channel = std::make_unique<SecureChannel>();
   VGREResult r = client.secure_channel->initializeFromSecret(token, shpkt.nonce, clientHs.nonce);
   if (r != VGREResult::SUCCESS) return r;
-  client.security_established = true; g_metrics.handshakes_successful++;
+  client.security_established = true; metrics().handshakes_successful++;
   clearAuthPenalty(client.ip_address);  // reset backoff on successful auth
   logSecurityEvent("HANDSHAKE_SUCCESS", client.ip_address, "server_completed"); return VGREResult::SUCCESS;
 }

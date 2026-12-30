@@ -1,271 +1,156 @@
-// cuDNN Divisive Normalization — CPU reference implementation.
+// cuDNN spatial divisive normalization (CUDNN_DIVNORM_PRECOMPUTED_MEANS): every value divided by
+// the deviation of its spatial neighbourhood from the given means,
 //
-// Divisive normalization divides each element by the local spatial mean
-// (within-channel) raised to a power.  It is used in some neuroscience-inspired
-// vision models.
+//   y_i = x_i / (K + alpha / N^d * sum_{j in window(i)} (x_j - m_j)^2)^beta
 //
-// APIs:
-//   cudnnDivisiveNormalizationForward
-//   cudnnDivisiveNormalizationBackward
+// over a window of N in each of the d = 2 or 3 spatial dims, inside its own feature map, with N,
+// alpha, beta and K from the LRN descriptor: cudnnSetLRNDescriptor divides alpha by the window's
+// volume for this layer. beta = 0.5 divides by a standard deviation. NVIDIA's reference gives the
+// descriptor's part of the formula, not where K stands; here it is where LRN has it. Values
+// outside the image are not counted. `temp` and `temp2`, cuDNN's work buffers, are not needed.
 
-#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 #include <cmath>
 #include <vector>
 
+namespace {
+
+// One feature map: D x H x W (D = 1 for a 4-d tensor).
+struct Maps {
+    int maps, D, H, W, size, half;
+    double k, power, K;
+    size_t cells() const { return static_cast<size_t>(D) * H * W; }
+    // sum over the window (mirror: over the windows that hold the cell) of v
+    void windowSum(const std::vector<double>& v, std::vector<double>& out, bool mirror) const {
+        const int lo = mirror ? size - half - 1 : half, hi = mirror ? half : size - half - 1;
+        std::vector<double> a = v, b(v.size());
+        const int dims[3] = {D, H, W};
+        size_t stride[3] = {static_cast<size_t>(H) * W, static_cast<size_t>(W), 1};
+        for (int d = 0; d < 3; ++d) {   // the window is a box: one dim after the other
+            if (d == 0 && !deep) continue;
+            for (size_t i = 0; i < a.size(); ++i) {
+                const int p = static_cast<int>(i / stride[d]) % dims[d];
+                double s = 0.0;
+                for (int q = std::max(0, p - lo); q <= std::min(dims[d] - 1, p + hi); ++q)
+                    s += a[i + (static_cast<size_t>(q) * stride[d]) - static_cast<size_t>(p) * stride[d]];
+                b[i] = s;
+            }
+            a.swap(b);
+        }
+        out.swap(a);
+    }
+    bool deep = false;
+};
+
+cudnnStatus_t mapsOf(cudnnLRNDescriptor_t lrn, cudnnTensorDescriptor_t d, Maps& m) {
+    int dims[kDnnDimMax], strides[kDnnDimMax];
+    const int nb = dnnTensorShape(d, dims, strides);
+    if (nb != 4 && nb != 5) return CUDNN_STATUS_NOT_SUPPORTED;
+    m.deep = nb == 5;
+    m.maps = dims[0] * dims[1];
+    m.D = m.deep ? dims[2] : 1; m.H = dims[nb - 2]; m.W = dims[nb - 1];
+    m.size = static_cast<int>(lrn->lrnN);
+    m.half = m.size / 2;
+    m.k = lrn->lrnAlpha / std::pow(m.size, nb - 2);
+    m.power = lrn->lrnBeta;
+    m.K = lrn->lrnK;
+    return m.size > 0 ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_BAD_PARAM;
+}
+bool sameShape(const TensorDesc* a, const TensorDesc* b) {
+    int da[kDnnDimMax], db[kDnnDimMax], s[kDnnDimMax];
+    const int na = dnnTensorShape(a, da, s), nb = dnnTensorShape(b, db, s);
+    return na == nb && std::equal(da, da + na, db);
+}
+// The bases K + alpha/N^d * sum (x - m)^2 of one map.
+std::vector<double> basesOf(const Maps& m, const float* x, const float* means) {
+    std::vector<double> sq(m.cells()), sum;
+    for (size_t i = 0; i < sq.size(); ++i) {
+        const double v = double(x[i]) - (means ? means[i] : 0.0f);
+        sq[i] = v * v;
+    }
+    m.windowSum(sq, sum, false);
+    for (double& v : sum) v = m.K + m.k * v;
+    return sum;
+}
+
+}  // namespace
+
 extern "C" {
 
-// ── Forward Divisive Normalization ────────────────────────────────────────────
-// For each channel c, spatial position (h,w):
-//   mu[c,h,w]   = mean of x[c, h':h'+kh, w':w'+kw] over a spatial window
-//   y[c,h,w]    = x[c,h,w] / (mu[c,h,w]^2 + eps)^beta
-//
-// The "means" input is pre-computed local means (or can be nullptr).
-// The "temp" buffer is scratch space (ignored in CPU reference).
-
-static cudnnStatus_t dnnImpl_cudnnDivisiveNormalizationForward(
-    cudnnHandle_t /*handle*/,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* means,
-    void* /*temp*/,
-    cudnnTensorDescriptor_t yDesc,
-    void* y)
-{
-  VGRE_HOST_ARGS(x, means, y);
-    if (!xDesc || !yDesc || !x || !y)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* xd = static_cast<TensorDesc*>(xDesc);
-    auto* yd = static_cast<TensorDesc*>(yDesc);
-    if (xd->n != yd->n || xd->c != yd->c || xd->h != yd->h || xd->w != yd->w)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    const int N = xd->n, C = xd->c, H = xd->h, W = xd->w;
-    const float* xptr = static_cast<const float*>(x);
-    const float* mptr = static_cast<const float*>(means);
-    float*       yptr = static_cast<float*>(y);
-
-    // Normalization hyperparameters. cuDNN 6.x did not pass an LRN descriptor
-    // to this function; override via env vars for production flexibility.
-    static const double eps  = []() -> double {
-        const char* e = ::getenv("VGRE_DIVNORM_EPS");
-        if (e) { try { double v = std::stod(e); if (v > 0) return v; } catch (...) {} }
-        return 1.0;
-    }();
-    static const double beta = []() -> double {
-        const char* e = ::getenv("VGRE_DIVNORM_BETA");
-        if (e) { try { double v = std::stod(e); if (v > 0 && v <= 10) return v; } catch (...) {} }
-        return 0.5;
-    }();
-    static const int pad = []() -> int {
-        const char* e = ::getenv("VGRE_DIVNORM_PAD");
-        if (e) { try { int v = std::stoi(e); if (v >= 0 && v <= 8) return v; } catch (...) {} }
-        return 1;  // 3×3 spatial window
-    }();
-
-    #ifdef _OPENMP
-    #pragma omp parallel for if (N * C > 4)
-    #endif
-    for (int n = 0; n < N; ++n)
-    for (int c = 0; c < C; ++c) {
-        // Build local mean map
-        std::vector<float> localMean(H * W, 0.f);
-        for (int h = 0; h < H; ++h)
-        for (int w = 0; w < W; ++w) {
-            float sum = 0.f;
-            int cnt = 0;
-            for (int dh = -pad; dh <= pad; ++dh)
-            for (int dw = -pad; dw <= pad; ++dw) {
-                int hh = h + dh;
-                int ww = w + dw;
-                if (hh < 0 || hh >= H || ww < 0 || ww >= W) continue;
-                sum += xptr[((n * C + c) * H + hh) * W + ww];
-                ++cnt;
-            }
-            localMean[h * W + w] = (cnt > 0) ? (sum / cnt) : 0.f;
-        }
-
-        for (int h = 0; h < H; ++h)
-        for (int w = 0; w < W; ++w) {
-            int idx = ((n * C + c) * H + h) * W + w;
-            float mu = mptr ? mptr[idx] : localMean[h * W + w];
-            float denom = static_cast<float>(std::pow(double(mu) * double(mu) + eps, beta));
-            yptr[idx] = xptr[idx] / denom;
-        }
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnDivisiveNormalizationForward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnDivisiveNormalizationForward(
-    cudnnHandle_t handle,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* means,
-    void* temp,
-    cudnnTensorDescriptor_t yDesc,
-    void* y)
+    cudnnHandle_t handle, const cudnnLRNDescriptor_t normDesc, cudnnDivNormMode_t mode, const void* alpha,
+    const cudnnTensorDescriptor_t xDesc, const void* x, const void* means, void* temp, void* temp2, const void* beta,
+    const cudnnTensorDescriptor_t yDesc, void* y)
 {
-  VGRE_HOST_ARGS(x, means, y, temp);
-    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
-    if (yDesc && ((const TensorDesc*)yDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+  VGRE_HOST_ARGS(alpha, x, means, temp, temp2, beta, y);
+    if (!handle || !normDesc || mode != CUDNN_DIVNORM_PRECOMPUTED_MEANS || !alpha || !beta || !xDesc || !yDesc || !x || !y ||
+        !sameShape(xDesc, yDesc))
+        return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    Maps m;
+    if (cudnnStatus_t e = mapsOf(normDesc, xDesc, m)) return vgre_dnn::done(__func__, e);
     DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    const void* means_s = st.in(xDesc, means);
-    void* y_s = st.out(yDesc, y);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnDivisiveNormalizationForward(handle, st.view(xDesc), x_s, means_s, temp, st.view(yDesc), y_s));
-}
-
-
-// ── Backward Divisive Normalization ────────────────────────────────────────────
-// Given dy and x, compute dx.
-//
-// y = x / (mu^2 + eps)^beta
-// Let D = (mu^2 + eps)^beta
-// dy/dx = 1/D  (direct term)  +  x * d(1/D)/dx  (indirect through mu)
-//
-// Exact analytical gradient:
-//   dx_k = dy_k / D_k  -  sum_{i in N(k)} [ dy_i * 2*beta*mu_i*x_i / (|N(i)| * (mu_i^2+eps)^(beta+1)) ]
-
-static cudnnStatus_t dnnImpl_cudnnDivisiveNormalizationBackward(
-    cudnnHandle_t /*handle*/,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* means,
-    const void* dy,
-    void* /*temp*/,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx)
-{
-  VGRE_HOST_ARGS(x, means, dy, dx);
-    if (!xDesc || !dxDesc || !x || !dy || !dx)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* xd  = static_cast<TensorDesc*>(xDesc);
-    auto* dxd = static_cast<TensorDesc*>(dxDesc);
-    if (xd->n != dxd->n || xd->c != dxd->c || xd->h != dxd->h || xd->w != dxd->w)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    const int N = xd->n, C = xd->c, H = xd->h, W = xd->w;
-    const float* xptr  = static_cast<const float*>(x);
-    const float* mptr  = static_cast<const float*>(means);
-    const float* dyptr = static_cast<const float*>(dy);
-    float*       dxptr = static_cast<float*>(dx);
-
-    // Reuse the same static parameters as the forward pass for consistency.
-    static const double eps  = []() -> double {
-        const char* e = ::getenv("VGRE_DIVNORM_EPS");
-        if (e) { try { double v = std::stod(e); if (v > 0) return v; } catch (...) {} }
-        return 1.0;
-    }();
-    static const double beta = []() -> double {
-        const char* e = ::getenv("VGRE_DIVNORM_BETA");
-        if (e) { try { double v = std::stod(e); if (v > 0 && v <= 10) return v; } catch (...) {} }
-        return 0.5;
-    }();
-    static const int pad = []() -> int {
-        const char* e = ::getenv("VGRE_DIVNORM_PAD");
-        if (e) { try { int v = std::stoi(e); if (v >= 0 && v <= 8) return v; } catch (...) {} }
-        return 1;
-    }();
-
+    const float* xs = static_cast<const float*>(st.in(xDesc, x));
+    const float* ms = static_cast<const float*>(st.in(xDesc, means));
+    float* ys = static_cast<float*>(st.out(yDesc, y));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    const float a = *static_cast<const float*>(alpha), b = *static_cast<const float*>(beta);
+    const size_t cells = m.cells();
     #ifdef _OPENMP
-    #pragma omp parallel for if (N * C > 4)
+    #pragma omp parallel for if (m.maps > 1 && cells > 256)
     #endif
-    for (int n = 0; n < N; ++n)
-    for (int c = 0; c < C; ++c) {
-        std::vector<float> mu(H * W, 0.f);
-        std::vector<int> N_count(H * W, 0);
-        std::vector<float> denom(H * W, 1.f);
-
-        for (int h = 0; h < H; ++h)
-        for (int w = 0; w < W; ++w) {
-            int idx = ((n * C + c) * H + h) * W + w;
-            if (mptr) {
-                mu[h * W + w] = mptr[idx];
-                int cnt = 0;
-                for (int dh = -pad; dh <= pad; ++dh) {
-                    for (int dw = -pad; dw <= pad; ++dw) {
-                        int hh = h + dh, ww = w + dw;
-                        if (hh >= 0 && hh < H && ww >= 0 && ww < W) {
-                            ++cnt;
-                        }
-                    }
-                }
-                N_count[h * W + w] = cnt;
-            } else {
-                float sum = 0.f;
-                int cnt = 0;
-                for (int dh = -pad; dh <= pad; ++dh) {
-                    for (int dw = -pad; dw <= pad; ++dw) {
-                        int hh = h + dh, ww = w + dw;
-                        if (hh >= 0 && hh < H && ww >= 0 && ww < W) {
-                            sum += xptr[((n * C + c) * H + hh) * W + ww];
-                            ++cnt;
-                        }
-                    }
-                }
-                mu[h * W + w] = (cnt > 0) ? (sum / cnt) : 0.f;
-                N_count[h * W + w] = cnt;
-            }
-            denom[h * W + w] = static_cast<float>(std::pow(double(mu[h * W + w]) * double(mu[h * W + w]) + eps, beta));
-        }
-
-        for (int h = 0; h < H; ++h)
-        for (int w = 0; w < W; ++w) {
-            int idx = ((n * C + c) * H + h) * W + w;
-            float d = denom[h * W + w];
-            float term1 = dyptr[idx] / d;
-
-            float term2 = 0.f;
-            for (int dh = -pad; dh <= pad; ++dh) {
-                for (int dw = -pad; dw <= pad; ++dw) {
-                    int hh = h + dh, ww = w + dw;
-                    if (hh < 0 || hh >= H || ww < 0 || ww >= W) continue;
-                    
-                    int n_idx = ((n * C + c) * H + hh) * W + ww;
-                    float mu_n = mu[hh * W + ww];
-                    float x_n = xptr[n_idx];
-                    float dy_n = dyptr[n_idx];
-                    int cnt_n = N_count[hh * W + ww];
-                    
-                    float base_n = mu_n * mu_n + eps;
-                    float denom_n = static_cast<float>(std::pow(base_n, beta + 1.0));
-                    
-                    term2 += (dy_n * 2.f * static_cast<float>(beta) * mu_n * x_n) / (static_cast<float>(cnt_n) * denom_n);
-                }
-            }
-            dxptr[idx] = term1 - term2;
+    for (int f = 0; f < m.maps; ++f) {
+        const std::vector<double> base = basesOf(m, xs + f * cells, ms ? ms + f * cells : nullptr);
+        for (size_t i = 0; i < cells; ++i) {
+            const float v = a * static_cast<float>(xs[f * cells + i] * std::pow(base[i], -m.power));
+            float& o = ys[f * cells + i];
+            o = b != 0.0f ? v + b * o : v;
         }
     }
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, st.finish(CUDNN_STATUS_SUCCESS));
 }
 
-// cudnnDivisiveNormalizationBackward with its tensors staged (DnnStage): the caller's layouts and types.
+// dx_i = dy_i B_i^-beta - 2 beta alpha/N^d (x_i - m_i) sum_{j : i in window(j)} dy_j x_j B_j^(-beta-1);
+// dm_i the negative of the second term. dy has x's descriptor, dMeans (may be null) dx's.
 cudnnStatus_t cudnnDivisiveNormalizationBackward(
-    cudnnHandle_t handle,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    const void* means,
-    const void* dy,
-    void* temp,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx)
+    cudnnHandle_t handle, const cudnnLRNDescriptor_t normDesc, cudnnDivNormMode_t mode, const void* alpha,
+    const cudnnTensorDescriptor_t xDesc, const void* x, const void* means, const void* dy, void* temp, void* temp2,
+    const void* beta, const cudnnTensorDescriptor_t dXdMeansDesc, void* dx, void* dMeans)
 {
-  VGRE_HOST_ARGS(x, means, dy, dx, temp);
-    if (xDesc && ((const TensorDesc*)xDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
-    if (dxDesc && ((const TensorDesc*)dxDesc)->nbDims > 4) return CUDNN_STATUS_NOT_SUPPORTED;
+  VGRE_HOST_ARGS(alpha, x, means, dy, temp, temp2, beta, dx, dMeans);
+    if (!handle || !normDesc || mode != CUDNN_DIVNORM_PRECOMPUTED_MEANS || !alpha || !beta || !xDesc || !dXdMeansDesc || !x ||
+        !dy || !dx || !sameShape(xDesc, dXdMeansDesc))
+        return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    Maps m;
+    if (cudnnStatus_t e = mapsOf(normDesc, xDesc, m)) return vgre_dnn::done(__func__, e);
     DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    const void* means_s = st.in(xDesc, means);
-    const void* dy_s = st.in(xDesc, dy);
-    void* dx_s = st.out(dxDesc, dx);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnDivisiveNormalizationBackward(handle, st.view(xDesc), x_s, means_s, dy_s, temp, st.view(dxDesc), dx_s));
+    const float* xs = static_cast<const float*>(st.in(xDesc, x));
+    const float* ms = static_cast<const float*>(st.in(xDesc, means));
+    const float* gs = static_cast<const float*>(st.in(xDesc, dy));
+    float* dxs = static_cast<float*>(st.out(dXdMeansDesc, dx));
+    float* dms = static_cast<float*>(st.out(dXdMeansDesc, dMeans));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return vgre_dnn::done(__func__, st.status());
+    const float a = *static_cast<const float*>(alpha), b = *static_cast<const float*>(beta);
+    const size_t cells = m.cells();
+    #ifdef _OPENMP
+    #pragma omp parallel for if (m.maps > 1 && cells > 256)
+    #endif
+    for (int f = 0; f < m.maps; ++f) {
+        const size_t o = f * cells;
+        const std::vector<double> base = basesOf(m, xs + o, ms ? ms + o : nullptr);
+        std::vector<double> t(cells), sum;
+        for (size_t i = 0; i < cells; ++i) t[i] = double(gs[o + i]) * xs[o + i] * std::pow(base[i], -m.power - 1.0);
+        m.windowSum(t, sum, true);
+        for (size_t i = 0; i < cells; ++i) {
+            const double across = 2.0 * m.power * m.k * (double(xs[o + i]) - (ms ? ms[o + i] : 0.0f)) * sum[i];
+            const float gx = a * static_cast<float>(gs[o + i] * std::pow(base[i], -m.power) - across);
+            dxs[o + i] = b != 0.0f ? gx + b * dxs[o + i] : gx;
+            if (!dms) continue;
+            const float gm = a * static_cast<float>(across);
+            dms[o + i] = b != 0.0f ? gm + b * dms[o + i] : gm;
+        }
+    }
+    return vgre_dnn::done(__func__, st.finish(CUDNN_STATUS_SUCCESS));
 }
-
 
 } // extern "C"

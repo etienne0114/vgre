@@ -12,6 +12,8 @@
  *    into the caller's buffer, cudnnRestoreDropoutDescriptor continues from it (same mask,
  *    whatever seed it is passed), uninitialized states are rejected, and destroying a
  *    descriptor leaves the caller's buffer alone (it once called free() on it).
+ * 7. Rate, a new mask on every call, doubles, NHWC tensors (the mask goes by element, not by
+ *    address), what the descriptor reads back, and a reserve space that is too small.
  */
 
 #include <iostream>
@@ -21,56 +23,7 @@
 #include <cstdlib>
 #include <vector>
 
-extern "C" {
-typedef int cudnnStatus_t;
-#define CUDNN_STATUS_SUCCESS 0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-typedef void* cudnnDropoutDescriptor_t;
-
-enum cudnnDataType_t { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t* handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-cudnnStatus_t cudnnCreateDropoutDescriptor(cudnnDropoutDescriptor_t* d);
-cudnnStatus_t cudnnDestroyDropoutDescriptor(cudnnDropoutDescriptor_t d);
-cudnnStatus_t cudnnSetDropoutDescriptor(
-    cudnnDropoutDescriptor_t desc, cudnnHandle_t handle,
-    float dropout, void* states, size_t stateSizeInBytes,
-    unsigned long long seed);
-
-cudnnStatus_t cudnnDropoutGetStatesSize(cudnnHandle_t handle, size_t* sizeInBytes);
-cudnnStatus_t cudnnRestoreDropoutDescriptor(
-    cudnnDropoutDescriptor_t desc, cudnnHandle_t handle,
-    float dropout, void* states, size_t stateSizeInBytes,
-    unsigned long long seed);
-
-cudnnStatus_t cudnnGetDropoutReserveSpaceSize(
-    cudnnTensorDescriptor_t xDesc, size_t* sizeInBytes);
-
-cudnnStatus_t cudnnDropoutForward(
-    cudnnHandle_t handle,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t yDesc, void* y,
-    void* reserveSpace, size_t reserveSpaceSizeInBytes);
-
-cudnnStatus_t cudnnDropoutBackward(
-    cudnnHandle_t handle,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t dxDesc, void* dx,
-    void* reserveSpace, size_t reserveSpaceSizeInBytes);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static bool approx_eq(float a, float b, float eps = 1e-4f) {
     if (std::isinf(a) && std::isinf(b)) return (a > 0) == (b > 0);
@@ -108,7 +61,7 @@ int main() {
     ++total;
     {
         size_t sz = 0;
-        auto r = cudnnGetDropoutReserveSpaceSize(xDesc, &sz);
+        auto r = cudnnDropoutGetReserveSpaceSize(xDesc, &sz);
         if (r == CUDNN_STATUS_SUCCESS && sz == count * sizeof(uint8_t)) {
             std::cout << "PASS [ReserveSpace size]\n"; ++pass;
         } else {
@@ -257,7 +210,7 @@ int main() {
     {
         auto r = cudnnDropoutForward(handle, nullptr, nullptr, nullptr,
                                      nullptr, nullptr, nullptr, 0);
-        if (r == CUDNN_STATUS_INVALID_VALUE) {
+        if (r == CUDNN_STATUS_BAD_PARAM) {
             std::cout << "PASS [Null pointer rejected]\n"; ++pass;
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";
@@ -274,12 +227,16 @@ int main() {
         cudnnDropoutDescriptor_t a, b;
         cudnnCreateDropoutDescriptor(&a);
         cudnnCreateDropoutDescriptor(&b);
-        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 0ULL) == CUDNN_STATUS_INVALID_VALUE;
+        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 0ULL) == CUDNN_STATUS_BAD_PARAM;
         ok = ok && cudnnSetDropoutDescriptor(a, handle, 0.5f, states, ss, 777ULL) == CUDNN_STATUS_SUCCESS;
-        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 1ULL) == CUDNN_STATUS_SUCCESS;
+        const std::vector<unsigned char> saved(states, states + ss);
         std::vector<float> ya(count), yb(count), y1(count);
         std::vector<uint8_t> ma(count), mb(count), m1(count);
         ok = ok && cudnnDropoutForward(handle, a, xDesc, x.data(), yDesc, ya.data(), ma.data(), ma.size()) == CUDNN_STATUS_SUCCESS;
+        // the call moved the generator on in the caller's buffer; the saved state goes back to where it was
+        ok = ok && std::memcmp(states, saved.data(), ss) != 0;
+        std::memcpy(states, saved.data(), ss);
+        ok = ok && cudnnRestoreDropoutDescriptor(b, handle, 0.5f, states, ss, 1ULL) == CUDNN_STATUS_SUCCESS;
         ok = ok && cudnnDropoutForward(handle, b, xDesc, x.data(), yDesc, yb.data(), mb.data(), mb.size()) == CUDNN_STATUS_SUCCESS;
         // a descriptor set with the seed the restore was passed gives another mask
         cudnnDropoutDescriptor_t c;
@@ -295,6 +252,47 @@ int main() {
         std::free(states);   // still the caller's: a double free here if a destroy freed it
         if (ok) { std::cout << "PASS [states, restore, caller-owned buffer]\n"; ++pass; }
         else { std::cerr << "FAIL [states, restore] kept=" << kept << "\n"; }
+    }
+
+    // ── Test 7: rate, fresh masks, doubles, layouts, contract ────────────
+    ++total;
+    {
+        const int n = 2, c = 5, h = 40, w = 50, all = n * c * h * w;
+        cudnnTensorDescriptor_t planes, pixels;
+        cudnnCreateTensorDescriptor(&planes);
+        cudnnCreateTensorDescriptor(&pixels);
+        cudnnSetTensor4dDescriptor(planes, CUDNN_TENSOR_NCHW, CUDNN_DATA_DOUBLE, n, c, h, w);
+        cudnnSetTensor4dDescriptor(pixels, CUDNN_TENSOR_NHWC, CUDNN_DATA_DOUBLE, n, c, h, w);
+        std::vector<double> in(all), a(all), b(all), again(all), back(all);
+        for (int i = 0; i < all; ++i) in[i] = 1.0 + i;
+        std::vector<uint8_t> mask(all);
+        cudnnDropoutDescriptor_t d;
+        cudnnCreateDropoutDescriptor(&d);
+        const float rate = 0.3f;
+        const double scale = 1.0 / (1.0 - rate);
+        bool ok = cudnnSetDropoutDescriptor(d, handle, rate, nullptr, 0, 5) == CUDNN_STATUS_SUCCESS;
+        ok = ok && cudnnDropoutForward(handle, d, planes, in.data(), planes, a.data(), mask.data(), mask.size()) == CUDNN_STATUS_SUCCESS;
+        ok = ok && cudnnDropoutBackward(handle, d, planes, in.data(), planes, back.data(), mask.data(), mask.size()) == CUDNN_STATUS_SUCCESS;
+        ok = ok && cudnnDropoutForward(handle, d, planes, in.data(), planes, again.data(), mask.data(), mask.size()) == CUDNN_STATUS_SUCCESS;
+        cudnnSetDropoutDescriptor(d, handle, rate, nullptr, 0, 5);
+        ok = ok && cudnnDropoutForward(handle, d, planes, in.data(), pixels, b.data(), mask.data(), mask.size()) == CUDNN_STATUS_SUCCESS;
+        int kept = 0, wrong = 0;
+        for (int i = 0; i < all; ++i) {
+            kept += a[i] != 0;
+            wrong += a[i] != 0 && std::abs(a[i] - in[i] * scale) > 1e-6 * in[i];
+        }
+        for (int k = 0; k < n; ++k) for (int j = 0; j < c; ++j) for (int y = 0; y < h; ++y) for (int x2 = 0; x2 < w; ++x2)
+            wrong += a[((k * c + j) * h + y) * w + x2] != b[((k * h + y) * w + x2) * c + j];
+        const bool rateOk = std::abs(kept / double(all) - 0.7) < 0.02;   // 4 deviations
+        float p = 0; void* states = &p;
+        ok = ok && cudnnGetDropoutDescriptor(d, handle, &p, &states, nullptr) == CUDNN_STATUS_SUCCESS && p == rate && !states;
+        ok = ok && cudnnDropoutForward(handle, d, planes, in.data(), planes, a.data(), mask.data(), mask.size() - 1) == CUDNN_STATUS_BAD_PARAM;
+        ok = ok && cudnnSetDropoutDescriptor(d, handle, 1.5f, nullptr, 0, 5) == CUDNN_STATUS_BAD_PARAM;
+        if (ok && !wrong && rateOk && back == a && again != a) { std::cout << "PASS [rate, masks, doubles, layouts]\n"; ++pass; }
+        else std::cerr << "FAIL [rate, masks, doubles, layouts] ok=" << ok << " wrong=" << wrong << " kept=" << kept << "/" << all << "\n";
+        cudnnDestroyDropoutDescriptor(d);
+        cudnnDestroyTensorDescriptor(planes);
+        cudnnDestroyTensorDescriptor(pixels);
     }
 
     cudnnDestroyTensorDescriptor(xDesc);

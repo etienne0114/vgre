@@ -27,7 +27,7 @@ namespace advanced {
 // Shared security helpers (declared in security_manager_detail.h) — defined here
 // once and used by both security_manager.cpp and security_manager_handshake.cpp.
 namespace secmgr_detail {
-  SecurityMetrics g_metrics;   // struct defined in security_manager_detail.h
+  SecurityMetrics& metrics() { static SecurityMetrics m; return m; }
 
   // Per-IP exponential backoff for auth failures.
   // Penalty after k-th failure: min(2^(k-1), MAX_BACKOFF_SEC) seconds.
@@ -38,26 +38,26 @@ namespace secmgr_detail {
     std::unordered_map<std::string, int64_t> backoff_until;  // steady_clock ns timestamp
     std::mutex mu;
   };
-  RateLimitState g_ratelimit;
+  static RateLimitState& rateLimit() { static RateLimitState s; return s; }
 
   // Returns true if the IP is currently in a backoff window (request must be rejected).
   bool isRateLimited(const std::string& ip) {
-    std::lock_guard<std::mutex> lk(g_ratelimit.mu);
-    auto it = g_ratelimit.backoff_until.find(ip);
-    if (it == g_ratelimit.backoff_until.end()) return false;
+    std::lock_guard<std::mutex> lk(rateLimit().mu);
+    auto it = rateLimit().backoff_until.find(ip);
+    if (it == rateLimit().backoff_until.end()) return false;
     return std::chrono::steady_clock::now().time_since_epoch().count() < it->second;
   }
 
   // Record one auth failure for IP and set the next backoff window.
   // Penalty doubles each failure: 1s, 2s, 4s, 8s, … up to MAX_BACKOFF_SEC.
   void recordAuthFailure(const std::string& ip) {
-    std::lock_guard<std::mutex> lk(g_ratelimit.mu);
-    int& k = g_ratelimit.fail_count[ip];
+    std::lock_guard<std::mutex> lk(rateLimit().mu);
+    int& k = rateLimit().fail_count[ip];
     ++k;
     int penalty_sec = (k >= 31) ? MAX_BACKOFF_SEC
                                  : std::min(1 << (k - 1), MAX_BACKOFF_SEC);
     int64_t now_ns = std::chrono::steady_clock::now().time_since_epoch().count();
-    g_ratelimit.backoff_until[ip] = now_ns + static_cast<int64_t>(penalty_sec) * 1'000'000'000LL;
+    rateLimit().backoff_until[ip] = now_ns + static_cast<int64_t>(penalty_sec) * 1'000'000'000LL;
     VGRE_LOG_WARN("TCPCluster.Security",
         "Auth failure #" + std::to_string(k) + " from " + ip +
         ": blocked for " + std::to_string(penalty_sec) + "s (exp backoff)");
@@ -65,9 +65,9 @@ namespace secmgr_detail {
 
   // Clear penalty after successful auth to avoid stale blocking.
   void clearAuthPenalty(const std::string& ip) {
-    std::lock_guard<std::mutex> lk(g_ratelimit.mu);
-    g_ratelimit.fail_count.erase(ip);
-    g_ratelimit.backoff_until.erase(ip);
+    std::lock_guard<std::mutex> lk(rateLimit().mu);
+    rateLimit().fail_count.erase(ip);
+    rateLimit().backoff_until.erase(ip);
   }
   extern const int HANDSHAKE_TIMEOUT_SEC = []() { const char* e = vgre_get_config("VGRE_CLUSTER_HANDSHAKE_TIMEOUT_SEC"); return (e && std::atoi(e) > 0) ? std::atoi(e) : 5; }();
   void logSecurityEvent(const std::string& event, const std::string& ip, const std::string& details) {
@@ -75,9 +75,9 @@ namespace secmgr_detail {
     detail::mirror_security_event_to_audit(event, ip, details);
   }
   bool recordViolation(const std::string& ip, const std::string& type) {
-    std::lock_guard<std::mutex> lock(g_metrics.violation_mutex);
+    std::lock_guard<std::mutex> lock(metrics().violation_mutex);
     auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    auto& count = g_metrics.violation_counts[ip]; auto& last_time = g_metrics.last_violation_time[ip];
+    auto& count = metrics().violation_counts[ip]; auto& last_time = metrics().last_violation_time[ip];
     if (now - last_time > 300000000000ULL) count = 0; // 5 min window
     count++; last_time = now;
     if (count >= 5) { VGRE_LOG_ERROR("TCPCluster.Security", "IP " + ip + " exceeded violation limit: " + type); return true; }
@@ -245,9 +245,9 @@ VGREResult SecurityManager::enableSecurity(bool enabled) {
   // Clear backoff when security changes
   { std::lock_guard<std::mutex> lock(parent_->proactive_backoff_mutex_); parent_->proactive_fail_counts_.clear(); parent_->proactive_backoff_until_.clear(); }
   {
-    std::lock_guard<std::mutex> lk(g_ratelimit.mu);
-    g_ratelimit.fail_count.clear();
-    g_ratelimit.backoff_until.clear();
+    std::lock_guard<std::mutex> lk(rateLimit().mu);
+    rateLimit().fail_count.clear();
+    rateLimit().backoff_until.clear();
   }
   // Force all workers to reconnect so both sides negotiate the new mode cleanly.
   if (parent_->is_master_) {

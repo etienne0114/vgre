@@ -1,6 +1,6 @@
 // cuDNN 8.5+ Normalization API tests.
 // Covers: ForwardInference, ForwardTraining, Backward
-// for both CUDNN_NORM_PER_CHANNEL (batch norm) and CUDNN_NORM_PER_ACTIVATION (layer norm).
+// for both CUDNN_NORM_PER_CHANNEL (batch norm) and CUDNN_NORM_PER_ACTIVATION (its own statistics for every c, h, w).
 
 #include <iostream>
 #include <cmath>
@@ -11,91 +11,7 @@
 #define FAIL(msg) do { std::cerr << "[FAIL] " << msg << "\n"; return 1; } while(0)
 #define NEAR(a,b,eps) (std::fabs((a)-(b)) < (eps))
 
-extern "C" {
-typedef int    cudnnStatus_t;
-typedef void*  cudnnHandle_t;
-typedef void*  cudnnTensorDescriptor_t;
-typedef void*  cudnnActivationDescriptor_t;
-
-#define CUDNN_STATUS_SUCCESS       0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-enum cudnnDataType_t     { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-enum cudnnNormMode_t     { CUDNN_NORM_PER_ACTIVATION = 0, CUDNN_NORM_PER_CHANNEL = 1 };
-enum cudnnNormAlgo_t     { CUDNN_NORM_ALGO_STANDARD = 0 };
-enum cudnnNormOps_t      { CUDNN_NORM_OPS_NORM = 0, CUDNN_NORM_OPS_NORM_ACTIVATION = 1, CUDNN_NORM_OPS_NORM_ADD_ACTIVATION = 2 };
-enum cudnnActivationMode_t { CUDNN_ACTIVATION_RELU = 1, CUDNN_ACTIVATION_GELU = 7 };
-enum cudnnNanPropagation_t { CUDNN_NOT_PROPAGATE_NAN = 0 };
-
-cudnnStatus_t cudnnCreateActivationDescriptor(cudnnActivationDescriptor_t *d);
-cudnnStatus_t cudnnDestroyActivationDescriptor(cudnnActivationDescriptor_t d);
-cudnnStatus_t cudnnSetActivationDescriptor(cudnnActivationDescriptor_t d,
-    cudnnActivationMode_t mode, cudnnNanPropagation_t nan, double coeff);
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t *handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t *d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-// Inference: normMeanVarDesc == estimatedMean/Variance descriptor
-cudnnStatus_t cudnnNormalizationForwardInference(
-    cudnnHandle_t handle,
-    cudnnNormMode_t mode, cudnnNormOps_t normOps, cudnnNormAlgo_t algo,
-    const void *alpha, const void *beta,
-    const cudnnTensorDescriptor_t xDesc, const void *x,
-    const cudnnTensorDescriptor_t normScaleBiasDesc,
-    const void *normScale, const void *normBias,
-    const cudnnTensorDescriptor_t normMeanVarDesc,
-    const void *estimatedMean, const void *estimatedVariance,
-    double epsilon,
-    const cudnnTensorDescriptor_t zDesc, const void *z,
-    const cudnnActivationDescriptor_t actDesc,
-    const cudnnTensorDescriptor_t yDesc, void *y,
-    void *workspace, size_t workspaceSizeInBytes);
-
-// Training: normMeanVarDesc between exponentialAverageFactor and resultRunning*
-cudnnStatus_t cudnnNormalizationForwardTraining(
-    cudnnHandle_t handle,
-    cudnnNormMode_t mode, cudnnNormOps_t normOps, cudnnNormAlgo_t algo,
-    const void *alpha, const void *beta,
-    const cudnnTensorDescriptor_t xDesc, const void *x,
-    const cudnnTensorDescriptor_t normScaleBiasDesc,
-    const void *normScale, const void *normBias,
-    double exponentialAverageFactor,
-    const cudnnTensorDescriptor_t normMeanVarDesc,
-    void *resultRunningMean, void *resultRunningVariance,
-    double epsilon,
-    void *resultSaveMean, void *resultSaveInvVariance,
-    const cudnnActivationDescriptor_t actDesc,
-    const cudnnTensorDescriptor_t zDesc, const void *z,
-    const cudnnTensorDescriptor_t yDesc, void *y,
-    void *workspace, size_t workspaceSizeInBytes,
-    void *reserveSpace, size_t reserveSpaceSizeInBytes);
-
-// Backward: resultBnScaleDiff/BiasDiff before epsilon; savedMeanVarDesc + saved* after
-cudnnStatus_t cudnnNormalizationBackward(
-    cudnnHandle_t handle,
-    cudnnNormMode_t mode, cudnnNormOps_t normOps, cudnnNormAlgo_t algo,
-    const void *alphaDataDiff, const void *betaDataDiff,
-    const void *alphaParamDiff, const void *betaParamDiff,
-    const cudnnTensorDescriptor_t xDesc, const void *x,
-    const cudnnTensorDescriptor_t yDesc, const void *y,
-    const cudnnTensorDescriptor_t dyDesc, const void *dy,
-    const cudnnTensorDescriptor_t dzDesc, void *dz,
-    const cudnnTensorDescriptor_t dxDesc, void *dx,
-    const cudnnTensorDescriptor_t normScaleBiasDesc,
-    const void *normScale, const void *normBias,
-    void *resultBnScaleDiff, void *resultBnBiasDiff,
-    double epsilon,
-    const cudnnTensorDescriptor_t savedMeanVarDesc,
-    const void *savedMean, const void *savedInvVariance,
-    const cudnnActivationDescriptor_t actDesc,
-    void *workspace, size_t workspaceSizeInBytes,
-    void *reserveSpace, size_t reserveSpaceSizeInBytes);
-}
+#include "vgre/api/cudnn_shim.h"
 
 // ── 1. PER_CHANNEL ForwardInference (batch norm with pre-computed stats) ──────
 // N=2, C=2, H=1, W=1
@@ -128,10 +44,8 @@ int test_per_channel_inference() {
         xDesc, x.data(),
         scDesc, sc.data(), bi.data(),
         scDesc, mu.data(), var.data(),
-        1e-6,
         nullptr, nullptr, nullptr,
-        yDesc, y.data(),
-        nullptr, 0);
+        yDesc, y.data(), 1e-6, 1);
     if (st != CUDNN_STATUS_SUCCESS) FAIL("PER_CHANNEL inference returned error " << st);
 
     if (!NEAR(y[0], -1.0f, 1e-4f)) FAIL("y[0,0] expected -1 got " << y[0]);
@@ -147,10 +61,9 @@ int test_per_channel_inference() {
     return 0;
 }
 
-// ── 2. PER_ACTIVATION (layer norm) ForwardInference ──────────────────────────
-// N=2, C=2, H=1, W=1  (D = C*H*W = 2 per sample)
-// x[n=0]=[1,3] → per-sample mean=2, var=1 → xhat=[-1,1] → y=2*xhat+1=[-1,3]
-// x[n=1]=[5,7] → per-sample mean=6, var=1 → xhat=[-1,1] → y=2*xhat+1=[-1,3]
+// ── 2. PER_ACTIVATION ForwardInference: statistics [1, C, H, W] over the batch ─
+// N=2, C=2, H=1, W=1: means [3, 5], variances 4 → xhat = -1 for sample 0, 1 for sample 1
+// → y = 2*xhat + 1 = -1 and 3
 int test_per_activation_inference() {
     cudnnHandle_t h = nullptr;
     cudnnCreate(&h);
@@ -167,8 +80,8 @@ int test_per_activation_inference() {
     std::vector<float> y(4, 0.0f);
     std::vector<float> sc  = {2.0f, 2.0f};
     std::vector<float> bi  = {1.0f, 1.0f};
-    std::vector<float> mu  = {2.0f, 6.0f};
-    std::vector<float> var = {1.0f, 1.0f};
+    std::vector<float> mu  = {3.0f, 5.0f};
+    std::vector<float> var = {4.0f, 4.0f};
 
     float alpha = 1.0f, beta = 0.0f;
     cudnnStatus_t st = cudnnNormalizationForwardInference(
@@ -176,16 +89,14 @@ int test_per_activation_inference() {
         &alpha, &beta,
         xDesc, x.data(),
         scDesc, sc.data(), bi.data(),
-        xDesc, mu.data(), var.data(),
-        1e-6,
+        scDesc, mu.data(), var.data(),
         nullptr, nullptr, nullptr,
-        yDesc, y.data(),
-        nullptr, 0);
+        yDesc, y.data(), 1e-6, 1);
     if (st != CUDNN_STATUS_SUCCESS) FAIL("PER_ACTIVATION inference returned error " << st);
 
     if (!NEAR(y[0], -1.0f, 1e-4f)) FAIL("PER_ACT y[0] expected -1 got " << y[0]);
-    if (!NEAR(y[1],  3.0f, 1e-4f)) FAIL("PER_ACT y[1] expected  3 got " << y[1]);
-    if (!NEAR(y[2], -1.0f, 1e-4f)) FAIL("PER_ACT y[2] expected -1 got " << y[2]);
+    if (!NEAR(y[1], -1.0f, 1e-4f)) FAIL("PER_ACT y[1] expected -1 got " << y[1]);
+    if (!NEAR(y[2],  3.0f, 1e-4f)) FAIL("PER_ACT y[2] expected  3 got " << y[2]);
     if (!NEAR(y[3],  3.0f, 1e-4f)) FAIL("PER_ACT y[3] expected  3 got " << y[3]);
 
     cudnnDestroyTensorDescriptor(xDesc);
@@ -235,8 +146,8 @@ int test_per_channel_training() {
         nullptr, nullptr,  // zDesc, z
         yDesc, y.data(),
         nullptr, 0, // workspace
-        nullptr, 0  // reserveSpace
-    );
+        nullptr, 0,  // reserveSpace
+        1);
     if (st != CUDNN_STATUS_SUCCESS) FAIL("PER_CHANNEL training returned error " << st);
 
     if (!NEAR(saveMean[0], 3.0f, 1e-4f))
@@ -297,8 +208,7 @@ int test_per_channel_backward() {
         saveMean.data(), saveInvVar.data(),
         nullptr,            // actDesc
         nullptr, 0,         // workspace
-        nullptr, 0          // reserveSpace
-    );
+        nullptr, 0, 1);
     if (st != CUDNN_STATUS_SUCCESS) FAIL("PER_CHANNEL backward returned error " << st);
 
     if (!NEAR(dbi[0], 2.0f, 1e-3f)) FAIL("dBias expected 2 got " << dbi[0]);
@@ -326,12 +236,12 @@ int test_invalid_value() {
     cudnnStatus_t st = cudnnNormalizationForwardInference(
         h, CUDNN_NORM_PER_CHANNEL, CUDNN_NORM_OPS_NORM, CUDNN_NORM_ALGO_STANDARD,
         &alpha, &beta,
-        desc, nullptr,       // null x → INVALID_VALUE
+        desc, nullptr,       // null x → BAD_PARAM
         desc, &dummy, &dummy,
         desc, &dummy, &dummy,
-        1e-6, nullptr, nullptr, nullptr,
-        desc, &dummy, nullptr, 0);
-    if (st != CUDNN_STATUS_INVALID_VALUE) FAIL("expected INVALID_VALUE for null x");
+        nullptr, nullptr, nullptr,
+        desc, &dummy, 1e-6, 1);
+    if (st != CUDNN_STATUS_BAD_PARAM) FAIL("expected BAD_PARAM for null x");
 
     cudnnDestroyTensorDescriptor(desc);
     cudnnDestroy(h);
@@ -401,8 +311,8 @@ int test_fused_bn_relu_inference() {
         xDesc, fused.data(),
         scDesc, scale.data(), bias.data(),
         scDesc, mean.data(), var.data(),
-        eps, nullptr, nullptr, actDesc,
-        yDesc, fused.data(), nullptr, 0);
+        nullptr, nullptr, actDesc,
+        yDesc, fused.data(), eps, 1);
 
     if (st != CUDNN_STATUS_SUCCESS) FAIL("cudnnNormalizationForwardInference returned " << st);
 
@@ -431,8 +341,8 @@ int test_fused_bn_relu_inference() {
         xDesc, residual_output.data(),
         scDesc, scale.data(), bias.data(),
         scDesc, mean.data(), var.data(),
-        eps, xDesc, z.data(), actDesc,
-        yDesc, residual_output.data(), nullptr, 0);
+        xDesc, z.data(), actDesc,
+        yDesc, residual_output.data(), eps, 1);
     if (st != CUDNN_STATUS_SUCCESS) FAIL("fused normalization + residual + GELU returned " << st);
     max_diff = 0.f;
     for (int i = 0; i < total; ++i)

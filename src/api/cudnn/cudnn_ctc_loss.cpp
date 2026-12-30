@@ -1,9 +1,4 @@
-// cuDNN CTC Loss — reference CPU implementation.
-//
-// Supports forward CTC loss and gradient computation for sequences.
-// This is a functional reference intended for correctness testing.
-// For production speed with long sequences, link against a GPU-backed
-// cuDNN or use an optimized CTC library (e.g., warp-ctc).
+// cuDNN CTC loss: the costs and the gradients, by the forward-backward recursion in log space.
 
 #include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
@@ -16,13 +11,14 @@
 // ── CTC descriptor ───────────────────────────────────────────────────────────
 // cuDNN's blank label is always 0; the labels of a batch are concatenated (each sample's
 // labelLengths[b] of them in turn). Probabilities and gradients are T x N x C tensors.
-struct CTCLossDesc {
+struct cudnnCTCLossStruct {
     cudnnDataType_t compType = CUDNN_DATA_FLOAT;
-    int normMode = 0;       // CUDNN_LOSS_NORMALIZATION_NONE: probs are probabilities; 1 SOFTMAX: activations
-    int nanOpt = 0;         // cudnnNanPropagation_t (the v7/v8 setters' gradMode)
-    int gradMode = 0;       // CUDNN_CTC_ZERO_OOB_GRADIENTS = 0, CUDNN_CTC_SKIP_OOB_GRADIENTS = 1
+    cudnnLossNormalizationMode_t normMode = CUDNN_LOSS_NORMALIZATION_NONE;       // CUDNN_LOSS_NORMALIZATION_NONE: probs are probabilities; 1 SOFTMAX: activations
+    cudnnNanPropagation_t nanOpt = CUDNN_NOT_PROPAGATE_NAN;         // cudnnNanPropagation_t (the v7/v8 setters' gradMode)
+    cudnnCTCGradMode_t gradMode = CUDNN_CTC_ZERO_OOB_GRADIENTS;       // CUDNN_CTC_ZERO_OOB_GRADIENTS = 0, CUDNN_CTC_SKIP_OOB_GRADIENTS = 1
     int maxLabelLength = 0;
 };
+using CTCLossDesc = cudnnCTCLossStruct;
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
@@ -212,12 +208,14 @@ cudnnStatus_t ctcLoss(cudnnTensorDescriptor_t probsDesc, const void* probsIn, co
     return st.finish(CUDNN_STATUS_SUCCESS);
 }
 
-cudnnStatus_t setCtc(void* d, cudnnDataType_t compType, int normMode, int nanOpt, int gradMode, int maxLabelLength) {
+cudnnStatus_t setCtc(cudnnCTCLossDescriptor_t d, cudnnDataType_t compType, cudnnLossNormalizationMode_t normMode,
+                     cudnnNanPropagation_t nanOpt, cudnnCTCGradMode_t gradMode, int maxLabelLength) {
     if (!d) return CUDNN_STATUS_BAD_PARAM;
-    if (compType != CUDNN_DATA_FLOAT || normMode < 0 || normMode > 1 || nanOpt < 0 || nanOpt > 1 ||
-        gradMode < 0 || gradMode > 1 || maxLabelLength < 0)
+    if (compType != CUDNN_DATA_FLOAT || (normMode != CUDNN_LOSS_NORMALIZATION_NONE && normMode != CUDNN_LOSS_NORMALIZATION_SOFTMAX) ||
+        !isSupportedNanPropagation(nanOpt) || (gradMode != CUDNN_CTC_ZERO_OOB_GRADIENTS && gradMode != CUDNN_CTC_SKIP_OOB_GRADIENTS) ||
+        maxLabelLength < 0)
         return CUDNN_STATUS_BAD_PARAM;
-    auto* c = static_cast<CTCLossDesc*>(d);
+    auto* c = d;
     c->compType = compType; c->normMode = normMode; c->nanOpt = nanOpt; c->gradMode = gradMode;
     c->maxLabelLength = maxLabelLength;
     return CUDNN_STATUS_SUCCESS;
@@ -226,133 +224,152 @@ cudnnStatus_t setCtc(void* d, cudnnDataType_t compType, int normMode, int nanOpt
 
 extern "C" {
 
-cudnnStatus_t cudnnCreateCTCLossDescriptor(void** ctcDesc) {
+cudnnStatus_t cudnnCreateCTCLossDescriptor(
+    cudnnCTCLossDescriptor_t *ctcDesc)
+{
   VGRE_HOST_ACCESS();
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     *ctcDesc = new CTCLossDesc();
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
-cudnnStatus_t cudnnDestroyCTCLossDescriptor(void* ctcDesc) {
+cudnnStatus_t cudnnDestroyCTCLossDescriptor(
+    cudnnCTCLossDescriptor_t ctcDesc)
+{
   VGRE_HOST_ARGS(ctcDesc);
-    delete static_cast<CTCLossDesc*>(ctcDesc);
-    return CUDNN_STATUS_SUCCESS;
+    delete ctcDesc;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
-cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, cudnnDataType_t compType) {
+cudnnStatus_t cudnnSetCTCLossDescriptor(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t compType)
+{
   VGRE_HOST_ARGS(ctcDesc);
-    return setCtc(ctcDesc, compType, 0, 0, 0, 0);
+    return vgre_dnn::done(__func__, setCtc(ctcDesc, compType, CUDNN_LOSS_NORMALIZATION_NONE, CUDNN_NOT_PROPAGATE_NAN, CUDNN_CTC_ZERO_OOB_GRADIENTS, 0));
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptor(void* ctcDesc, cudnnDataType_t* compType) {
+cudnnStatus_t cudnnGetCTCLossDescriptor(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t *compType)
+{
   VGRE_HOST_ACCESS();
-    if (!ctcDesc || !compType) return CUDNN_STATUS_BAD_PARAM;
-    *compType = static_cast<CTCLossDesc*>(ctcDesc)->compType;
-    return CUDNN_STATUS_SUCCESS;
+    if (!ctcDesc || !compType) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    *compType = ctcDesc->compType;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
 // gradMode: a cudnnNanPropagation_t
-cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, cudnnDataType_t compType, int normMode, int gradMode) {
+cudnnStatus_t cudnnSetCTCLossDescriptorEx(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t compType, cudnnLossNormalizationMode_t normMode,
+    cudnnNanPropagation_t gradMode)
+{
   VGRE_HOST_ARGS(ctcDesc);
-    return setCtc(ctcDesc, compType, normMode, gradMode, 0, 0);
+    return vgre_dnn::done(__func__, setCtc(ctcDesc, compType, normMode, gradMode, CUDNN_CTC_ZERO_OOB_GRADIENTS, 0));
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptorEx(void* ctcDesc, cudnnDataType_t* compType, int* normMode, int* gradMode) {
+cudnnStatus_t cudnnGetCTCLossDescriptorEx(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t *compType, cudnnLossNormalizationMode_t *normMode,
+    cudnnNanPropagation_t *gradMode)
+{
   VGRE_HOST_ACCESS();
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
-    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    const auto* c = ctcDesc;
     if (compType) *compType = c->compType;
     if (normMode) *normMode = c->normMode;
     if (gradMode) *gradMode = c->nanOpt;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
-cudnnStatus_t cudnnSetCTCLossDescriptor_v8(void* ctcDesc, cudnnDataType_t compType, int normMode, int gradMode,
-                                           int maxLabelLength) {
+cudnnStatus_t cudnnSetCTCLossDescriptor_v8(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t compType, cudnnLossNormalizationMode_t normMode,
+    cudnnNanPropagation_t gradMode, int maxLabelLength)
+{
   VGRE_HOST_ARGS(ctcDesc);
-    return setCtc(ctcDesc, compType, normMode, gradMode, 0, maxLabelLength);
+    return vgre_dnn::done(__func__, setCtc(ctcDesc, compType, normMode, gradMode, CUDNN_CTC_ZERO_OOB_GRADIENTS, maxLabelLength));
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptor_v8(void* ctcDesc, cudnnDataType_t* compType, int* normMode,
-                                           int* gradMode, int* maxLabelLength) {
+cudnnStatus_t cudnnGetCTCLossDescriptor_v8(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t *compType, cudnnLossNormalizationMode_t *normMode,
+    cudnnNanPropagation_t *gradMode, int *maxLabelLength)
+{
   VGRE_HOST_ACCESS();
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
-    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    const auto* c = ctcDesc;
     if (compType) *compType = c->compType;
     if (normMode) *normMode = c->normMode;
     if (gradMode) *gradMode = c->nanOpt;
     if (maxLabelLength) *maxLabelLength = c->maxLabelLength;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
 // ctcGradMode: CUDNN_CTC_ZERO_OOB_GRADIENTS (0) or CUDNN_CTC_SKIP_OOB_GRADIENTS (1)
-cudnnStatus_t cudnnSetCTCLossDescriptor_v9(void* ctcDesc, cudnnDataType_t compType, int normMode,
-                                           int ctcGradMode, int maxLabelLength) {
+cudnnStatus_t cudnnSetCTCLossDescriptor_v9(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t compType, cudnnLossNormalizationMode_t normMode,
+    cudnnCTCGradMode_t ctcGradMode, int maxLabelLength)
+{
   VGRE_HOST_ARGS(ctcDesc);
-    return setCtc(ctcDesc, compType, normMode, 0, ctcGradMode, maxLabelLength);
+    return vgre_dnn::done(__func__, setCtc(ctcDesc, compType, normMode, CUDNN_NOT_PROPAGATE_NAN, ctcGradMode, maxLabelLength));
 }
 
-cudnnStatus_t cudnnGetCTCLossDescriptor_v9(void* ctcDesc, cudnnDataType_t* compType, int* normMode,
-                                           int* ctcGradMode, int* maxLabelLength) {
+cudnnStatus_t cudnnGetCTCLossDescriptor_v9(
+    cudnnCTCLossDescriptor_t ctcDesc, cudnnDataType_t *compType, cudnnLossNormalizationMode_t *normMode,
+    cudnnCTCGradMode_t *ctcGradMode, int *maxLabelLength)
+{
   VGRE_HOST_ACCESS();
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
-    const auto* c = static_cast<CTCLossDesc*>(ctcDesc);
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    const auto* c = ctcDesc;
     if (compType) *compType = c->compType;
     if (normMode) *normMode = c->normMode;
     if (ctcGradMode) *ctcGradMode = c->gradMode;
     if (maxLabelLength) *maxLabelLength = c->maxLabelLength;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
 // The loss works in its own buffers: no workspace.
 cudnnStatus_t cudnnGetCTCLossWorkspaceSize(
-    cudnnHandle_t /*handle*/, cudnnTensorDescriptor_t /*probsDesc*/, cudnnTensorDescriptor_t /*gradientsDesc*/,
-    const int* labels, const int* labelLengths, const int* inputLengths, int /*algo*/, void* ctcDesc,
-    size_t* sizeInBytes)
+    cudnnHandle_t /*handle*/, const cudnnTensorDescriptor_t /*probsDesc*/,
+    const cudnnTensorDescriptor_t /*gradientsDesc*/, const int *labels, const int *labelLengths,
+    const int *inputLengths, cudnnCTCLossAlgo_t /*algo*/, cudnnCTCLossDescriptor_t ctcDesc,
+    size_t *sizeInBytes)
 {
   VGRE_HOST_ARGS(labels, labelLengths, inputLengths, ctcDesc, sizeInBytes);
-    if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    if (!sizeInBytes || !ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     *sizeInBytes = 0;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
 cudnnStatus_t cudnnGetCTCLossWorkspaceSize_v8(
-    cudnnHandle_t /*handle*/, int /*algo*/, void* ctcDesc, cudnnTensorDescriptor_t /*probsDesc*/,
-    cudnnTensorDescriptor_t /*gradientsDesc*/, size_t* sizeInBytes)
+    cudnnHandle_t /*handle*/, cudnnCTCLossAlgo_t /*algo*/, cudnnCTCLossDescriptor_t ctcDesc,
+    const cudnnTensorDescriptor_t /*probsDesc*/, const cudnnTensorDescriptor_t /*gradientsDesc*/,
+    size_t *sizeInBytes)
 {
   VGRE_HOST_ARGS(ctcDesc, sizeInBytes);
-    if (!sizeInBytes || !ctcDesc) return CUDNN_STATUS_BAD_PARAM;
+    if (!sizeInBytes || !ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     *sizeInBytes = 0;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
 cudnnStatus_t cudnnCTCLoss(
-    cudnnHandle_t /*handle*/,
-    cudnnTensorDescriptor_t probsDesc, const void* probs,
-    const int* hostLabels, const int* hostLabelLengths, const int* hostInputLengths,
-    void* costs,
-    cudnnTensorDescriptor_t gradientsDesc, void* gradients,
-    int /*algo*/, void* ctcDesc,
-    void* workspace, size_t /*workSpaceSizeInBytes*/)
+    cudnnHandle_t /*handle*/, const cudnnTensorDescriptor_t probsDesc, const void *probs,
+    const int *hostLabels, const int *hostLabelLengths, const int *hostInputLengths, void *costs,
+    const cudnnTensorDescriptor_t gradientsDesc, void *gradients, cudnnCTCLossAlgo_t /*algo*/,
+    cudnnCTCLossDescriptor_t ctcDesc, void *workspace, size_t /*workSpaceSizeInBytes*/)
 {
   VGRE_HOST_ARGS(probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradients, ctcDesc, workspace);
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
-    return ctcLoss(probsDesc, probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradientsDesc,
-                   gradients, *static_cast<const CTCLossDesc*>(ctcDesc));
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, ctcLoss(probsDesc, probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradientsDesc,
+                   gradients, *ctcDesc));
 }
 
 cudnnStatus_t cudnnCTCLoss_v8(
-    cudnnHandle_t /*handle*/, int /*algo*/, void* ctcDesc,
-    cudnnTensorDescriptor_t probsDesc, const void* probs,
-    const int* labels, const int* labelLengths, const int* inputLengths,
-    void* costs,
-    cudnnTensorDescriptor_t gradientsDesc, void* gradients,
-    size_t /*workSpaceSizeInBytes*/, void* workspace)
+    cudnnHandle_t /*handle*/, cudnnCTCLossAlgo_t /*algo*/, cudnnCTCLossDescriptor_t ctcDesc,
+    const cudnnTensorDescriptor_t probsDesc, const void *probs, const int *labels, const int *labelLengths,
+    const int *inputLengths, void *costs, const cudnnTensorDescriptor_t gradientsDesc, void *gradients,
+    size_t /*workSpaceSizeInBytes*/, void *workspace)
 {
   VGRE_HOST_ARGS(ctcDesc, probs, labels, labelLengths, inputLengths, costs, gradients, workspace);
-    if (!ctcDesc) return CUDNN_STATUS_BAD_PARAM;
-    return ctcLoss(probsDesc, probs, labels, labelLengths, inputLengths, costs, gradientsDesc, gradients,
-                   *static_cast<const CTCLossDesc*>(ctcDesc));
+    if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, ctcLoss(probsDesc, probs, labels, labelLengths, inputLengths, costs, gradientsDesc, gradients,
+                   *ctcDesc));
 }
 
 } // extern "C"

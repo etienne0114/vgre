@@ -180,10 +180,10 @@ data, nothing synced), and a variant pack as `vgre_dnn::pack(vp)`, which syncs e
 pointer, intermediate and workspace it holds, as written (forward and backward never read a dropout descriptor's
 `states`; set and restore take `states` as an argument; an RNN descriptor holds no device
 memory); their tensor, filter and RNN-data descriptors hold only shapes and are not named. Batched calls list each pointer array as `VGRE_PTR_ARRAY(array, count)`: the array, then
-the allocation each entry points into. 1092 entry points sync this way. `ApiHostAccessHooks` enforces where that is
+the allocation each entry points into. Some 1,800 entry points sync this way. `ApiHostAccessHooks` enforces where that is
 allowed: every named pointer parameter listed and pointing to plain values (numbers, complex,
 half; `void` for data), every named cuSPARSE data descriptor, cublasLt matmul descriptor, NCCL communicator, cuDNN dropout / RNN / attention descriptor, cufftXt descriptor and cuDNN backend descriptor / variant pack listed, no other handle that holds
-device pointers (cuDNN fused-op descriptors, other cublasLt
+device pointers (other cublasLt
 handles), and in the files whose calls reach memory through handles only `VGRE_DNN_BACKEND_OPERANDS` (cuDNN's backend API and graph); a pointer to a
 pointer outside `VGRE_PTR_ARRAY`, or a bare descriptor in an operand macro, does not compile. Managed memory never stays
 resident; `VGRE_VULKAN_RESIDENT=0` turns residency off. The model's routed MoE experts can run on this tier too
@@ -329,7 +329,8 @@ kernel.
   3-level TLB for address translation and background migration.
 - **Streams, events, graphs** (`src/core`): ordered per-stream work with lock-free SPSC
   rings, cross-stream events, and CUDA graphs (capture, instantiate, update, all node types)
-  with dependency tracking and optimization.
+  with dependency tracking and optimization. Every wait lasts as long as the work; a worker that
+  has to wait for other work is replaced by a spare thread (`Scheduler::blockOn`).
 - **Threading:** an in-tree work-stealing thread pool (`src/xla/thread_pool.cpp`); OpenMP is an
   optional accelerator. Blocks are distributed across cores; NUMA-aware placement where the OS
   exposes it.

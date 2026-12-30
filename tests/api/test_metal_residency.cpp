@@ -12,6 +12,7 @@
 //   - managed memory, which stays readable by the host after a synchronize
 // Exits 77 (skipped) without a Metal device (every platform but Apple's).
 #undef NDEBUG
+#include "../common/cudnn_graph.h"
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
 #include "vgre/compiler/frontend/vulkan_kernel.h"
@@ -22,27 +23,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
 extern "C" {
-typedef void* cublasHandle_t;
-int cublasCreate_v2(cublasHandle_t* handle);
-int cublasDestroy_v2(cublasHandle_t handle);
-int cublasSscal_v2(cublasHandle_t handle, int n, const float* alpha, float* x, int incx);
-int cublasSgemmBatched(cublasHandle_t handle, int transa, int transb, int m, int n, int k, const float* alpha,
-                       const float* const Aarray[], int lda, const float* const Barray[], int ldb, const float* beta,
-                       float* const Carray[], int ldc, int batchCount);
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-int cudnnCreate(cudnnHandle_t* handle);
-int cudnnDestroy(cudnnHandle_t handle);
-int cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-int cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-int cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int format, int dataType, int n, int c, int h, int w);
-int cudnnScaleTensor(cudnnHandle_t handle, cudnnTensorDescriptor_t yDesc, void* y, const void* alpha);
 typedef void* cusparseHandle_t;
 typedef void* cusparseSpMatDescr_t;
 typedef void* cusparseDnVecDescr_t;
@@ -55,46 +42,6 @@ int cusparseCreateDnVec(cusparseDnVecDescr_t* d, int64_t size, void* values, int
 int cusparseDestroyDnVec(cusparseDnVecDescr_t d);
 int cusparseSpMV(cusparseHandle_t h, int op, const void* alpha, cusparseSpMatDescr_t a, cusparseDnVecDescr_t x,
                  const void* beta, cusparseDnVecDescr_t y, int computeType, int alg, void* buffer);
-typedef void* cudnnDropoutDescriptor_t;
-int cudnnCreateDropoutDescriptor(cudnnDropoutDescriptor_t* d);
-int cudnnDestroyDropoutDescriptor(cudnnDropoutDescriptor_t d);
-int cudnnSetDropoutDescriptor(cudnnDropoutDescriptor_t d, cudnnHandle_t h, float dropout, void* states, size_t size,
-                              unsigned long long seed);
-int cudnnRestoreDropoutDescriptor(cudnnDropoutDescriptor_t d, cudnnHandle_t h, float dropout, void* states,
-                                  size_t size, unsigned long long seed);
-int cudnnDropoutForward(cudnnHandle_t h, cudnnDropoutDescriptor_t d, cudnnTensorDescriptor_t xDesc, const void* x,
-                        cudnnTensorDescriptor_t yDesc, void* y, void* reserve, size_t reserveBytes);
-typedef void* cudnnRNNDescriptor_t;
-int cudnnCreateRNNDescriptor(cudnnRNNDescriptor_t* d);
-int cudnnDestroyRNNDescriptor(cudnnRNNDescriptor_t d);
-int cudnnSetRNNDescriptor(cudnnRNNDescriptor_t d, int hiddenSize, int numLayers, cudnnDropoutDescriptor_t dropout,
-                          int inputMode, int direction, int mode, int dataType);
-int cudnnGetRNNParamsSize(cudnnHandle_t h, cudnnRNNDescriptor_t d, cudnnTensorDescriptor_t xDesc, size_t* bytes,
-                          int dataType);
-int cudnnRNNForwardInference(cudnnHandle_t h, cudnnRNNDescriptor_t d, int seqLength, cudnnTensorDescriptor_t* xDesc,
-                             const void* x, cudnnTensorDescriptor_t hxDesc, const void* hx,
-                             cudnnTensorDescriptor_t cxDesc, const void* cx, void* wDesc, const void* w,
-                             cudnnTensorDescriptor_t* yDesc, void* y, cudnnTensorDescriptor_t hyDesc, void* hy,
-                             cudnnTensorDescriptor_t cyDesc, void* cy, void* workspace, size_t workspaceBytes);
-typedef void* cudnnMultiHeadAttnDescriptor_t;
-int cudnnCreateMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t* d);
-int cudnnDestroyMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t d);
-int cudnnSetMultiHeadAttnDescriptor(cudnnMultiHeadAttnDescriptor_t d, int mode, int numHeads, int headDim, int modelDim,
-                                    int seqLen, int batchSize, float scaling);
-int cudnnMultiHeadAttnForward(cudnnHandle_t h, cudnnMultiHeadAttnDescriptor_t d, int seqLen, int batchSize,
-                              const void* weights, cudnnTensorDescriptor_t qDesc, const void* q,
-                              cudnnTensorDescriptor_t kDesc, const void* k, cudnnTensorDescriptor_t vDesc, const void* v,
-                              cudnnTensorDescriptor_t oDesc, void* o, void* workspace, size_t workspaceBytes);
-int cudnnMultiHeadAttnBackwardWeights(cudnnHandle_t h, cudnnMultiHeadAttnDescriptor_t d, int seqLen, int batchSize,
-                                      cudnnTensorDescriptor_t qDesc, const void* q, cudnnTensorDescriptor_t kDesc,
-                                      const void* k, cudnnTensorDescriptor_t vDesc, const void* v,
-                                      cudnnTensorDescriptor_t doDesc, const void* dout, void* dw, void* workspace,
-                                      size_t workspaceBytes);
-int cudnnBackendCreateDescriptor(int type, void** d);
-int cudnnBackendDestroyDescriptor(void* d);
-int cudnnBackendSetAttribute(void* d, int attr, int type, int64_t count, const void* elements);
-int cudnnBackendFinalize(void* d);
-int cudnnBackendExecute(cudnnHandle_t h, void* plan, void* variantPack);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
@@ -102,6 +49,18 @@ int ncclRedOpCreatePreMulSum(int* op, void* scalar, int datatype, int residence,
 int ncclRedOpDestroy(int op, ncclComm_t comm);
 int ncclAllReduce(const void* sendbuff, void* recvbuff, size_t count, int datatype, int op, ncclComm_t comm,
                   void* stream);
+// cuDNN 5's RNN calls: exported, but no longer declared by cudnn.h
+cudnnStatus_t cudnnSetRNNDescriptor(cudnnRNNDescriptor_t d, int hiddenSize, int numLayers, cudnnDropoutDescriptor_t dropout,
+                                    cudnnRNNInputMode_t inputMode, cudnnDirectionMode_t direction, cudnnRNNMode_t mode,
+                                    cudnnDataType_t dataType);
+cudnnStatus_t cudnnGetRNNParamsSize(cudnnHandle_t h, cudnnRNNDescriptor_t d, cudnnTensorDescriptor_t xDesc, size_t* bytes,
+                                    cudnnDataType_t dataType);
+cudnnStatus_t cudnnRNNForwardInference(cudnnHandle_t h, const cudnnRNNDescriptor_t d, const int seqLength,
+                                       const cudnnTensorDescriptor_t* xDesc, const void* x, const cudnnTensorDescriptor_t hxDesc,
+                                       const void* hx, const cudnnTensorDescriptor_t cxDesc, const void* cx,
+                                       const cudnnFilterDescriptor_t wDesc, const void* w, const cudnnTensorDescriptor_t* yDesc,
+                                       void* y, const cudnnTensorDescriptor_t hyDesc, void* hy, const cudnnTensorDescriptor_t cyDesc,
+                                       void* cy, void* workspace, size_t workspaceBytes);
 }
 
 namespace fe = vgre::compiler::frontend;
@@ -324,7 +283,7 @@ int main() {
         cudnnHandle_t dnn = nullptr;
         cudnnTensorDescriptor_t desc = nullptr;
         CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateTensorDescriptor(&desc) == 0, "cuDNN handle and descriptor");
-        CHECK(cudnnSetTensor4dDescriptor(desc, 0 /* NCHW */, 0 /* FLOAT */, 1, 1, 1, N) == 0, "descriptor");
+        CHECK(cudnnSetTensor4dDescriptor(desc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, N) == 0, "descriptor");
         CHECK(saxpy(1.0f, dx, dz), "launch on z");
         for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
         CHECK(saxpy(1.0f, dx, dy), "launch on y"); step(1.0f);
@@ -412,7 +371,7 @@ int main() {
         cudnnTensorDescriptor_t td = nullptr;
         cudnnDropoutDescriptor_t da = nullptr, db = nullptr;
         CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateTensorDescriptor(&td) == 0 &&
-                  cudnnSetTensor4dDescriptor(td, 0, 0, 1, 1, 1, N) == 0 && cudnnCreateDropoutDescriptor(&da) == 0 &&
+                  cudnnSetTensor4dDescriptor(td, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, 1, 1, 1, N) == 0 && cudnnCreateDropoutDescriptor(&da) == 0 &&
                   cudnnCreateDropoutDescriptor(&db) == 0,
               "cuDNN handle and descriptors");
         CHECK(saxpy(1.0f, dx, dz), "launch on z");
@@ -468,15 +427,15 @@ int main() {
         std::vector<cudnnTensorDescriptor_t> xd(T), yd(T);
         cudnnTensorDescriptor_t hd = nullptr;
         bool made = cudnnCreate(&dnn) == 0 && cudnnCreateRNNDescriptor(&rnn) == 0 &&
-                    cudnnSetRNNDescriptor(rnn, H, 1, nullptr, 0, 0, 2 /* LSTM */, 0) == 0 &&
-                    cudnnCreateTensorDescriptor(&hd) == 0 && cudnnSetTensor4dDescriptor(hd, 0, 0, B, H, 1, 1) == 0;
+                    cudnnSetRNNDescriptor(rnn, H, 1, nullptr, CUDNN_LINEAR_INPUT, CUDNN_UNIDIRECTIONAL, CUDNN_LSTM, CUDNN_DATA_FLOAT) == 0 &&
+                    cudnnCreateTensorDescriptor(&hd) == 0 && cudnnSetTensor4dDescriptor(hd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, B, H, 1, 1) == 0;
         for (int t = 0; t < T; ++t)
             made = made && cudnnCreateTensorDescriptor(&xd[(size_t)t]) == 0 &&
-                   cudnnSetTensor4dDescriptor(xd[(size_t)t], 0, 0, B, I, 1, 1) == 0 &&
+                   cudnnSetTensor4dDescriptor(xd[(size_t)t], CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, B, I, 1, 1) == 0 &&
                    cudnnCreateTensorDescriptor(&yd[(size_t)t]) == 0 &&
-                   cudnnSetTensor4dDescriptor(yd[(size_t)t], 0, 0, B, H, 1, 1) == 0;
+                   cudnnSetTensor4dDescriptor(yd[(size_t)t], CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, B, H, 1, 1) == 0;
         size_t wBytes = 0;
-        CHECK(made && cudnnGetRNNParamsSize(dnn, rnn, xd[0], &wBytes, 0) == 0 && wBytes <= kBytes,
+        CHECK(made && cudnnGetRNNParamsSize(dnn, rnn, xd[0], &wBytes, CUDNN_DATA_FLOAT) == 0 && wBytes <= kBytes,
               "cuDNN RNN descriptors");
         // host values (the reference runs on host memory)
         std::vector<float> rx(N, 0.0f), rw(N, 0.0f), rh(N, 0.0f), rc(N, 0.0f);
@@ -535,20 +494,29 @@ int main() {
         for (void* p : {gx, gw, gh, gc, gy, ghy, gcy}) vgre_free(p);
     }
 
-    // 6f5. Multi-head attention: forward and backward-weights sync their pointer arguments,
-    //      and backward-weights also the weights the descriptor kept from the forward call
-    //      (weights and inputs change on the GPU in between). Inputs exist only on the GPU, outputs are
-    //      GPU-written, the results are the same calls' on host memory, and z stays on the GPU.
+    // 6f5. Multi-head attention: a training forward and backward-weights sync their pointer arguments.
+    //      Weights, inputs and the output's gradient exist only on the GPU, the output, the reserve
+    //      space and the weights' gradient are GPU-written, the results are the same calls' on host
+    //      memory, and z stays on the GPU.
     {
-        const int T = 3, B = 2, D = 8, nW = 4 * D * D + 4 * D, nX = T * B * D;
+        const int T = 3, B = 2, D = 8, nX = T * B * D;
+        const int lo[T] = {0, 0, 0}, hi[T] = {T, T, T}, dims[4] = {T, B, 1, D};
+        const cudnnSeqDataAxis_t axes[4] = {CUDNN_SEQDATA_TIME_DIM, CUDNN_SEQDATA_BATCH_DIM, CUDNN_SEQDATA_BEAM_DIM, CUDNN_SEQDATA_VECT_DIM};
         cudnnHandle_t dnn = nullptr;
-        cudnnMultiHeadAttnDescriptor_t ad = nullptr;
-        cudnnTensorDescriptor_t td = nullptr;
-        CHECK(cudnnCreate(&dnn) == 0 && cudnnCreateMultiHeadAttnDescriptor(&ad) == 0 &&
-                  cudnnSetMultiHeadAttnDescriptor(ad, 0, 1, D, D, T, B, 0.35f) == 0 &&
-                  cudnnCreateTensorDescriptor(&td) == 0 && cudnnSetTensor4dDescriptor(td, 0, 0, T, B, D, 1) == 0,
+        cudnnAttnDescriptor_t ad = nullptr;
+        cudnnSeqDataDescriptor_t sd = nullptr;
+        size_t wBytes = 0, wsBytes = 0, rsBytes = 0;
+        CHECK(cudnnCreate(&dnn) == CUDNN_STATUS_SUCCESS && cudnnCreateAttnDescriptor(&ad) == CUDNN_STATUS_SUCCESS &&
+                  cudnnSetAttnDescriptor(ad, CUDNN_ATTN_QUERYMAP_ALL_TO_ONE | CUDNN_ATTN_ENABLE_PROJ_BIASES, 1, 0.35, CUDNN_DATA_FLOAT,
+                                         CUDNN_DATA_FLOAT, CUDNN_DEFAULT_MATH, nullptr, nullptr, D, D, D, D, D, D, D, T, T, B, 1) == CUDNN_STATUS_SUCCESS &&
+                  cudnnCreateSeqDataDescriptor(&sd) == CUDNN_STATUS_SUCCESS &&
+                  cudnnSetSeqDataDescriptor(sd, CUDNN_DATA_FLOAT, 4, dims, axes, 0, nullptr, nullptr) == CUDNN_STATUS_SUCCESS &&
+                  cudnnGetMultiHeadAttnBuffers(dnn, ad, &wBytes, &wsBytes, &rsBytes) == CUDNN_STATUS_SUCCESS,
               "cuDNN attention descriptors");
-        std::vector<float> rw(N, 0.0f), rq(N, 0.0f), rk(N, 0.0f), rv(N, 0.0f), rdo(N, 0.0f);
+        CHECK(wBytes >= 4 * D * D * sizeof(float) && wBytes <= kBytes && rsBytes <= kBytes, "the attention's buffers fit the allocations");
+        const int nW = (int)(wBytes / sizeof(float));
+        std::vector<char> work(wsBytes + 1);
+        std::vector<float> rw(N, 0.0f), rq(N, 0.0f), rk(N, 0.0f), rv(N, 0.0f), rdo(N, 0.0f), rr(N, 0.0f), ro(N, 0.0f), rdw(N, 0.0f);
         for (int i = 0; i < nW; ++i) rw[(size_t)i] = 0.03f * (float)((i % 9) - 4);
         for (int i = 0; i < nX; ++i) {
             rq[(size_t)i] = 0.1f * (float)((i % 5) - 2);
@@ -556,44 +524,32 @@ int main() {
             rv[(size_t)i] = 0.05f * (float)((i % 11) - 5);   // rows differ: q and k reach dw
             rdo[(size_t)i] = 0.02f * (float)((i % 6) - 2);
         }
-        // the reference on host memory: forward, the weights and inputs change, backward-weights
-        std::vector<float> hw = rw, ro(N, 0.0f), rdw(N, 0.0f);
-        CHECK(cudnnMultiHeadAttnForward(dnn, ad, T, B, hw.data(), td, rq.data(), td, rk.data(), td, rv.data(), td,
-                                        ro.data(), nullptr, 0) == 0,
-              "attention forward on host memory");
-        // a small change (x would saturate the softmax, and a one-hot A has no gradient for q, k)
-        std::vector<float> rs(N), hq = rq, hk = rk, hv = rv;
-        for (int i = 0; i < N; ++i) rs[(size_t)i] = 0.01f * (float)((i % 13) - 6);
-        for (int i = 0; i < N; ++i) {
-            hw[(size_t)i] = rs[(size_t)i] + hw[(size_t)i];
-            hq[(size_t)i] = rs[(size_t)i] + hq[(size_t)i];
-            hk[(size_t)i] = rs[(size_t)i] + hk[(size_t)i];
-            hv[(size_t)i] = rs[(size_t)i] + hv[(size_t)i];
-        }
-        CHECK(cudnnMultiHeadAttnBackwardWeights(dnn, ad, T, B, td, hq.data(), td, hk.data(), td, hv.data(), td,
-                                                rdo.data(), rdw.data(), nullptr, 0) == 0,
-              "attention backward-weights on host memory");
+        auto forward = [&](const void* w, const void* q, const void* k, const void* v, void* o, void* r) {
+            return cudnnMultiHeadAttnForward(dnn, ad, -1, lo, hi, nullptr, nullptr, sd, q, nullptr, sd, k, sd, v, sd, o, wBytes, w,
+                                             wsBytes, work.data(), rsBytes, r) == CUDNN_STATUS_SUCCESS;
+        };
+        auto backward = [&](const void* w, const void* q, const void* k, const void* v, const void* dout, void* dw, void* r) {
+            return cudnnMultiHeadAttnBackwardWeights(dnn, ad, CUDNN_WGRAD_MODE_SET, sd, q, sd, k, sd, v, sd, dout, wBytes, w, dw,
+                                                     wsBytes, work.data(), rsBytes, r) == CUDNN_STATUS_SUCCESS;
+        };
+        CHECK(forward(rw.data(), rq.data(), rk.data(), rv.data(), ro.data(), rr.data()), "attention forward on host memory");
+        CHECK(backward(rw.data(), rq.data(), rk.data(), rv.data(), rdo.data(), rdw.data(), rr.data()), "attention backward-weights on host memory");
         void *gw = nullptr, *gq = nullptr, *gk = nullptr, *gv = nullptr, *gdo = nullptr, *go = nullptr, *gdw = nullptr,
-             *stage = nullptr, *gs = nullptr;
+             *stage = nullptr, *gr = nullptr;
         CHECK(vgre_malloc(&gw, kBytes) == VGRE_SUCCESS && vgre_malloc(&gq, kBytes) == VGRE_SUCCESS &&
                   vgre_malloc(&gk, kBytes) == VGRE_SUCCESS && vgre_malloc(&gv, kBytes) == VGRE_SUCCESS &&
                   vgre_malloc(&gdo, kBytes) == VGRE_SUCCESS && vgre_malloc(&go, kBytes) == VGRE_SUCCESS &&
                   vgre_malloc(&gdw, kBytes) == VGRE_SUCCESS && vgre_malloc(&stage, kBytes) == VGRE_SUCCESS &&
-                  vgre_malloc(&gs, kBytes) == VGRE_SUCCESS,
+                  vgre_malloc(&gr, kBytes) == VGRE_SUCCESS,
               "malloc attention buffers");
-        h2d(gs, rs);
-        for (void* p : {gw, gq, gk, gv, gdo, go, gdw}) h2d(p, std::vector<float>(N, 0.0f));
+        for (void* p : {gw, gq, gk, gv, gdo, go, gdw, gr}) h2d(p, std::vector<float>(N, 0.0f));
         const std::pair<const std::vector<float>*, void*> ins[] = {{&rw, gw}, {&rq, gq}, {&rk, gk}, {&rv, gv}, {&rdo, gdo}};
         for (const auto& in : ins) { h2d(stage, *in.first); CHECK(copyWords(stage, in.second), "copy an attention input on the GPU"); }
         CHECK(saxpy(1.0f, dx, dz), "launch on z");
         for (int i = 0; i < N; ++i) wantZ[(size_t)i] = hx[(size_t)i] + wantZ[(size_t)i];
-        CHECK(saxpy(1.0f, dx, go) && saxpy(1.0f, dx, gdw), "launches on the attention outputs");
-        CHECK(cudnnMultiHeadAttnForward(dnn, ad, T, B, gw, td, gq, td, gk, td, gv, td, go, nullptr, 0) == 0,
-              "attention forward on GPU-written memory");
-        CHECK(saxpy(1.0f, gs, gw) && saxpy(1.0f, gs, gq) && saxpy(1.0f, gs, gk) && saxpy(1.0f, gs, gv),
-              "the weights and inputs change on the GPU");
-        CHECK(cudnnMultiHeadAttnBackwardWeights(dnn, ad, T, B, td, gq, td, gk, td, gv, td, gdo, gdw, nullptr, 0) == 0,
-              "attention backward-weights on GPU-written memory");
+        CHECK(saxpy(1.0f, dx, go) && saxpy(1.0f, dx, gdw) && saxpy(1.0f, dx, gr), "launches on the attention outputs");
+        CHECK(forward(gw, gq, gk, gv, go, gr), "attention forward on GPU-written memory");
+        CHECK(backward(gw, gq, gk, gv, gdo, gdw, gr), "attention backward-weights on GPU-written memory");
         CHECK(saxpy(1.0f, dx, go), "launch on the attention output");
         uint64_t upA0, downA0, heldA0;
         stats(upA0, downA0, heldA0);
@@ -609,17 +565,17 @@ int main() {
                 ok = false;
             }
         for (int i = 0; i < nW && ok; ++i) {
-            nonzero |= i < D * D && rdw[(size_t)i] != 0.0f;   // dWq (needs q, and k through A)
+            nonzero |= i < D * D && rdw[(size_t)i] != 0.0f;   // the query's weights (needs q, and k through the softmax)
             if (odw[(size_t)i] != rdw[(size_t)i]) {
                 std::printf("  attention dw[%d] is %g, expected %g\n", i, odw[(size_t)i], rdw[(size_t)i]);
                 ok = false;
             }
         }
         CHECK(ok && nonzero, "attention forward and backward-weights on GPU-written allocations");
-        cudnnDestroyTensorDescriptor(td);
-        cudnnDestroyMultiHeadAttnDescriptor(ad);
+        cudnnDestroySeqDataDescriptor(sd);
+        cudnnDestroyAttnDescriptor(ad);
         cudnnDestroy(dnn);
-        for (void* p : {gw, gq, gk, gv, gdo, go, gdw, stage, gs}) vgre_free(p);
+        for (void* p : {gw, gq, gk, gv, gdo, go, gdw, stage, gr}) vgre_free(p);
     }
 
     // 6f6. cuDNN's backend API: executing a plan syncs the memory its variant pack names. A
@@ -628,45 +584,19 @@ int main() {
     //      and z stays on the GPU.
     {
         cudnnHandle_t dnn = nullptr;
-        CHECK(cudnnCreate(&dnn) == 0, "cuDNN handle");
-        auto setH = [](void* d, int attr, void* h) {
-            uint64_t id = (uint64_t)(uintptr_t)h;
-            return cudnnBackendSetAttribute(d, attr, 6 /*handle*/, 1, &id) == 0;
-        };
-        std::vector<void*> made;
-        auto make = [&](int type) { void* d = nullptr; CHECK(cudnnBackendCreateDescriptor(type, &d) == 0, "create a backend descriptor"); made.push_back(d); return d; };
-        void* tx = make(20);   // TENSOR
-        void* tb = make(20);
-        void* ty = make(20);
-        const int64_t dims[4] = {1, 1, 1, N};
-        for (void* t : {tx, tb, ty})
-            CHECK(cudnnBackendSetAttribute(t, 30 /*DIMENSIONS*/, 4 /*int64*/, 4, dims) == 0 && cudnnBackendFinalize(t) == 0,
-                  "tensor descriptor");
-        void* pw = make(22);   // POINTWISE, mode ADD
-        const int64_t add = 0;
-        CHECK(cudnnBackendSetAttribute(pw, 0, 4, 1, &add) == 0 && cudnnBackendFinalize(pw) == 0, "pointwise descriptor");
-        void* op = make(37);   // OPERATION_POINTWISE: y = 1*x + 0.5*b
-        const float a1 = 1.0f, a2 = 0.5f;
-        CHECK(setH(op, 600, tx) && setH(op, 601, tb) && setH(op, 602, ty) && setH(op, 603, pw) &&
-                  cudnnBackendSetAttribute(op, 604, 1 /*float*/, 1, &a1) == 0 &&
-                  cudnnBackendSetAttribute(op, 605, 1, 1, &a2) == 0 && cudnnBackendFinalize(op) == 0,
-              "pointwise operation");
-        void* opSet = make(27);
-        void* engine = make(25);
-        void* cfg = make(24);
-        void* plan = make(28);
-        CHECK(setH(opSet, 501, op) && cudnnBackendFinalize(opSet) == 0 && setH(engine, 500, opSet) &&
-                  cudnnBackendFinalize(engine) == 0 && setH(cfg, 120, engine) && cudnnBackendFinalize(cfg) == 0 &&
-                  setH(plan, 131, cfg) && cudnnBackendFinalize(plan) == 0,
-              "execution plan");
+        CHECK(cudnnCreate(&dnn) == CUDNN_STATUS_SUCCESS, "cuDNN handle");
+        auto graph = std::make_unique<dnntest::Graph>(dnn);
+        dnntest::Tensor &tx = graph->tensor({1, 1, 1, N}), &tb = graph->tensor({1, 1, 1, N}), &ty = graph->tensor({1, 1, 1, N});
+        const dnntest::Desc add = graph->make(CUDNN_BACKEND_POINTWISE_DESCRIPTOR,
+            {dnntest::value(CUDNN_ATTR_POINTWISE_MODE, CUDNN_TYPE_POINTWISE_MODE, CUDNN_POINTWISE_ADD), dnntest::type(CUDNN_ATTR_POINTWISE_MATH_PREC, CUDNN_DATA_FLOAT)});
+        const dnntest::Desc op = graph->op(CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR,   // y = x + 0.5 b
+            {{CUDNN_ATTR_OPERATION_POINTWISE_XDESC, &tx}, {CUDNN_ATTR_OPERATION_POINTWISE_BDESC, &tb}, {CUDNN_ATTR_OPERATION_POINTWISE_YDESC, &ty}},
+            {dnntest::desc(CUDNN_ATTR_OPERATION_POINTWISE_PW_DESCRIPTOR, {add}), dnntest::f64(CUDNN_ATTR_OPERATION_POINTWISE_ALPHA2, 0.5)});
+        const dnntest::Desc plan = graph->plan(graph->graph({op}));
         auto pack = [&](void* x, void* b, void* y) {
-            void* vp = make(33);
-            const uint64_t ids[3] = {(uint64_t)(uintptr_t)tx, (uint64_t)(uintptr_t)tb, (uint64_t)(uintptr_t)ty};
-            const uint64_t ptrs[3] = {(uint64_t)(uintptr_t)x, (uint64_t)(uintptr_t)b, (uint64_t)(uintptr_t)y};
-            CHECK(cudnnBackendSetAttribute(vp, 100, 5 /*uint64*/, 3, ids) == 0 &&
-                      cudnnBackendSetAttribute(vp, 101, 5, 3, ptrs) == 0 && cudnnBackendFinalize(vp) == 0,
-                  "variant pack");
-            return vp;
+            return graph->make(CUDNN_BACKEND_VARIANT_PACK_DESCRIPTOR,
+                {dnntest::i64(CUDNN_ATTR_VARIANT_PACK_UNIQUE_IDS, {tx.uid, tb.uid, ty.uid}),
+                 dnntest::Attr(CUDNN_ATTR_VARIANT_PACK_DATA_POINTERS, CUDNN_TYPE_VOID_PTR, std::vector<void*>{x, b, y})});
         };
         std::vector<float> rx(N), rb(N), ry(N, 0.0f);
         for (int i = 0; i < N; ++i) { rx[(size_t)i] = 0.5f * (float)((i % 17) - 8); rb[(size_t)i] = 0.25f * (float)((i % 23) - 11); }
@@ -694,7 +624,8 @@ int main() {
         std::vector<float> wy(N);
         for (int i = 0; i < N; ++i) wy[(size_t)i] = ry[(size_t)i] + hx[(size_t)i];
         CHECK(same(d2h(gy), wy, "backend pointwise y"), "backend pointwise add on GPU-written allocations");
-        for (auto it = made.rbegin(); it != made.rend(); ++it) cudnnBackendDestroyDescriptor(*it);
+        CHECK(dnntest::failures() == 0, "building the backend graph");
+        graph.reset();
         cudnnDestroy(dnn);
         for (void* p : {gx, gb, gy, stage}) vgre_free(p);
     }
@@ -794,7 +725,7 @@ int main() {
         const float one = 1.0f;
         uint64_t upB0, downB0, heldB0;
         stats(upB0, downB0, heldB0);
-        CHECK(cublasSgemmBatched(bh, 0, 0, 1, 1, 1, &one, static_cast<const float* const*>(dA), 1,
+        CHECK(cublasSgemmBatched(bh, CUBLAS_OP_N, CUBLAS_OP_N, 1, 1, 1, &one, static_cast<const float* const*>(dA), 1,
                                  static_cast<const float* const*>(dB), 1, &one, static_cast<float* const*>(dC), 1,
                                  N) == 0,
               "cublasSgemmBatched");

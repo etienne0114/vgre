@@ -1,717 +1,350 @@
-// cuDNN batch normalization: inference, training, backward
+// cuDNN batch normalization: inference, training and backward, plain and fused with an addition
+// and an activation (the Ex calls).
+//
+// CUDNN_BATCHNORM_SPATIAL and _SPATIAL_PERSISTENT keep one statistic, scale and bias per channel,
+// taken over the batch and the spatial dims; CUDNN_BATCHNORM_PER_ACTIVATION one per C, H, W
+// position, over the batch. With m values per statistic:
+//   xhat = (x - mean) / sqrt(var + eps), var = sum (x - mean)^2 / m
+//   y = alpha * act(scale * xhat + bias + z) + beta * y
+//   running mean = (1 - f) * running + f * mean; running variance likewise, of the unbiased
+//   variance (m / (m - 1) * var); saved mean, saved inverse deviation 1 / sqrt(var + eps)
 
-#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
-
 #include "vgre/common/openmp_helper.h"
+
+namespace {
+
+// x as rows of statistics: value j of statistic s, and where it is.
+struct BnShape {
+    int N = 0, C = 0, HW = 0;
+    bool perChannel = true;
+    int stats() const { return perChannel ? C : C * HW; }
+    int count() const { return perChannel ? N * HW : N; }
+    size_t at(int s, int j) const {
+        if (!perChannel) return static_cast<size_t>(j) * C * HW + s;
+        return (static_cast<size_t>(j / HW) * C + s) * HW + j % HW;
+    }
+    size_t size() const { return static_cast<size_t>(N) * C * HW; }
+};
+cudnnStatus_t shapeOf(cudnnBatchNormMode_t mode, cudnnTensorDescriptor_t xDesc, cudnnTensorDescriptor_t statDesc, BnShape& s) {
+    if (mode < CUDNN_BATCHNORM_PER_ACTIVATION || mode > CUDNN_BATCHNORM_SPATIAL_PERSISTENT || !xDesc) return CUDNN_STATUS_BAD_PARAM;
+    s.N = xDesc->n; s.C = xDesc->c; s.HW = xDesc->h * xDesc->w;
+    s.perChannel = mode != CUDNN_BATCHNORM_PER_ACTIVATION;
+    if (s.size() == 0) return CUDNN_STATUS_BAD_PARAM;
+    if (statDesc && static_cast<long long>(statDesc->n) * statDesc->c * statDesc->h * statDesc->w != s.stats())
+        return CUDNN_STATUS_BAD_PARAM;
+    return CUDNN_STATUS_SUCCESS;
+}
+bool sameDims(cudnnTensorDescriptor_t a, cudnnTensorDescriptor_t b) {
+    return a && b && a->n == b->n && a->c == b->c && a->h == b->h && a->w == b->w;
+}
+void statistics(const BnShape& s, const float* x, std::vector<double>& mean, std::vector<double>& var) {
+    const int S = s.stats(), m = s.count();
+    mean.assign(S, 0.0);
+    var.assign(S, 0.0);
+    #ifdef _OPENMP
+    #pragma omp parallel for if (s.size() > 4096)
+    #endif
+    for (int i = 0; i < S; ++i) {
+        double t = 0.0, d2 = 0.0;
+        for (int j = 0; j < m; ++j) t += x[s.at(i, j)];
+        mean[i] = t / m;
+        for (int j = 0; j < m; ++j) { const double d = x[s.at(i, j)] - mean[i]; d2 += d * d; }
+        var[i] = d2 / m;
+    }
+}
+struct Fused { bool add = false; const ActDesc* act = nullptr; };
+cudnnStatus_t fusedOf(cudnnBatchNormOps_t ops, cudnnActivationDescriptor_t act, Fused& f) {
+    if (ops < CUDNN_BATCHNORM_OPS_BN || ops > CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION) return CUDNN_STATUS_BAD_PARAM;
+    f = Fused();
+    if (ops == CUDNN_BATCHNORM_OPS_BN) return CUDNN_STATUS_SUCCESS;
+    if (!act || !isValidActivationDescriptor(*act)) return CUDNN_STATUS_BAD_PARAM;
+    f.add = ops == CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION;
+    f.act = act;
+    return CUDNN_STATUS_SUCCESS;
+}
+template <typename Mean, typename Inv>
+void apply(const BnShape& s, const Fused& f, float a, float b, const float* x, const float* z, const float* scale,
+           const float* bias, float* y, Mean&& mean, Inv&& inv) {
+    const int S = s.stats(), m = s.count();
+    #ifdef _OPENMP
+    #pragma omp parallel for if (s.size() > 4096)
+    #endif
+    for (int i = 0; i < S; ++i) {
+        const float mu = mean(i), is = inv(i);
+        for (int j = 0; j < m; ++j) {
+            const size_t e = s.at(i, j);
+            float v = scale[i] * ((x[e] - mu) * is) + bias[i];
+            if (f.add) v += z[e];
+            if (f.act) v = applyActivation(v, *f.act);
+            y[e] = a * v + (b != 0.0f ? b * y[e] : 0.0f);
+        }
+    }
+}
+
+struct Trained { void *mean, *var, *saveMean, *saveInv; };
+cudnnStatus_t train(cudnnBatchNormMode_t mode, const Fused& f, const void* alpha, const void* beta, cudnnTensorDescriptor_t xDesc,
+                    const void* x, cudnnTensorDescriptor_t zDesc, const void* z, cudnnTensorDescriptor_t yDesc, void* y,
+                    cudnnTensorDescriptor_t statDesc, const void* scale, const void* bias, double factor, const Trained& out,
+                    double epsilon) {
+    BnShape s;
+    if (!x || !y || !alpha || !beta || !statDesc || !scale || !bias || !sameDims(xDesc, yDesc) || !(epsilon >= CUDNN_BN_MIN_EPSILON) ||
+        !out.saveMean != !out.saveInv || !out.mean != !out.var || (f.add && (!z || !sameDims(xDesc, zDesc))))
+        return CUDNN_STATUS_BAD_PARAM;
+    if (cudnnStatus_t e = shapeOf(mode, xDesc, statDesc, s)) return e;
+    DnnStage st(DnnStage::kFloats);
+    const float* xs = static_cast<const float*>(st.in(xDesc, x));
+    const float* zs = f.add ? static_cast<const float*>(st.in(zDesc, z)) : nullptr;
+    float* ys = static_cast<float*>(st.out(yDesc, y));
+    const float* sc = static_cast<const float*>(st.in(statDesc, scale));
+    const float* bi = static_cast<const float*>(st.in(statDesc, bias));
+    float* rm = static_cast<float*>(st.out(statDesc, out.mean));
+    float* rv = static_cast<float*>(st.out(statDesc, out.var));
+    float* sm = static_cast<float*>(st.out(statDesc, out.saveMean));
+    float* si = static_cast<float*>(st.out(statDesc, out.saveInv));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    std::vector<double> mean, var;
+    statistics(s, xs, mean, var);
+    const int m = s.count();
+    const double unbiased = m > 1 ? static_cast<double>(m) / (m - 1) : 1.0;
+    auto inv = [&](int i) { return static_cast<float>(1.0 / std::sqrt(var[i] + epsilon)); };
+    apply(s, f, *static_cast<const float*>(alpha), *static_cast<const float*>(beta), xs, zs, sc, bi, ys,
+          [&](int i) { return static_cast<float>(mean[i]); }, inv);
+    for (int i = 0; i < s.stats(); ++i) {
+        if (rm) {   // a factor of 1 takes the new statistics alone: the old ones may be uninitialized
+            rm[i] = static_cast<float>(factor * mean[i] + (factor != 1.0 ? (1.0 - factor) * rm[i] : 0.0));
+            rv[i] = static_cast<float>(factor * var[i] * unbiased + (factor != 1.0 ? (1.0 - factor) * rv[i] : 0.0));
+        }
+        if (sm) { sm[i] = static_cast<float>(mean[i]); si[i] = inv(i); }
+    }
+    return st.finish(CUDNN_STATUS_SUCCESS);
+}
+
+// The activation's derivative from its output; those whose output does not determine it need the input.
+bool outputDerivative(const ActDesc& act, float y, float& d) {
+    const float c = static_cast<float>(act.coeff);
+    switch (act.mode) {
+    case CUDNN_ACTIVATION_RELU: d = y > 0.0f && (act.coeff <= 0.0 || y < c) ? 1.0f : 0.0f; return true;
+    case CUDNN_ACTIVATION_CLIPPED_RELU: d = y > 0.0f && y < c ? 1.0f : 0.0f; return true;
+    case CUDNN_ACTIVATION_TANH: d = 1.0f - y * y; return true;
+    case CUDNN_ACTIVATION_SIGMOID: d = y * (1.0f - y); return true;
+    case CUDNN_ACTIVATION_ELU: d = y >= 0.0f ? 1.0f : y + c; return true;
+    case CUDNN_ACTIVATION_IDENTITY: d = 1.0f; return true;
+    default: return false;
+    }
+}
+
+// With g the gradient of the normalized output: dscale = sum g xhat, dbias = sum g,
+// dx = scale / sigma * (g - mean g - xhat * mean(g xhat)); dz = g.
+cudnnStatus_t backward(cudnnBatchNormMode_t mode, const Fused& f, const void* alphaData, const void* betaData, const void* alphaParam,
+                       const void* betaParam, cudnnTensorDescriptor_t xDesc, const void* x, cudnnTensorDescriptor_t yDesc,
+                       const void* y, cudnnTensorDescriptor_t dyDesc, const void* dy, cudnnTensorDescriptor_t dzDesc, void* dz,
+                       cudnnTensorDescriptor_t dxDesc, void* dx, cudnnTensorDescriptor_t statDesc, const void* scale, void* dScale,
+                       void* dBias, double epsilon, const void* savedMean, const void* savedInv) {
+    BnShape s;
+    if (!alphaData || !betaData || !alphaParam || !betaParam || !x || !dy || !dx || !statDesc || !scale || !dScale || !dBias ||
+        !sameDims(xDesc, dyDesc) || !sameDims(xDesc, dxDesc) || !savedMean != !savedInv || !(epsilon >= CUDNN_BN_MIN_EPSILON) ||
+        (f.act && (!y || !sameDims(xDesc, yDesc))) || (f.add && dz && !sameDims(xDesc, dzDesc)))
+        return CUDNN_STATUS_BAD_PARAM;
+    if (cudnnStatus_t e = shapeOf(mode, xDesc, statDesc, s)) return e;
+    float unused;
+    if (f.act && !outputDerivative(*f.act, 0.0f, unused)) return CUDNN_STATUS_NOT_SUPPORTED;
+    DnnStage st(DnnStage::kFloats);
+    const float* xs = static_cast<const float*>(st.in(xDesc, x));
+    const float* ys = f.act ? static_cast<const float*>(st.in(yDesc, y)) : nullptr;
+    const float* gs = static_cast<const float*>(st.in(dyDesc, dy));
+    float* dzs = f.add ? static_cast<float*>(st.out(dzDesc, dz)) : nullptr;
+    float* dxs = static_cast<float*>(st.out(dxDesc, dx));
+    const float* sc = static_cast<const float*>(st.in(statDesc, scale));
+    float* ds = static_cast<float*>(st.out(statDesc, dScale));
+    float* db = static_cast<float*>(st.out(statDesc, dBias));
+    const float* sm = static_cast<const float*>(st.in(statDesc, savedMean));
+    const float* si = static_cast<const float*>(st.in(statDesc, savedInv));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    const float aD = *static_cast<const float*>(alphaData), bD = *static_cast<const float*>(betaData);
+    const float aP = *static_cast<const float*>(alphaParam), bP = *static_cast<const float*>(betaParam);
+    std::vector<double> mean, var;
+    if (!sm) statistics(s, xs, mean, var);   // the saved statistics are optional, together
+    const int S = s.stats(), m = s.count();
+    #ifdef _OPENMP
+    #pragma omp parallel for if (s.size() > 4096)
+    #endif
+    for (int i = 0; i < S; ++i) {
+        const float mu = sm ? sm[i] : static_cast<float>(mean[i]);
+        const float inv = si ? si[i] : static_cast<float>(1.0 / std::sqrt(var[i] + epsilon));
+        auto grad = [&](size_t e) {
+            float d = 1.0f;
+            if (f.act) outputDerivative(*f.act, ys[e], d);
+            return gs[e] * d;
+        };
+        double sum = 0.0, sumX = 0.0;
+        for (int j = 0; j < m; ++j) {
+            const size_t e = s.at(i, j);
+            const float g = grad(e);
+            sum += g;
+            sumX += static_cast<double>(g) * ((xs[e] - mu) * inv);
+        }
+        const float meanG = static_cast<float>(sum / m), meanX = static_cast<float>(sumX / m);
+        for (int j = 0; j < m; ++j) {
+            const size_t e = s.at(i, j);
+            const float g = grad(e), v = aD * (sc[i] * inv * (g - meanG - (xs[e] - mu) * inv * meanX));
+            if (dzs) dzs[e] = g;
+            dxs[e] = v + (bD != 0.0f ? bD * dxs[e] : 0.0f);
+        }
+        ds[i] = aP * static_cast<float>(sumX) + (bP != 0.0f ? bP * ds[i] : 0.0f);
+        db[i] = aP * static_cast<float>(sum) + (bP != 0.0f ? bP * db[i] : 0.0f);
+    }
+    return st.finish(CUDNN_STATUS_SUCCESS);
+}
+
+}  // namespace
+
+// Inference, with the fused operations cudnnNormalizationForwardInference has.
+cudnnStatus_t dnnBatchNormInference(cudnnBatchNormMode_t mode, cudnnBatchNormOps_t ops, const void* alpha, const void* beta,
+    cudnnTensorDescriptor_t xDesc, const void* x, cudnnTensorDescriptor_t zDesc, const void* z, cudnnTensorDescriptor_t yDesc,
+    void* y, cudnnTensorDescriptor_t scaleDesc, const void* scale, const void* bias, cudnnTensorDescriptor_t statDesc,
+    const void* mean, const void* var, cudnnActivationDescriptor_t act, double epsilon)
+{
+    BnShape s;
+    Fused f;
+    if (cudnnStatus_t e = fusedOf(ops, act, f)) return e;
+    if (!x || !y || !alpha || !beta || !scaleDesc || !statDesc || !scale || !bias || !mean || !var || !sameDims(xDesc, yDesc) ||
+        !(epsilon >= CUDNN_BN_MIN_EPSILON) || (f.add && (!z || !sameDims(xDesc, zDesc))))
+        return CUDNN_STATUS_BAD_PARAM;
+    if (cudnnStatus_t e = shapeOf(mode, xDesc, scaleDesc, s)) return e;
+    if (cudnnStatus_t e = shapeOf(mode, xDesc, statDesc, s)) return e;
+    DnnStage st(DnnStage::kFloats);
+    const float* xs = static_cast<const float*>(st.in(xDesc, x));
+    const float* zs = f.add ? static_cast<const float*>(st.in(zDesc, z)) : nullptr;
+    float* ys = static_cast<float*>(st.out(yDesc, y));
+    const float* sc = static_cast<const float*>(st.in(scaleDesc, scale));
+    const float* bi = static_cast<const float*>(st.in(scaleDesc, bias));
+    const float* mu = static_cast<const float*>(st.in(statDesc, mean));
+    const float* va = static_cast<const float*>(st.in(statDesc, var));
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    apply(s, f, *static_cast<const float*>(alpha), *static_cast<const float*>(beta), xs, zs, sc, bi, ys,
+          [&](int i) { return mu[i]; }, [&](int i) { return static_cast<float>(1.0 / std::sqrt(va[i] + epsilon)); });
+    return st.finish(CUDNN_STATUS_SUCCESS);
+}
 
 extern "C" {
 
-static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardInference(
-    cudnnHandle_t, int /*mode*/,
-    const void* alpha, const void* beta,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t yDesc, void* y,
-    cudnnTensorDescriptor_t /*bnDesc*/,
-    const void* scale, const void* bias,
-    const void* mean, const void* var, double eps)
-{
-  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, mean, var);
-    auto* t=(TensorDesc*)xDesc;
-    int N=t->n, C=t->c, HW=t->h*t->w;
-    float a=*(const float*)alpha, b=*(const float*)beta;
-    const float* xf=(const float*)x; float* yf=(float*)y;
-    const float* sc=(const float*)scale; const float* bi=(const float*)bias;
-    const float* mu=(const float*)mean; const float* va=(const float*)var;
-    #ifdef _OPENMP
-    #pragma omp parallel for OMP_COLLAPSE(2) if (N * C * HW > 1024)
-    #endif
-    for (int n=0; n<N; ++n)
-    for (int c=0; c<C; ++c)
-    for (int hw=0; hw<HW; ++hw) {
-        int idx = (n*C + c)*HW + hw;
-        float xhat = (xf[idx] - mu[c]) / sqrtf((float)va[c] + (float)eps);
-        yf[idx] = a * (sc[c]*xhat + bi[c]) + b*yf[idx];
-    }
-    (void)yDesc;
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnBatchNormalizationForwardInference with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnBatchNormalizationForwardInference(
-    cudnnHandle_t u0,
-    int mode,
-    const void* alpha,
-    const void* beta,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t yDesc,
-    void* y,
-    cudnnTensorDescriptor_t bnDesc,
-    const void* scale,
-    const void* bias,
-    const void* mean,
-    const void* var,
-    double eps)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, const void* alpha, const void* beta, const cudnnTensorDescriptor_t xDesc,
+    const void* x, const cudnnTensorDescriptor_t yDesc, void* y, const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
+    const void* bnScale, const void* bnBias, const void* estimatedMean, const void* estimatedVariance, double epsilon)
 {
-  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, mean, var);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    void* y_s = st.out(yDesc, y);
-    const void* scale_s = st.in(bnDesc, scale);
-    const void* bias_s = st.in(bnDesc, bias);
-    const void* mean_s = st.in(bnDesc, mean);
-    const void* var_s = st.in(bnDesc, var);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnBatchNormalizationForwardInference(u0, mode, alpha, beta, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(bnDesc), scale_s, bias_s, mean_s, var_s, eps));
+  VGRE_HOST_ARGS(alpha, beta, x, y, bnScale, bnBias, estimatedMean, estimatedVariance);
+    if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, dnnBatchNormInference(mode, CUDNN_BATCHNORM_OPS_BN, alpha, beta, xDesc, x, nullptr, nullptr, yDesc, y,
+                                 bnScaleBiasMeanVarDesc, bnScale, bnBias, bnScaleBiasMeanVarDesc, estimatedMean,
+                                 estimatedVariance, nullptr, epsilon));
 }
 
-
-static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardTraining(
-    cudnnHandle_t,
-    cudnnBatchNormMode_t mode,
-    const void* alpha, const void* beta,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t yDesc, void* y,
-    cudnnTensorDescriptor_t /*bnScaleBiasMeanVarDesc*/,
-    const void* scale, const void* bias,
-    double exponentialAverageFactor,
-    void* resultRunningMean, void* resultRunningVariance,
-    double epsilon,
-    void* resultSaveMean, void* resultSaveInvVariance)
-{
-  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
-    if (!xDesc || !yDesc || !x || !y || !alpha || !beta || !scale || !bias)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* t=(TensorDesc*)xDesc;
-    int N=t->n, C=t->c, HW=t->h*t->w;
-    float a=*(const float*)alpha, b=*(const float*)beta;
-    const float* xf=(const float*)x; float* yf=(float*)y;
-    const float* sc=(const float*)scale; const float* bi=(const float*)bias;
-
-    std::vector<float> mean(C, 0.f), var(C, 0.f);
-    int count = N * HW;
-
-    if (mode == CUDNN_BATCHNORM_SPATIAL) {
-        // Welford online algorithm: single pass, numerically stable mean/variance
-        #ifdef _OPENMP
-        #pragma omp parallel for if (C > 4)
-        #endif
-        for (int c=0; c<C; ++c) {
-            // Welford online algorithm for numerically stable mean/variance
-            double welford_mean = 0.0, M2 = 0.0;
-            int wcount = 0;
-            for (int hw=0; hw<HW; ++hw) {
-                for (int n=0; n<N; ++n) {
-                    float xval = xf[(n*C + c)*HW + hw];
-                    ++wcount;
-                    double delta = xval - welford_mean;
-                    welford_mean += delta / wcount;
-                    double delta2 = xval - welford_mean;
-                    // Welford invariant: M2_n = M2_{n-1} + (x-mean_{n-1})(x-mean_n)
-                    M2 += delta * delta2;
-                }
-            }
-            mean[c] = static_cast<float>(welford_mean);
-            // Population variance (count == N*HW, consistent with original formulation)
-            var[c]  = (wcount > 1) ? static_cast<float>(M2 / wcount) : 0.f;
-        }
-    } else {
-        for (int c=0; c<C; ++c)
-        for (int hw=0; hw<HW; ++hw) {
-            double sum = 0.0;
-            for (int n=0; n<N; ++n)
-                sum += xf[(n*C + c)*HW + hw];
-            mean[c*HW + hw] = static_cast<float>(sum / N);
-        }
-        for (int c=0; c<C; ++c)
-        for (int hw=0; hw<HW; ++hw) {
-            double sumSq = 0.0;
-            for (int n=0; n<N; ++n) {
-                float d = xf[(n*C + c)*HW + hw] - mean[c*HW + hw];
-                sumSq += d * d;
-            }
-            var[c*HW + hw] = static_cast<float>(sumSq / N);
-        }
-    }
-
-    if (mode == CUDNN_BATCHNORM_SPATIAL) {
-        #ifdef _OPENMP
-        #pragma omp parallel for OMP_COLLAPSE(2) if (N * C * HW > 1024)
-        #endif
-        for (int n=0; n<N; ++n)
-        for (int c=0; c<C; ++c) {
-            float invVar = 1.f / sqrtf(var[c] + (float)epsilon);
-            for (int hw=0; hw<HW; ++hw) {
-                int idx = (n*C + c)*HW + hw;
-                float xhat = (xf[idx] - mean[c]) * invVar;
-                yf[idx] = a * (sc[c]*xhat + bi[c]) + b*yf[idx];
-            }
-        }
-    } else {
-        #ifdef _OPENMP
-        #pragma omp parallel for OMP_COLLAPSE(2) if (N * C * HW > 1024)
-        #endif
-        for (int n=0; n<N; ++n)
-        for (int c=0; c<C; ++c)
-        for (int hw=0; hw<HW; ++hw) {
-            int idx = (n*C + c)*HW + hw;
-            float invVar = 1.f / sqrtf(var[c*HW + hw] + (float)epsilon);
-            float xhat = (xf[idx] - mean[c*HW + hw]) * invVar;
-            yf[idx] = a * (sc[c]*xhat + bi[c]) + b*yf[idx];
-        }
-    }
-
-    if (resultSaveMean && resultSaveInvVariance) {
-        float* sm = (float*)resultSaveMean;
-        float* siv = (float*)resultSaveInvVariance;
-        if (mode == CUDNN_BATCHNORM_SPATIAL) {
-            for (int c=0; c<C; ++c) {
-                sm[c] = mean[c];
-                siv[c] = 1.f / sqrtf(var[c] + (float)epsilon);
-            }
-        } else {
-            for (int i=0; i<C*HW; ++i) {
-                sm[i] = mean[i];
-                siv[i] = 1.f / sqrtf(var[i] + (float)epsilon);
-            }
-        }
-    }
-
-    if (resultRunningMean && resultRunningVariance) {
-        float* rm = (float*)resultRunningMean;
-        float* rv = (float*)resultRunningVariance;
-        float factor = static_cast<float>(exponentialAverageFactor);
-        if (mode == CUDNN_BATCHNORM_SPATIAL) {
-            for (int c=0; c<C; ++c) {
-                rm[c] = (1.f - factor) * rm[c] + factor * mean[c];
-                rv[c] = (1.f - factor) * rv[c] + factor * var[c];
-            }
-        } else {
-            for (int i=0; i<C*HW; ++i) {
-                rm[i] = (1.f - factor) * rm[i] + factor * mean[i];
-                rv[i] = (1.f - factor) * rv[i] + factor * var[i];
-            }
-        }
-    }
-
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnBatchNormalizationForwardTraining with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnBatchNormalizationForwardTraining(
-    cudnnHandle_t u0,
-    cudnnBatchNormMode_t mode,
-    const void* alpha,
-    const void* beta,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t yDesc,
-    void* y,
-    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
-    const void* scale,
-    const void* bias,
-    double exponentialAverageFactor,
-    void* resultRunningMean,
-    void* resultRunningVariance,
-    double epsilon,
-    void* resultSaveMean,
-    void* resultSaveInvVariance)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, const void* alpha, const void* beta, const cudnnTensorDescriptor_t xDesc,
+    const void* x, const cudnnTensorDescriptor_t yDesc, void* y, const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
+    const void* bnScale, const void* bnBias, double exponentialAverageFactor, void* resultRunningMean,
+    void* resultRunningVariance, double epsilon, void* resultSaveMean, void* resultSaveInvVariance)
 {
-  VGRE_HOST_ARGS(alpha, beta, x, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    void* y_s = st.out(yDesc, y);
-    const void* scale_s = st.in(bnScaleBiasMeanVarDesc, scale);
-    const void* bias_s = st.in(bnScaleBiasMeanVarDesc, bias);
-    void* resultRunningMean_s = st.out(bnScaleBiasMeanVarDesc, resultRunningMean);
-    void* resultRunningVariance_s = st.out(bnScaleBiasMeanVarDesc, resultRunningVariance);
-    void* resultSaveMean_s = st.out(bnScaleBiasMeanVarDesc, resultSaveMean);
-    void* resultSaveInvVariance_s = st.out(bnScaleBiasMeanVarDesc, resultSaveInvVariance);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnBatchNormalizationForwardTraining(u0, mode, alpha, beta, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(bnScaleBiasMeanVarDesc), scale_s, bias_s, exponentialAverageFactor, resultRunningMean_s, resultRunningVariance_s, epsilon, resultSaveMean_s, resultSaveInvVariance_s));
+  VGRE_HOST_ARGS(alpha, beta, x, y, bnScale, bnBias, resultRunningMean, resultRunningVariance, resultSaveMean,
+                 resultSaveInvVariance);
+    if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, train(mode, Fused(), alpha, beta, xDesc, x, nullptr, nullptr, yDesc, y, bnScaleBiasMeanVarDesc, bnScale, bnBias,
+                 exponentialAverageFactor,
+                 {resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance}, epsilon));
 }
 
-
-static cudnnStatus_t dnnImpl_cudnnBatchNormalizationBackward(
-    cudnnHandle_t,
-    cudnnBatchNormMode_t mode,
-    const void* alphaDataDiff, const void* betaDataDiff,
-    const void* alphaParamDiff, const void* betaParamDiff,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t dxDesc, void* dx,
-    cudnnTensorDescriptor_t /*dBnScaleBiasDesc*/,
-    const void* bnScale,
-    void* dBnScaleResult, void* dBnBiasResult,
-    double /*epsilon*/,
-    const void* savedMean, const void* savedInvVariance)
-{
-  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult, savedMean, savedInvVariance);
-    if (!xDesc || !dyDesc || !dxDesc || !x || !dy || !dx || !bnScale ||
-        !savedMean || !savedInvVariance)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* t=(TensorDesc*)xDesc;
-    int N=t->n, C=t->c, HW=t->h*t->w;
-    float aD=*(const float*)alphaDataDiff, bD=*(const float*)betaDataDiff;
-    float aP=*(const float*)alphaParamDiff, bP=*(const float*)betaParamDiff;
-    const float* xf=(const float*)x;
-    const float* dyf=(const float*)dy;
-    float* dxf=(float*)dx;
-    const float* sc=(const float*)bnScale;
-    const float* sm=(const float*)savedMean;
-    const float* siv=(const float*)savedInvVariance;
-    float* dSc=(float*)dBnScaleResult;
-    float* dBi=(float*)dBnBiasResult;
-
-    int count = N * HW;
-
-    if (mode == CUDNN_BATCHNORM_SPATIAL) {
-        std::vector<float> mean_dy(C, 0.f), mean_dy_xhat(C, 0.f);
-        #ifdef _OPENMP
-        #pragma omp parallel for if (C > 4)
-        #endif
-        for (int c=0; c<C; ++c) {
-            double sum_dy = 0, sum_dy_xhat = 0;
-            for (int n=0; n<N; ++n)
-            for (int hw=0; hw<HW; ++hw) {
-                int idx = (n*C + c)*HW + hw;
-                float xhat = (xf[idx] - sm[c]) * siv[c];
-                sum_dy += dyf[idx];
-                sum_dy_xhat += dyf[idx] * xhat;
-            }
-            mean_dy[c] = static_cast<float>(sum_dy / count);
-            mean_dy_xhat[c] = static_cast<float>(sum_dy_xhat / count);
-        }
-
-        #ifdef _OPENMP
-        #pragma omp parallel for OMP_COLLAPSE(2) if (N * C * HW > 1024)
-        #endif
-        for (int n=0; n<N; ++n)
-        for (int c=0; c<C; ++c)
-        for (int hw=0; hw<HW; ++hw) {
-            int idx = (n*C + c)*HW + hw;
-            float xhat = (xf[idx] - sm[c]) * siv[c];
-            float val = dyf[idx] - mean_dy[c] - xhat * mean_dy_xhat[c];
-            dxf[idx] = aD * (sc[c] * siv[c] * val) + bD * dxf[idx];
-        }
-
-        #ifdef _OPENMP
-        #pragma omp parallel for if (C > 4)
-        #endif
-        for (int c=0; c<C; ++c) {
-            double dscale = 0, dbias = 0;
-            for (int n=0; n<N; ++n)
-            for (int hw=0; hw<HW; ++hw) {
-                int idx = (n*C + c)*HW + hw;
-                float xhat = (xf[idx] - sm[c]) * siv[c];
-                dscale += dyf[idx] * xhat;
-                dbias  += dyf[idx];
-            }
-            dSc[c] = aP * static_cast<float>(dscale) + bP * dSc[c];
-            dBi[c] = aP * static_cast<float>(dbias)  + bP * dBi[c];
-        }
-    } else {
-        std::vector<float> mean_dy(C*HW, 0.f), mean_dy_xhat(C*HW, 0.f);
-        #ifdef _OPENMP
-        #pragma omp parallel for if (C * HW > 256)
-        #endif
-        for (int i=0; i<C*HW; ++i) {
-            double sum_dy = 0, sum_dy_xhat = 0;
-            for (int n=0; n<N; ++n) {
-                int idx = n*C*HW + i;
-                float xhat = (xf[idx] - sm[i]) * siv[i];
-                sum_dy += dyf[idx];
-                sum_dy_xhat += dyf[idx] * xhat;
-            }
-            mean_dy[i] = static_cast<float>(sum_dy / N);
-            mean_dy_xhat[i] = static_cast<float>(sum_dy_xhat / N);
-        }
-
-        #ifdef _OPENMP
-        #pragma omp parallel for OMP_COLLAPSE(2) if (N * C * HW > 1024)
-        #endif
-        for (int n=0; n<N; ++n)
-        for (int i=0; i<C*HW; ++i) {
-            int idx = n*C*HW + i;
-            float xhat = (xf[idx] - sm[i]) * siv[i];
-            float val = dyf[idx] - mean_dy[i] - xhat * mean_dy_xhat[i];
-            int c = i / HW;
-            dxf[idx] = aD * (sc[c] * siv[i] * val) + bD * dxf[idx];
-        }
-
-        #ifdef _OPENMP
-        #pragma omp parallel for if (C > 4)
-        #endif
-        for (int c=0; c<C; ++c) {
-            double dscale = 0, dbias = 0;
-            for (int n=0; n<N; ++n)
-            for (int hw=0; hw<HW; ++hw) {
-                int idx = (n*C + c)*HW + hw;
-                int i = c*HW + hw;
-                float xhat = (xf[idx] - sm[i]) * siv[i];
-                dscale += dyf[idx] * xhat;
-                dbias  += dyf[idx];
-            }
-            dSc[c] = aP * static_cast<float>(dscale) + bP * dSc[c];
-            dBi[c] = aP * static_cast<float>(dbias)  + bP * dBi[c];
-        }
-    }
-
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnBatchNormalizationBackward with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnBatchNormalizationBackward(
-    cudnnHandle_t u0,
-    cudnnBatchNormMode_t mode,
-    const void* alphaDataDiff,
-    const void* betaDataDiff,
-    const void* alphaParamDiff,
-    const void* betaParamDiff,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx,
-    cudnnTensorDescriptor_t dBnScaleBiasDesc,
-    const void* bnScale,
-    void* dBnScaleResult,
-    void* dBnBiasResult,
-    double epsilon,
-    const void* savedMean,
-    const void* savedInvVariance)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, const void* alphaDataDiff, const void* betaDataDiff,
+    const void* alphaParamDiff, const void* betaParamDiff, const cudnnTensorDescriptor_t xDesc, const void* x,
+    const cudnnTensorDescriptor_t dyDesc, const void* dy, const cudnnTensorDescriptor_t dxDesc, void* dx,
+    const cudnnTensorDescriptor_t dBnScaleBiasDesc, const void* bnScale, void* dBnScaleResult, void* dBnBiasResult,
+    double epsilon, const void* savedMean, const void* savedInvVariance)
 {
-  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult, savedMean, savedInvVariance);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    const void* dy_s = st.in(dyDesc, dy);
-    void* dx_s = st.out(dxDesc, dx);
-    const void* bnScale_s = st.in(dBnScaleBiasDesc, bnScale);
-    void* dBnScaleResult_s = st.out(dBnScaleBiasDesc, dBnScaleResult);
-    void* dBnBiasResult_s = st.out(dBnScaleBiasDesc, dBnBiasResult);
-    const void* savedMean_s = st.in(dBnScaleBiasDesc, savedMean);
-    const void* savedInvVariance_s = st.in(dBnScaleBiasDesc, savedInvVariance);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnBatchNormalizationBackward(u0, mode, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, st.view(xDesc), x_s, st.view(dyDesc), dy_s, st.view(dxDesc), dx_s, st.view(dBnScaleBiasDesc), bnScale_s, dBnScaleResult_s, dBnBiasResult_s, epsilon, savedMean_s, savedInvVariance_s));
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult,
+                 savedMean, savedInvVariance);
+    if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, backward(mode, Fused(), alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, xDesc, x, nullptr, nullptr, dyDesc,
+                    dy, nullptr, nullptr, dxDesc, dx, dBnScaleBiasDesc, bnScale, dBnScaleResult, dBnBiasResult, epsilon,
+                    savedMean, savedInvVariance));
 }
 
-
-// ── cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize ──────────────────
-// Returns the required workspace size for the Ex variant.  VGRE's in-place
-// algorithm needs no extra workspace — returns 0.
+// ── The Ex calls: no work or reserve space is needed ─────────────────────────
 cudnnStatus_t cudnnGetBatchNormalizationForwardTrainingExWorkspaceSize(
-    cudnnHandle_t /*handle*/,
-    cudnnBatchNormMode_t /*mode*/,
-    cudnnBatchNormOps_t /*bnOps*/,
-    cudnnTensorDescriptor_t /*xDesc*/,
-    cudnnTensorDescriptor_t /*zDesc*/,
-    cudnnTensorDescriptor_t /*yDesc*/,
-    cudnnTensorDescriptor_t /*bnScaleBiasMeanVarDesc*/,
-    cudnnActivationDescriptor_t /*activationDesc*/,
-    size_t* sizeInBytes)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bnOps, const cudnnTensorDescriptor_t xDesc,
+    const cudnnTensorDescriptor_t /*zDesc*/, const cudnnTensorDescriptor_t /*yDesc*/,
+    const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc, const cudnnActivationDescriptor_t activationDesc, size_t* sizeInBytes)
 {
   VGRE_HOST_ARGS(sizeInBytes);
-    if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
+    BnShape s;
+    Fused f;
+    if (!handle || !sizeInBytes) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    if (cudnnStatus_t e = fusedOf(bnOps, activationDesc, f)) return vgre_dnn::done(__func__, e);
     *sizeInBytes = 0;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, shapeOf(mode, xDesc, bnScaleBiasMeanVarDesc, s));
 }
-
-// ── cudnnGetBatchNormalizationBackwardExWorkspaceSize ─────────────────────────
 cudnnStatus_t cudnnGetBatchNormalizationBackwardExWorkspaceSize(
-    cudnnHandle_t /*handle*/,
-    cudnnBatchNormMode_t /*mode*/,
-    cudnnBatchNormOps_t /*bnOps*/,
-    cudnnTensorDescriptor_t /*xDesc*/,
-    cudnnTensorDescriptor_t /*yDesc*/,
-    cudnnTensorDescriptor_t /*dyDesc*/,
-    cudnnTensorDescriptor_t /*dzDesc*/,
-    cudnnTensorDescriptor_t /*dxDesc*/,
-    cudnnTensorDescriptor_t /*dBnScaleBiasDesc*/,
-    cudnnActivationDescriptor_t /*activationDesc*/,
-    size_t* sizeInBytes)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bnOps, const cudnnTensorDescriptor_t xDesc,
+    const cudnnTensorDescriptor_t /*yDesc*/, const cudnnTensorDescriptor_t /*dyDesc*/,
+    const cudnnTensorDescriptor_t /*dzDesc*/, const cudnnTensorDescriptor_t /*dxDesc*/,
+    const cudnnTensorDescriptor_t dBnScaleBiasDesc, const cudnnActivationDescriptor_t activationDesc, size_t* sizeInBytes)
 {
   VGRE_HOST_ARGS(sizeInBytes);
-    if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
+    BnShape s;
+    Fused f;
+    if (!handle || !sizeInBytes) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    if (cudnnStatus_t e = fusedOf(bnOps, activationDesc, f)) return vgre_dnn::done(__func__, e);
     *sizeInBytes = 0;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, shapeOf(mode, xDesc, dBnScaleBiasDesc, s));
 }
-
-// ── cudnnGetBatchNormalizationTrainingExReserveSpaceSize ──────────────────────
 cudnnStatus_t cudnnGetBatchNormalizationTrainingExReserveSpaceSize(
-    cudnnHandle_t /*handle*/,
-    cudnnBatchNormMode_t /*mode*/,
-    cudnnBatchNormOps_t /*bnOps*/,
-    cudnnActivationDescriptor_t /*activationDesc*/,
-    cudnnTensorDescriptor_t /*xDesc*/,
-    size_t* sizeInBytes)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bnOps, const cudnnActivationDescriptor_t activationDesc,
+    const cudnnTensorDescriptor_t xDesc, size_t* sizeInBytes)
 {
   VGRE_HOST_ARGS(sizeInBytes);
-    if (!sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
+    BnShape s;
+    Fused f;
+    if (!handle || !sizeInBytes) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    if (cudnnStatus_t e = fusedOf(bnOps, activationDesc, f)) return vgre_dnn::done(__func__, e);
     *sizeInBytes = 0;
-    return CUDNN_STATUS_SUCCESS;
+    return vgre_dnn::done(__func__, shapeOf(mode, xDesc, nullptr, s));
 }
 
-// ── cudnnBatchNormalizationForwardTrainingEx ──────────────────────────────────
-// Extended BN forward: optionally fuses activation (ReLU) after normalisation.
-// bnOps = 0 (BN only), 1 (BN + activation), 2 (BN + add + activation).
-// VGRE implements full per-mode logic; the workspace/reserveSpace are unused.
-static cudnnStatus_t dnnImpl_cudnnBatchNormalizationForwardTrainingEx(
-    cudnnHandle_t handle,
-    cudnnBatchNormMode_t mode,
-    cudnnBatchNormOps_t bnOps,
-    const void* alpha, const void* beta,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    cudnnTensorDescriptor_t zDesc, const void* z,
-    cudnnTensorDescriptor_t yDesc, void* y,
-    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
-    const void* scale, const void* bias,
-    double exponentialAverageFactor,
-    void* resultRunningMean, void* resultRunningVariance,
-    double epsilon,
-    void* resultSaveMean, void* resultSaveInvVariance,
-    cudnnActivationDescriptor_t activationDesc,
-    void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
-    void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
-{
-  VGRE_HOST_ARGS(alpha, beta, x, z, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance);
-    if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
-        bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
-        bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)
-        return CUDNN_STATUS_BAD_PARAM;
-    if (bnOps != CUDNN_BATCHNORM_OPS_BN) {
-        if (!activationDesc) return CUDNN_STATUS_INVALID_VALUE;
-        if (!isValidActivationDescriptor(*static_cast<ActDesc*>(activationDesc)))
-            return CUDNN_STATUS_BAD_PARAM;
-    }
-    // Step 1: run standard BN forward (computes y = BN(x), saves stats).
-    cudnnStatus_t s = cudnnBatchNormalizationForwardTraining(
-        handle, mode, alpha, beta,
-        xDesc, x, yDesc, y,
-        bnScaleBiasMeanVarDesc, scale, bias,
-        exponentialAverageFactor,
-        resultRunningMean, resultRunningVariance,
-        epsilon, resultSaveMean, resultSaveInvVariance);
-    if (s != CUDNN_STATUS_SUCCESS) return s;
-
-    auto* td = static_cast<TensorDesc*>(yDesc);
-    int total = td->n * td->c * td->h * td->w;
-    float* yf = static_cast<float*>(y);
-
-    // Step 2: optional add (bnOps == 2) — y += z element-wise.
-    if ((bnOps == 2) && z && zDesc) {
-        const float* zf = static_cast<const float*>(z);
-        for (int i = 0; i < total; ++i) yf[i] += zf[i];
-    }
-
-    // Step 3: optional activation (bnOps 1 or 2).
-    if (bnOps >= 1 && activationDesc) {
-        auto* act = static_cast<ActDesc*>(activationDesc);
-        for (int i = 0; i < total; ++i) {
-            yf[i] = applyActivation(yf[i], *act);
-        }
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnBatchNormalizationForwardTrainingEx with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
-    cudnnHandle_t handle,
-    cudnnBatchNormMode_t mode,
-    cudnnBatchNormOps_t bnOps,
-    const void* alpha,
-    const void* beta,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t zDesc,
-    const void* z,
-    cudnnTensorDescriptor_t yDesc,
-    void* y,
-    cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
-    const void* scale,
-    const void* bias,
-    double exponentialAverageFactor,
-    void* resultRunningMean,
-    void* resultRunningVariance,
-    double epsilon,
-    void* resultSaveMean,
-    void* resultSaveInvVariance,
-    cudnnActivationDescriptor_t activationDesc,
-    void* workspace,
-    size_t workSpaceSizeInBytes,
-    void* reserveSpace,
-    size_t reserveSpaceSizeInBytes)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bnOps, const void* alpha, const void* beta,
+    const cudnnTensorDescriptor_t xDesc, const void* x, const cudnnTensorDescriptor_t zDesc, const void* z,
+    const cudnnTensorDescriptor_t yDesc, void* y, const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc, const void* bnScale,
+    const void* bnBias, double exponentialAverageFactor, void* resultRunningMean, void* resultRunningVariance, double epsilon,
+    void* resultSaveMean, void* resultSaveInvVariance, cudnnActivationDescriptor_t activationDesc, void* workspace,
+    size_t /*workSpaceSizeInBytes*/, void* reserveSpace, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ARGS(alpha, beta, x, z, y, scale, bias, resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance, workspace, reserveSpace);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    const void* z_s = st.in(zDesc, z);
-    void* y_s = st.out(yDesc, y);
-    const void* scale_s = st.in(bnScaleBiasMeanVarDesc, scale);
-    const void* bias_s = st.in(bnScaleBiasMeanVarDesc, bias);
-    void* resultRunningMean_s = st.out(bnScaleBiasMeanVarDesc, resultRunningMean);
-    void* resultRunningVariance_s = st.out(bnScaleBiasMeanVarDesc, resultRunningVariance);
-    void* resultSaveMean_s = st.out(bnScaleBiasMeanVarDesc, resultSaveMean);
-    void* resultSaveInvVariance_s = st.out(bnScaleBiasMeanVarDesc, resultSaveInvVariance);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnBatchNormalizationForwardTrainingEx(handle, mode, bnOps, alpha, beta, st.view(xDesc), x_s, st.view(zDesc), z_s, st.view(yDesc), y_s, st.view(bnScaleBiasMeanVarDesc), scale_s, bias_s, exponentialAverageFactor, resultRunningMean_s, resultRunningVariance_s, epsilon, resultSaveMean_s, resultSaveInvVariance_s, activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+  VGRE_HOST_ARGS(alpha, beta, x, z, y, bnScale, bnBias, resultRunningMean, resultRunningVariance, resultSaveMean,
+                 resultSaveInvVariance, workspace, reserveSpace);
+    Fused f;
+    if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    if (cudnnStatus_t e = fusedOf(bnOps, activationDesc, f)) return vgre_dnn::done(__func__, e);
+    return vgre_dnn::done(__func__, train(mode, f, alpha, beta, xDesc, x, zDesc, z, yDesc, y, bnScaleBiasMeanVarDesc, bnScale, bnBias,
+                 exponentialAverageFactor,
+                 {resultRunningMean, resultRunningVariance, resultSaveMean, resultSaveInvVariance}, epsilon));
 }
 
-
-// ── cudnnBatchNormalizationBackwardEx ─────────────────────────────────────────
-// Extended BN backward: mirrors ForwardTrainingEx but for gradients.
-// When bnOps >= 1, dz (gradient w.r.t. the skip/z input) is written.
-// The activation backward is applied to dy before entering BN backward.
-static cudnnStatus_t dnnImpl_cudnnBatchNormalizationBackwardEx(
-    cudnnHandle_t handle,
-    cudnnBatchNormMode_t mode,
-    cudnnBatchNormOps_t bnOps,
-    const void* alphaDataDiff, const void* betaDataDiff,
-    const void* alphaParamDiff, const void* betaParamDiff,
-    cudnnTensorDescriptor_t xDesc,   const void* x,
-    cudnnTensorDescriptor_t yDesc,   const void* y,
-    cudnnTensorDescriptor_t dyDesc,  const void* dy,
-    cudnnTensorDescriptor_t dzDesc,  void* dz,
-    cudnnTensorDescriptor_t dxDesc,  void* dx,
-    cudnnTensorDescriptor_t dBnScaleBiasDesc,
-    const void* scale,
-    const void* bias,
-    void* dScale, void* dBias,
-    double epsilon,
-    const void* savedMean, const void* savedInvVariance,
-    cudnnActivationDescriptor_t activationDesc,
-    void* /*workspace*/, size_t /*workSpaceSizeInBytes*/,
-    void* /*reserveSpace*/, size_t /*reserveSpaceSizeInBytes*/)
-{
-  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, scale, bias, dScale, dBias, savedMean, savedInvVariance);
-    if (bnOps != CUDNN_BATCHNORM_OPS_BN &&
-        bnOps != CUDNN_BATCHNORM_OPS_BN_ACTIVATION &&
-        bnOps != CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION)
-        return CUDNN_STATUS_BAD_PARAM;
-    if (bnOps != CUDNN_BATCHNORM_OPS_BN) {
-        if (!activationDesc) return CUDNN_STATUS_INVALID_VALUE;
-        const auto* act = static_cast<const ActDesc*>(activationDesc);
-        if (!isValidActivationDescriptor(*act)) return CUDNN_STATUS_BAD_PARAM;
-        switch (act->mode) {
-        case CUDNN_ACTIVATION_RELU:
-        case CUDNN_ACTIVATION_SIGMOID:
-        case CUDNN_ACTIVATION_TANH:
-        case CUDNN_ACTIVATION_CLIPPED_RELU:
-        case CUDNN_ACTIVATION_ELU:
-        case CUDNN_ACTIVATION_IDENTITY:
-            break;
-        default:
-            // The API only supplies the post-activation output here. Swish,
-            // GELU, Mish, and SELU derivatives require the pre-activation value.
-            return CUDNN_STATUS_NOT_SUPPORTED;
-        }
-    }
-    auto* td = static_cast<TensorDesc*>(xDesc);
-    int total = td->n * td->c * td->h * td->w;
-
-    // Step 1: activation backward — produce d_bn (gradient into BN).
-    // If no activation, d_bn == dy.
-    std::vector<float> d_bn_storage;
-    const float* d_bn = static_cast<const float*>(dy);
-
-    if (bnOps >= 1 && activationDesc && y) {
-        d_bn_storage.resize(static_cast<size_t>(total));
-        const float* yf  = static_cast<const float*>(y);
-        const float* dyf = static_cast<const float*>(dy);
-        auto* act = static_cast<ActDesc*>(activationDesc);
-        for (int i = 0; i < total; ++i) {
-            float v = yf[i], g = dyf[i];
-            switch (act->mode) {
-                case CUDNN_ACTIVATION_RELU:
-                    d_bn_storage[i] = v > 0.f ? g : 0.f; break;
-                case CUDNN_ACTIVATION_TANH:
-                    d_bn_storage[i] = g * (1.f - v * v); break;
-                case CUDNN_ACTIVATION_SIGMOID:
-                    d_bn_storage[i] = g * v * (1.f - v); break;
-                case CUDNN_ACTIVATION_ELU:
-                    d_bn_storage[i] = v >= 0.f ? g : g * (v + static_cast<float>(act->coeff)); break;
-                case CUDNN_ACTIVATION_CLIPPED_RELU:
-                    d_bn_storage[i] = (v > 0.f && v < static_cast<float>(act->coeff)) ? g : 0.f; break;
-                case CUDNN_ACTIVATION_IDENTITY:
-                    d_bn_storage[i] = g; break;
-                default: return CUDNN_STATUS_NOT_SUPPORTED;
-            }
-        }
-        d_bn = d_bn_storage.data();
-    }
-
-    // Step 2: standard BN backward (computes dx, dScale, dBias).
-    // Pass d_bn as the dy parameter (we need a non-const void* cast for the API).
-    cudnnStatus_t s = cudnnBatchNormalizationBackward(
-        handle, mode,
-        alphaDataDiff, betaDataDiff,
-        alphaParamDiff, betaParamDiff,
-        xDesc, x, dyDesc, static_cast<const void*>(d_bn), dxDesc, dx,
-        dBnScaleBiasDesc, scale, dScale, dBias,
-        epsilon, savedMean, savedInvVariance);
-    if (s != CUDNN_STATUS_SUCCESS) return s;
-
-    // Step 3: for bnOps == 2, dz = d_bn (gradient w.r.t. the addend z).
-    if (bnOps == 2 && dz && dzDesc) {
-        float* dzf = static_cast<float*>(dz);
-        for (int i = 0; i < total; ++i) dzf[i] = d_bn[i];
-    }
-
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnBatchNormalizationBackwardEx with its tensors staged (DnnStage): the caller's layouts and types.
 cudnnStatus_t cudnnBatchNormalizationBackwardEx(
-    cudnnHandle_t handle,
-    cudnnBatchNormMode_t mode,
-    cudnnBatchNormOps_t bnOps,
-    const void* alphaDataDiff,
-    const void* betaDataDiff,
-    const void* alphaParamDiff,
-    const void* betaParamDiff,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t yDesc,
-    const void* y,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t dzDesc,
-    void* dz,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx,
-    cudnnTensorDescriptor_t dBnScaleBiasDesc,
-    const void* scale,
-    const void* bias,
-    void* dScale,
-    void* dBias,
-    double epsilon,
-    const void* savedMean,
-    const void* savedInvVariance,
-    cudnnActivationDescriptor_t activationDesc,
-    void* workspace,
-    size_t workSpaceSizeInBytes,
-    void* reserveSpace,
-    size_t reserveSpaceSizeInBytes)
+    cudnnHandle_t handle, cudnnBatchNormMode_t mode, cudnnBatchNormOps_t bnOps, const void* alphaDataDiff,
+    const void* betaDataDiff, const void* alphaParamDiff, const void* betaParamDiff, const cudnnTensorDescriptor_t xDesc,
+    const void* x, const cudnnTensorDescriptor_t yDesc, const void* y, const cudnnTensorDescriptor_t dyDesc, const void* dy,
+    const cudnnTensorDescriptor_t dzDesc, void* dz, const cudnnTensorDescriptor_t dxDesc, void* dx,
+    const cudnnTensorDescriptor_t dBnScaleBiasDesc, const void* bnScale, const void* bnBias, void* dBnScale, void* dBnBias,
+    double epsilon, const void* savedMean, const void* savedInvVariance, cudnnActivationDescriptor_t activationDesc,
+    void* workspace, size_t /*workSpaceSizeInBytes*/, void* reserveSpace, size_t /*reserveSpaceSizeInBytes*/)
 {
-  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, scale, bias, dScale, dBias, savedMean, savedInvVariance, workspace, reserveSpace);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    const void* y_s = st.in(yDesc, y);
-    const void* dy_s = st.in(dyDesc, dy);
-    void* dz_s = st.out(dzDesc, dz);
-    void* dx_s = st.out(dxDesc, dx);
-    const void* scale_s = st.in(dBnScaleBiasDesc, scale);
-    const void* bias_s = st.in(dBnScaleBiasDesc, bias);
-    void* dScale_s = st.out(dBnScaleBiasDesc, dScale);
-    void* dBias_s = st.out(dBnScaleBiasDesc, dBias);
-    const void* savedMean_s = st.in(dBnScaleBiasDesc, savedMean);
-    const void* savedInvVariance_s = st.in(dBnScaleBiasDesc, savedInvVariance);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnBatchNormalizationBackwardEx(handle, mode, bnOps, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, st.view(xDesc), x_s, st.view(yDesc), y_s, st.view(dyDesc), dy_s, st.view(dzDesc), dz_s, st.view(dxDesc), dx_s, st.view(dBnScaleBiasDesc), scale_s, bias_s, dScale_s, dBias_s, epsilon, savedMean_s, savedInvVariance_s, activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes));
+  VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, bnScale, bnBias, dBnScale, dBnBias,
+                 savedMean, savedInvVariance, workspace, reserveSpace);
+    Fused f;
+    if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    if (cudnnStatus_t e = fusedOf(bnOps, activationDesc, f)) return vgre_dnn::done(__func__, e);
+    return vgre_dnn::done(__func__, backward(mode, f, alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, xDesc, x, yDesc, y, dyDesc, dy, dzDesc,
+                    dz, dxDesc, dx, dBnScaleBiasDesc, bnScale, dBnScale, dBnBias, epsilon, savedMean, savedInvVariance));
 }
-
 
 } // extern "C"

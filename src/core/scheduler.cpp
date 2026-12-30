@@ -8,6 +8,8 @@ namespace vgre {
 namespace core {
 
 thread_local int t_workerIdx = -1;
+thread_local Scheduler *t_scheduler = nullptr;         // whose worker or spare this thread is
+thread_local const void *t_streamQueue = nullptr;      // the stream whose task is running here
 
 // ── Helper functions shared across split implementation files ─────────────
 bool Scheduler::enqueueWithWorkerFallback(int workerIdx,
@@ -94,7 +96,7 @@ Scheduler::~Scheduler() {
       // Drain Chase-Lev deque
       while (true) {
         WorkItem *p = nullptr;
-        if (!workerDeques_[i]->pop(p) || !p) break;
+        if (!workerDeques_[i]->steal(p) || !p) break;   // pop() is the owner's alone
         if (p->execute) {
           try { p->execute(); } catch (...) {}
         }
@@ -115,10 +117,15 @@ Scheduler::~Scheduler() {
     }
     // Drain global priority queue
     {
-      std::lock_guard<std::mutex> lk(mutex_);
-      while (!queue_.empty()) {
-        WorkItem qi = std::move(const_cast<WorkItem&>(queue_.top()));
-        queue_.pop();
+      while (true) {
+        WorkItem qi;
+        {
+          // Not held while the item runs: a stream task queues its successor here.
+          std::lock_guard<std::mutex> lk(mutex_);
+          if (queue_.empty()) break;
+          qi = std::move(const_cast<WorkItem&>(queue_.top()));
+          queue_.pop();
+        }
         if (qi.execute) {
           try { qi.execute(); } catch (...) {}
         }
@@ -141,6 +148,9 @@ Scheduler::~Scheduler() {
   // was guarding against was never the actual risk).
   for (auto &w : workers_) {
     if (w.joinable()) w.join();
+  }
+  for (auto &t : spares_) {
+    if (t.joinable()) t.join();
   }
   VGRE_LOG_DEBUG("Scheduler", "Shut down — completed " +
                                   std::to_string(completed_.load()) + " tasks");

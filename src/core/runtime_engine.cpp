@@ -277,7 +277,11 @@ VGREResult RuntimeEngine::shutdown(bool isProcessExit) {
   // This prevents deadlocks where worker threads (completing tasks)
   // need RuntimeEngine::mutex_ while we're holding it during shutdown.
   if (scheduler_) {
-    scheduler_->waitAll();
+    // Bounded: at process exit a kernel that never ends, or an exit() called from a stream
+    // callback, must not keep the process alive.
+    if (!scheduler_->waitAllFor(std::chrono::seconds(Scheduler::onWorkerThread() ? 0 : 30)))
+      VGRE_LOG_WARN("RuntimeEngine", "Shutting down with " +
+                    std::to_string(scheduler_->getPendingTasks()) + " tasks unfinished");
   }
 
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -793,8 +797,7 @@ VGREResult RuntimeEngine::synchronize() {
       return VGREResult::ERR_NOT_INITIALIZED;
     sched = scheduler_;
   }
-  sched->waitAll();
-  return VGREResult::SUCCESS;
+  return sched->waitAll();
 }
 
 VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
@@ -815,8 +818,7 @@ VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
   if (stream != 0) {
     return dev->synchronizeStream(stream);
   }
-  sched->waitStream(stream);
-  return VGREResult::SUCCESS;
+  return sched->waitStream(stream);
 }
 
 VGREResult RuntimeEngine::malloc(size_t size, MemoryHandle &outHandle) {

@@ -9,6 +9,7 @@
 #include "vgre/advanced/adaptive_execution_engine.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "vgre/common/logger.h"
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -16,10 +17,13 @@
 #include <cmath>
 #include <limits>
 #include <algorithm>
+#include <mutex>
+#include <string>
 #include <vector>
 #include <deque>
 #include <random>
 #include "vgre/xla/half.h"
+#include "vgre/core/math/fp_quant_gemm.h"
 // SIMD is RUNTIME-DISPATCHED: the AVX2 Winograd kernel is compiled
 // unconditionally (target attribute) and selected at runtime via CPUID.
 #include "vgre/common/simd_dispatch.h"
@@ -67,73 +71,28 @@ struct VgreDnnTimed {
     }
 };
 
-// ── cuDNN type stubs (no cudnn.h needed) ─────────────────────────────────────
-typedef int    cudnnStatus_t;
-typedef void*  cudnnHandle_t;
-typedef void*  cudnnTensorDescriptor_t;
-typedef void*  cudnnFilterDescriptor_t;
-typedef void*  cudnnConvolutionDescriptor_t;
-typedef void*  cudnnPoolingDescriptor_t;
-typedef void*  cudnnActivationDescriptor_t;
-typedef void*  cudnnDropoutDescriptor_t;
-typedef void*  cudnnRNNDescriptor_t;
-typedef void*  cudnnOpTensorDescriptor_t;
-typedef void*  cudnnReduceTensorDescriptor_t;
-typedef void*  cudnnMultiHeadAttnDescriptor_t;
-typedef void*  cudnnLRNDescriptor_t;
+// The types, enums, handles and signatures are NVIDIA's (vgre/api/cudnn_shim.h, generated from
+// cudnn.h); the descriptors below are the structs the handles point to.
+#include "vgre/api/cudnn_shim.h"
 
-static constexpr cudnnStatus_t CUDNN_STATUS_SUCCESS       = 0;
-static constexpr cudnnStatus_t CUDNN_STATUS_NOT_INITIALIZED = 1;
-static constexpr cudnnStatus_t CUDNN_STATUS_ALLOC_FAILED  = 2;
-static constexpr cudnnStatus_t CUDNN_STATUS_BAD_PARAM      = 3;
-static constexpr cudnnStatus_t CUDNN_STATUS_INTERNAL_ERROR = 4;
-static constexpr cudnnStatus_t CUDNN_STATUS_INVALID_VALUE  = 8;
-static constexpr cudnnStatus_t CUDNN_STATUS_NOT_SUPPORTED  = 9;
-
-// ── Activation modes ─────────────────────────────────────────────────────────
-enum cudnnActivationMode_t {
-    CUDNN_ACTIVATION_SIGMOID      = 0,
-    CUDNN_ACTIVATION_RELU         = 1,
-    CUDNN_ACTIVATION_TANH         = 2,
-    CUDNN_ACTIVATION_CLIPPED_RELU = 3,
-    CUDNN_ACTIVATION_ELU          = 4,
-    CUDNN_ACTIVATION_IDENTITY     = 5,
-    CUDNN_ACTIVATION_SWISH        = 6,
-    CUDNN_ACTIVATION_GELU         = 7,
-    CUDNN_ACTIVATION_SELU         = 8,
-    CUDNN_ACTIVATION_MISH         = 9
+// Every entry point returns through done(): a failure becomes this thread's last error string
+// and the caller's callback (cudnnSetCallback) hears of it, or of the call when it asked for
+// CUDNN_SEV_INFO.
+namespace vgre_dnn {
+struct Callback {
+    std::mutex mu;
+    std::atomic<unsigned> mask{0};   // of the installed callback
+    unsigned setMask = 0;
+    void* udata = nullptr;
+    cudnnCallback_t fptr = nullptr;
 };
-
-enum cudnnPoolingMode_t {
-    CUDNN_POOLING_MAX = 0,
-    CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING = 1,
-    CUDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING = 2,
-    CUDNN_POOLING_MAX_DETERMINISTIC = 3
-};
-
-enum cudnnDataType_t {
-    CUDNN_DATA_FLOAT  = 0,
-    CUDNN_DATA_DOUBLE = 1,
-    CUDNN_DATA_HALF   = 2,
-    CUDNN_DATA_INT8   = 3,
-    CUDNN_DATA_INT32  = 4,
-    CUDNN_DATA_INT8x4 = 5,
-    CUDNN_DATA_UINT8  = 6,
-    CUDNN_DATA_UINT8x4= 7,
-    CUDNN_DATA_INT8x32= 8,
-    CUDNN_DATA_BFLOAT16= 9,
-    CUDNN_DATA_INT64  = 10
-};
-
-enum cudnnTensorFormat_t {
-    CUDNN_TENSOR_NCHW = 0,
-    CUDNN_TENSOR_NHWC = 1
-};
-
-enum cudnnNanPropagation_t {
-    CUDNN_NOT_PROPAGATE_NAN = 0,
-    CUDNN_PROPAGATE_NAN = 1
-};
+Callback& callback();
+std::string& lastError();
+cudnnStatus_t report(const char* fn, cudnnStatus_t s);
+inline cudnnStatus_t done(const char* fn, cudnnStatus_t s) {
+    return s == CUDNN_STATUS_SUCCESS && callback().mask.load(std::memory_order_relaxed) == 0 ? s : report(fn, s);
+}
+}  // namespace vgre_dnn
 
 static inline bool isSupportedActivationMode(cudnnActivationMode_t mode) {
     switch (mode) {
@@ -158,15 +117,6 @@ static inline bool isSupportedNanPropagation(cudnnNanPropagation_t mode) {
 }
 
 // ── INT8 quantization helpers ─────────────────────────────────────────────────
-static inline float vgre_dequant_i8(int8_t v, float scale) {
-    return static_cast<float>(v) * scale;
-}
-static inline int8_t vgre_quant_f32_to_i8(float v, float inv_scale) {
-    float q = v * inv_scale;
-    if (q >  127.f) q =  127.f;
-    if (q < -128.f) q = -128.f;
-    return static_cast<int8_t>(std::round(q));
-}
 static inline int8_t vgre_round_sat_i8(float value) {
     if (std::isnan(value)) return 0;
     value = std::min(std::max(value, -128.0f), 127.0f);
@@ -179,7 +129,7 @@ static inline int8_t vgre_round_sat_i8(float value) {
 // strides are the tensor as set (strides in elements); nbDims 0 is the packed NCHW tensor
 // n, c, h, w (descriptors built inside the shim).
 static constexpr int kDnnDimMax = 8;
-struct TensorDesc {
+struct cudnnTensorStruct {
     int n, c, h, w;
     cudnnDataType_t dtype;
     cudnnTensorFormat_t fmt;
@@ -187,70 +137,109 @@ struct TensorDesc {
     int dims[kDnnDimMax] = {0};
     int strides[kDnnDimMax] = {0};
 };
+using TensorDesc = cudnnTensorStruct;
 // k, c, r, s: the 4-d view (r the product of the spatial dims but the last). nbDims / dims are
 // the filter as set, K and C first then the spatial dims; fmt NHWC stores it K, spatial, C.
-struct FilterDesc {
+struct cudnnFilterStruct {
     int k, c, r, s;
     cudnnDataType_t dtype;
     cudnnTensorFormat_t fmt = CUDNN_TENSOR_NCHW;
     int nbDims = 0;
     int dims[kDnnDimMax] = {0};
 };
+using FilterDesc = cudnnFilterStruct;
 // The 2-d fields are what the 2-d operations read; nbSpatial / pad / str / dil hold every
 // spatial dim as set (2 or 3 of them; for 2 they equal the 2-d fields).
-struct ConvDesc {
+struct cudnnConvolutionStruct {
     int pad_h = 0, pad_w = 0, str_h = 1, str_w = 1, dil_h = 1, dil_w = 1;
     int groupCount = 1;
-    int mathType   = 0; // 0 = CUDNN_DEFAULT_MATH
-    int mode       = 1; // 0 = CUDNN_CONVOLUTION (filter flipped), 1 = CUDNN_CROSS_CORRELATION
+    cudnnMathType_t mathType = CUDNN_DEFAULT_MATH;
+    cudnnReorderType_t reorder = CUDNN_DEFAULT_REORDER;
+    cudnnConvolutionMode_t mode = CUDNN_CROSS_CORRELATION;   // CUDNN_CONVOLUTION: the filter flipped
     cudnnDataType_t computeType = CUDNN_DATA_FLOAT;
     int nbSpatial = 2;
     int pad[3] = {0, 0, 0}, str[3] = {1, 1, 1}, dil[3] = {1, 1, 1};
 };
-struct PoolDesc {
+using ConvDesc = cudnnConvolutionStruct;
+struct cudnnPoolingStruct {
     cudnnPoolingMode_t mode;
     int win_h, win_w, pad_h, pad_w, str_h, str_w;
     cudnnNanPropagation_t nanOpt = CUDNN_NOT_PROPAGATE_NAN;
     int nbSpatial = 2;
     int win[3] = {1, 1, 1}, pad[3] = {0, 0, 0}, str[3] = {1, 1, 1};
 };
-struct ActDesc {
+using PoolDesc = cudnnPoolingStruct;
+struct cudnnActivationStruct {
     cudnnActivationMode_t mode = static_cast<cudnnActivationMode_t>(-1);
     cudnnNanPropagation_t nanOpt = CUDNN_NOT_PROPAGATE_NAN;
     double coeff = 0.0;
+    double swishBeta = 1.0;
     bool initialized = false;
 };
+using ActDesc = cudnnActivationStruct;
 
 static inline bool isValidActivationDescriptor(const ActDesc& act) {
     return act.initialized && isSupportedActivationMode(act.mode) &&
            isSupportedNanPropagation(act.nanOpt);
 }
-// The mask comes from a counter-based hash of the seed (cudnn_dropout.cpp), so the only RNG
-// state is the seed: cudnnSetDropoutDescriptor writes it into the caller's `states` buffer
-// (kDropoutStatesBytes, from cudnnDropoutGetStatesSize) and cudnnRestoreDropoutDescriptor
-// reads it back, as cuDNN restores a generator from saved states. The caller owns `states`.
-// Forward and backward use the seed kept here and never touch `states`.
-struct DropoutDesc {
+// The mask comes from a counter-based hash (splitmix64) of the seed and the number of draws made
+// from the generator, so every forward call gets a new mask, as cuDNN's generator does. The
+// state is in the caller's `states` buffer (cudnnSetDropoutDescriptor writes it there,
+// cudnnRestoreDropoutDescriptor continues from it, and descriptors over one buffer share it);
+// a descriptor without a buffer keeps it itself. The caller owns `states`.
+struct cudnnDropoutStruct {
     float dropout = 0.0f;
     unsigned long long seed = 0;
+    unsigned long long draws = 0;
     void* states = nullptr;
     size_t statesSize = 0;
 };
-static constexpr size_t kDropoutStatesBytes = 16;                    // magic, seed
+using DropoutDesc = cudnnDropoutStruct;
+static constexpr size_t kDropoutStatesBytes = 24;                    // magic, seed, draws
 static constexpr unsigned long long kDropoutStatesMagic = 0x5647524544524f50ULL;   // "VGREDROP"
-struct HandleCtx {
-    void* stream   = nullptr;
+
+static inline uint64_t dnnSplitmix64(uint64_t x) {   // Steele, Lea, Flood 2014
+    x += 0x9e3779b97f4a7c15ULL;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+// One draw of a mask: keep(i) is true with probability 1 - dropout, independently per element.
+struct DnnDropoutMask {
+    uint64_t key = 0;
+    double p = 0.0;
+    bool keep(uint64_t i) const {
+        return p <= 0.0 || static_cast<double>(dnnSplitmix64(key + i * 0x9e3779b97f4a7c15ULL) >> 11) * 0x1p-53 >= p;
+    }
+    double scale() const { return p >= 1.0 ? 0.0 : 1.0 / (1.0 - p); }
+};
+// The generator's next mask; advances its state.
+static inline DnnDropoutMask dnnNextMask(DropoutDesc* d) {
+    DnnDropoutMask m;
+    if (!d) return m;
+    unsigned long long w[3] = {kDropoutStatesMagic, d->seed, d->draws};
+    if (d->states) std::memcpy(w, d->states, sizeof w);
+    m.key = dnnSplitmix64(w[1] ^ dnnSplitmix64(w[2]));
+    m.p = d->dropout;
+    d->draws = ++w[2];
+    if (d->states) std::memcpy(d->states, w, sizeof w);
+    return m;
+}
+struct cudnnContext {
+    cudaStream_t stream = nullptr;
     int   deviceId = 0;
     bool  deterministicAlgorithms = false;
 };
+using HandleCtx = cudnnContext;
 
 // ── Tensor layouts and data types ─────────────────────────────────────────────
 static inline size_t dnnTypeSize(cudnnDataType_t t) {
     switch (t) {
-    case CUDNN_DATA_FLOAT: case CUDNN_DATA_INT32: return 4;
+    case CUDNN_DATA_FLOAT: case CUDNN_DATA_INT32: case CUDNN_DATA_UINT32: return 4;
     case CUDNN_DATA_DOUBLE: case CUDNN_DATA_INT64: return 8;
     case CUDNN_DATA_HALF: case CUDNN_DATA_BFLOAT16: return 2;
-    case CUDNN_DATA_INT8: case CUDNN_DATA_UINT8: return 1;
+    case CUDNN_DATA_INT8: case CUDNN_DATA_UINT8: case CUDNN_DATA_BOOLEAN: return 1;
+    case CUDNN_DATA_FP8_E4M3: case CUDNN_DATA_FP8_E5M2: return 1;
     case CUDNN_DATA_INT8x4: case CUDNN_DATA_UINT8x4: return 4;
     case CUDNN_DATA_INT8x32: return 32;
     default: return 0;
@@ -262,7 +251,11 @@ static inline size_t dnnTypeSize(cudnnDataType_t t) {
 static inline cudnnStatus_t dnnSetTensor(TensorDesc* t, cudnnDataType_t dt, cudnnTensorFormat_t fmt,
                                          int nb, const int* dims, const int* strides) {
     if (!t || !dims || nb < 3 || nb > kDnnDimMax || dnnTypeSize(dt) == 0) return CUDNN_STATUS_BAD_PARAM;
-    if (fmt != CUDNN_TENSOR_NCHW && fmt != CUDNN_TENSOR_NHWC) return CUDNN_STATUS_NOT_SUPPORTED;
+    if (fmt != CUDNN_TENSOR_NCHW && fmt != CUDNN_TENSOR_NHWC && fmt != CUDNN_TENSOR_NCHW_VECT_C)
+        return CUDNN_STATUS_NOT_SUPPORTED;
+    // NCHW_VECT_C: C counts vectors, whose length is in the type (INT8x4, UINT8x4, INT8x32)
+    if (fmt == CUDNN_TENSOR_NCHW_VECT_C && dt != CUDNN_DATA_INT8x4 && dt != CUDNN_DATA_UINT8x4 && dt != CUDNN_DATA_INT8x32)
+        return CUDNN_STATUS_BAD_PARAM;
     long long elems = 1;
     for (int i = 0; i < nb; ++i) {
         if (dims[i] <= 0 || (strides && strides[i] <= 0)) return CUDNN_STATUS_BAD_PARAM;
@@ -313,13 +306,35 @@ static inline bool dnnTensorPacked(const TensorDesc* t) {
     return true;
 }
 
-// One element as double, and back (rounded to the type), for the types the stage converts.
+// The channels in one element of a vector type (NCHW_VECT_C), 1 for the others.
+static inline int dnnVectorLength(cudnnDataType_t t) {
+    return t == CUDNN_DATA_INT8x4 || t == CUDNN_DATA_UINT8x4 ? 4 : t == CUDNN_DATA_INT8x32 ? 32 : 1;
+}
+static inline bool dnnIsFloatType(cudnnDataType_t t) {
+    return t == CUDNN_DATA_FLOAT || t == CUDNN_DATA_DOUBLE || t == CUDNN_DATA_HALF || t == CUDNN_DATA_BFLOAT16 ||
+           t == CUDNN_DATA_FP8_E4M3 || t == CUDNN_DATA_FP8_E5M2;
+}
+// v rounded to the nearest integer (ties to even) within [lo, hi]; a NaN becomes 0.
+static inline double dnnRoundTo(double v, double lo, double hi) {
+    if (std::isnan(v)) return 0.0;
+    return std::min(std::max(std::nearbyint(v), lo), hi);
+}
+// One value as double, and back, rounded to the type (integers saturate). i counts values:
+// a vector type's element i / 4 or i / 32.
 static inline double dnnLoad(cudnnDataType_t t, const void* base, long long i) {
     switch (t) {
     case CUDNN_DATA_FLOAT: return static_cast<const float*>(base)[i];
     case CUDNN_DATA_DOUBLE: return static_cast<const double*>(base)[i];
     case CUDNN_DATA_HALF: return vgre::xla::f16_to_f32(static_cast<const uint16_t*>(base)[i]);
     case CUDNN_DATA_BFLOAT16: return vgre::xla::bf16_to_f32(static_cast<const uint16_t*>(base)[i]);
+    case CUDNN_DATA_INT8: case CUDNN_DATA_INT8x4: case CUDNN_DATA_INT8x32: return static_cast<const int8_t*>(base)[i];
+    case CUDNN_DATA_UINT8: case CUDNN_DATA_UINT8x4: return static_cast<const uint8_t*>(base)[i];
+    case CUDNN_DATA_INT32: return static_cast<const int32_t*>(base)[i];
+    case CUDNN_DATA_UINT32: return static_cast<const uint32_t*>(base)[i];
+    case CUDNN_DATA_INT64: return static_cast<double>(static_cast<const int64_t*>(base)[i]);
+    case CUDNN_DATA_BOOLEAN: return static_cast<const uint8_t*>(base)[i] ? 1.0 : 0.0;
+    case CUDNN_DATA_FP8_E4M3: return vgre::quant::e4m3_to_f32(static_cast<const uint8_t*>(base)[i]);
+    case CUDNN_DATA_FP8_E5M2: return vgre::quant::e5m2_to_f32(static_cast<const uint8_t*>(base)[i]);
     default: return 0.0;
     }
 }
@@ -329,6 +344,17 @@ static inline void dnnStore(cudnnDataType_t t, void* base, long long i, double v
     case CUDNN_DATA_DOUBLE: static_cast<double*>(base)[i] = v; break;
     case CUDNN_DATA_HALF: static_cast<uint16_t*>(base)[i] = vgre::xla::f32_to_f16(static_cast<float>(v)); break;
     case CUDNN_DATA_BFLOAT16: static_cast<uint16_t*>(base)[i] = vgre::xla::f32_to_bf16(static_cast<float>(v)); break;
+    case CUDNN_DATA_INT8: case CUDNN_DATA_INT8x4: case CUDNN_DATA_INT8x32:
+        static_cast<int8_t*>(base)[i] = static_cast<int8_t>(dnnRoundTo(v, -128.0, 127.0)); break;
+    case CUDNN_DATA_UINT8: case CUDNN_DATA_UINT8x4:
+        static_cast<uint8_t*>(base)[i] = static_cast<uint8_t>(dnnRoundTo(v, 0.0, 255.0)); break;
+    case CUDNN_DATA_INT32: static_cast<int32_t*>(base)[i] = static_cast<int32_t>(dnnRoundTo(v, -2147483648.0, 2147483647.0)); break;
+    case CUDNN_DATA_UINT32: static_cast<uint32_t*>(base)[i] = static_cast<uint32_t>(dnnRoundTo(v, 0.0, 4294967295.0)); break;
+    case CUDNN_DATA_INT64:   // the largest double below 2^63
+        static_cast<int64_t*>(base)[i] = static_cast<int64_t>(dnnRoundTo(v, -9223372036854775808.0, 9223372036854774784.0)); break;
+    case CUDNN_DATA_BOOLEAN: static_cast<uint8_t*>(base)[i] = v != 0.0; break;
+    case CUDNN_DATA_FP8_E4M3: static_cast<uint8_t*>(base)[i] = vgre::quant::f32_to_e4m3(static_cast<float>(v)); break;
+    case CUDNN_DATA_FP8_E5M2: static_cast<uint8_t*>(base)[i] = vgre::quant::f32_to_e5m2(static_cast<float>(v)); break;
     default: break;
     }
 }
@@ -499,7 +525,7 @@ private:
     std::deque<Buf> bufs_;
 };
 
-// ── N-d (3 spatial dims) convolution and pooling ───────────────────────────────
+// ── Convolution over 3 spatial dims ───────────────────────────────────────────
 // On packed float tensors N, C, D, H, W (as DnnStage hands them over), filters K, C/groups,
 // T, R, S; cross-correlation (a CUDNN_CONVOLUTION's filter comes flipped from the stage).
 // dst = alpha * result + beta * dst, as everywhere in cuDNN.
@@ -610,102 +636,14 @@ static inline cudnnStatus_t dnnConvNdBackwardFilter(const void* alpha, const voi
     return CUDNN_STATUS_SUCCESS;
 }
 
-// 3-d pooling: fn(output index, window's input indices) per output; `cnt` the divisor of an
-// average (the in-bounds taps, or every tap within the padded tensor).
-template <typename F>
-static inline cudnnStatus_t dnnPool3Windows(const PoolDesc* p, const DnnShape3& x, const DnnShape3& y, F&& fn) {
-    const int in[3] = {x.d, x.h, x.w}, out[3] = {y.d, y.h, y.w};
-    for (int i = 0; i < 3; ++i)
-        if (out[i] != (in[i] + 2 * p->pad[i] - p->win[i]) / p->str[i] + 1) return CUDNN_STATUS_BAD_PARAM;
-    if (y.n != x.n || y.c != x.c) return CUDNN_STATUS_BAD_PARAM;
-    std::vector<size_t> taps;
-    for (int n = 0; n < x.n; ++n)
-    for (int c = 0; c < x.c; ++c)
-    for (int od = 0; od < y.d; ++od)
-    for (int oh = 0; oh < y.h; ++oh)
-    for (int ow = 0; ow < y.w; ++ow) {
-        taps.clear();
-        int padded = 0;
-        for (int t = 0; t < p->win[0]; ++t)
-        for (int r = 0; r < p->win[1]; ++r)
-        for (int s = 0; s < p->win[2]; ++s) {
-            const int id = od * p->str[0] - p->pad[0] + t, ih = oh * p->str[1] - p->pad[1] + r,
-                      iw = ow * p->str[2] - p->pad[2] + s;
-            if (id < -p->pad[0] || id >= x.d + p->pad[0] || ih < -p->pad[1] || ih >= x.h + p->pad[1] ||
-                iw < -p->pad[2] || iw >= x.w + p->pad[2]) continue;   // beyond the padding
-            ++padded;
-            if (id < 0 || id >= x.d || ih < 0 || ih >= x.h || iw < 0 || iw >= x.w) continue;
-            taps.push_back(((((size_t)n * x.c + c) * x.d + id) * x.h + ih) * x.w + iw);
-        }
-        const size_t yi = ((((size_t)n * y.c + c) * y.d + od) * y.h + oh) * y.w + ow;
-        const int cnt = p->mode == CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING ? padded : (int)taps.size();
-        fn(yi, taps, cnt);
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-static inline bool dnnPoolIsMax(const PoolDesc* p) {
-    return p->mode == CUDNN_POOLING_MAX || p->mode == CUDNN_POOLING_MAX_DETERMINISTIC;
-}
-// The window's maximum: its first, as the 2-d pooling; a NaN wins under CUDNN_PROPAGATE_NAN.
-static inline size_t dnnPoolArgMax(const PoolDesc* p, const float* xf, const std::vector<size_t>& taps) {
-    size_t best = taps[0];
-    for (size_t i = 1; i < taps.size(); ++i) {
-        const float v = xf[taps[i]], m = xf[best];
-        if (p->nanOpt == CUDNN_PROPAGATE_NAN && std::isnan(m)) break;
-        if (v > m || (p->nanOpt == CUDNN_PROPAGATE_NAN && std::isnan(v))) best = taps[i];
-    }
-    return best;
-}
-static inline cudnnStatus_t dnnPoolNdForward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t xd,
-                                             const void* x, const void* beta, cudnnTensorDescriptor_t yd, void* y) {
-    DnnShape3 xs, ys;
-    if (!alpha || !beta || !x || !y || !dnnShape3(xd, xs) || !dnnShape3(yd, ys)) return CUDNN_STATUS_BAD_PARAM;
-    if (static_cast<const TensorDesc*>(xd)->dtype != CUDNN_DATA_FLOAT) return CUDNN_STATUS_NOT_SUPPORTED;
-    const float* xf = static_cast<const float*>(x);
-    std::vector<float> r((size_t)ys.n * ys.c * ys.d * ys.h * ys.w, 0.0f);
-    const cudnnStatus_t st = dnnPool3Windows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int cnt) {
-        if (taps.empty()) return;
-        if (dnnPoolIsMax(p)) { r[yi] = xf[dnnPoolArgMax(p, xf, taps)]; return; }
-        float s = 0.0f;
-        for (size_t t : taps) s += xf[t];
-        r[yi] = s / static_cast<float>(cnt);
-    });
-    if (st != CUDNN_STATUS_SUCCESS) return st;
-    dnnBlend(static_cast<float*>(y), r.data(), r.size(), alpha, beta);
-    return CUDNN_STATUS_SUCCESS;
-}
-static inline cudnnStatus_t dnnPoolNdBackward(const PoolDesc* p, const void* alpha, cudnnTensorDescriptor_t yd,
-                                              const void* y, cudnnTensorDescriptor_t dyd, const void* dy,
-                                              cudnnTensorDescriptor_t xd, const void* x, const void* beta,
-                                              cudnnTensorDescriptor_t dxd, void* dx) {
-    DnnShape3 xs, ys, dys, dxs;
-    if (!alpha || !beta || !y || !dy || !x || !dx || !dnnShape3(xd, xs) || !dnnShape3(yd, ys) ||
-        !dnnShape3(dyd, dys) || !dnnShape3(dxd, dxs))
-        return CUDNN_STATUS_BAD_PARAM;
-    if (static_cast<const TensorDesc*>(xd)->dtype != CUDNN_DATA_FLOAT) return CUDNN_STATUS_NOT_SUPPORTED;
-    if (std::memcmp(&ys, &dys, sizeof ys) || std::memcmp(&xs, &dxs, sizeof xs)) return CUDNN_STATUS_BAD_PARAM;
-    const float* xf = static_cast<const float*>(x); const float* dyf = static_cast<const float*>(dy);
-    std::vector<float> r((size_t)xs.n * xs.c * xs.d * xs.h * xs.w, 0.0f);
-    const cudnnStatus_t st = dnnPool3Windows(p, xs, ys, [&](size_t yi, const std::vector<size_t>& taps, int cnt) {
-        if (taps.empty()) return;
-        if (dnnPoolIsMax(p)) { r[dnnPoolArgMax(p, xf, taps)] += dyf[yi]; return; }
-        for (size_t t : taps) r[t] += dyf[yi] / static_cast<float>(cnt);
-    });
-    if (st != CUDNN_STATUS_SUCCESS) return st;
-    dnnBlend(static_cast<float*>(dx), r.data(), r.size(), alpha, beta);
-    return CUDNN_STATUS_SUCCESS;
-}
-
 // ── LRN descriptor ───────────────────────────────────────────────────────────
-enum cudnnLRNMode_t {
-    CUDNN_LRN_CROSS_CHANNEL_DIM1 = 0
-};
-struct LRNDesc {
+struct cudnnLRNStruct {
     unsigned lrnN;
     double   lrnAlpha;
     double   lrnBeta;
     double   lrnK;
 };
+using LRNDesc = cudnnLRNStruct;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 static inline float applyActivation(float x, const ActDesc& act) {
@@ -719,7 +657,7 @@ static inline float applyActivation(float x, const ActDesc& act) {
     case CUDNN_ACTIVATION_CLIPPED_RELU: return std::min(std::max(x, 0.f), (float)act.coeff);
     case CUDNN_ACTIVATION_ELU:          return x > 0.f ? x : (float)(act.coeff * (expf(x) - 1.f));
     case CUDNN_ACTIVATION_IDENTITY:     return x;
-    case CUDNN_ACTIVATION_SWISH:        return x / (1.f + expf(-x));
+    case CUDNN_ACTIVATION_SWISH:        return x / (1.f + expf(-static_cast<float>(act.swishBeta) * x));
     case CUDNN_ACTIVATION_GELU: {
         // GELU(x) = x Φ(x) = x/2 · (1 + erf(x/√2)).
         if (std::isinf(x)) return x > 0.f ? x : 0.0f;
@@ -1112,263 +1050,117 @@ static inline float applyActivationDerivative(float x, float y, const ActDesc& a
     }
 }
 
-// ── Convolution algorithm enums ─────────────────────────────────────────────
-enum cudnnConvolutionFwdAlgo_t {
-    CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM         = 0,
-    CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM = 1,
-    CUDNN_CONVOLUTION_FWD_ALGO_GEMM                  = 2,
-    CUDNN_CONVOLUTION_FWD_ALGO_DIRECT                = 3,
-    CUDNN_CONVOLUTION_FWD_ALGO_FFT                   = 4,
-    CUDNN_CONVOLUTION_FWD_ALGO_WINOGRAD              = 6
-};
-
-struct cudnnConvolutionFwdAlgoPerf_t {
-    cudnnConvolutionFwdAlgo_t algo;
-    cudnnStatus_t             status;
-    float                     time;
-    size_t                    memory;
-    int                       mathType;
-    int                       reserved[3];
-};
-
-enum cudnnConvolutionBwdDataAlgo_t {
-    CUDNN_CONVOLUTION_BWD_DATA_ALGO_0 = 0,
-    CUDNN_CONVOLUTION_BWD_DATA_ALGO_1 = 1,
-    CUDNN_CONVOLUTION_BWD_DATA_ALGO_FFT = 2,
-    CUDNN_CONVOLUTION_BWD_DATA_ALGO_FFT_TILING = 3,
-    CUDNN_CONVOLUTION_BWD_DATA_ALGO_WINOGRAD = 4
-};
-
-struct cudnnConvolutionBwdDataAlgoPerf_t {
-    cudnnConvolutionBwdDataAlgo_t algo;
-    cudnnStatus_t status;
-    float time;
-    size_t memory;
-    int mathType;
-    int reserved[3];
-};
-
-enum cudnnConvolutionBwdFilterAlgo_t {
-    CUDNN_CONVOLUTION_BWD_FILTER_ALGO_0 = 0,
-    CUDNN_CONVOLUTION_BWD_FILTER_ALGO_1 = 1,
-    CUDNN_CONVOLUTION_BWD_FILTER_ALGO_FFT = 2,
-    CUDNN_CONVOLUTION_BWD_FILTER_ALGO_3 = 3,
-    CUDNN_CONVOLUTION_BWD_FILTER_ALGO_WINOGRAD = 4
-};
-
-struct cudnnConvolutionBwdFilterAlgoPerf_t {
-    cudnnConvolutionBwdFilterAlgo_t algo;
-    cudnnStatus_t status;
-    float time;
-    size_t memory;
-    int mathType;
-    int reserved[3];
-};
-
-// ── Batch Normalization mode ──────────────────────────────────────────────────
-enum cudnnBatchNormMode_t {
-    CUDNN_BATCHNORM_PER_ACTIVATION = 0,
-    CUDNN_BATCHNORM_SPATIAL        = 1
-};
-
-// cudnnBatchNormOps_t: operation mode for BN-Ex fused variants (cuDNN 7.4+)
-enum cudnnBatchNormOps_t {
-    CUDNN_BATCHNORM_OPS_BN             = 0,  // BN only (no activation)
-    CUDNN_BATCHNORM_OPS_BN_ACTIVATION  = 1,  // BN followed by activation
-    CUDNN_BATCHNORM_OPS_BN_ADD_ACTIVATION = 2 // BN + elementwise add + activation
-};
-
-// ── Normalization (cuDNN 8.5+) ────────────────────────────────────────────────
-enum cudnnNormMode_t {
-    CUDNN_NORM_PER_ACTIVATION = 0,  // layer norm: per element scale/bias
-    CUDNN_NORM_PER_CHANNEL    = 1,  // batch norm: per channel (reuses BN path)
-    CUDNN_NORM_RMS_LAYER      = 2   // RMSNorm: normalise by root-mean-square (LLaMA/Gemma)
-};
-enum cudnnNormAlgo_t {
-    CUDNN_NORM_ALGO_STANDARD   = 0,
-    CUDNN_NORM_ALGO_PERSIST    = 1
-};
-enum cudnnNormOps_t {
-    CUDNN_NORM_OPS_NORM        = 0,
-    CUDNN_NORM_OPS_NORM_ACTIVATION = 1,
-    CUDNN_NORM_OPS_NORM_ADD_ACTIVATION = 2
-};
-
-// ── OpTensor ─────────────────────────────────────────────────────────────────
-enum cudnnOpTensorOp_t {
-    CUDNN_OP_TENSOR_ADD = 0,
-    CUDNN_OP_TENSOR_MUL = 1,
-    CUDNN_OP_TENSOR_MIN = 2,
-    CUDNN_OP_TENSOR_MAX = 3,
-    CUDNN_OP_TENSOR_SQRT = 4,
-    CUDNN_OP_TENSOR_NOT = 5
-};
-
-struct OpTensorDesc {
+// ── OpTensor / ReduceTensor ──────────────────────────────────────────────────
+struct cudnnOpTensorStruct {
     cudnnOpTensorOp_t op;
     cudnnDataType_t compType;
     cudnnNanPropagation_t nanOpt;
 };
+using OpTensorDesc = cudnnOpTensorStruct;
 
-// ── ReduceTensor ─────────────────────────────────────────────────────────────
-enum cudnnReduceTensorOp_t {
-    CUDNN_REDUCE_TENSOR_ADD = 0,
-    CUDNN_REDUCE_TENSOR_MUL = 1,
-    CUDNN_REDUCE_TENSOR_MIN = 2,
-    CUDNN_REDUCE_TENSOR_MAX = 3,
-    CUDNN_REDUCE_TENSOR_AMAX = 4,
-    CUDNN_REDUCE_TENSOR_AVG = 5,
-    CUDNN_REDUCE_TENSOR_NORM1 = 6,
-    CUDNN_REDUCE_TENSOR_NORM2 = 7
-};
-
-struct ReduceTensorDesc {
+struct cudnnReduceTensorStruct {
     cudnnReduceTensorOp_t op;
     cudnnDataType_t compType;
     cudnnNanPropagation_t nanOpt;
+    cudnnReduceTensorIndices_t indices;
+    cudnnIndicesType_t indicesType;
 };
+using ReduceTensorDesc = cudnnReduceTensorStruct;
 
-// ── RNN enums ────────────────────────────────────────────────────────────────
-enum cudnnRNNInputMode_t {
-    CUDNN_LINEAR_INPUT = 0,
-    CUDNN_SKIP_INPUT = 1
+// ── RNN ──────────────────────────────────────────────────────────────────────
+struct cudnnRNNStruct {
+    cudnnRNNAlgo_t algo = CUDNN_RNN_ALGO_STANDARD;
+    cudnnRNNMode_t mode = CUDNN_RNN_RELU;
+    cudnnRNNBiasMode_t biasMode = CUDNN_RNN_DOUBLE_BIAS;
+    cudnnDirectionMode_t dirMode = CUDNN_UNIDIRECTIONAL;
+    cudnnRNNInputMode_t inputMode = CUDNN_LINEAR_INPUT;
+    cudnnDataType_t dataType = CUDNN_DATA_FLOAT;
+    cudnnDataType_t mathPrec = CUDNN_DATA_FLOAT;
+    cudnnMathType_t mathType = CUDNN_DEFAULT_MATH;
+    int inputSize = 0;               // 0: a legacy descriptor, which takes it from x
+    int hiddenSize = 0;
+    int projSize = 0;                // LSTM: the output's size when it is projected (0 or hiddenSize: not)
+    int numLayers = 0;
+    cudnnDropoutDescriptor_t dropoutDesc = nullptr;
+    unsigned auxFlags = 0;
+    cudnnRNNClipMode_t clipMode = CUDNN_RNN_CLIP_NONE;
+    cudnnNanPropagation_t clipNanOpt = CUDNN_NOT_PROPAGATE_NAN;
+    double lclip = 0.0, rclip = 0.0;
+    bool peephole = false;           // VGRE's extension (cudnnRNNSetPeephole): LSTM peephole weights
 };
-enum cudnnDirectionMode_t {
-    CUDNN_UNIDIRECTIONAL = 0,
-    CUDNN_BIDIRECTIONAL = 1
-};
-enum cudnnRNNMode_t {
-    CUDNN_RNN_RELU = 0,
-    CUDNN_RNN_TANH = 1,
-    CUDNN_LSTM = 2,
-    CUDNN_GRU = 3
-};
+using RNNDesc = cudnnRNNStruct;
 
-struct RNNDesc {
-    int hiddenSize;
-    int numLayers;
-    cudnnRNNMode_t mode;
-    cudnnDropoutDescriptor_t dropoutDesc;
-    int inputSize;
-    bool peephole = false;  // QUEUE-38: LSTM peephole connections
-};
-
-// ── Attention enums ──────────────────────────────────────────────────────────
-enum cudnnMultiHeadAttnMode_t {
-    CUDNN_MHA_MODE_SCALE_DOT_PRODUCT = 0
-};
-
-struct MultiHeadAttnDesc {
-    int numHeads;
-    int headDim;
-    int modelDim;
-    int seqLen;
-    int batchSize;
-    float scaling;
-    const void* cachedWeights = nullptr;  // cached from most recent Forward call
-};
-
-// ── Pointwise operation modes (cudnnPointwiseMode_t) ─────────────────────────
-// Used by CUDNN_BACKEND_OPERATION_POINTWISE_DESCRIPTOR and
-// CUDNN_BACKEND_POINTWISE_DESCRIPTOR (the mode sub-descriptor).
-enum cudnnPointwiseMode_t {
-    CUDNN_POINTWISE_ADD           = 0,   // binary: Y = alpha1*X + alpha2*B
-    CUDNN_POINTWISE_MUL           = 1,   // binary: Y = alpha1*X * alpha2*B
-    CUDNN_POINTWISE_MIN           = 2,
-    CUDNN_POINTWISE_MAX           = 3,
-    CUDNN_POINTWISE_SQRT          = 4,   // unary
-    CUDNN_POINTWISE_RELU_FWD      = 5,
-    CUDNN_POINTWISE_TANH_FWD      = 6,
-    CUDNN_POINTWISE_SIGMOID_FWD   = 7,
-    CUDNN_POINTWISE_ELU_FWD       = 8,
-    CUDNN_POINTWISE_GELU_FWD      = 9,
-    CUDNN_POINTWISE_SOFTPLUS_FWD  = 10,
-    CUDNN_POINTWISE_SWISH_FWD     = 11,
-    CUDNN_POINTWISE_RELU_BWD      = 12,
-    CUDNN_POINTWISE_TANH_BWD      = 13,
-    CUDNN_POINTWISE_SIGMOID_BWD   = 14,
-    CUDNN_POINTWISE_ELU_BWD       = 15,
-    CUDNN_POINTWISE_GELU_BWD      = 16,
-    CUDNN_POINTWISE_SOFTPLUS_BWD  = 17,
-    CUDNN_POINTWISE_SWISH_BWD     = 18,
-    CUDNN_POINTWISE_DIV           = 19,
-    CUDNN_POINTWISE_ADD_SQUARE    = 20,
-    CUDNN_POINTWISE_EXP           = 21,
-    CUDNN_POINTWISE_LOG           = 22,
-    CUDNN_POINTWISE_NEG           = 23,
-    CUDNN_POINTWISE_MOD           = 24,
-    CUDNN_POINTWISE_POW           = 25,
-    CUDNN_POINTWISE_ABS           = 26,
-    CUDNN_POINTWISE_CEIL          = 27,
-    CUDNN_POINTWISE_CMP_EQ        = 28,  // binary compare → bool
-    CUDNN_POINTWISE_CMP_NEQ       = 29,
-    CUDNN_POINTWISE_CMP_GT        = 30,
-    CUDNN_POINTWISE_CMP_GE        = 31,
-    CUDNN_POINTWISE_CMP_LT        = 32,
-    CUDNN_POINTWISE_CMP_LE        = 33,
-    CUDNN_POINTWISE_LOGICAL_AND   = 34,
-    CUDNN_POINTWISE_LOGICAL_OR    = 35,
-    CUDNN_POINTWISE_LOGICAL_NOT   = 36,
-    CUDNN_POINTWISE_FLOOR         = 37,
-    CUDNN_POINTWISE_IDENTITY      = 38,
-    CUDNN_POINTWISE_GELU_APPROX_TANH_FWD = 39,
-    CUDNN_POINTWISE_GELU_APPROX_TANH_BWD = 40,
-    CUDNN_POINTWISE_RECIPROCAL    = 41,
-    CUDNN_POINTWISE_ERF           = 42,  // unary: error function (exact GELU)
-    CUDNN_POINTWISE_RSQRT         = 43,  // unary: 1/sqrt(x) (RMS/LayerNorm)
-    CUDNN_POINTWISE_SIN           = 44,  // unary
-    CUDNN_POINTWISE_COS           = 45,  // unary
-    CUDNN_POINTWISE_TAN           = 46,  // unary
-};
-
-// ── cudnnForwardMode_t (cuDNN v8.5+) ─────────────────────────────────────────
-enum cudnnForwardMode_t {
-    CUDNN_FWD_MODE_INFERENCE = 0,
-    CUDNN_FWD_MODE_TRAINING  = 1
-};
-
-// ── cudnnRNNDataDescriptor (for RNNForwardTrainingEx) ─────────────────────────
-enum cudnnRNNDataLayout_t {
-    CUDNN_RNN_DATA_LAYOUT_SEQ_MAJOR_UNPACKED = 0,
-    CUDNN_RNN_DATA_LAYOUT_SEQ_MAJOR_PACKED   = 1,
-    CUDNN_RNN_DATA_LAYOUT_BATCH_MAJOR_UNPACKED = 2,
-};
-
-struct cudnnRNNData_st {
+struct cudnnRNNDataStruct {
     cudnnDataType_t      dataType    = CUDNN_DATA_FLOAT;
     cudnnRNNDataLayout_t layout      = CUDNN_RNN_DATA_LAYOUT_SEQ_MAJOR_UNPACKED;
     int                  maxSeqLength = 0;
     int                  batchSize    = 0;
     int                  vectorSize   = 0;
     std::vector<int>     seqLengthArray;
-    float                paddingFill  = 0.0f;
+    double               paddingFill  = 0.0;
 };
-typedef cudnnRNNData_st* cudnnRNNDataDescriptor_t;
 
-// GPU-resident memory (vgre/core/device_residency.h) at a dropout, RNN or multi-head
-// attention call: the call syncs its pointer arguments and names the dropout / RNN descriptor
-// as vgre_dnn::dropout(d) / vgre_dnn::rnn(d), which sync nothing, and the attention
-// descriptor as vgre_dnn::attn(d), which syncs the weights it keeps — forward and backward never read a dropout
-// descriptor's `states` buffer (the seed is kept in the descriptor; set / restore take
-// `states` as an argument), and an RNN descriptor holds no device memory. Tensor, filter and
-// RNN-data descriptors (and host arrays of them) hold only shapes and host arrays.
+// ── Multi-head attention ─────────────────────────────────────────────────────
+struct cudnnAttnStruct {
+    unsigned attnMode = CUDNN_ATTN_QUERYMAP_ALL_TO_ONE;
+    int nHeads = 0;
+    double smScaler = 1.0;
+    cudnnDataType_t dataType = CUDNN_DATA_FLOAT, computePrec = CUDNN_DATA_FLOAT;
+    cudnnMathType_t mathType = CUDNN_DEFAULT_MATH;
+    cudnnDropoutDescriptor_t attnDropout = nullptr, postDropout = nullptr;
+    int qSize = 0, kSize = 0, vSize = 0;
+    int qProjSize = 0, kProjSize = 0, vProjSize = 0, oProjSize = 0;   // 0: no projection
+    int qoMaxSeqLength = 0, kvMaxSeqLength = 0, maxBatchSize = 0, maxBeamSize = 0;
+};
+struct cudnnSeqDataStruct {
+    cudnnDataType_t dataType = CUDNN_DATA_FLOAT;
+    int nbDims = 0;
+    int dims[CUDNN_SEQDATA_DIM_COUNT] = {0};
+    cudnnSeqDataAxis_t axes[CUDNN_SEQDATA_DIM_COUNT] = {};
+    std::vector<int> seqLengthArray;     // per batch * beam; empty: every sequence is full
+    bool hasPadding = false;             // a null paddingFill leaves the padding untouched
+    double paddingFill = 0.0;
+};
+
+// ── Tensor transforms ────────────────────────────────────────────────────────
+struct cudnnSpatialTransformerStruct {
+    cudnnSamplerType_t sampler = CUDNN_SAMPLER_BILINEAR;
+    cudnnDataType_t dtype = CUDNN_DATA_FLOAT;   // of theta and the grid
+    int n = 0, h = 0, w = 0;                    // of the output
+};
+struct cudnnTensorTransformStruct {
+    unsigned nbDims = 0;
+    cudnnTensorFormat_t destFormat = CUDNN_TENSOR_NCHW;
+    int padBefore[CUDNN_DIM_MAX] = {0}, padAfter[CUDNN_DIM_MAX] = {0};
+    unsigned fold[CUDNN_DIM_MAX - 2] = {1, 1, 1, 1, 1, 1};   // per spatial dim
+    cudnnFoldingDirection_t direction = CUDNN_TRANSFORM_FOLD;
+};
+
+// GPU-resident memory (vgre/core/device_residency.h) at a dropout, RNN or multi-head attention
+// call: the call syncs its pointer arguments and names the descriptors that hold dropout states
+// as vgre_dnn::dropout(d), rnn(d) and attn(d) — the generator's state is read and advanced in the
+// caller's `states` buffer, so it is synced with the arguments. Tensor, filter and RNN-data
+// descriptors (and host arrays of them) hold only shapes and host arrays.
 namespace vgre_dnn {
-struct DropoutOperand {};
-inline DropoutOperand dropout(cudnnDropoutDescriptor_t) { return {}; }
-inline void hostOperand(const DropoutOperand&) {}
-// An RNN descriptor holds sizes, the mode and a dropout descriptor (RNNDesc): nothing to sync.
-struct RnnOperand {};
-inline RnnOperand rnn(cudnnRNNDescriptor_t) { return {}; }
-inline void hostOperand(const RnnOperand&) {}
-// A multi-head attention descriptor keeps the weights of its last forward call, which
-// backward-weights reads: they are synced for reading.
-struct AttnOperand { const void* weights; };
-inline AttnOperand attn(cudnnMultiHeadAttnDescriptor_t d) {
-    return {d ? static_cast<const MultiHeadAttnDesc*>(d)->cachedWeights : nullptr};
+struct StatesOperand { void* a; void* b; };
+// The device pointers in a fused-op variant pack (cudnn_fused_ops.cpp).
+struct PointersOperand { void* const* p; int n; };
+PointersOperand fused(cudnnFusedOpsVariantParamPack_t pack);
+inline void* statesOf(cudnnDropoutDescriptor_t d) { return d ? d->states : nullptr; }
+inline StatesOperand dropout(cudnnDropoutDescriptor_t d) { return {statesOf(d), nullptr}; }
+inline StatesOperand rnn(cudnnRNNDescriptor_t d) { return {d ? statesOf(d->dropoutDesc) : nullptr, nullptr}; }
+inline StatesOperand attn(cudnnAttnDescriptor_t d) {
+    return {d ? statesOf(d->attnDropout) : nullptr, d ? statesOf(d->postDropout) : nullptr};
 }
-inline void hostOperand(const AttnOperand& a) { ::vgre::core::residency::hostPointer(a.weights); }
 template <typename T>
 inline void hostOperand(T* p) { ::vgre::core::residency::hostPointer(p); }
+inline void hostOperand(const StatesOperand& s) {
+    if (s.a) hostOperand(s.a);
+    if (s.b) hostOperand(s.b);
+}
+inline void hostOperand(const PointersOperand& s) {
+    for (int i = 0; i < s.n; ++i) if (s.p[i]) hostOperand(s.p[i]);
+}
 template <typename... A>
 inline void hostOperands(const A&... a) {
     if (!::vgre::core::residency::anyInstalled()) return;

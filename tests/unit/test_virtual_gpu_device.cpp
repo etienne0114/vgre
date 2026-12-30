@@ -3,6 +3,7 @@
  * Tests device instance creation, properties, context, and stream management.
  */
 #include "vgre/core/virtual_gpu_device.h"
+#include "vgre/api/vgre_c_api.h"
 
 #include <cassert>
 #include <cstring>
@@ -84,7 +85,27 @@ void test_device_id() {
   std::cout << "[PASS] Device ID management" << std::endl;
 }
 
+// The memory settings decide what a device reports, before and after hardware detection.
+bool test_memory_settings() {
+  auto memory = [](const char *size, const char *cap) {
+    vgre_set_config("VGRE_DEFAULT_MEMORY_GB", size);
+    vgre_set_config("VGRE_MAX_MEMORY_GB", cap);
+    VirtualGPUDevice dev(0);
+    const size_t before = dev.getProperties().totalGlobalMem >> 30;
+    dev.detectHardware();
+    const size_t after = dev.getProperties().totalGlobalMem >> 30;
+    return before == after ? after : 0;
+  };
+  const bool ok = memory("6", "") == 6 && memory("48", "") == 32 && memory("48", "64") == 48 &&
+                  memory("6", "2") == 2 && memory("none", "3") == 3;
+  vgre_set_config("VGRE_DEFAULT_MEMORY_GB", "");
+  vgre_set_config("VGRE_MAX_MEMORY_GB", "");
+  std::cout << (ok ? "[PASS]" : "[FAIL]") << " Memory settings" << std::endl;
+  return ok;
+}
+
 int main() {
+  if (!test_memory_settings()) return 1;
   std::cout << "=== VGRE Virtual GPU Device Unit Tests ===" << std::endl;
 
   test_device_creation();

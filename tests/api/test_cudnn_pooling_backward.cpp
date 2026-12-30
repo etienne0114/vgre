@@ -10,54 +10,7 @@
 #include <cstring>
 #include <vector>
 
-extern "C" {
-typedef int cudnnStatus_t;
-#define CUDNN_STATUS_SUCCESS 0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-typedef void* cudnnPoolingDescriptor_t;
-
-enum cudnnDataType_t { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-enum cudnnPoolingMode_t {
-    CUDNN_POOLING_MAX = 0,
-    CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING = 1,
-    CUDNN_POOLING_AVERAGE_COUNT_EXCLUDE_PADDING = 2,
-    CUDNN_POOLING_MAX_DETERMINISTIC = 3
-};
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t* handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-cudnnStatus_t cudnnCreatePoolingDescriptor(cudnnPoolingDescriptor_t* d);
-cudnnStatus_t cudnnDestroyPoolingDescriptor(cudnnPoolingDescriptor_t d);
-cudnnStatus_t cudnnSetPooling2dDescriptor(
-    cudnnPoolingDescriptor_t d, cudnnPoolingMode_t mode, int /*nanOpt*/,
-    int winH, int winW, int padH, int padW, int strH, int strW);
-
-cudnnStatus_t cudnnPoolingForward(
-    cudnnHandle_t, cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t yDesc, void* y);
-
-cudnnStatus_t cudnnPoolingBackward(
-    cudnnHandle_t, cudnnPoolingDescriptor_t pd,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc, const void* y,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc, void* dx);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static bool approx_eq(float a, float b, float eps = 1e-4f) {
     if (std::isinf(a) && std::isinf(b)) return (a > 0) == (b > 0);
@@ -98,7 +51,7 @@ int main() {
         cudnnCreateTensorDescriptor(&dxDesc);
         cudnnSetTensor4dDescriptor(dxDesc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N,C,H,W);
         cudnnCreatePoolingDescriptor(&poolDesc);
-        cudnnSetPooling2dDescriptor(poolDesc, CUDNN_POOLING_MAX, 0, 2,2, 0,0, 2,2);
+        cudnnSetPooling2dDescriptor(poolDesc, CUDNN_POOLING_MAX, CUDNN_NOT_PROPAGATE_NAN, 2,2, 0,0, 2,2);
 
         std::vector<float> y(4, 0.f), dx(16, 0.f);
         float alpha = 1.0f, beta = 0.0f;
@@ -167,7 +120,7 @@ int main() {
         cudnnCreateTensorDescriptor(&dxDesc);
         cudnnSetTensor4dDescriptor(dxDesc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N,C,H,W);
         cudnnCreatePoolingDescriptor(&poolDesc);
-        cudnnSetPooling2dDescriptor(poolDesc, CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, 0, 2,2, 0,0, 2,2);
+        cudnnSetPooling2dDescriptor(poolDesc, CUDNN_POOLING_AVERAGE_COUNT_INCLUDE_PADDING, CUDNN_NOT_PROPAGATE_NAN, 2,2, 0,0, 2,2);
 
         std::vector<float> y(4, 0.f), dx(16, 0.f);
         float alpha = 1.0f, beta = 0.0f;
@@ -214,7 +167,7 @@ int main() {
         auto r = cudnnPoolingBackward(handle, nullptr, nullptr,
                                        nullptr, nullptr, nullptr, nullptr,
                                        nullptr, nullptr, nullptr, nullptr, nullptr);
-        if (r == CUDNN_STATUS_INVALID_VALUE) {
+        if (r == CUDNN_STATUS_BAD_PARAM) {
             std::cout << "PASS [Null pointer rejected]\n"; ++pass;
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";

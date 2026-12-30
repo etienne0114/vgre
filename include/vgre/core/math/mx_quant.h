@@ -30,7 +30,8 @@ inline uint8_t f32_to_e8m0(float s) {
     if (!(s > 0.0f)) return 0;                              // 2^-127 floor
     int e = static_cast<int>(std::lround(std::log2(s)));    // nearest exponent
     e += 127;
-    if (e < 0) e = 0; if (e > 254) e = 254;
+    if (e < 0) e = 0;
+    if (e > 254) e = 254;
     return static_cast<uint8_t>(e);
 }
 

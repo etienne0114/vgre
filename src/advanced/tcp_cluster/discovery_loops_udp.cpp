@@ -172,7 +172,7 @@ void DiscoveryManager::udpDiscoveryLoop() {
             continue;
         }
 
-        vgre::common::vgre_set_recv_timeout(udp_fd, 1000); // 1 s receive timeout
+        vgre::common::vgre_set_recv_timeout(udp_fd, 200); // ms: how long a shutdown waits for this thread
 
         char buffer[512];
         sockaddr_storage sender_ss{};

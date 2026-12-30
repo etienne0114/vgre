@@ -143,6 +143,7 @@ VGREResult GraphManager::execHostNodeSetParams(GraphExecId execId,
 
     n->hostFn       = fn;
     n->hostUserData = userData;
+    n->hostOwner    = nullptr;   // the caller owns the new data
     return VGREResult::SUCCESS;
 }
 

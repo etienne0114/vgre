@@ -63,6 +63,7 @@ struct NativeGraphOperation {
   // HOST node
   void (*hostFn)(void *) = nullptr;
   void *hostUserData     = nullptr;
+  std::shared_ptr<void> hostOwner;
 
   // EVENT_RECORD / EVENT_WAIT
   void *eventHandle = nullptr;
@@ -278,7 +279,8 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
       // Mark the event as recorded (timestamp = now).
       if (op.eventHandle) {
         auto *ev = static_cast<vgre::core::Event *>(op.eventHandle);
-        ev->record(0 /*streamId*/);
+        // This task has run every node the event depends on.
+        ev->recordNow();
         auto &profiler = vgre::advanced::RuntimeProfiler::instance();
         if (profiler.isEnabled()) {
           vgre::advanced::ProfileEvent pev;
@@ -542,6 +544,7 @@ VGREResult RuntimeEngine::dispatchGraphNodes(const std::vector<GraphNode> &nodes
         } else if (node.type == GraphNodeType::HOST) {
           op.hostFn       = node.hostFn;
           op.hostUserData = node.hostUserData;
+          op.hostOwner    = node.hostOwner;
 
         } else if (node.type == GraphNodeType::CHILD) {
           // Pre-compile child graph nodes.

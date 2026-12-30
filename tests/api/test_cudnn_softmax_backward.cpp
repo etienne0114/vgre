@@ -12,38 +12,7 @@
 #include <vector>
 #include <algorithm>
 
-extern "C" {
-typedef int cudnnStatus_t;
-#define CUDNN_STATUS_SUCCESS 0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-
-enum cudnnDataType_t { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t* handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-cudnnStatus_t cudnnSoftmaxForward(cudnnHandle_t,
-    int algo, int mode,
-    const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
-    const void* beta, cudnnTensorDescriptor_t yDesc, void* y);
-
-cudnnStatus_t cudnnSoftmaxBackward(cudnnHandle_t,
-    int algo, int mode,
-    const void* alpha,
-    cudnnTensorDescriptor_t yDesc, const void* y,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    const void* beta,
-    cudnnTensorDescriptor_t dxDesc, void* dx);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static bool approx_eq(float a, float b, float eps = 1e-4f) {
     if (std::isinf(a) && std::isinf(b)) return (a > 0) == (b > 0);
@@ -86,11 +55,11 @@ int main() {
         cudnnSetTensor4dDescriptor(dxDesc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N,C,H,W);
 
         float alpha = 1.0f, beta = 0.0f;
-        auto r1 = cudnnSoftmaxForward(handle, 0, 1, &alpha, xDesc, x.data(), &beta, yDesc, y.data());
+        auto r1 = cudnnSoftmaxForward(handle, CUDNN_SOFTMAX_FAST, CUDNN_SOFTMAX_MODE_CHANNEL, &alpha, xDesc, x.data(), &beta, yDesc, y.data());
 
         bool ok = (r1 == CUDNN_STATUS_SUCCESS);
         if (ok) {
-            auto r2 = cudnnSoftmaxBackward(handle, 0, 1, &alpha,
+            auto r2 = cudnnSoftmaxBackward(handle, CUDNN_SOFTMAX_FAST, CUDNN_SOFTMAX_MODE_CHANNEL, &alpha,
                                               yDesc, y.data(), dyDesc, dy.data(),
                                               &beta, dxDesc, dx.data());
             ok = (r2 == CUDNN_STATUS_SUCCESS);
@@ -154,11 +123,11 @@ int main() {
         cudnnSetTensor4dDescriptor(dxDesc, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N,C,H,W);
 
         float alpha = 1.0f, beta = 0.0f;
-        auto r1 = cudnnSoftmaxForward(handle, 0, 0, &alpha, xDesc, x.data(), &beta, yDesc, y.data());
+        auto r1 = cudnnSoftmaxForward(handle, CUDNN_SOFTMAX_FAST, CUDNN_SOFTMAX_MODE_INSTANCE, &alpha, xDesc, x.data(), &beta, yDesc, y.data());
 
         bool ok = (r1 == CUDNN_STATUS_SUCCESS);
         if (ok) {
-            auto r2 = cudnnSoftmaxBackward(handle, 0, 0, &alpha,
+            auto r2 = cudnnSoftmaxBackward(handle, CUDNN_SOFTMAX_FAST, CUDNN_SOFTMAX_MODE_INSTANCE, &alpha,
                                               yDesc, y.data(), dyDesc, dy.data(),
                                               &beta, dxDesc, dx.data());
             ok = (r2 == CUDNN_STATUS_SUCCESS);
@@ -196,10 +165,10 @@ int main() {
     // ── Test 3: Null pointer rejection ──────────────────────────────────
     ++total;
     {
-        auto r = cudnnSoftmaxBackward(handle, 0, 1, nullptr,
+        auto r = cudnnSoftmaxBackward(handle, CUDNN_SOFTMAX_FAST, CUDNN_SOFTMAX_MODE_CHANNEL, nullptr,
                                        nullptr, nullptr, nullptr, nullptr,
                                        nullptr, nullptr, nullptr);
-        if (r == CUDNN_STATUS_INVALID_VALUE) {
+        if (r == CUDNN_STATUS_BAD_PARAM) {
             std::cout << "PASS [Null pointer rejected]\n"; ++pass;
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";

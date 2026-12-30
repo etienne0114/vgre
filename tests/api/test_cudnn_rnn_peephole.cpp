@@ -17,47 +17,23 @@
 #include <cstring>
 #include <vector>
 
+#include "vgre/api/cudnn_shim.h"
+
+// The RNN calls of cuDNN 5 to 7, which cudnn.h 9 no longer declares; the library keeps them.
 extern "C" {
-typedef int    cudnnStatus_t;
-typedef void*  cudnnHandle_t;
-typedef void*  cudnnTensorDescriptor_t;
-typedef void*  cudnnFilterDescriptor_t;
-typedef void*  cudnnRNNDescriptor_t;
-typedef void*  cudnnDropoutDescriptor_t;
-
-#define CUDNN_STATUS_SUCCESS        0
-#define CUDNN_STATUS_BAD_PARAM      3
-#define CUDNN_STATUS_INVALID_VALUE  8
-#define CUDNN_DATA_FLOAT           0
-#define CUDNN_TENSOR_NCHW          0
-#define CUDNN_LINEAR_INPUT         0
-#define CUDNN_UNIDIRECTIONAL       0
-#define CUDNN_LSTM                 2
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t*);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t);
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t*);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t, int fmt,
-    int dtype, int n, int c, int h, int w);
-cudnnStatus_t cudnnCreateRNNDescriptor(cudnnRNNDescriptor_t*);
-cudnnStatus_t cudnnDestroyRNNDescriptor(cudnnRNNDescriptor_t);
-cudnnStatus_t cudnnSetRNNDescriptor(cudnnRNNDescriptor_t, int hidden, int layers,
-    cudnnDropoutDescriptor_t, int inputMode, int direction, int mode, int dtype);
-cudnnStatus_t cudnnRNNSetPeephole(cudnnRNNDescriptor_t, int enable);
-cudnnStatus_t cudnnRNNGetPeephole(cudnnRNNDescriptor_t, int* enable);
-cudnnStatus_t cudnnGetRNNParamsSize(cudnnHandle_t, cudnnRNNDescriptor_t,
-    cudnnTensorDescriptor_t, size_t*, int dtype);
-cudnnStatus_t cudnnRNNForwardInference(
-    cudnnHandle_t, cudnnRNNDescriptor_t, int T,
-    cudnnTensorDescriptor_t* xDesc, const void* x,
-    cudnnTensorDescriptor_t hxDesc, const void* hx,
-    cudnnTensorDescriptor_t cxDesc, const void* cx,
-    cudnnFilterDescriptor_t wDesc, const void* w,
-    cudnnTensorDescriptor_t* yDesc, void* y,
-    cudnnTensorDescriptor_t hyDesc, void* hy,
-    cudnnTensorDescriptor_t cyDesc, void* cy,
-    void* workSpace, size_t workSpaceSizeInBytes);
+cudnnStatus_t cudnnSetRNNDescriptor(cudnnRNNDescriptor_t d, int hiddenSize, int numLayers,
+    cudnnDropoutDescriptor_t dropoutDesc, cudnnRNNInputMode_t inputMode, cudnnDirectionMode_t direction,
+    cudnnRNNMode_t mode, cudnnDataType_t dataType);
+cudnnStatus_t cudnnGetRNNParamsSize(cudnnHandle_t, cudnnRNNDescriptor_t rnnDesc, cudnnTensorDescriptor_t
+    xDesc, size_t* sizeInBytes, cudnnDataType_t dataType);
+cudnnStatus_t cudnnRNNForwardInference(cudnnHandle_t, cudnnRNNDescriptor_t rnnDesc, int T, const
+    cudnnTensorDescriptor_t* xDesc, const void* x, cudnnTensorDescriptor_t, const void* hx,
+    cudnnTensorDescriptor_t, const void* cx, cudnnFilterDescriptor_t, const void* w, const
+    cudnnTensorDescriptor_t*, void* y, cudnnTensorDescriptor_t, void* hy, cudnnTensorDescriptor_t, void* cy,
+    void*, size_t);
+// VGRE's extension.
+cudnnStatus_t cudnnRNNSetPeephole(cudnnRNNDescriptor_t desc, int enable);
+cudnnStatus_t cudnnRNNGetPeephole(cudnnRNNDescriptor_t desc, int* enable);
 }
 
 #define PASS(msg) do { printf("PASS: %s\n", (msg)); } while(0)
@@ -255,7 +231,7 @@ static int run_test(int H, int I, int B, int T,
 static int test_api_contract() {
     cudnnRNNDescriptor_t rnnD = nullptr;
     if (cudnnCreateRNNDescriptor(&rnnD) != CUDNN_STATUS_SUCCESS) FAIL("CreateRNNDesc");
-    if (cudnnSetRNNDescriptor(rnnD, 4, 1, nullptr, 0, 0, CUDNN_LSTM, 0) != CUDNN_STATUS_SUCCESS)
+    if (cudnnSetRNNDescriptor(rnnD, 4, 1, nullptr, CUDNN_LINEAR_INPUT, CUDNN_UNIDIRECTIONAL, CUDNN_LSTM, CUDNN_DATA_FLOAT) != CUDNN_STATUS_SUCCESS)
         FAIL("SetRNNDesc");
 
     // Default: peephole off
@@ -273,10 +249,10 @@ static int test_api_contract() {
     if (cudnnRNNGetPeephole(rnnD, &flag) != CUDNN_STATUS_SUCCESS) FAIL("GetPeephole after clear");
     if (flag != 0) FAIL("peephole must be 0 after clear");
 
-    // Null handle → INVALID_VALUE
-    if (cudnnRNNSetPeephole(nullptr, 1) != CUDNN_STATUS_INVALID_VALUE) FAIL("SetPeephole null must return INVALID_VALUE");
-    if (cudnnRNNGetPeephole(nullptr, &flag) != CUDNN_STATUS_INVALID_VALUE) FAIL("GetPeephole null must return INVALID_VALUE");
-    if (cudnnRNNGetPeephole(rnnD, nullptr) != CUDNN_STATUS_INVALID_VALUE) FAIL("GetPeephole null ptr must return INVALID_VALUE");
+    // Null handle → BAD_PARAM
+    if (cudnnRNNSetPeephole(nullptr, 1) != CUDNN_STATUS_BAD_PARAM) FAIL("SetPeephole null must return BAD_PARAM");
+    if (cudnnRNNGetPeephole(nullptr, &flag) != CUDNN_STATUS_BAD_PARAM) FAIL("GetPeephole null must return BAD_PARAM");
+    if (cudnnRNNGetPeephole(rnnD, nullptr) != CUDNN_STATUS_BAD_PARAM) FAIL("GetPeephole null ptr must return BAD_PARAM");
 
     cudnnDestroyRNNDescriptor(rnnD);
     PASS("peephole API contract (set/get/null checks)");

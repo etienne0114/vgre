@@ -1,162 +1,69 @@
-// cuDNN dropout forward + backward + reserve space query
+// cuDNN dropout. Forward draws a mask from the descriptor's generator (dnnNextMask: every call
+// a new one), y = keep ? x / (1 - p) : 0, and keeps it in the reserve space, one byte a value;
+// backward applies the same mask to dy.
 
-#include "vgre/core/device_residency.h"
 #include "cudnn_internal.h"
 #include "vgre/common/openmp_helper.h"
 
-#include <cstdint>
-#include <cstring>
+namespace {
+size_t count(cudnnTensorDescriptor_t d) { return static_cast<size_t>(d->n) * d->c * d->h * d->w; }
 
-// SplitMix64 avalanche hash: maps a 64-bit counter to a uniform 64-bit hash.
-// Used as a counter-based RNG: hash(seed ^ index) → uniform mask.
-// O(1) per element, no state initialization overhead, trivially parallelizable.
-// Constants from Sebastiano Vigna "Further scramblings of Marsaglia's xorshift
-// generators" (2018).
-static inline uint64_t splitmix64(uint64_t x) {
-    x += 0x9e3779b97f4a7c15ULL;
-    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
-    return x ^ (x >> 31);
+template <typename Keep>
+cudnnStatus_t apply(cudnnTensorDescriptor_t xDesc, const void* x, cudnnTensorDescriptor_t yDesc, void* y, double scale, Keep&& keep) {
+    DnnStage st(DnnStage::kFloats | DnnStage::kF64);
+    const void* xs = st.in(xDesc, x);
+    void* ys = st.out(yDesc, y);
+    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
+    const long long N = static_cast<long long>(count(xDesc));
+    auto run = [&](auto* out, const auto* in) {
+        using T = std::decay_t<decltype(*out)>;
+        #ifdef _OPENMP
+        #pragma omp parallel for if (N > 4096)
+        #endif
+        for (long long i = 0; i < N; ++i) out[i] = keep(i) ? static_cast<T>(in[i] * static_cast<T>(scale)) : T(0);
+    };
+    if (xDesc->dtype == CUDNN_DATA_DOUBLE) run(static_cast<double*>(ys), static_cast<const double*>(xs));
+    else run(static_cast<float*>(ys), static_cast<const float*>(xs));
+    return st.finish(CUDNN_STATUS_SUCCESS);
 }
-
-// Map 64-bit hash to float in [0, 1).
-static inline float hashToFloat(uint64_t h) {
-    // Top 23 mantissa bits → IEEE-754 float in [1,2); subtract 1 → [0,1).
-    uint32_t m = static_cast<uint32_t>(h >> 41) | 0x3f800000u;
-    float f; std::memcpy(&f, &m, sizeof(f));
-    return f - 1.0f;
+bool matches(cudnnTensorDescriptor_t a, cudnnTensorDescriptor_t b) {
+    return a && b && count(a) != 0 && count(a) == count(b) && (a->dtype == CUDNN_DATA_DOUBLE) == (b->dtype == CUDNN_DATA_DOUBLE);
 }
+}  // namespace
 
 extern "C" {
 
-cudnnStatus_t cudnnGetDropoutReserveSpaceSize(
-    cudnnTensorDescriptor_t xDesc,
-    size_t* sizeInBytes)
+cudnnStatus_t cudnnDropoutGetReserveSpaceSize(cudnnTensorDescriptor_t xDesc, size_t* sizeInBytes)
 {
   VGRE_HOST_ARGS(sizeInBytes);
-    if (!xDesc || !sizeInBytes) return CUDNN_STATUS_INVALID_VALUE;
-    auto* t = (TensorDesc*)xDesc;
-    *sizeInBytes = t->n * t->c * t->h * t->w * sizeof(uint8_t);
-    return CUDNN_STATUS_SUCCESS;
+    if (!xDesc || !sizeInBytes) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    *sizeInBytes = count(xDesc);
+    return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 
-static cudnnStatus_t dnnImpl_cudnnDropoutForward(
-    cudnnHandle_t,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t yDesc,
-    void* y,
-    void* reserveSpace,
+cudnnStatus_t cudnnDropoutForward(cudnnHandle_t handle, const cudnnDropoutDescriptor_t dropoutDesc,
+    const cudnnTensorDescriptor_t xdesc, const void* x, const cudnnTensorDescriptor_t ydesc, void* y, void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
-  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), x, y, reserveSpace);
-    if (!desc || !xDesc || !yDesc || !x || !y || !reserveSpace)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* d = (DropoutDesc*)desc;
-    auto* t = (TensorDesc*)xDesc;
-    int N = t->n * t->c * t->h * t->w;
-    size_t expectedSize = N * sizeof(uint8_t);
-    if (reserveSpaceSizeInBytes < expectedSize) return CUDNN_STATUS_INVALID_VALUE;
-
-    float scale = 1.0f / (1.0f - d->dropout);
-    const float* xf = (const float*)x;
-    float* yf = (float*)y;
-    uint8_t* mask = (uint8_t*)reserveSpace;
-    uint64_t seed = d->seed;
-
-    // Counter-based RNG: each element i gets a unique hash splitmix64(seed ^ i).
-    // No per-element state allocation — O(1) arithmetic per element, fully
-    // data-parallel, identical mask sequence regardless of thread count.
-    #ifdef _OPENMP
-    #pragma omp parallel for if (N > 1024)
-    #endif
-    for (int i = 0; i < N; ++i) {
-        float r = hashToFloat(splitmix64(seed ^ static_cast<uint64_t>(i)));
-        if (r < d->dropout) {
-            mask[i] = 0;
-            yf[i] = 0.0f;
-        } else {
-            mask[i] = 1;
-            yf[i] = xf[i] * scale;
-        }
-    }
-    return CUDNN_STATUS_SUCCESS;
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(dropoutDesc), x, y, reserveSpace);
+    if (!handle || !dropoutDesc || !matches(xdesc, ydesc) || !x || !y || !reserveSpace || reserveSpaceSizeInBytes < count(xdesc))
+        return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    const DnnDropoutMask m = dnnNextMask(dropoutDesc);
+    uint8_t* mask = static_cast<uint8_t*>(reserveSpace);
+    return vgre_dnn::done(__func__, apply(xdesc, x, ydesc, y, m.scale(), [&](long long i) { return (mask[i] = m.keep(static_cast<uint64_t>(i))) != 0; }));
 }
 
-// cudnnDropoutForward with its tensors staged (DnnStage): the caller's layouts and types.
-cudnnStatus_t cudnnDropoutForward(
-    cudnnHandle_t u0,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t xDesc,
-    const void* x,
-    cudnnTensorDescriptor_t yDesc,
-    void* y,
-    void* reserveSpace,
+cudnnStatus_t cudnnDropoutBackward(cudnnHandle_t handle, const cudnnDropoutDescriptor_t dropoutDesc,
+    const cudnnTensorDescriptor_t dydesc, const void* dy, const cudnnTensorDescriptor_t dxdesc, void* dx, void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
-  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), x, y, reserveSpace);
-    DnnStage st(DnnStage::kFloats);
-    const void* x_s = st.in(xDesc, x);
-    void* y_s = st.out(yDesc, y);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnDropoutForward(u0, desc, st.view(xDesc), x_s, st.view(yDesc), y_s, reserveSpace, reserveSpaceSizeInBytes));
+  VGRE_DNN_OPERANDS(vgre_dnn::dropout(dropoutDesc), dy, dx, reserveSpace);
+    if (!handle || !dropoutDesc || !matches(dydesc, dxdesc) || !dy || !dx || !reserveSpace || reserveSpaceSizeInBytes < count(dydesc))
+        return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    DnnDropoutMask m;
+    m.p = dropoutDesc->dropout;
+    const uint8_t* mask = static_cast<const uint8_t*>(reserveSpace);
+    return vgre_dnn::done(__func__, apply(dydesc, dy, dxdesc, dx, m.scale(), [&](long long i) { return mask[i] != 0; }));
 }
-
-
-static cudnnStatus_t dnnImpl_cudnnDropoutBackward(
-    cudnnHandle_t,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx,
-    void* reserveSpace,
-    size_t reserveSpaceSizeInBytes)
-{
-  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), dy, dx, reserveSpace);
-    if (!desc || !dyDesc || !dxDesc || !dy || !dx || !reserveSpace)
-        return CUDNN_STATUS_INVALID_VALUE;
-
-    auto* d = (DropoutDesc*)desc;
-    auto* td = (TensorDesc*)dyDesc;
-    int N = td->n * td->c * td->h * td->w;
-    size_t expectedSize = N * sizeof(uint8_t);
-    if (reserveSpaceSizeInBytes < expectedSize) return CUDNN_STATUS_INVALID_VALUE;
-
-    float scale = 1.0f / (1.0f - d->dropout);
-    const float* dyf = (const float*)dy;
-    float* dxf = (float*)dx;
-    const uint8_t* mask = (const uint8_t*)reserveSpace;
-
-    #ifdef _OPENMP
-    #pragma omp parallel for if (N > 1024)
-    #endif
-    for (int i = 0; i < N; ++i) {
-        dxf[i] = mask[i] ? (dyf[i] * scale) : 0.0f;
-    }
-    return CUDNN_STATUS_SUCCESS;
-}
-
-// cudnnDropoutBackward with its tensors staged (DnnStage): the caller's layouts and types.
-cudnnStatus_t cudnnDropoutBackward(
-    cudnnHandle_t u0,
-    cudnnDropoutDescriptor_t desc,
-    cudnnTensorDescriptor_t dyDesc,
-    const void* dy,
-    cudnnTensorDescriptor_t dxDesc,
-    void* dx,
-    void* reserveSpace,
-    size_t reserveSpaceSizeInBytes)
-{
-  VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), dy, dx, reserveSpace);
-    DnnStage st(DnnStage::kFloats);
-    const void* dy_s = st.in(dyDesc, dy);
-    void* dx_s = st.out(dxDesc, dx);
-    if (st.status() != CUDNN_STATUS_SUCCESS) return st.status();
-    return st.finish(dnnImpl_cudnnDropoutBackward(u0, desc, st.view(dyDesc), dy_s, st.view(dxDesc), dx_s, reserveSpace, reserveSpaceSizeInBytes));
-}
-
 
 } // extern "C"

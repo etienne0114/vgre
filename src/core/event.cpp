@@ -11,7 +11,7 @@ namespace core {
 Event::Event() : recorded_(false), flags_(kEventDefault) {}
 
 // Constructor respecting CUDA event creation flags.
-// kEventBlockingSync: synchronize() uses cv_.wait instead of future spin-poll.
+// kEventBlockingSync: synchronize() always sleeps on the future, so it changes nothing here.
 // kEventDisableTiming: record() skips timestamp capture (faster, no allocation).
 Event::Event(unsigned int flags) : recorded_(false), flags_(flags) {}
 
@@ -26,30 +26,25 @@ VGREResult Event::record(StreamId stream) {
   auto sharedPromise = std::make_shared<std::promise<TimePoint>>();
   future_ = sharedPromise->get_future().share();
 
-  // Capture cv_ by value (copies the shared_ptr, extends lifetime).
-  // Without shared ownership the Event destructor could race with an in-flight
-  // notify_all(): set_value() wakes synchronize() → main thread destroys Event →
-  // worker calls notify_all() on the dead cv_ → SIGSEGV (TSan Race 2).
-  auto cv_copy = cv_;
-  auto task = [sharedPromise, cv_copy, timing]() {
+  auto task = [sharedPromise, timing]() {
     try {
-      TimePoint tp = timing ? std::chrono::steady_clock::now() : TimePoint{};
-      sharedPromise->set_value(tp);
-      cv_copy->notify_all();  // safe: shared_ptr keeps cv_ alive past Event dtor
-    } catch (...) {}
+      sharedPromise->set_value(timing ? std::chrono::steady_clock::now() : TimePoint{});
+    } catch (...) {
+    }
   };
 
-  VGREResult res;
+  VGREResult res = VGREResult::SUCCESS;
   int priority = 0;
-  (void)vgre::core::RuntimeEngine::instance().getDevice().getStreamPriority(
-      stream, priority);
-  
+  auto &engine = vgre::core::RuntimeEngine::instance();
+  (void)engine.getDevice().getStreamPriority(stream, priority);
+
   try {
-    auto fut = vgre::core::Scheduler::instance().submitStreamTask(stream, task, priority);
-    if (!fut.valid()) {
-      task(); // Execute synchronously as fallback
-    }
-    res = VGREResult::SUCCESS;
+    auto fut = engine.getScheduler().submitStreamTask(stream, task, priority);
+    // A scheduler that is shutting down refuses the task: complete the event now, or a later
+    // synchronize() would wait for good.
+    if (!fut.valid() || (fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+                         fut.get() != VGREResult::SUCCESS))
+      task();
   } catch (...) {
     res = VGREResult::ERR_LAUNCH_FAILURE;
   }
@@ -66,34 +61,23 @@ VGREResult Event::record(StreamId stream) {
   return res;
 }
 
+void Event::recordNow() {
+  std::promise<TimePoint> now;
+  now.set_value(flags_ & kEventDisableTiming ? TimePoint{} : std::chrono::steady_clock::now());
+  std::lock_guard<std::mutex> lock(mutex_);
+  future_ = now.get_future().share();
+  recorded_ = true;
+}
+
+std::shared_future<Event::TimePoint> Event::pending() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return recorded_ ? future_ : std::shared_future<TimePoint>();
+}
+
 VGREResult Event::synchronize() const {
-  std::unique_lock<std::mutex> lock(mutex_);
-  if (!recorded_) return VGREResult::ERR_INVALID_VALUE;
-
-  auto fut = future_;
-  lock.unlock();
+  auto fut = pending();
   if (!fut.valid()) return VGREResult::ERR_INVALID_VALUE;
-
-  static const int kTimeoutMs = []() -> int {
-      const char* e = vgre_get_config("VGRE_EVENT_TIMEOUT_MS");
-      if (e) { try { int v = std::stoi(e); if (v >= 100 && v <= 60000) return v; } catch (...) {} }
-      return 5000;
-  }();
-
-  if (flags_ & kEventBlockingSync) {
-    // Blocking-sync: park on a cv_ rather than spinning on the future.
-    // Copy the shared_ptr so cv_ stays alive even if the caller destroys the
-    // Event immediately after synchronize() returns (TSan Race 2 prevention).
-    auto cv_local = cv_;
-    std::unique_lock<std::mutex> lk(mutex_);
-    bool done = cv_local->wait_for(lk, std::chrono::milliseconds(kTimeoutMs),
-        [&]{ return fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
-    return done ? VGREResult::SUCCESS : VGREResult::ERR_TIMEOUT;
-  }
-
-  // Default: spin on the future (low-latency for short waits)
-  if (fut.wait_for(std::chrono::milliseconds(kTimeoutMs)) == std::future_status::timeout)
-    return VGREResult::ERR_TIMEOUT;
+  Scheduler::blockOn([&fut]() { fut.wait(); });
   return VGREResult::SUCCESS;
 }
 

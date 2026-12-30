@@ -6,45 +6,12 @@
 #include <algorithm>
 
 // cuDNN shim externs (minimal)
-extern "C" {
-  typedef int cudnnStatus_t;
-  typedef void* cudnnActivationDescriptor_t;
-  typedef void* cudnnTensorDescriptor_t;
-  typedef void* cudnnHandle_t;
-
-  cudnnStatus_t cudnnCreateActivationDescriptor(cudnnActivationDescriptor_t* d);
-  cudnnStatus_t cudnnSetActivationDescriptor(cudnnActivationDescriptor_t d, int mode, int /*nan*/, double coeff);
-  cudnnStatus_t cudnnDestroyActivationDescriptor(cudnnActivationDescriptor_t d);
-
-  cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-  cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d, int fmt, int dtype, int n,int c,int h,int w);
-  cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-
-  cudnnStatus_t cudnnActivationForward(cudnnHandle_t, cudnnActivationDescriptor_t actDesc,
-      const void* alpha, cudnnTensorDescriptor_t xDesc, const void* x,
-      const void* beta,  cudnnTensorDescriptor_t yDesc, void* y);
-
-  cudnnStatus_t cudnnActivationBackward(cudnnHandle_t, cudnnActivationDescriptor_t actDesc,
-      const void* alpha, cudnnTensorDescriptor_t yDesc, const void* y,
-      cudnnTensorDescriptor_t dyDesc, const void* dy,
-      cudnnTensorDescriptor_t xDesc, const void* x,
-      const void* beta, cudnnTensorDescriptor_t dxDesc, void* dx);
-}
+#include "vgre/api/cudnn_shim.h"
 
 // cudnn activation enums (mirror shim)
-static constexpr int CUDNN_ACTIVATION_SIGMOID = 0;
-static constexpr int CUDNN_ACTIVATION_RELU = 1;
-static constexpr int CUDNN_ACTIVATION_TANH = 2;
-static constexpr int CUDNN_ACTIVATION_CLIPPED_RELU = 3;
-static constexpr int CUDNN_ACTIVATION_ELU = 4;
-static constexpr int CUDNN_ACTIVATION_IDENTITY = 5;
-static constexpr int CUDNN_ACTIVATION_SWISH = 6;
-static constexpr int CUDNN_ACTIVATION_GELU = 7;
-static constexpr int CUDNN_ACTIVATION_SELU = 8;
-static constexpr int CUDNN_ACTIVATION_MISH = 9;
 
 // Run a numerical gradient check for a descriptor shape
-static void run_activation_test_shape(int mode, const std::string &name,
+static void run_activation_test_shape(cudnnActivationMode_t mode, const std::string &name,
                                      int N, int C, int H, int W,
                                      float eps, float abs_tol, float rel_tol,
                                      float value_min = -10.0f, float value_max = 10.0f) {
@@ -57,13 +24,13 @@ static void run_activation_test_shape(int mode, const std::string &name,
   // descriptors
   cudnnActivationDescriptor_t act{};
   cudnnCreateActivationDescriptor(&act);
-  cudnnSetActivationDescriptor(act, mode, 0, 1.0);
+  cudnnSetActivationDescriptor(act, mode, CUDNN_NOT_PROPAGATE_NAN, 1.0);
 
   cudnnTensorDescriptor_t xd{}, yd{};
   cudnnCreateTensorDescriptor(&xd);
   cudnnCreateTensorDescriptor(&yd);
-  cudnnSetTensor4dDescriptor(xd, 0, 0, N, C, H, W);
-  cudnnSetTensor4dDescriptor(yd, 0, 0, N, C, H, W);
+  cudnnSetTensor4dDescriptor(xd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, C, H, W);
+  cudnnSetTensor4dDescriptor(yd, CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, N, C, H, W);
 
   std::vector<float> y(total), dy(total, 1.0f), dx(total, 0.0f);
   float alpha = 1.0f, beta = 0.0f;

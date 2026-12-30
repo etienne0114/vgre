@@ -81,6 +81,9 @@ struct GraphNode {
   // HOST node data
   void (*hostFn)(void *) = nullptr;
   void *hostUserData = nullptr;
+  // Keeps hostUserData alive for a library that allocated it: every graph and executable
+  // graph holding a copy of the node holds a reference.
+  std::shared_ptr<void> hostOwner;
 
   // ── Dependency DAG cost weights ───────────────────────────────────────────
   // Estimated execution cost and fusion ROI for this node.
@@ -210,7 +213,8 @@ public:
 
   vgre::VGREResult addHostNode(GraphId id, void (*fn)(void *), void *userData,
                                const std::vector<uint64_t> &deps,
-                               uint64_t &outNodeId);
+                               uint64_t &outNodeId,
+                               std::shared_ptr<void> owner = nullptr);
 
   vgre::VGREResult addChildGraphNode(GraphId id, GraphId childGraphId,
                                      const std::vector<uint64_t> &deps,
@@ -350,7 +354,8 @@ public:
                                            void *dst, int value, size_t pitch,
                                            size_t width, size_t height, size_t depth);
   vgre::VGREResult updateHostNodeInGraph(GraphId id, uint64_t nodeId,
-                                         void (*fn)(void *), void *userData);
+                                         void (*fn)(void *), void *userData,
+                                         std::shared_ptr<void> owner = nullptr);
 
   vgre::VGREResult cloneGraph(GraphId srcId, GraphId &outCloneId);
 

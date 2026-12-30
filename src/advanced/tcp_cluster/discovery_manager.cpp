@@ -157,6 +157,12 @@ void DiscoveryManager::startProactiveConnections() {
 void DiscoveryManager::stopAll() {
     VGRE_LOG_DEBUG("TCPCluster", "DiscoveryManager::stopAll starting");
     stop_proactive_ = true;
+    if (parent_) {
+        // Wake the loops from their waits between two rounds (up to 5 s). Taking the mutex first
+        // keeps the notification from falling between a loop's check and its wait.
+        { std::lock_guard<std::mutex> lock(parent_->shutdown_mutex_); }
+        parent_->shutdown_cv_.notify_all();
+    }
 
     if (udp_announcer_thread_.joinable()) {
         VGRE_LOG_DEBUG("TCPCluster", "DiscoveryManager: joining udp_announcer_thread");
@@ -259,17 +265,8 @@ void DiscoveryManager::udpMasterDiscoveryLoop() {
     return;
   }
 
-  // 1-second receive timeout so the while-loop condition is re-evaluated
-  // regularly and the thread can exit promptly when shutdown() sets enabled_=false.
-#ifdef _WIN32
-  DWORD timeout = 1000;
-  setsockopt(udp_guard.get(), SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
-#else
-  struct timeval timeout;
-  timeout.tv_sec = 1;
-  timeout.tv_usec = 0;
-  setsockopt(udp_guard.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-#endif
+  // Look at enabled_ again every 200 ms: this is how long a shutdown waits for the thread.
+  vgre::common::vgre_set_recv_timeout(udp_guard.get(), 200);
 
   VGRE_LOG_INFO("TCPCluster", "Master: Active Worker Discovery enabled (scanning for remote nodes)...");
 

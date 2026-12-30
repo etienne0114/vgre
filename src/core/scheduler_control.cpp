@@ -10,77 +10,101 @@ namespace vgre {
 namespace core {
 
 // ── Control ────────────────────────────────────────────────────────────────
-void Scheduler::waitStream(StreamId stream) {
+extern thread_local int t_workerIdx;
+extern thread_local Scheduler *t_scheduler;
+extern thread_local const void *t_streamQueue;
+
+bool Scheduler::onWorkerThread() { return t_workerIdx >= 0; }
+
+VGREResult Scheduler::waitStream(StreamId stream) {
   VGRE_LOG_DEBUG("Scheduler", "Waiting for stream " + std::to_string(stream));
-  std::unique_lock<std::mutex> lock(mutex_);
-  // Add timeout to prevent indefinite blocking in test environments
-  // If the stream doesn't become idle within 5 seconds, proceed with shutdown
-  if (cv_.wait_for(lock, std::chrono::seconds(5), [this, stream]() {
+  std::shared_ptr<StreamQueue> sq;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = streamQueues_.find(stream);
+    if (it == streamQueues_.end())
+      return VGREResult::SUCCESS;
+    sq = it->second;
+  }
+  if (sq.get() == t_streamQueue) {
+    VGRE_LOG_ERROR("Scheduler", "A task of stream " + std::to_string(stream) +
+                                    " tried to wait for its own stream");
+    return VGREResult::ERR_BUSY;
+  }
+  // mutex_ is released first: submitting takes streamMutex, then mutex_.
+  blockOn([&sq]() {
+    std::unique_lock<std::mutex> lock(sq->streamMutex);
+    sq->idle.wait(lock, [&sq]() { return !sq->isProcessing && sq->pendingTasks.empty(); });
+  });
+  VGRE_LOG_DEBUG("Scheduler", "Stream " + std::to_string(stream) + " synchronization complete");
+  return VGREResult::SUCCESS;
+}
+
+bool Scheduler::isStreamIdle(StreamId stream) const {
+  std::shared_ptr<StreamQueue> sq;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = streamQueues_.find(stream);
     if (it == streamQueues_.end())
       return true;
-    auto &sq = *it->second;
-    bool done = !sq.isProcessing && sq.pendingTasks.empty();
-    if (!done) {
-        VGRE_LOG_DEBUG("Scheduler", "Stream " + std::to_string(stream) + " still busy: isProcessing=" + 
-                       (sq.isProcessing ? "true" : "false") + " pending=" + std::to_string(sq.pendingTasks.size()));
-    }
-    return done;
-  })) {
-    VGRE_LOG_DEBUG("Scheduler", "Stream " + std::to_string(stream) + " synchronization complete");
-  } else {
-    VGRE_LOG_WARN("Scheduler", "waitStream() timeout for stream " + std::to_string(stream) + " - proceeding despite pending tasks");
+    sq = it->second;
   }
+  std::lock_guard<std::mutex> lock(sq->streamMutex);
+  return !sq->isProcessing && sq->pendingTasks.empty();
 }
 
-extern thread_local int t_workerIdx;
-bool Scheduler::onWorkerThread() { return t_workerIdx >= 0; }
-
-bool Scheduler::isStreamIdle(StreamId stream) const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  auto it = streamQueues_.find(stream);
-  if (it == streamQueues_.end())
-    return true;
-  auto &sq = *it->second;
-  return !sq.isProcessing && sq.pendingTasks.empty();
+VGREResult Scheduler::waitAll() {
+  if (t_scheduler == this) {
+    VGRE_LOG_ERROR("Scheduler", "A task tried to wait for all tasks, itself among them");
+    return VGREResult::ERR_BUSY;
+  }
+  blockOn([this]() {
+    while (!waitAllFor(std::chrono::seconds(1))) {
+    }
+  });
+  return VGREResult::SUCCESS;
 }
 
-void Scheduler::waitAll() {
-  // Drain-aware wait: poll pending_ with back-off instead of a hard 5-second
-  // timeout. Three phases:
-  //   1. Spin-wait (0–2 ms) for near-immediate completion.
-  //   2. Short cv_.wait_for (10 ms) intervals during active draining.
-  //   3. Hard 30-second deadline (log warning only, does not crash).
-  //
-  // This prevents two failure modes:
-  //   a. 5-second false timeouts in slow CI environments (old behaviour)
-  //   b. Infinite hangs when the last task is in an SPSC ring not yet drained
-  {
-    // Phase 1: fast spin for up to 2 ms (avoids cv overhead for quick paths)
-    const auto spinDeadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
-    while (pending_.load(std::memory_order_acquire) != 0 &&
-           std::chrono::steady_clock::now() < spinDeadline) {
-      VGRE_CPU_PAUSE();
-    }
-    if (pending_.load(std::memory_order_acquire) == 0) return;
+bool Scheduler::waitAllFor(std::chrono::milliseconds limit) {
+  const auto start = std::chrono::steady_clock::now();
+  // Spin for up to 2 ms: short work ends without the cost of the condition variable.
+  const auto spinDeadline = start + std::min(limit, std::chrono::milliseconds(2));
+  while (std::chrono::steady_clock::now() < spinDeadline) {
+    if (pending_.load(std::memory_order_acquire) == 0) return true;
+    VGRE_CPU_PAUSE();
   }
-
-  // Phase 2 + 3: cv_ wait with 10 ms intervals, 30 s hard deadline
-  constexpr int kMaxIntervals = 3000;  // 3000 × 10 ms = 30 s
+  // Workers count down pending_ without the mutex, so a notification can be missed: look again
+  // every 10 ms.
   std::unique_lock<std::mutex> lock(mutex_);
-  for (int i = 0; i < kMaxIntervals; ++i) {
-    if (cv_.wait_for(lock, std::chrono::milliseconds(10),
-                     [this]() { return pending_.load() == 0; }))
-      return;  // all tasks drained
-    // Re-notify workers that may be stuck (e.g. SPSC ring items not yet drained)
-    lock.unlock();
-    cv_.notify_all();
-    lock.lock();
+  while (pending_.load(std::memory_order_acquire) != 0) {
+    if (std::chrono::steady_clock::now() - start >= limit) return false;
+    cv_.wait_for(lock, std::chrono::milliseconds(10));
   }
-  VGRE_LOG_WARN("Scheduler",
-      "waitAll() hard deadline reached (30 s) — " +
-      std::to_string(pending_.load()) + " tasks still pending");
+  return true;
+}
+
+void Scheduler::blockOn(const std::function<void()> &wait) {
+  Scheduler *const s = t_scheduler;
+  if (!s) {
+    wait();
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(s->mutex_);
+    if (++s->blockedWorkers_ > static_cast<int>(s->spares_.size()) && !s->shutdown_) {
+      const int idx = static_cast<int>(s->spares_.size());
+      s->spares_.emplace_back([s, idx]() { s->spareLoop(idx); });
+    }
+  }
+  s->cv_.notify_all();
+  struct Unblock {
+    Scheduler *s;
+    ~Unblock() {
+      std::lock_guard<std::mutex> lock(s->mutex_);
+      --s->blockedWorkers_;
+    }
+  } unblock{s};
+  wait();
 }
 
 int Scheduler::getThreadCount() const { return numThreads_; }
@@ -103,6 +127,10 @@ void Scheduler::setThreadCount(int n) {
   }
   if (n == numThreads_)
     return;
+  if (t_scheduler == this) {
+    VGRE_LOG_ERROR("Scheduler", "A task cannot resize the pool it runs on");
+    return;
+  }
 
   VGRE_LOG_INFO("Scheduler", "Resizing thread pool from " +
                                  std::to_string(numThreads_) + " to " +
@@ -120,6 +148,11 @@ void Scheduler::setThreadCount(int n) {
       w.join();
   }
   workers_.clear();
+  for (auto &t : spares_) {
+    if (t.joinable())
+      t.join();
+  }
+  spares_.clear();
 
   shutdown_ = false;
   numThreads_ = n;

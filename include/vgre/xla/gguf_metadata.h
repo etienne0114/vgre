@@ -178,7 +178,7 @@ private:
      * Maps parameter names to lists of possible GGUF metadata keys.
      * Multiple keys are tried in order to handle format variations.
      */
-    static const std::unordered_map<std::string, std::vector<std::string>> METADATA_KEYS;
+    static const std::unordered_map<std::string, std::vector<std::string>>& metadataKeys();
 };
 
 }  // namespace xla

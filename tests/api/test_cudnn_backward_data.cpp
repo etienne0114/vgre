@@ -10,46 +10,7 @@
 #include <cstring>
 #include <vector>
 
-extern "C" {
-typedef int cudnnStatus_t;
-#define CUDNN_STATUS_SUCCESS 0
-#define CUDNN_STATUS_INVALID_VALUE 8
-
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-typedef void* cudnnFilterDescriptor_t;
-typedef void* cudnnConvolutionDescriptor_t;
-
-enum cudnnDataType_t { CUDNN_DATA_FLOAT = 0 };
-enum cudnnTensorFormat_t { CUDNN_TENSOR_NCHW = 0 };
-
-cudnnStatus_t cudnnCreate(cudnnHandle_t* handle);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t handle);
-
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t* d);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t d);
-cudnnStatus_t cudnnSetTensor4dDescriptor(cudnnTensorDescriptor_t d,
-    cudnnTensorFormat_t fmt, cudnnDataType_t dtype, int n, int c, int h, int w);
-
-cudnnStatus_t cudnnCreateFilterDescriptor(cudnnFilterDescriptor_t* d);
-cudnnStatus_t cudnnDestroyFilterDescriptor(cudnnFilterDescriptor_t d);
-cudnnStatus_t cudnnSetFilter4dDescriptor(cudnnFilterDescriptor_t d,
-    cudnnDataType_t dtype, cudnnTensorFormat_t fmt, int k, int c, int r, int s);
-
-cudnnStatus_t cudnnCreateConvolutionDescriptor(cudnnConvolutionDescriptor_t* d);
-cudnnStatus_t cudnnDestroyConvolutionDescriptor(cudnnConvolutionDescriptor_t d);
-cudnnStatus_t cudnnSetConvolution2dDescriptor(cudnnConvolutionDescriptor_t d,
-    int pad_h, int pad_w, int str_h, int str_w, int dil_h, int dil_w,
-    int mode, cudnnDataType_t computeType);
-
-cudnnStatus_t cudnnConvolutionBackwardData(
-    cudnnHandle_t, const void* alpha,
-    cudnnFilterDescriptor_t wDesc, const void* w,
-    cudnnTensorDescriptor_t dyDesc, const void* dy,
-    cudnnConvolutionDescriptor_t convDesc,
-    int algo, void* workspace, size_t wsSize,
-    const void* beta, cudnnTensorDescriptor_t dxDesc, void* dx);
-}
+#include "vgre/api/cudnn_shim.h"
 
 static bool approx_eq(float a, float b, float eps = 5e-3f) {
     if (std::isinf(a) && std::isinf(b)) return (a > 0) == (b > 0);
@@ -110,11 +71,11 @@ static bool runTest(
     cudnnCreateFilterDescriptor(&wDesc);
     cudnnSetFilter4dDescriptor(wDesc, CUDNN_DATA_FLOAT, CUDNN_TENSOR_NCHW, K,C,R,S);
     cudnnCreateConvolutionDescriptor(&convDesc);
-    cudnnSetConvolution2dDescriptor(convDesc, pad_h,pad_w,str_h,str_w,1,1,1 /* CUDNN_CROSS_CORRELATION */,CUDNN_DATA_FLOAT);
+    cudnnSetConvolution2dDescriptor(convDesc, pad_h,pad_w,str_h,str_w,1,1,CUDNN_CROSS_CORRELATION,CUDNN_DATA_FLOAT);
 
     float alpha = 1.0f, beta = 0.0f;
     auto r = cudnnConvolutionBackwardData(handle, &alpha, wDesc, w.data(),
-                                            dyDesc, dy.data(), convDesc, 0, nullptr, 0,
+                                            dyDesc, dy.data(), convDesc, CUDNN_CONVOLUTION_BWD_DATA_ALGO_0, nullptr, 0,
                                             &beta, dxDesc, dx.data());
 
     bool ok = (r == CUDNN_STATUS_SUCCESS);
@@ -165,9 +126,9 @@ int main() {
     ++total;
     {
         auto r = cudnnConvolutionBackwardData(handle, nullptr, nullptr, nullptr,
-                                               nullptr, nullptr, nullptr, 0, nullptr, 0,
+                                               nullptr, nullptr, nullptr, CUDNN_CONVOLUTION_BWD_DATA_ALGO_0, nullptr, 0,
                                                nullptr, nullptr, nullptr);
-        if (r == CUDNN_STATUS_INVALID_VALUE) {
+        if (r == CUDNN_STATUS_BAD_PARAM) {
             std::cout << "PASS [Null pointer rejected]\n"; ++pass;
         } else {
             std::cerr << "FAIL [Null pointer] status=" << r << "\n";

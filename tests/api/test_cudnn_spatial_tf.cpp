@@ -1,149 +1,167 @@
-// cuDNN Spatial Transformer Network tests: grid generator + sampler fwd/bwd.
-#include <cassert>
+// cuDNN spatial transformer: the grid generator and the bilinear sampler against a reference written
+// from their definition, and the gradients of theta, the grid and x against its differences.
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <vector>
 
-#define PASS(msg) std::cout << "[PASS] " << msg << "\n"
-#define FAIL(msg) do { std::cerr << "[FAIL] " << msg << "\n"; return 1; } while(0)
-#define NEAR(a,b,eps) (std::fabs((float)(a)-(float)(b)) < (float)(eps))
+#include "vgre/api/cudnn_shim.h"
 
-// Minimal type declarations matching cudnn_internal.h / cudnn_spatial_tf.cpp
-typedef int  cudnnStatus_t;
-typedef void* cudnnHandle_t;
-static constexpr cudnnStatus_t CUDNN_STATUS_SUCCESS = 0;
+namespace {
 
-struct SpatialTfDesc;
-typedef SpatialTfDesc* cudnnSpatialTransformerDescriptor_t;
-
-extern "C" {
-cudnnStatus_t cudnnCreateTensorDescriptor(void**);
-cudnnStatus_t cudnnSetTensor4dDescriptor(void*, int fmt, int dtype, int n, int c, int h, int w);
-cudnnStatus_t cudnnCreateSpatialTransformerDescriptor(cudnnSpatialTransformerDescriptor_t*);
-cudnnStatus_t cudnnDestroySpatialTransformerDescriptor(cudnnSpatialTransformerDescriptor_t);
-cudnnStatus_t cudnnSetSpatialTransformerNdDescriptor(cudnnSpatialTransformerDescriptor_t,
-    int, int, int, const int[]);
-cudnnStatus_t cudnnSpatialTfGridGeneratorForward(cudnnHandle_t, cudnnSpatialTransformerDescriptor_t,
-    const void*, void*);
-cudnnStatus_t cudnnSpatialTfSamplerForward(cudnnHandle_t, cudnnSpatialTransformerDescriptor_t,
-    const void*, void*, const void*, const void*, const void*, void*, void*);
-cudnnStatus_t cudnnSpatialTfSamplerBackward(cudnnHandle_t, cudnnSpatialTransformerDescriptor_t,
-    const void*,              // alpha
-    void*, const void*,       // xDesc, x
-    const void*,              // beta
-    void*, void*,             // dxDesc, dx
-    const void*,              // alphaDgrid
-    const void*,              // grid
-    const void*, void*,       // betaDgrid, dgrid
-    void*, const void*);      // dyDesc, dy
+int failures = 0, checks = 0;
+bool check(bool ok, const std::string& what) {
+    ++checks;
+    if (!ok) { ++failures; std::cerr << "FAIL [" << what << "]\n"; }
+    return ok;
+}
+bool ok(cudnnStatus_t s, const std::string& what) { return check(s == CUDNN_STATUS_SUCCESS, what + ": " + cudnnGetErrorString(s)); }
+bool bad(cudnnStatus_t s, const std::string& what) { return check(s == CUDNN_STATUS_BAD_PARAM, what + " is refused"); }
+double rnd() {
+    static unsigned s = 99;
+    s = s * 1103515245u + 12345u;
+    return ((s >> 16) & 0x7fff) / 32768.0 * 2 - 1;
+}
+typedef std::vector<double> Vec;
+double difference(const Vec& a, const Vec& b) {
+    double worst = a.size() == b.size() ? 0 : 1e9;
+    for (size_t i = 0; i < a.size() && i < b.size(); ++i) { const double e = std::fabs(a[i] - b[i]); if (!(e <= worst)) worst = e; }
+    return worst;
 }
 
-// ── 1. Identity transform: grid corners at ±1 ─────────────────────────────
-int test_identity_grid() {
-    cudnnSpatialTransformerDescriptor_t st = nullptr;
-    cudnnCreateSpatialTransformerDescriptor(&st);
-    int dims[4] = {1,1,2,2};
-    cudnnSetSpatialTransformerNdDescriptor(st, 0, 0, 4, dims);
+const int N = 2, C = 3, H = 4, W = 5, OH = 3, OW = 6;   // x is N C H W, the output N C OH OW
 
-    float theta[6] = {1,0,0, 0,1,0};
-    float grid[8]  = {};
-    cudnnStatus_t r = cudnnSpatialTfGridGeneratorForward(nullptr, st, theta, grid);
-    if (r != CUDNN_STATUS_SUCCESS) FAIL("grid generator failed");
-
-    // (h=0,w=0): x_norm=-1,y_norm=-1 → gx=-1,gy=-1
-    if (!NEAR(grid[0],-1,1e-5f)) FAIL("grid[0] gx");
-    if (!NEAR(grid[1],-1,1e-5f)) FAIL("grid[1] gy");
-    // (h=0,w=1): x_norm=+1,y_norm=-1 → gx=+1,gy=-1
-    if (!NEAR(grid[2], 1,1e-5f)) FAIL("grid[2] gx");
-    if (!NEAR(grid[3],-1,1e-5f)) FAIL("grid[3] gy");
-    // (h=1,w=1): gx=+1,gy=+1
-    if (!NEAR(grid[6], 1,1e-5f)) FAIL("grid[6] gx");
-    if (!NEAR(grid[7], 1,1e-5f)) FAIL("grid[7] gy");
-
-    cudnnDestroySpatialTransformerDescriptor(st);
-    PASS("SpatialTf identity grid generator");
-    return 0;
+Vec gridOf(const Vec& theta) {
+    Vec g;
+    for (int n = 0; n < N; ++n) for (int h = 0; h < OH; ++h) for (int w = 0; w < OW; ++w) for (int r = 0; r < 2; ++r)
+        g.push_back(theta[n * 6 + r * 3] * (-1 + 2.0 * w / (OW - 1)) + theta[n * 6 + r * 3 + 1] * (-1 + 2.0 * h / (OH - 1)) + theta[n * 6 + r * 3 + 2]);
+    return g;
 }
-
-// A packed NCHW float tensor descriptor (made through the API: its layout is the shim's own).
-static void* tensorDesc(int n, int c, int h, int w) {
-    void* d = nullptr;
+// NCHW y; every pixel of x counts with a tent of one pixel around it, so what lies outside is 0.
+Vec sample(const Vec& x, const Vec& g) {
+    Vec y(N * C * OH * OW, 0);
+    for (int n = 0; n < N; ++n) for (int c = 0; c < C; ++c) for (int o = 0; o < OH * OW; ++o) {
+        const double px = (g[(n * OH * OW + o) * 2] + 1) / 2 * (W - 1), py = (g[(n * OH * OW + o) * 2 + 1] + 1) / 2 * (H - 1);
+        for (int i = 0; i < H; ++i) for (int j = 0; j < W; ++j)
+            y[(n * C + c) * OH * OW + o] += x[((n * C + c) * H + i) * W + j] * std::max(0.0, 1 - std::fabs(py - i)) * std::max(0.0, 1 - std::fabs(px - j));
+    }
+    return y;
+}
+Vec slopes(Vec& v, const Vec& weight, const std::function<Vec()>& f) {
+    Vec r;
+    for (double& e : v) {
+        const double keep = e, eps = 1e-7;
+        e = keep + eps; const Vec hi = f();
+        e = keep - eps; const Vec lo = f();
+        e = keep;
+        double s = 0;
+        for (size_t i = 0; i < hi.size(); ++i) s += weight[i] * (hi[i] - lo[i]);
+        r.push_back(s / (2 * eps));
+    }
+    return r;
+}
+// NCHW to NHWC
+Vec last(const Vec& v, int h, int w) {
+    Vec r;
+    for (int n = 0; n < N; ++n) for (int i = 0; i < h * w; ++i) for (int c = 0; c < C; ++c) r.push_back(v[(n * C + c) * h * w + i]);
+    return r;
+}
+cudnnTensorDescriptor_t tensor(cudnnTensorFormat_t f, cudnnDataType_t t, int h, int w) {
+    cudnnTensorDescriptor_t d;
     cudnnCreateTensorDescriptor(&d);
-    cudnnSetTensor4dDescriptor(d, 0, 0, n, c, h, w);
+    cudnnSetTensor4dDescriptor(d, f, t, N, C, h, w);
     return d;
 }
 
-// ── 2. Sampler forward: identity transform on 3×3 ─────────────────────────
-int test_sampler_forward_identity() {
-    cudnnSpatialTransformerDescriptor_t st = nullptr;
+void doubles(cudnnHandle_t hd) {
+    cudnnSpatialTransformerDescriptor_t st;
     cudnnCreateSpatialTransformerDescriptor(&st);
-    int dims[4] = {1,1,3,3};
-    cudnnSetSpatialTransformerNdDescriptor(st, 0, 0, 4, dims);
+    const int dims[4] = {N, C, OH, OW};
+    ok(cudnnSetSpatialTransformerNdDescriptor(st, CUDNN_SAMPLER_BILINEAR, CUDNN_DATA_DOUBLE, 4, dims), "descriptor");
+    // a rotation that leaves the image in places, and a general map
+    Vec theta = {0.9, -0.5, 0.13, 0.4, 1.1, -0.2, 0.7, 0.31, -0.13, -0.27, 0.8, 0.05};
+    Vec grid(N * OH * OW * 2), x(N * C * H * W);
+    for (double& e : x) e = rnd();
+    ok(cudnnSpatialTfGridGeneratorForward(hd, st, theta.data(), grid.data()), "grid");
+    check(difference(grid, gridOf(theta)) < 1e-14, "grid values");
+    Vec dgrid(grid.size()), dtheta(theta.size());
+    for (double& e : dgrid) e = rnd();
+    ok(cudnnSpatialTfGridGeneratorBackward(hd, st, dgrid.data(), dtheta.data()), "grid backward");
+    check(difference(dtheta, slopes(theta, dgrid, [&] { return gridOf(theta); })) < 1e-6, "dtheta");
 
-    float x[9] = {1,2,3,4,5,6,7,8,9};
-    float theta[6] = {1,0,0, 0,1,0};
-    float grid[3*3*2] = {};
-    cudnnSpatialTfGridGeneratorForward(nullptr, st, theta, grid);
+    for (cudnnTensorFormat_t f : {CUDNN_TENSOR_NCHW, CUDNN_TENSOR_NHWC}) {
+        const bool pixels = f == CUDNN_TENSOR_NHWC;
+        const std::string id = pixels ? "NHWC " : "NCHW ";
+        const cudnnTensorDescriptor_t xd = tensor(f, CUDNN_DATA_DOUBLE, H, W), yd = tensor(f, CUDNN_DATA_DOUBLE, OH, OW);
+        const Vec xs = pixels ? last(x, H, W) : x;
+        Vec want = sample(x, grid);
+        double outside = 0;
+        for (double e : want) outside += e == 0;
+        check(outside > 0, "some of the grid lies outside the image");
+        Vec y(want.size(), 0.25);
+        const double a = 1.5, b = -2, zero = 0, one = 1;
+        ok(cudnnSpatialTfSamplerForward(hd, st, &a, xd, xs.data(), grid.data(), &b, yd, y.data()), id + "sampler");
+        for (double& e : want) e = a * e + b * 0.25;
+        check(difference(y, pixels ? last(want, OH, OW) : want) < 1e-13, id + "sampler values");
 
-    void* xDesc = tensorDesc(1, 1, 3, 3);
-    void* yDesc = tensorDesc(1, 1, 3, 3);
-    float y[9] = {};
-    float alpha = 1.f, beta = 0.f;
-    cudnnStatus_t r = cudnnSpatialTfSamplerForward(nullptr, st, &alpha,
-        xDesc, x, grid, &beta, yDesc, y);
-    if (r != CUDNN_STATUS_SUCCESS) FAIL("sampler forward failed");
-
-    // Identity transform — output matches input (bilinear at exact pixel coords)
-    for (int i = 0; i < 9; ++i)
-        if (!NEAR(y[i], x[i], 0.1f)) FAIL("identity output mismatch at " + std::to_string(i));
-
+        Vec dy(want.size()), dx(x.size(), 0.5), dg(grid.size(), 0.75), g = grid, v = x;
+        for (double& e : dy) e = rnd();
+        const Vec dys = pixels ? last(dy, OH, OW) : dy;
+        ok(cudnnSpatialTfSamplerBackward(hd, st, &a, xd, xs.data(), &b, xd, dx.data(), &b, yd, dys.data(), grid.data(), &a, dg.data()), id + "backward");
+        Vec wantX = slopes(v, dy, [&] { return sample(v, g); }), wantG = slopes(g, dy, [&] { return sample(v, g); });
+        for (double& e : wantX) e = a * e + b * 0.5;
+        for (double& e : wantG) e = b * e + a * 0.75;
+        check(difference(dx, pixels ? last(wantX, H, W) : wantX) < 1e-6, id + "dx");
+        check(difference(dg, wantG) < 1e-6, id + "dgrid " + std::to_string(difference(dg, wantG)));
+        // a scale of 0 does not read what is there
+        std::fill(dx.begin(), dx.end(), NAN); std::fill(dg.begin(), dg.end(), NAN); std::fill(y.begin(), y.end(), NAN);
+        ok(cudnnSpatialTfSamplerForward(hd, st, &one, xd, xs.data(), grid.data(), &zero, yd, y.data()), id + "sampler over NaN");
+        ok(cudnnSpatialTfSamplerBackward(hd, st, &one, xd, xs.data(), &zero, xd, dx.data(), &one, yd, dys.data(), grid.data(), &zero, dg.data()),
+           id + "backward over NaN");
+        double sum = 0;
+        for (const Vec* p : {&dx, &dg, &y}) for (double e : *p) sum += e;
+        check(std::isfinite(sum), id + "beta 0 overwrites");
+        cudnnDestroyTensorDescriptor(xd); cudnnDestroyTensorDescriptor(yd);
+    }
     cudnnDestroySpatialTransformerDescriptor(st);
-    PASS("SpatialTf sampler forward identity");
-    return 0;
 }
 
-// ── 3. Backward: non-null dx gradients ────────────────────────────────────
-int test_sampler_backward() {
-    cudnnSpatialTransformerDescriptor_t st = nullptr;
+// The identity on floats gives the image back, and the refused arguments.
+void identity(cudnnHandle_t hd) {
+    cudnnSpatialTransformerDescriptor_t st;
     cudnnCreateSpatialTransformerDescriptor(&st);
-    int dims[4] = {1,1,2,2};
-    cudnnSetSpatialTransformerNdDescriptor(st, 0, 0, 4, dims);
-
-    float x[4]    = {1,2,3,4};
-    float dx[4]   = {};
-    float dy[4]   = {1,1,1,1};
-    float theta[6]= {1,0,0, 0,1,0};
-    float grid[8] = {};
-    float dgrid[8]= {};
-    cudnnSpatialTfGridGeneratorForward(nullptr, st, theta, grid);
-
-    void* xDesc = tensorDesc(1, 1, 2, 2);
-    void* dxDesc = tensorDesc(1, 1, 2, 2);
-    void* dyDesc = tensorDesc(1, 1, 2, 2);
-    float alpha=1.f, beta=0.f, alphaDg=1.f, betaDg=0.f;
-    cudnnStatus_t r = cudnnSpatialTfSamplerBackward(nullptr, st,
-        &alpha, xDesc, x,
-        &beta,  dxDesc, dx,
-        &alphaDg, grid, &betaDg, dgrid,
-        dyDesc, dy);
-    if (r != CUDNN_STATUS_SUCCESS) FAIL("sampler backward failed");
-
-    // dx should have non-zero gradients
-    float dxSum = 0.f;
-    for (int i = 0; i < 4; ++i) dxSum += std::fabs(dx[i]);
-    if (dxSum < 1e-6f) FAIL("backward dx is all zero");
-
+    const int dims[4] = {N, C, H, W}, three[4] = {N, C, OH, OW};
+    ok(cudnnSetSpatialTransformerNdDescriptor(st, CUDNN_SAMPLER_BILINEAR, CUDNN_DATA_FLOAT, 4, dims), "float descriptor");
+    const float theta[12] = {1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0}, one = 1, zero = 0;
+    std::vector<float> grid(N * H * W * 2), x(N * C * H * W), y(x.size());
+    for (size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(i + 1);
+    const cudnnTensorDescriptor_t d = tensor(CUDNN_TENSOR_NCHW, CUDNN_DATA_FLOAT, H, W);
+    ok(cudnnSpatialTfGridGeneratorForward(hd, st, theta, grid.data()), "float grid");
+    check(grid[0] == -1 && grid[1] == -1 && grid[2 * (H * W - 1)] == 1 && grid[2 * (H * W - 1) + 1] == 1, "corners at -1 and 1");
+    ok(cudnnSpatialTfSamplerForward(hd, st, &one, d, x.data(), grid.data(), &zero, d, y.data()), "float sampler");
+    double worst = 0;
+    for (size_t i = 0; i < x.size(); ++i) worst = std::max(worst, std::fabs(static_cast<double>(y[i]) - x[i]));
+    check(worst < 1e-4, "identity");
+    bad(cudnnSpatialTfSamplerForward(nullptr, st, &one, d, x.data(), grid.data(), &zero, d, y.data()), "no handle");
+    bad(cudnnSpatialTfGridGeneratorForward(hd, st, nullptr, grid.data()), "no theta");
+    cudnnSetSpatialTransformerNdDescriptor(st, CUDNN_SAMPLER_BILINEAR, CUDNN_DATA_FLOAT, 4, three);
+    bad(cudnnSpatialTfSamplerForward(hd, st, &one, d, x.data(), grid.data(), &zero, d, y.data()), "an output of another size");
+    bad(cudnnSetSpatialTransformerNdDescriptor(st, CUDNN_SAMPLER_BILINEAR, CUDNN_DATA_INT8, 4, dims), "an integer grid");
+    check(cudnnSetSpatialTransformerNdDescriptor(st, CUDNN_SAMPLER_BILINEAR, CUDNN_DATA_FLOAT, 5, dims) == CUDNN_STATUS_NOT_SUPPORTED, "3-d");
+    cudnnDestroyTensorDescriptor(d);
     cudnnDestroySpatialTransformerDescriptor(st);
-    PASS("SpatialTf sampler backward non-zero dx");
-    return 0;
 }
+
+}  // namespace
 
 int main() {
-    int fails = 0;
-    fails += test_identity_grid();
-    fails += test_sampler_forward_identity();
-    fails += test_sampler_backward();
-    return fails;
+    cudnnHandle_t h;
+    if (cudnnCreate(&h) != CUDNN_STATUS_SUCCESS) return 1;
+    doubles(h);
+    identity(h);
+    cudnnDestroy(h);
+    std::cout << checks - failures << "/" << checks << " checks passed\n";
+    return failures ? 1 : 0;
 }

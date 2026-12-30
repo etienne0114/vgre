@@ -179,12 +179,16 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
     return err;
   }
 
+  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
+  if (core::Scheduler::onWorkerThread())
+    return this->memcpy(dst, src, count, kind);
+
   // We capture the parameters and perform the synchronous copy on the stream's
   // worker thread
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                        priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
     auto err = this->memcpy(dst, src, count, kind);
@@ -193,11 +197,6 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
     }
   },
       priority);
-  if (fut.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-    VGRE_LOG_WARN("CUDAInterceptor", "memcpyAsync task timeout - executing synchronously");
-    auto err = this->memcpy(dst, src, count, kind);
-    return err;
-  }
   auto r = fut.get();
   cudaError_t err = convertResult(r);
   return err;
@@ -231,7 +230,7 @@ cudaError_t CUDAInterceptor::memcpy2DAsync(void *dst, size_t dpitch,
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                       priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
         auto err = this->memcpy2D(dst, dpitch, src, spitch, width, height, kind);
@@ -338,6 +337,10 @@ cudaError_t CUDAInterceptor::memcpy3DAsync(const cudaMemcpy3DParms *p,
                                             cudaStream_t stream) {
   if (!p) return cudaErrorInvalidValue;
 
+  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
+  if (core::Scheduler::onWorkerThread())
+    return this->memcpy3D(p);
+
   // Capture the params by value so the lambda owns a copy and the caller's
   // stack frame can be freed before the task executes.
   cudaMemcpy3DParms pCopy = *p;
@@ -345,7 +348,7 @@ cudaError_t CUDAInterceptor::memcpy3DAsync(const cudaMemcpy3DParms *p,
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                       priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [this, pCopy]() {
         auto err = this->memcpy3D(&pCopy);
@@ -354,13 +357,6 @@ cudaError_t CUDAInterceptor::memcpy3DAsync(const cudaMemcpy3DParms *p,
         }
       },
       priority);
-  // Wait up to 5 s for the task to complete; fall back to a synchronous copy
-  // on timeout (matches the behaviour of memcpyAsync).
-  if (fut.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-    VGRE_LOG_WARN("CUDAInterceptor",
-                  "memcpy3DAsync task timeout - executing synchronously");
-    return this->memcpy3D(p);
-  }
   auto r = fut.get();
   return convertResult(r);
 }
@@ -375,7 +371,7 @@ cudaError_t CUDAInterceptor::memcpyBatchAsync(void **dstPtr, const void **srcPtr
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                       priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
         for (size_t i = 0; i < count; ++i) {
@@ -431,9 +427,13 @@ cudaError_t CUDAInterceptor::memcpyPeerAsync(void *dst, int dstDevice,
       srcDevice < 0 || srcDevice >= devCount)
     return cudaErrorInvalidDevice;
 
+  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
+  if (core::Scheduler::onWorkerThread())
+    return this->memcpyPeer(dst, dstDevice, src, srcDevice, count);
+
   int priority = 0;
   (void)engine.getDevice().getStreamPriority(stream, priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
         auto r2 = this->memcpyPeer(dst, dstDevice, src, srcDevice, count);
@@ -441,9 +441,6 @@ cudaError_t CUDAInterceptor::memcpyPeerAsync(void *dst, int dstDevice,
           throw std::runtime_error("memcpyPeerAsync failed");
       },
       priority);
-  if (fut.wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-    return this->memcpyPeer(dst, dstDevice, src, srcDevice, count);
-  }
   return convertResult(fut.get());
 }
 
@@ -497,7 +494,7 @@ cudaError_t CUDAInterceptor::memsetAsync(void *devPtr, int value, size_t count,
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
                                                                        priority);
-  auto fut = core::Scheduler::instance().submitStreamTask(
+  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
       stream,
       [=]() {
     auto err = this->memset(devPtr, value, count);

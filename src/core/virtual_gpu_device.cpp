@@ -177,32 +177,28 @@ static int readCPUMaxFrequencyKHz() {
 }
 #endif
 
+// Memory of one device: VGRE_DEFAULT_MEMORY_GB if it is set, else what was detected, and at most
+// VGRE_MAX_MEMORY_GB (32 GB unless set).
+static size_t deviceMemoryBytes(size_t detected) {
+  auto gigabytes = [](const char *key, size_t otherwise) {
+    const char *e = vgre_get_config(key);
+    if (!e || !*e) return otherwise;
+    try {
+      const long long v = std::stoll(e);
+      if (v >= 1 && v <= 1048576) return static_cast<size_t>(v) << 30;
+    } catch (...) {
+    }
+    return otherwise;
+  };
+  return std::min(gigabytes("VGRE_DEFAULT_MEMORY_GB", detected),
+                  gigabytes("VGRE_MAX_MEMORY_GB", static_cast<size_t>(32) << 30));
+}
+
 // ── Constructor / Destructor ───────────────────────────────────────────────
 VirtualGPUDevice::VirtualGPUDevice(DeviceId id) : id_(id) {
   props_ = DeviceProperties{};
   strncpy(props_.name, "VGRE Virtual GPU", sizeof(props_.name) - 1);
-  // Configurable memory limits via environment variables
-  static const size_t kDefaultMemoryGB = []() -> size_t {
-      const char* e = vgre_get_config("VGRE_DEFAULT_MEMORY_GB");
-      if (e) {
-          try {
-              int v = std::stoi(e);
-              if (v >= 1 && v <= 128) return static_cast<size_t>(v);
-          } catch (...) {}
-      }
-      return 4; // 4GB default
-  }();
-  static const size_t kMaxMemoryGB = []() -> size_t {
-      const char* e = vgre_get_config("VGRE_MAX_MEMORY_GB");
-      if (e) {
-          try {
-              int v = std::stoi(e);
-              if (v >= 1 && v <= 256) return static_cast<size_t>(v);
-          } catch (...) {}
-      }
-      return 32; // 32GB cap default
-  }();
-  props_.totalGlobalMem = kDefaultMemoryGB * 1024ULL * 1024 * 1024;
+  props_.totalGlobalMem = deviceMemoryBytes(4ULL << 30);
   // Emulated device properties — Ampere SM 8.6 defaults.
   // Override via VGRE_SHARED_MEM_KB, VGRE_COMPUTE_CAPABILITY, VGRE_WARP_SIZE.
   {
@@ -265,16 +261,12 @@ void VirtualGPUDevice::detectHardware() {
 
   props_.multiProcessorCount = getCPUCoreCount();
 
-  // Scale VRAM to 75% of physical RAM (cap at 32 GB) to be more realistic for a high-end vGPU
+  // 75% of the physical memory on Windows and macOS, 4 GB elsewhere, unless configured
 #if defined(_WIN32)
   MEMORYSTATUSEX memInfo;
   memInfo.dwLength = sizeof(MEMORYSTATUSEX);
   GlobalMemoryStatusEx(&memInfo);
-  // kMaxMemoryGB is local to the constructor, so the 32 GB cap is inlined here
-  // (same value) on every platform.
-  size_t vram = static_cast<size_t>(memInfo.ullTotalPhys * 0.75);
-  size_t cap = 32ULL * 1024 * 1024 * 1024;
-  props_.totalGlobalMem = std::min(vram, cap);
+  props_.totalGlobalMem = deviceMemoryBytes(static_cast<size_t>(memInfo.ullTotalPhys * 0.75));
 #elif defined(__APPLE__)
   int mib[2];
   mib[0] = CTL_HW;
@@ -282,16 +274,9 @@ void VirtualGPUDevice::detectHardware() {
   int64_t physical_memory = 0;
   size_t length = sizeof(int64_t);
   sysctl(mib, 2, &physical_memory, &length, NULL, 0);
-  size_t vram = static_cast<size_t>(physical_memory * 0.75);
-  size_t cap = 32ULL * 1024 * 1024 * 1024;
-  props_.totalGlobalMem = std::min(vram, cap);
+  props_.totalGlobalMem = deviceMemoryBytes(static_cast<size_t>(physical_memory * 0.75));
 #else
-  // Fallback for other platforms: use conservative default (same values as
-  // constructor default, but kDefaultMemoryGB/kMaxMemoryGB are local to the
-  // constructor so cannot be referenced here — inline the constants).
-  size_t vram = 4ULL  * 1024 * 1024 * 1024;   // 4 GB
-  size_t cap  = 32ULL * 1024 * 1024 * 1024;   // 32 GB
-  props_.totalGlobalMem = std::min(vram, cap);
+  props_.totalGlobalMem = deviceMemoryBytes(4ULL << 30);
 #endif
 
 #if defined(__linux__)
@@ -592,7 +577,7 @@ VGREResult VirtualGPUDevice::synchronizeStream(StreamId id) {
   // 1. Wait for scheduler to finish queue if the engine is initialized
   auto &engine = vgre::core::RuntimeEngine::instance();
   if (engine.isInitialized()) {
-    engine.getScheduler().waitStream(id);
+    if (auto r = engine.getScheduler().waitStream(id); r != VGREResult::SUCCESS) return r;
   }
 
   // 2. Mark stream IDLE
@@ -618,7 +603,7 @@ VGREResult VirtualGPUDevice::synchronizeDevice() {
 
   auto &engine = vgre::core::RuntimeEngine::instance();
   if (engine.isInitialized()) {
-    engine.getScheduler().waitAll();
+    if (auto r = engine.getScheduler().waitAll(); r != VGREResult::SUCCESS) return r;
   }
 
   std::lock_guard<std::recursive_mutex> lock(mutex_);

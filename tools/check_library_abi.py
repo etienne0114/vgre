@@ -25,6 +25,8 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE = glob.glob(REPO + '/.venv/lib/python3*/site-packages')
@@ -53,36 +55,59 @@ LIBS = {
 }
 
 
-def load(txt):
-    dec = json.JSONDecoder()
-    i, out = 0, []
-    while i < len(txt):
-        while i < len(txt) and txt[i] in ' \n\r\t':
-            i += 1
-        if i >= len(txt):
-            break
-        o, j = dec.raw_decode(txt, i)
-        i = j
-        out.append(o)
-    return out
-
-
 def walk(o):
     yield o
     for c in o.get('inner', []) or []:
         yield from walk(c)
 
 
-class Types:
-    def __init__(self):
-        self.typedefs = {}
+def reduced(args, prefix):
+    """The typedefs, enums and functions named like the CUDA libraries' that clang sees.
 
-    def add(self, objs):
-        for root in objs:
-            for o in walk(root):
-                if o.get('kind') in ('TypedefDecl', 'TypeAliasDecl'):
-                    t = o['type']
-                    self.typedefs[o['name']] = t.get('desugaredQualType', t.get('qualType'))
+    clang prints each matching declaration as a JSON document of its own; they are read and
+    dropped one after the other (a whole syntax tree is a gigabyte of text per source)."""
+    out = {'typedefs': {}, 'enums': [], 'funcs': []}
+    for name in ['cu'] + ([] if prefix.startswith('cu') else [prefix]):
+        with tempfile.TemporaryFile('w+') as err:   # not a pipe: nobody reads it until clang is done
+            p = subprocess.Popen(['clang++'] + args + ['-fsyntax-only', '-Xclang', '-ast-dump=json', '-Xclang', '-ast-dump-filter=' + name],
+                                 stdout=subprocess.PIPE, stderr=err, text=True)
+            doc = []
+            for line in p.stdout:
+                if not doc and not line.startswith('{'):
+                    continue
+                doc.append(line)
+                if line.rstrip('\n') == '}':
+                    reduce_decl(json.loads(''.join(doc)), prefix, out)
+                    doc = []
+            if p.wait():
+                err.seek(0)
+                sys.exit('clang++ failed on %s:\n%s' % (args[-1], err.read(3000)))
+    return out
+
+
+def reduce_decl(root, prefix, out):
+    for o in walk(root):
+        kind = o.get('kind')
+        if kind in ('TypedefDecl', 'TypeAliasDecl'):
+            t = o['type']
+            out['typedefs'][o['name']] = t.get('desugaredQualType', t.get('qualType'))
+            if t.get('qualType', '').startswith('enum '):
+                out['enums'].append(o['name'])
+        elif kind == 'EnumDecl' and o.get('name'):
+            out['enums'].append(o['name'])
+        elif kind == 'FunctionDecl' and o.get('name', '').startswith(prefix):
+            inner = o.get('inner', []) or []
+            loc = o.get('loc', {})
+            out['funcs'].append({'name': o['name'], 'type': o['type']['qualType'], 'static': o.get('storageClass') == 'static',
+                                 'body': any(c.get('kind') == 'CompoundStmt' for c in inner),
+                                 'params': [[c.get('name', ''), c['type'].get('desugaredQualType', c['type'].get('qualType'))]
+                                            for c in inner if c.get('kind') == 'ParmVarDecl'],
+                                 'file': loc.get('file', ''), 'line': loc.get('line', 0)})
+
+
+class Types:
+    def __init__(self, typedefs):
+        self.typedefs = typedefs
 
     def resolve(self, t, depth=0):
         t = re.sub(r'\b(const|volatile)\b', '', t)
@@ -94,8 +119,7 @@ class Types:
         return t
 
     def cls(self, ty, enums):
-        t = self.resolve(ty.get('desugaredQualType', ty.get('qualType')))
-        return self.cls_str(t, enums)
+        return self.cls_str(self.resolve(ty), enums)
 
     def cls_str(self, t, enums):
         t = re.sub(r'\b(const|volatile)\b', '', t)
@@ -131,62 +155,39 @@ class Types:
         return 'struct:' + {'cuComplex': 'float2', 'cuFloatComplex': 'float2', 'cuDoubleComplex': 'double2'}.get(t, t)
 
 
-def enums_of(objs):
-    out = set()
-    for root in objs:
-        for o in walk(root):
-            if o.get('kind') == 'EnumDecl' and o.get('name'):
-                out.add(o['name'])
-            if o.get('kind') == 'TypedefDecl':
-                q = o['type'].get('qualType', '')
-                if q.startswith('enum '):
-                    out.add(o['name'])
-    return out
-
-
-def funcs(objs, types, enums, defs_only, prefix):
+def funcs(info, defs_only):
+    types, enums = Types(info['typedefs']), set(info['enums'])
     out = {}
-    for root in objs:
-        for o in walk(root):
-            if o.get('kind') != 'FunctionDecl' or not o.get('name', '').startswith(prefix):
-                continue
-            if defs_only:
-                if not any(c.get('kind') == 'CompoundStmt' for c in o.get('inner', []) or []):
-                    continue
-                if o.get('storageClass') == 'static':
-                    continue
-            params = [c for c in o.get('inner', []) or [] if c.get('kind') == 'ParmVarDecl']
-            ret = o['type']['qualType'].split('(')[0].strip()
-            sig = ([types.cls(p['type'], enums) for p in params], types.cls_str(types.resolve(ret), enums),
-                   [p.get('name', '') for p in params], o.get('loc', {}).get('file', ''),
-                   o.get('loc', {}).get('line', 0), o['type']['qualType'])
-            if o['name'] in out and defs_only:
-                continue
-            out[o['name']] = sig
+    for f in info['funcs']:
+        if defs_only and (not f['body'] or f['static'] or f['name'] in out):
+            continue
+        ret = f['type'].split('(')[0].strip()
+        out[f['name']] = ([types.cls(t, enums) for _, t in f['params']], types.cls_str(types.resolve(ret), enums),
+                          [n for n, _ in f['params']], f['file'], f['line'], f['type'])
     return out
 
 
-def dump(src_file, flags):
-    cache = os.path.join(OUT, 'cache', src_file.replace('/', '_') + '.json')
+HDR_MTIME = max([os.path.getmtime(__file__)] + [os.path.getmtime(p) for d in ('src/api', 'include/vgre/api', 'include/vgre/core')
+                                                for p in glob.glob('%s/%s/**/*.h' % (REPO, d), recursive=True)])
+
+
+def source(job):
+    """What reduced() finds in a source, kept until the source or a header changes."""
+    src_file, flags, prefix = job
+    cache = os.path.join(OUT, 'signatures', os.path.relpath(src_file, REPO).replace('/', '_') + '.' + prefix + '.json')
     if os.path.exists(cache) and os.path.getmtime(cache) > max(os.path.getmtime(src_file), HDR_MTIME):
-        return open(cache).read()
+        with open(cache) as f:
+            return json.load(f)
+    info = reduced(flags + [src_file], prefix)
     os.makedirs(os.path.dirname(cache), exist_ok=True)
-    txt = _dump(src_file, flags)
-    open(cache, 'w').write(txt)
-    return txt
-
-
-HDR_MTIME = max([0] + [os.path.getmtime(p) for p in glob.glob(REPO + '/src/api/*/*.h')])
-
-
-def _dump(src_file, flags):
-    r = subprocess.run(['clang++'] + flags + ['-fsyntax-only', '-Xclang', '-ast-dump=json',
-                        '-Xclang', '-ast-dump-filter=', src_file],
-                       capture_output=True, text=True)
-    return r.stdout
+    with open(cache, 'w') as f:
+        json.dump(info, f)
+    return info
 
 
 def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in LIBS:
+        sys.exit(__doc__)
     lib = sys.argv[1]
     headers, prefix, globs = LIBS[lib]
     os.makedirs(OUT, exist_ok=True)
@@ -194,23 +195,12 @@ def main():
     with open(tu, 'w') as f:
         for h in headers:
             f.write('#include <%s>\n' % h)
-    r = subprocess.run(['clang++', '-std=c++17', '-fsyntax-only'] + INC + ['-Xclang', '-ast-dump=json', tu],
-                       capture_output=True, text=True)
-    if r.returncode:
-        print(r.stderr[:3000])
-        sys.exit(1)
-    real_objs = load(r.stdout)
-    rt = Types()
-    rt.add(real_objs)
-    renums = enums_of(real_objs)
-    real = funcs(real_objs, rt, renums, False, prefix)
+    real = funcs(reduced(['-std=c++17'] + INC + [tu], prefix), False)
 
     db = json.load(open(REPO + '/build_portable/compile_commands.json'))
     flags_of = {}
     for e in db:
         args = e.get('arguments') or shlex.split(e['command'])
-        fl = [a for a in args[1:] if a.startswith(('-I', '-D', '-std', '-isystem', '-f', '-W'))
-              and not a.startswith('-fcolor')]
         # keep -isystem pairs
         out, it = [], iter(args[1:])
         for a in it:
@@ -221,16 +211,11 @@ def main():
         flags_of[os.path.realpath(e['file'])] = out
     shim = {}
     files = sorted(set(f for g in globs for f in glob.glob(REPO + '/' + g)))
-    for f in files:
-        fl = flags_of.get(os.path.realpath(f))
-        if fl is None:
-            continue
-        objs = load(dump(f, fl))
-        st = Types()
-        st.add(objs)
-        senums = enums_of(objs)
-        for k, v in funcs(objs, st, senums, True, prefix).items():
-            shim.setdefault(k, v)
+    jobs = [(f, flags_of[os.path.realpath(f)], prefix) for f in files if os.path.realpath(f) in flags_of]
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:   # a few: each clang takes some 300 MB
+        for (f, _, _), info in zip(jobs, pool.map(source, jobs)):
+            for k, v in funcs(info, True).items():
+                shim.setdefault(k, v[:3] + (f,) + v[4:])
 
     if lib == 'driver':
         shim = {k: v for k, v in shim.items() if not k.startswith('cuda')}

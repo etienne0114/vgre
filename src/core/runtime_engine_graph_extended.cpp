@@ -38,9 +38,10 @@ VGREResult RuntimeEngine::graphAddMemsetNode(GraphId graph, void *dst,
 VGREResult RuntimeEngine::graphAddHostNode(GraphId graph,
                                             void (*fn)(void *), void *userData,
                                             const std::vector<uint64_t> &deps,
-                                            uint64_t &outNodeId) {
+                                            uint64_t &outNodeId,
+                                            std::shared_ptr<void> owner) {
     GRAPH_GUARD();
-    return graphManager_->addHostNode(graph, fn, userData, deps, outNodeId);
+    return graphManager_->addHostNode(graph, fn, userData, deps, outNodeId, std::move(owner));
 }
 
 VGREResult RuntimeEngine::graphAddChildGraphNode(GraphId graph,
@@ -195,9 +196,10 @@ VGREResult RuntimeEngine::graphMemsetNodeSetParams(
 }
 
 VGREResult RuntimeEngine::graphHostNodeSetParams(
-        GraphId graph, uint64_t nodeId, void (*fn)(void *), void *userData) {
+        GraphId graph, uint64_t nodeId, void (*fn)(void *), void *userData,
+        std::shared_ptr<void> owner) {
     GRAPH_GUARD();
-    return graphManager_->updateHostNodeInGraph(graph, nodeId, fn, userData);
+    return graphManager_->updateHostNodeInGraph(graph, nodeId, fn, userData, std::move(owner));
 }
 
 // ── Exec-level mutations ──────────────────────────────────────────────────────

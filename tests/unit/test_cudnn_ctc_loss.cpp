@@ -12,40 +12,11 @@
 #include <limits>
 #include <vector>
 
-extern "C" {
-typedef int cudnnStatus_t;
-typedef void* cudnnHandle_t;
-typedef void* cudnnTensorDescriptor_t;
-cudnnStatus_t cudnnCreate(cudnnHandle_t* h);
-cudnnStatus_t cudnnDestroy(cudnnHandle_t h);
-cudnnStatus_t cudnnCreateTensorDescriptor(cudnnTensorDescriptor_t*);
-cudnnStatus_t cudnnDestroyTensorDescriptor(cudnnTensorDescriptor_t);
-cudnnStatus_t cudnnSetTensorNdDescriptor(cudnnTensorDescriptor_t, int dtype, int nbDims, const int* dims,
-                                         const int* strides);
-cudnnStatus_t cudnnCreateCTCLossDescriptor(void** ctcDesc);
-cudnnStatus_t cudnnDestroyCTCLossDescriptor(void* ctcDesc);
-cudnnStatus_t cudnnSetCTCLossDescriptor(void* ctcDesc, int compType);
-cudnnStatus_t cudnnSetCTCLossDescriptorEx(void* ctcDesc, int compType, int normMode, int gradMode);
-cudnnStatus_t cudnnSetCTCLossDescriptor_v9(void* ctcDesc, int compType, int normMode, int ctcGradMode,
-                                           int maxLabelLength);
-cudnnStatus_t cudnnGetCTCLossDescriptor_v9(void* ctcDesc, int* compType, int* normMode, int* ctcGradMode,
-                                           int* maxLabelLength);
-cudnnStatus_t cudnnGetCTCLossWorkspaceSize(cudnnHandle_t, cudnnTensorDescriptor_t, cudnnTensorDescriptor_t,
-                                           const int*, const int*, const int*, int algo, void* ctcDesc,
-                                           size_t* size);
-cudnnStatus_t cudnnCTCLoss(cudnnHandle_t, cudnnTensorDescriptor_t probsDesc, const void* probs,
-                           const int* labels, const int* labelLengths, const int* inputLengths, void* costs,
-                           cudnnTensorDescriptor_t gradientsDesc, void* gradients, int algo, void* ctcDesc,
-                           void* workspace, size_t wsSize);
-cudnnStatus_t cudnnCTCLoss_v8(cudnnHandle_t, int algo, void* ctcDesc, cudnnTensorDescriptor_t probsDesc,
-                              const void* probs, const int* labels, const int* labelLengths,
-                              const int* inputLengths, void* costs, cudnnTensorDescriptor_t gradientsDesc,
-                              void* gradients, size_t wsSize, void* workspace);
-}
+#include "vgre/api/cudnn_shim.h"
 
-static constexpr int kFloat = 0, kHalf = 2;
+static constexpr cudnnDataType_t kFloat = CUDNN_DATA_FLOAT, kHalf = CUDNN_DATA_HALF;
 
-static cudnnTensorDescriptor_t tnc(int T, int N, int C, int dtype = kFloat, const int* strides = nullptr) {
+static cudnnTensorDescriptor_t tnc(int T, int N, int C, cudnnDataType_t dtype = kFloat, const int* strides = nullptr) {
     cudnnTensorDescriptor_t d = nullptr;
     assert(cudnnCreateTensorDescriptor(&d) == 0);
     const int dims[3] = {T, N, C}, packed[3] = {N * C, C, 1};
@@ -87,7 +58,7 @@ static uint16_t toHalf(float f) {   // exact for the values used (multiples of 1
 int main() {
     cudnnHandle_t handle;
     cudnnCreate(&handle);
-    void* ctc = nullptr;
+    cudnnCTCLossDescriptor_t ctc = nullptr;
     assert(cudnnCreateCTCLossDescriptor(&ctc) == 0);
     assert(cudnnSetCTCLossDescriptor(ctc, kFloat) == 0);
     assert(cudnnSetCTCLossDescriptor(ctc, kHalf) != 0);   // the loss computes in float
@@ -99,8 +70,8 @@ int main() {
         float cost = 0.0f, grads[4] = {};
         auto d = tnc(2, 1, 2);
         size_t ws = 1;
-        assert(cudnnGetCTCLossWorkspaceSize(handle, d, d, labels, ll, il, 0, ctc, &ws) == 0 && ws == 0);
-        assert(cudnnCTCLoss(handle, d, probs, labels, ll, il, &cost, d, grads, 0, ctc, nullptr, 0) == 0);
+        assert(cudnnGetCTCLossWorkspaceSize(handle, d, d, labels, ll, il, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, &ws) == 0 && ws == 0);
+        assert(cudnnCTCLoss(handle, d, probs, labels, ll, il, &cost, d, grads, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         assert(std::fabs(cost + std::log(0.76f)) < 1e-5f);
         for (int t = 0; t < 2; ++t) assert(std::fabs(grads[t * 2] + grads[t * 2 + 1]) < 1e-5f);
         // y - occupancy: at t=0 the blank is on the 0.56 path only: 0.8 - 0.56/0.76
@@ -125,7 +96,7 @@ int main() {
         float cost[3] = {}, ref[3];
         std::vector<float> grads(T * N * C, 7.0f);
         auto d = tnc(T, N, C);
-        assert(cudnnCTCLoss(handle, d, probs.data(), labels, ll, il, cost, d, grads.data(), 0, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, d, probs.data(), labels, ll, il, cost, d, grads.data(), CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         for (int b = 0; b < N; ++b) {
             std::vector<double> y(il[b] * C);
             for (int t = 0; t < il[b]; ++t)
@@ -137,7 +108,7 @@ int main() {
         for (int c = 0; c < C; ++c) assert(grads[(4 * N + 1) * C + c] == 0.0f);   // t past sample 1's input
         // the v8 entry point: the same
         float cost8[3] = {};
-        assert(cudnnCTCLoss_v8(handle, 0, ctc, d, probs.data(), labels, ll, il, cost8, d, nullptr, 0, nullptr) == 0);
+        assert(cudnnCTCLoss_v8(handle, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, d, probs.data(), labels, ll, il, cost8, d, nullptr, 0, nullptr) == 0);
         for (int b = 0; b < N; ++b) assert(cost8[b] == cost[b]);
         cudnnDestroyTensorDescriptor(d);
         std::printf("  [PASS] batch of 3 against brute force (concatenated labels)\n");
@@ -146,22 +117,22 @@ int main() {
     // 3. SOFTMAX mode: the probs are activations; the gradient is d loss / d activation,
     //    against central differences.
     {
-        assert(cudnnSetCTCLossDescriptorEx(ctc, kFloat, 1, 0) == 0);
+        assert(cudnnSetCTCLossDescriptorEx(ctc, kFloat, CUDNN_LOSS_NORMALIZATION_SOFTMAX, CUDNN_NOT_PROPAGATE_NAN) == 0);
         std::vector<float> act(T * N * C);
         for (size_t i = 0; i < act.size(); ++i) act[i] = std::sin(0.7f * i) * 1.5f;
         auto d = tnc(T, N, C);
         float cost[3];
         std::vector<float> grads(T * N * C);
-        assert(cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cost, d, grads.data(), 0, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cost, d, grads.data(), CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         double worst = 0.0;
         for (size_t i = 0; i < act.size(); ++i) {
             const int b = static_cast<int>(i / C) % N;
             const float h = 1e-2f, keep = act[i];
             float cp[3], cm[3];
             act[i] = keep + h;
-            cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cp, d, nullptr, 0, ctc, nullptr, 0);
+            cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cp, d, nullptr, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0);
             act[i] = keep - h;
-            cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cm, d, nullptr, 0, ctc, nullptr, 0);
+            cudnnCTCLoss(handle, d, act.data(), labels, ll, il, cm, d, nullptr, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0);
             act[i] = keep;
             worst = std::fmax(worst, std::fabs((cp[b] - cm[b]) / (2 * h) - grads[i]));
         }
@@ -178,11 +149,14 @@ int main() {
         float p[6] = {0.2f, 0.3f, 0.5f, 0.1f, 0.1f, 0.8f}, cost = 0.0f, g[6];
         auto d = tnc(2, 1, C);
         for (int mode = 0; mode < 2; ++mode) {
-            assert(cudnnSetCTCLossDescriptor_v9(ctc, kFloat, 0, mode, 2) == 0);
-            int ct, nm, gm, ml;
+            assert(cudnnSetCTCLossDescriptor_v9(ctc, kFloat, CUDNN_LOSS_NORMALIZATION_NONE, static_cast<cudnnCTCGradMode_t>(mode), 2) == 0);
+            cudnnDataType_t ct;
+            cudnnLossNormalizationMode_t nm;
+            cudnnCTCGradMode_t gm;
+            int ml;
             assert(cudnnGetCTCLossDescriptor_v9(ctc, &ct, &nm, &gm, &ml) == 0 && gm == mode && ml == 2);
             for (float& v : g) v = 5.0f;
-            assert(cudnnCTCLoss(handle, d, p, l2, ll2, il2, &cost, d, g, 0, ctc, nullptr, 0) == 0);
+            assert(cudnnCTCLoss(handle, d, p, l2, ll2, il2, &cost, d, g, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
             assert(std::isinf(cost) && cost > 0);
             for (float v : g) assert(v == (mode == 0 ? 0.0f : 5.0f));
         }
@@ -196,7 +170,7 @@ int main() {
         auto d = tnc(T, N, C);
         float cost[3];
         std::vector<float> grads(T * N * C);
-        assert(cudnnCTCLoss(handle, d, probs.data(), labels, ll, il, cost, d, grads.data(), 0, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, d, probs.data(), labels, ll, il, cost, d, grads.data(), CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         // probs stored [N][T][C]: strides {C, T*C, 1}
         const int nt[3] = {C, T * C, 1};
         auto ds = tnc(T, N, C, kFloat, nt);
@@ -205,7 +179,7 @@ int main() {
             for (int b = 0; b < N; ++b)
                 for (int c = 0; c < C; ++c) pn[(b * T + t) * C + c] = probs[(t * N + b) * C + c];
         float cs[3];
-        assert(cudnnCTCLoss(handle, ds, pn.data(), labels, ll, il, cs, ds, gn.data(), 0, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, ds, pn.data(), labels, ll, il, cs, ds, gn.data(), CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         for (int b = 0; b < N; ++b) assert(cs[b] == cost[b]);
         for (int t = 0; t < T; ++t)
             for (int b = 0; b < N; ++b)
@@ -216,12 +190,12 @@ int main() {
         for (size_t i = 0; i < pq.size(); ++i) { pq[i] = std::round(probs[i] * 64.0f) / 64.0f; ph[i] = toHalf(pq[i]); }
         auto dh = tnc(T, N, C, kHalf);
         float cf[3], chh[3];
-        assert(cudnnCTCLoss(handle, d, pq.data(), labels, ll, il, cf, d, nullptr, 0, ctc, nullptr, 0) == 0);
-        assert(cudnnCTCLoss(handle, dh, ph.data(), labels, ll, il, chh, dh, nullptr, 0, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, d, pq.data(), labels, ll, il, cf, d, nullptr, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
+        assert(cudnnCTCLoss(handle, dh, ph.data(), labels, ll, il, chh, dh, nullptr, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) == 0);
         for (int b = 0; b < N; ++b) assert(cf[b] == chh[b]);
         // a label out of range (the blank, or >= C) is refused
         int bad[5] = {1, 0, 2, 2, 1};
-        assert(cudnnCTCLoss(handle, d, probs.data(), bad, ll, il, cost, d, nullptr, 0, ctc, nullptr, 0) != 0);
+        assert(cudnnCTCLoss(handle, d, probs.data(), bad, ll, il, cost, d, nullptr, CUDNN_CTC_LOSS_ALGO_DETERMINISTIC, ctc, nullptr, 0) != 0);
         cudnnDestroyTensorDescriptor(d);
         cudnnDestroyTensorDescriptor(ds);
         cudnnDestroyTensorDescriptor(dh);

@@ -14,10 +14,12 @@ namespace vgre {
 namespace core {
 
 extern thread_local int t_workerIdx;
+extern thread_local Scheduler *t_scheduler;
 
 // ── Worker loop ────────────────────────────────────────────────────────────
 void Scheduler::workerLoop(int workerIdx) {
   t_workerIdx = workerIdx;
+  t_scheduler = this;
   // workerNumaNodes_ is a per-worker NUMA-locality hint written once by
   // buildNumaTopology() (which runs after the workers are spawned because
   // affinity pinning needs the live thread handles).  Reading it here therefore
@@ -105,13 +107,15 @@ void Scheduler::workerLoop(int workerIdx) {
     // 3. Fallback: wait on global / NUMA-local priority queue
     if (!gotItem) {
       std::unique_lock<std::mutex> lock(mutex_);
-      // Bounded wait: work pushed to the lock-free per-worker deques is not part
-      // of this predicate, and its notify can race the moment between the
-      // predicate check and blocking. Re-checking every 10 ms turns such a lost
-      // wakeup into a short delay instead of a stranded task (and a hung join).
-      cv_.wait_for(lock, std::chrono::milliseconds(10), [this, myNode, workerIdx] {
+      // Work in another worker's deque counts too: it can be stolen. Pushing there does not
+      // take the mutex, so its notification can fall between this check and the wait; looking
+      // again every 100 ms turns that into a short delay instead of a stranded task. (The
+      // interval is what an idle process costs: every worker wakes that often.)
+      cv_.wait_for(lock, std::chrono::milliseconds(100), [this, myNode, workerIdx] {
         if (shutdown_) return true;
         if (!queue_.empty()) return true;
+        for (const auto &deque : workerDeques_)
+          if (deque->size() > 0) return true;
 #ifdef ENABLE_VGRE_SPSC
         if (!workerRings_[workerIdx]->empty()) return true;
 #endif
@@ -149,36 +153,95 @@ void Scheduler::workerLoop(int workerIdx) {
 
     if (!gotItem) continue;
 
-    try {
-      if (item.execute) {
-        bool affinityShifted = false;
-#if defined(__linux__)
-        cpu_set_t oldAffinity;
-        if (pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), &oldAffinity) == 0) {
-            cpu_set_t allCores;
-            CPU_ZERO(&allCores);
-            for (int k = 0; k < CPU_SETSIZE; k++) CPU_SET(k, &allCores);
-            if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &allCores) == 0) {
-                affinityShifted = true;
-            }
-        }
-#endif
+    runItem(item);
+  }
+}
 
-        item.execute();
-
-        if (affinityShifted) {
+// ── Running one item ───────────────────────────────────────────────────────
+void Scheduler::runItem(WorkItem &item) {
+  try {
+    if (item.execute) {
+      bool affinityShifted = false;
 #if defined(__linux__)
-            pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &oldAffinity);
-#endif
-        }
+      cpu_set_t oldAffinity;
+      if (pthread_getaffinity_np(pthread_self(), sizeof(cpu_set_t), &oldAffinity) == 0) {
+          cpu_set_t allCores;
+          CPU_ZERO(&allCores);
+          for (int k = 0; k < CPU_SETSIZE; k++) CPU_SET(k, &allCores);
+          if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &allCores) == 0) {
+              affinityShifted = true;
+          }
       }
-    } catch (...) {
-      VGRE_LOG_ERROR("Scheduler", "Unhandled exception in scheduled task");
-    }
+#endif
 
-    pending_.fetch_sub(1, std::memory_order_acq_rel);
-    completed_.fetch_add(1, std::memory_order_relaxed);
-    cv_.notify_all();
+      item.execute();
+
+      if (affinityShifted) {
+#if defined(__linux__)
+          pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &oldAffinity);
+#endif
+      }
+    }
+  } catch (...) {
+    VGRE_LOG_ERROR("Scheduler", "Unhandled exception in scheduled task");
+  }
+
+  pending_.fetch_sub(1, std::memory_order_acq_rel);
+  completed_.fetch_add(1, std::memory_order_relaxed);
+  cv_.notify_all();
+}
+
+// ── Spare threads ──────────────────────────────────────────────────────────
+bool Scheduler::takeQueued(WorkItem &item) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!queue_.empty()) {
+      item = std::move(const_cast<WorkItem &>(queue_.top()));
+      queue_.pop();
+      return true;
+    }
+    for (auto &[node, heap] : numaQueues_) {
+      (void)node;
+      if (heap.empty()) continue;
+      item = std::move(const_cast<WorkItem &>(heap.top()));
+      heap.pop();
+      return true;
+    }
+  }
+  for (auto &deque : workerDeques_) {
+    WorkItem *p = nullptr;
+    if (deque->steal(p) && p) {
+      item = std::move(*p);
+      delete p;
+      return true;
+    }
+  }
+  return false;
+}
+
+void Scheduler::spareLoop(int spareIdx) {
+  // Past the last worker's index: what this thread enqueues goes to the shared queue.
+  t_workerIdx = numThreads_ + spareIdx;
+  t_scheduler = this;
+  while (true) {
+    {
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (blockedWorkers_ <= spareIdx) {   // not needed now
+        if (shutdown_) return;
+        cv_.wait_for(lock, std::chrono::milliseconds(100),
+                     [&]() { return shutdown_ || blockedWorkers_ > spareIdx; });
+        continue;
+      }
+    }
+    WorkItem item;
+    if (takeQueued(item)) {
+      runItem(item);
+      continue;
+    }
+    // Pushes to the workers' own deques are not announced under the mutex: look again soon.
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (queue_.empty())
+      cv_.wait_for(lock, std::chrono::milliseconds(5));
   }
 }
 
