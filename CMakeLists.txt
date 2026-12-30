@@ -223,6 +223,13 @@ if(WIN32)
     endif()
 endif()
 
+# GCC 13 learned to unswitch loops on a `switch`, and at -O3 it can drop the taken case
+# altogether (13.3: cuDNN's dnnStore in the spatial transformer's loops stored nothing for
+# doubles; the same well-defined loop is right at -O2, and at -O3 without this pass).
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13)
+    add_compile_options(-fno-unswitch-loops)
+endif()
+
 # ──────────────────────────────────────────────────────────────────────────────
 # §4  Compiler warning/optimisation helper  (target-scoped, no globals)
 # ──────────────────────────────────────────────────────────────────────────────
