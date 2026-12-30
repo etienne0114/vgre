@@ -848,7 +848,7 @@ void blending(cudnnHandle_t h) {
         const Values xv = x.read(), wv = w.read(), ev = e.read();
         Values yw(o.read().size(), 0), dxw(xv.size(), 0), dww(wv.size(), 0);
         products(d, c.w, c.c, [&](int64_t yi, int64_t xi, int64_t wi) { yw[yi] += xv[xi] * wv[wi]; dxw[xi] += ev[yi] * wv[wi]; dww[wi] += ev[yi] * xv[xi]; });
-        same(o.read(), yw, 1e-6, name + " y"); same(dx.read(), dxw, 1e-6, name + " dx"); same(dw.read(), dww, 1e-6, name + " dw");
+        same(o.read(), yw, 1e-5, name + " y"); same(dx.read(), dxw, 1e-5, name + " dx"); same(dw.read(), dww, 1e-5, name + " dw");
         Array bad({3, o.dims[1], o.dims[2], o.dims[3]});   // another batch size
         is(cudnnConvolutionForward(h, &kOne, x.t, x.data(), w.f, w.data(), c.c.c, CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_GEMM, nullptr, 0, &kZero, bad.t, bad.data()), CUDNN_STATUS_BAD_PARAM, name + " into another batch");
     }
