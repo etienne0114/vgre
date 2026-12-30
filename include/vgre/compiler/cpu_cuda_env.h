@@ -142,8 +142,6 @@ inline int __syncthreads_or   (int predicate) { return vgre_jit_block_barrier_re
 
 // CUDA-like math functions for the CPU
 inline float __fdividef(float a, float b) { return a / b; }
-inline float __fadd_rn(float a, float b) { return a + b; }
-inline float __fmul_rn(float a, float b) { return a * b; }
 
 #if defined(_MSC_VER)
 // MSVC does not support GCC/Clang __attribute__((section(...))).

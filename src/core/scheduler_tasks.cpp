@@ -1,4 +1,5 @@
 #include "vgre/core/scheduler.h"
+#include "vgre/core/virtual_gpu_device.h"   // resolveStream
 #include "vgre/core/stream_dep_tracker.h"
 #include "vgre/common/logger.h"
 
@@ -15,6 +16,7 @@ extern thread_local const void *t_streamQueue;
 std::future<VGREResult>
 Scheduler::submitStreamTask(StreamId stream, std::function<void()> taskFn,
                             int priority) {
+  stream = resolveStream(stream);
   if (!taskFn) {
     std::promise<VGREResult> p;
     p.set_value(VGREResult::ERR_INVALID_VALUE);
@@ -154,6 +156,7 @@ Scheduler::submitConcurrentTask(std::function<void()> taskFn, int priority) {
 std::future<VGREResult>
 Scheduler::submitNumaTask(StreamId stream, std::function<void()> taskFn,
                           int numaNode, int priority) {
+  stream = resolveStream(stream);
   if (!taskFn) {
     std::promise<VGREResult> p;
     p.set_value(VGREResult::ERR_INVALID_VALUE);

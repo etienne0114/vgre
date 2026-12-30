@@ -12,7 +12,7 @@ extern "C" {
 typedef int cudaError_t;
 #define cudaSuccess 0
 #define cudaErrorInvalidValue 1
-#define cudaErrorNotReady 34
+#define cudaErrorNotReady 600
 
 typedef struct CUstream_st *cudaStream_t;
 typedef struct CUevent_st *cudaEvent_t;

@@ -75,14 +75,14 @@ static inline float ref_sig(float x) { return 1.f / (1.f + expf(-x)); }
 static void ref_rnn(int T, int B, int I, int H, const float* x, const float* hx,
                     const float* w, float* y)
 {
-    const float* W_ih=w, *W_hh=w+H*I, *b=w+H*I+H*H;
+    const float* W_ih=w, *W_hh=w+H*I, *b_ih=w+H*I+H*H, *b_hh=b_ih+H;   // double bias, the default
     std::vector<float> hp(B*H,0.f);
     if (hx) memcpy(hp.data(),hx,B*H*sizeof(float));
     for (int t=0;t<T;++t) {
         const float* xt=x+t*B*I; float* yt=y+t*B*H;
         for (int n=0;n<B;++n)
             for (int j=0;j<H;++j) {
-                float s=b[j];
+                float s=b_ih[j]+b_hh[j];
                 for(int k=0;k<I;++k) s+=W_ih[j*I+k]*xt[n*I+k];
                 for(int k=0;k<H;++k) s+=W_hh[j*H+k]*hp[n*H+k];
                 yt[n*H+j]=tanhf(s);
@@ -781,7 +781,7 @@ int main() {
     ++total;
     {
         int T=3, B=2, I=4, H=3;
-        int wIH=H*I, wHH=H*H, wb=H, wTot=wIH+wHH+wb;
+        int wIH=H*I, wHH=H*H, wb=2*H, wTot=wIH+wHH+wb;
         std::vector<float> x(T*B*I), hx(B*H,0.f), w(wTot), y(T*B*H), refY(T*B*H);
         for (size_t i=0;i<x.size();++i) x[i]=(float)((int)i%5-2)*0.1f;
         for (int i=0;i<wTot;++i) w[i]=(float)(i%3-1)*0.1f;

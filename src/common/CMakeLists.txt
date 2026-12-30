@@ -3,6 +3,7 @@
 add_library(vgre_common OBJECT
     input_validation.cpp
     siphash.cpp
+    decompress.cpp
     metrics_registry.cpp
     config_registry.cpp
     json.cpp

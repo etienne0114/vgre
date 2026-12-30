@@ -10,9 +10,15 @@
 #include "vgre/compiler/backend/execution_backend.h"
 #include "vgre/compiler/frontend/codegen.h"
 
+#include "vgre/compiler/cpu_cuda_intrinsics.h"   // the same conversions as JIT-compiled kernels see them
+
+#include <cfenv>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
+#include <string>
 #include <vector>
 
 using namespace vgre::compiler::frontend;
@@ -77,7 +83,72 @@ static bool checkF2I(const char* src, const char* name, const char* label, Ref r
     return true;
 }
 
+// One conversion on both implementations: the PTX the front-end emits, and the header.
+// `want` rounds with the host's own rounding mode.
+template <typename From, typename To, typename Header, typename Want>
+static void checkConversion(const std::string& fn, const char* from, const char* to, const std::vector<From>& in, Header header, Want want) {
+    const std::string src = std::string("extern \"C\" __global__ void k(") + to + "* out, const " + from + "* in, int n) {\n"
+        "    int i = blockIdx.x * blockDim.x + threadIdx.x;\n    if (i < n) out[i] = " + fn + "(in[i]);\n}";
+    std::vector<To> out(in.size(), To(77));
+    void* op = out.data(); const void* ip = in.data(); int n = (int)in.size();
+    void* args[] = {&op, &ip, &n};
+    CHECK(runInterp(src.c_str(), "k", (n + 31) / 32, 32, args, 3), fn.c_str());
+    for (int i = 0; i < n; ++i) {
+        const To w = want(in[i]), h = header(in[i]);
+        if (out[i] == w && h == w) continue;
+        std::printf("  %s(%.17g): PTX %.17g, header %.17g, want %.17g\n", fn.c_str(), (double)in[i], (double)out[i], (double)h, (double)w);
+        CHECK(false, fn.c_str());
+        return;
+    }
+}
+
+template <typename To, typename From>
+static To toInt(From v, int mode) {
+    if (std::isnan(v)) return 0;
+    std::fesetround(mode);
+    const long double r = std::nearbyint((long double)v);
+    std::fesetround(FE_TONEAREST);
+    const long double lo = (long double)std::numeric_limits<To>::min(), top = std::ldexp((long double)1, std::numeric_limits<To>::digits);
+    return r >= top ? std::numeric_limits<To>::max() : r <= lo ? std::numeric_limits<To>::min() : (To)r;
+}
+template <typename To, typename From>
+static To toReal(From v, int mode) {
+    std::fesetround(mode);
+    volatile From x = v;
+    volatile To r = (To)x;
+    std::fesetround(FE_TONEAREST);
+    return r;
+}
+
+static void everyConversion() {
+    std::vector<float> f = {0.0f, 0.5f, -0.5f, 1.5f, 2.5f, -2.5f, 7.9f, -7.9f, 1e9f, -1e9f, 3e9f, 5e9f, -5e9f, 1e18f, 1e30f, -1e30f, NAN, INFINITY, -INFINITY};
+    std::vector<double> d(f.begin(), f.end());
+    d.insert(d.end(), {0.1, 1.0 / 3, -1.0 / 3, 2147483647.5, -2147483648.5, 4294967295.5, 9007199254740993.0, 1e-50, 1e300, -1e300});
+    std::vector<int> i = {0, 1, -1, 16777217, 16777219, -16777217, INT_MAX, INT_MIN};
+    std::vector<unsigned> u = {0u, 1u, 16777217u, 16777219u, 0x80000001u, UINT_MAX};
+    std::vector<long long> l = {0, 5, -5, 16777217, -16777219, (1ll << 53) + 1, -(1ll << 53) - 3, LLONG_MAX, LLONG_MIN};
+    std::vector<unsigned long long> q = {0, 5, 16777217, (1ull << 53) + 1, (1ull << 63) + 1025, ULLONG_MAX};
+#define TO_INT(A, FROM, IN, B, TO, R, MODE) \
+    checkConversion<FROM, TO>("__" #A "2" #B "_" #R, #FROM, #TO, IN, [](FROM v) { return vgre_cuda::__##A##2##B##_##R(v); }, [](FROM v) { return toInt<TO>(v, MODE); });
+#define TO_REAL(A, FROM, IN, B, TO, R, MODE) \
+    checkConversion<FROM, TO>("__" #A "2" #B "_" #R, #FROM, #TO, IN, [](FROM v) { return vgre_cuda::__##A##2##B##_##R(v); }, [](FROM v) { return toReal<TO>(v, MODE); });
+#define EVERY(X, A, FROM, IN, B, TO) \
+    X(A, FROM, IN, B, TO, rn, FE_TONEAREST) X(A, FROM, IN, B, TO, rz, FE_TOWARDZERO) X(A, FROM, IN, B, TO, ru, FE_UPWARD) X(A, FROM, IN, B, TO, rd, FE_DOWNWARD)
+    EVERY(TO_INT, float, float, f, int, int)   EVERY(TO_INT, float, float, f, uint, unsigned)
+    EVERY(TO_INT, float, float, f, ll, long long)   EVERY(TO_INT, float, float, f, ull, unsigned long long)
+    EVERY(TO_INT, double, double, d, int, int) EVERY(TO_INT, double, double, d, uint, unsigned)
+    EVERY(TO_INT, double, double, d, ll, long long) EVERY(TO_INT, double, double, d, ull, unsigned long long)
+    EVERY(TO_REAL, int, int, i, float, float)  EVERY(TO_REAL, uint, unsigned, u, float, float)
+    EVERY(TO_REAL, ll, long long, l, float, float)  EVERY(TO_REAL, ull, unsigned long long, q, float, float)
+    EVERY(TO_REAL, int, int, i, double, double) EVERY(TO_REAL, uint, unsigned, u, double, double)
+    EVERY(TO_REAL, ll, long long, l, double, double) EVERY(TO_REAL, ull, unsigned long long, q, double, double)
+    std::vector<double> finite(d);
+    for (double& v : finite) if (std::isnan(v)) v = 0.7;
+    EVERY(TO_REAL, double, double, finite, float, float)
+}
+
 int main() {
+    everyConversion();
     CHECK(checkF2I(kRn, "cvt_rn", "__float2int_rn", [](double x){ return (int)std::nearbyint(x); }),
           "__float2int_rn == round-to-nearest-even");
     CHECK(checkF2I(kRz, "cvt_rz", "__float2int_rz", [](double x){ return (int)std::trunc(x); }),
@@ -102,6 +173,6 @@ int main() {
     }
 
     if (g_fail == 0)
-        std::printf("PASS: rounding-mode conversions (__float2int_{rn,rz,ru,rd}, __int2float_rn)\n");
+        std::printf("PASS: rounding-mode conversions (every type pair and mode)\n");
     return g_fail ? 1 : 0;
 }

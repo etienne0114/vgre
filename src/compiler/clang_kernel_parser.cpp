@@ -138,8 +138,6 @@ int __clz(int); int __popc(unsigned); int __ffs(int); unsigned __brev(unsigned);
 int __clzll(long long); int __popcll(unsigned long long); int __ffsll(long long);
 unsigned long long __brevll(unsigned long long);
 float __fdividef(float, float);
-float __fadd_rn(float, float);
-float __fmul_rn(float, float);
 double sin(double); double cos(double); double tan(double);
 double exp(double); double log(double); double sqrt(double);
 double pow(double, double); double fabs(double);
@@ -183,8 +181,22 @@ int __sad(int, int, int); unsigned __usad(unsigned, unsigned, unsigned);
 unsigned __byte_perm(unsigned, unsigned, unsigned);
 float rsqrtf(float); float rcbrtf(float);
 float norm3df(float, float, float); float rnorm3df(float, float, float);
-float __fmaf_rn(float, float, float); float __frcp_rn(float); float __fdiv_rn(float, float);
-double __dadd_rn(double, double); double __dmul_rn(double, double);
+#define VGRE_ROUNDED(r) \
+    float __fadd_##r(float, float); float __fsub_##r(float, float); float __fmul_##r(float, float); \
+    float __fdiv_##r(float, float); float __frcp_##r(float); float __fsqrt_##r(float); \
+    float __fmaf_##r(float, float, float); double __dadd_##r(double, double); \
+    double __dsub_##r(double, double); double __dmul_##r(double, double); \
+    double __ddiv_##r(double, double); double __drcp_##r(double); double __dsqrt_##r(double); \
+    double __fma_##r(double, double, double); float __double2float_##r(double); \
+    int __float2int_##r(float); unsigned __float2uint_##r(float); long long __float2ll_##r(float); \
+    unsigned long long __float2ull_##r(float); int __double2int_##r(double); unsigned __double2uint_##r(double); \
+    long long __double2ll_##r(double); unsigned long long __double2ull_##r(double); \
+    float __int2float_##r(int); float __uint2float_##r(unsigned); float __ll2float_##r(long long); \
+    float __ull2float_##r(unsigned long long); double __int2double_##r(int); double __uint2double_##r(unsigned); \
+    double __ll2double_##r(long long); double __ull2double_##r(unsigned long long);
+VGRE_ROUNDED(rn) VGRE_ROUNDED(rz) VGRE_ROUNDED(ru) VGRE_ROUNDED(rd)
+#undef VGRE_ROUNDED
+float __frsqrt_rn(float);
 
 // Fast-math intrinsics (the stub omits <cmath>, so declare these directly —
 // no clash with glibc's internal libm names here).

@@ -213,10 +213,8 @@ rounding-mode spellings. These name the rounding a plain operator would leave to
 the compiler — e.g. `__fmul_rn(a,b)` then `__fadd_rn(_,c)` stays un-contracted,
 while `__fmaf_rn(a,b,c)` forces a single-rounding fused multiply-add. Lowered to
 the rounding-tagged PTX op (`add.rn.f32`, `fma.rn.f32`, `div.rn.f32`, …).
-**Fidelity note:** the Tier-0 interpreter evaluates round-to-nearest-even
-exactly (it computes in double, then rounds to the result type), so the `_rn`
-forms are bit-exact; the directed `_rz`/`_ru`/`_rd` forms are accepted for source
-compatibility but currently also round to nearest.
+Each rounds as its name says, on the interpreter and in the host headers alike
+(`test_cuda_rounded_arith` compares both with the host's rounding modes).
 
 **Bit-reinterpret (type-punning):** `__float_as_int`/`__float_as_uint`,
 `__int_as_float`/`__uint_as_float`, `__double_as_longlong`, `__longlong_as_double`
@@ -225,10 +223,10 @@ compatibility but currently also round to nearest.
 32-bit forms run on the interpreter, the compiled tier and the Vulkan GPU
 tier (`OpBitcast`).
 
-**Rounding-mode conversions (value casts):** `__float2int_{rn,rz,ru,rd}` and
-`__float2uint_{rn,rz,ru,rd}` → PTX `cvt.{rni,rzi,rpi,rmi}.{s32,u32}.f32`
-(nearest-even / toward-zero / +∞ / −∞); `__int2float_rn` / `__uint2float_rn` →
-`cvt.rn.f32.{s32,u32}`. Common in quantization / mixed-precision code.
+**Rounding-mode conversions (value casts):** `__A2B_{rn,rz,ru,rd}` between
+`float`, `double`, `int`, `uint`, `ll` and `ull`: to integers PTX
+`cvt.{rni,rzi,rpi,rmi}` (nearest-even / toward-zero / +∞ / −∞; NaN gives 0 and
+values out of range saturate), to floating point `cvt.{rn,rz,rp,rm}`. Common in quantization / mixed-precision code.
 
 **Bit intrinsics:** `__popc`/`__popcll` (population count), `__clz`/`__clzll`
 (count leading zeros; `clz(0)` = bit width), `__brev`/`__brevll` (bit reversal,

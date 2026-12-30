@@ -6,13 +6,15 @@
 #include "vgre/common/platform.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "../../compiler/sass/sass_decoder.h"
-#include <cstdio>
-#include <cstring>
-#include <string>
-#include <unordered_set>
-#include <vector>
-
 #include "vgre/compiler/llvm_translation_engine.h"
+#include "vgre/debug/ptx_module.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -24,81 +26,215 @@ extern "C" const std::vector<uint8_t> *vgre_get_module_bitcode(void *handle);
 extern "C" void *vgre_lookup_symbol(void *handle, const char *name, size_t *size);
 extern "C" void *vgre_lookup_texture_ref(void *handle, const char *name);
 
-VGRE_PUBLIC_API
-CUresult cuModuleLoadData(CUmodule *module, const void *image) {
-    if (!module || !image) return CUDA_ERROR_INVALID_VALUE;
+} // extern "C"
 
-    const uint32_t *header = reinterpret_cast<const uint32_t *>(image);
-    const uint32_t ELF_MAGIC     = 0x464c457fu;
-    const uint32_t FATBIN_MAGIC  = 0xba55ed50u;
-    const uint32_t FATBIN_OLD    = 0xba55ed01u;
-    const uint32_t WRAPPER_MAGIC = 0x466243b1u; // __fatBinC_Wrapper_t
+namespace {
 
-    size_t len = 0;
-    if (header[0] == ELF_MAGIC) {
-        vgre::common::ELFReader reader(image, 1024 * 1024);
-        len = reader.getTotalSize();
-        if (len == 0) len = 8 * 1024 * 1024;
-    } else if (header[0] == FATBIN_MAGIC || header[0] == FATBIN_OLD) {
-        // Fatbinary container: read total size from the 16-byte container header.
-        // Header layout: magic(4) + version(2) + headerSize(2) + fatSize(8).
-        struct FbHdr { uint32_t magic; uint16_t version; uint16_t headerSize; uint64_t fatSize; };
-        const auto* fh = reinterpret_cast<const FbHdr*>(image);
-        len = static_cast<size_t>(fh->headerSize) + static_cast<size_t>(fh->fatSize);
-        if (len < 16 || len > 256 * 1024 * 1024u) len = 256 * 1024; // sanity cap
-    } else if (header[0] == WRAPPER_MAGIC) {
-        // __fatBinC_Wrapper_t: follow data pointer at bytes 8-15.
-        const uint64_t* wrap = reinterpret_cast<const uint64_t*>(image);
-        const uint8_t* inner = reinterpret_cast<const uint8_t*>(
-            static_cast<uintptr_t>(wrap[1]));
-        if (inner) {
-            struct FbHdr { uint32_t magic; uint16_t version; uint16_t headerSize; uint64_t fatSize; };
-            const auto* fh = reinterpret_cast<const FbHdr*>(inner);
-            if (fh->magic == FATBIN_MAGIC || fh->magic == FATBIN_OLD)
-                len = static_cast<size_t>(fh->headerSize) + static_cast<size_t>(fh->fatSize);
+// The options of cuModuleLoadDataEx, cuLinkCreate and cuLinkAdd*. The logs and the time are
+// written; what tunes NVIDIA's code generator has no meaning here.
+class JitOptions {
+public:
+    JitOptions() = default;
+    JitOptions(unsigned int n, const int *options, void **values) {
+        for (unsigned int i = 0; options && values && i < n; ++i) {
+            const size_t number = reinterpret_cast<size_t>(values[i]);
+            switch (options[i]) {
+            case 2: wallTime_ = &values[i]; break;                                   // CU_JIT_WALL_TIME
+            case 3: info_.text = static_cast<char *>(values[i]); break;              // CU_JIT_INFO_LOG_BUFFER
+            case 4: info_.room = static_cast<unsigned int>(number); info_.used = &values[i]; break;     // …_SIZE_BYTES
+            case 5: error_.text = static_cast<char *>(values[i]); break;             // CU_JIT_ERROR_LOG_BUFFER
+            case 6: error_.room = static_cast<unsigned int>(number); error_.used = &values[i]; break;   // …_SIZE_BYTES
+            default: break;
+            }
         }
-        if (len == 0) len = 4 * 1024 * 1024;
-        len = std::max(len, (size_t)32);
-    } else if ((reinterpret_cast<const uint8_t*>(image))[0] == 0x42 &&
-               (reinterpret_cast<const uint8_t*>(image))[1] == 0x43) {
-        // LLVM bitcode: magic 'B' 'C' (0x42 0x43).
-        // Raw LLVM bitcode is NOT self-delimiting — callers must use
-        // vgre_cuModuleLoadBitcode(module, data, size) which takes an explicit
-        // size.  cuModuleLoadData cannot safely memcpy unknown-length BC blobs.
-        // Return INVALID_VALUE so the caller uses the correct API.
-        return CUDA_ERROR_INVALID_VALUE;
-    } else {
-        // Plain PTX text (null-terminated)
-        len = strlen(reinterpret_cast<const char *>(image));
+        start_ = std::chrono::steady_clock::now();
+    }
+    // Ends the work: `result`, with `why` in the error log unless it succeeded.
+    CUresult done(CUresult result, const std::string &why = "") {
+        info_.write("");
+        error_.write(result == CUDA_SUCCESS ? "" : why);
+        if (result != CUDA_SUCCESS) VGRE_LOG_ERROR("cuModule", why);
+        if (wallTime_) {
+            const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start_).count();
+            std::memcpy(static_cast<void *>(wallTime_), &ms, sizeof(ms));
+        }
+        return result;
     }
 
-    if (len == 0) return CUDA_ERROR_INVALID_VALUE;
-    void *h = vgre_register_module_data(image, len);
-    if (!h) return CUDA_ERROR_INVALID_VALUE;
-    *module = reinterpret_cast<CUmodule>(h);
-    return CUDA_SUCCESS;
+private:
+    struct Log {
+        char *text = nullptr;
+        unsigned int room = 0;
+        void **used = nullptr;
+        void write(const std::string &s) {
+            size_t n = 0;
+            if (text && room) {
+                n = std::min<size_t>(s.size(), room - 1);
+                std::memcpy(text, s.data(), n);
+                text[n] = 0;
+                if (n) ++n;
+            }
+            if (used) *used = reinterpret_cast<void *>(n);           // out: the bytes filled
+        }
+    };
+    Log info_, error_;
+    void **wallTime_ = nullptr;
+    std::chrono::steady_clock::time_point start_;
+};
+
+// Bytes of the image at `image`, which its format tells; 0 if it is none of a module, or
+// if it is cut short: the caller knows there are `available` bytes, if it knows at all.
+size_t moduleImageSize(const void *image, size_t available = std::numeric_limits<size_t>::max() / 2) {
+    uint32_t magic;
+    std::memcpy(&magic, image, 1);
+    const auto *text = static_cast<const char *>(image);
+    if (static_cast<unsigned char>(text[0]) == 0x7f) {
+        if (std::strncmp(text, "\x7f" "ELF", 4) != 0) return 0;
+        const vgre::common::ELFReader elf(image, available);
+        return elf.isValid() ? elf.getTotalSize() : 0;
+    }
+    if (static_cast<unsigned char>(text[0]) == 0x50 && available >= sizeof(vgre::fatbin::ContainerHdr)) {              // the container's magic, low byte first
+        std::memcpy(&magic, image, sizeof(magic));
+        if (magic == vgre::fatbin::kMagic) return vgre::fatbin::containerSize(image);
+    }
+    if (static_cast<unsigned char>(text[0]) == 0xb1) return 0;      // a wrapper: followed by the caller
+    size_t n = 0;
+    for (; text[n]; ++n) {                                          // PTX, or CUDA C: text up to its NUL
+        const unsigned char c = static_cast<unsigned char>(text[n]);
+        if (c < 0x20 && c != '\n' && c != '\t' && c != '\r' && c != '\f' && c != '\v') return 0;
+    }
+    const std::string s(text, n);
+    return s.find(".version") != std::string::npos || s.find("__global__") != std::string::npos ||
+                   s.find("__kernel") != std::string::npos || s.find("void") != std::string::npos ? n : 0;
 }
+
+bool readFile(const char *path, std::string &out) {
+    FILE *f = std::fopen(path, "rb");
+    if (!f) return false;
+    char part[65536];
+    for (size_t n; (n = std::fread(part, 1, sizeof(part), f)) > 0;) out.append(part, n);
+    std::fclose(f);
+    return true;
+}
+
+bool isPtxText(const std::string &s) { return s.find(".version") != std::string::npos && s.find(".target") != std::string::npos; }
+
+// The PTX in a linker input (CUjitInputType: 0 cubin, 1 PTX, 2 fat binary, 3 host object,
+// 4 archive of host objects, 5 NVVM IR).
+CUresult linkInput(int type, const uint8_t *data, size_t size, std::vector<std::string> &out) {
+    const auto textOf = [&] { return std::string(reinterpret_cast<const char *>(data), strnlen(reinterpret_cast<const char *>(data), size)); };
+    const bool elf = size >= 4 && std::memcmp(data, "\x7f" "ELF", 4) == 0;
+    switch (type) {
+    case 0: {
+        if (!elf) { out.push_back(textOf()); return CUDA_SUCCESS; }  // what cuLinkComplete makes here
+        size_t bytes = 0;
+        if (const char *ptx = vgre::common::ELFReader(data, size).getSectionData(".nv_ptx", bytes)) {
+            out.emplace_back(ptx, strnlen(ptx, bytes));
+            return CUDA_SUCCESS;
+        }
+        out.push_back(vgre::sass::decodeSassToPtx(data, size));
+        return out.back().empty() ? CUDA_ERROR_INVALID_IMAGE : CUDA_SUCCESS;
+    }
+    case 1: out.push_back(textOf()); return CUDA_SUCCESS;
+    case 2: {
+        out.push_back(vgre::fatbin::fatBinaryCode(data, size, vgre::sass::decodeSassToPtx));
+        if (out.back() == vgre::fatbin::kSassOnlyMarker) return CUDA_ERROR_NO_BINARY_FOR_GPU;
+        return out.back().empty() ? CUDA_ERROR_INVALID_IMAGE : CUDA_SUCCESS;
+    }
+    case 3: {                                                        // one container per translation unit
+        size_t bytes = 0;
+        const char *section = elf ? vgre::common::ELFReader(data, size).getSectionData(".nv_fatbin", bytes) : nullptr;
+        if (!section) section = elf ? vgre::common::ELFReader(data, size).getSectionData(".nvFatBinSegment", bytes) : nullptr;
+        for (size_t at = 0; section && bytes - at >= sizeof(vgre::fatbin::ContainerHdr);) {
+            const size_t n = vgre::fatbin::containerSize(section + at);
+            if (!n || n > bytes - at) break;
+            const CUresult r = linkInput(2, reinterpret_cast<const uint8_t *>(section) + at, n, out);
+            if (r != CUDA_SUCCESS) return r;
+            at = std::min(bytes, at + (n + 7) / 8 * 8);
+        }
+        return out.empty() ? CUDA_ERROR_INVALID_IMAGE : CUDA_SUCCESS;
+    }
+    case 4: {                                                        // `ar`: 60-byte headers, even offsets
+        if (size < 8 || std::memcmp(data, "!<arch>\n", 8) != 0) return CUDA_ERROR_INVALID_IMAGE;
+        for (size_t at = 8; size - at >= 60;) {
+            const size_t n = static_cast<size_t>(std::strtoull(std::string(reinterpret_cast<const char *>(data) + at + 48, 10).c_str(), nullptr, 10));
+            at += 60;
+            if (n > size - at) return CUDA_ERROR_INVALID_IMAGE;
+            std::vector<std::string> member;
+            if (n >= 4 && std::memcmp(data + at, "\x7f" "ELF", 4) == 0 && linkInput(3, data + at, n, member) == CUDA_SUCCESS)
+                for (std::string &m : member) out.push_back(std::move(m));   // an object without device code adds nothing
+            at = std::min(size, at + n + (n & 1));
+        }
+        return out.empty() ? CUDA_ERROR_INVALID_IMAGE : CUDA_SUCCESS;
+    }
+    default: return CUDA_ERROR_NOT_SUPPORTED;
+    }
+}
+
+CUresult loadModule(CUmodule *module, const void *image, JitOptions log) {
+    if (!module || !image) return CUDA_ERROR_INVALID_VALUE;
+    uint32_t magic = 0;
+    if (*static_cast<const unsigned char *>(image) == 0xb1) std::memcpy(&magic, image, sizeof(magic));
+    if (magic == vgre::fatbin::kWrapper) image = vgre::fatbin::wrappedContainer(image);
+    const size_t size = image ? moduleImageSize(image) : 0;
+    if (size == 0) return log.done(CUDA_ERROR_INVALID_IMAGE, "not a module: neither PTX, a cubin nor a fat binary");
+    void *handle = vgre_register_module_data(image, size);
+    const char *code = handle ? vgre_get_module_source(handle) : nullptr;
+    const std::string source = code ? code : "";
+    CUresult result = CUDA_SUCCESS;
+    std::string why;
+    if (source.empty()) { result = CUDA_ERROR_INVALID_IMAGE; why = "the module holds no code"; }
+    else if (source == vgre::fatbin::kSassOnlyMarker) {
+        result = CUDA_ERROR_NO_BINARY_FOR_GPU;
+        why = "the module holds machine code only, without PTX, and it could not be decoded";
+    } else if (isPtxText(source) && !vgre::debug::PtxModule::load(source, &why)) result = CUDA_ERROR_INVALID_PTX;
+    if (result != CUDA_SUCCESS) {
+        if (handle) vgre_unregister_module_data(handle);
+        return log.done(result, why);
+    }
+    *module = reinterpret_cast<CUmodule>(handle);
+    return log.done(CUDA_SUCCESS);
+}
+
+} // namespace
+
+extern "C" {
+
+VGRE_PUBLIC_API
+CUresult cuModuleLoadData(CUmodule *module, const void *image) { return loadModule(module, image, JitOptions()); }
 
 VGRE_PUBLIC_API
 CUresult cuModuleLoadDataEx(CUmodule *module, const void *image,
                             unsigned int numOptions, int *options, void **optionValues) {
-  (void)numOptions;
-  (void)options;
-  (void)optionValues;
-  return cuModuleLoadData(module, image);
+  return loadModule(module, image, JitOptions(numOptions, options, optionValues));
 }
 
 CUresult cuModuleGetGlobal(CUdeviceptr *dptr, size_t *bytes, CUmodule hmod, const char *name) {
-  if (!dptr || !hmod || !name) return CUDA_ERROR_INVALID_VALUE;
+  if ((!dptr && !bytes) || !hmod || !name) return CUDA_ERROR_INVALID_VALUE;   // either may be null
   void *ptr = vgre_lookup_symbol(hmod, name, bytes);
-  if (!ptr) return CUDA_ERROR_UNKNOWN;
-  *dptr = ptr;
+  if (!ptr) return CUDA_ERROR_NOT_FOUND;
+  if (dptr) *dptr = ptr;
   return CUDA_SUCCESS;
+}
+
+// The name cuda.h gives it.
+VGRE_PUBLIC_API
+CUresult cuModuleGetGlobal_v2(CUdeviceptr *dptr, size_t *bytes, CUmodule hmod, const char *name) {
+  return cuModuleGetGlobal(dptr, bytes, hmod, name);
 }
 
 VGRE_PUBLIC_API
 CUresult cuModuleLoad(CUmodule *module, const char *fname) {
   if (!module || !fname) return CUDA_ERROR_INVALID_VALUE;
+  std::string image;
+  if (!readFile(fname, image)) return CUDA_ERROR_FILE_NOT_FOUND;
+  // A cubin, a fat binary or PTX; anything else is a library of kernels for this host.
+  if (image.compare(0, 4, "\x7f" "ELF") != 0 || vgre::common::ELFReader(image.data(), image.size()).machine() == 190 /* EM_CUDA */)
+  {
+    const size_t size = moduleImageSize(image.c_str(), image.size());
+    if (size && size <= image.size()) return cuModuleLoadData(module, image.c_str());
+    if (size) return CUDA_ERROR_INVALID_IMAGE;                      // cut short
+  }
   auto err = vgre::api::CUDAInterceptor::instance().moduleLoad(module, fname);
   return toCU(err);
 }
@@ -131,6 +267,11 @@ CUresult cuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name)
       return CUDA_SUCCESS;
     }
 
+    if (isPtxText(src)) {
+      const auto ptx = vgre::debug::PtxModule::load(src);
+      const auto *f = ptx ? ptx->function(name) : nullptr;
+      if (!f || !f->entry || !f->defined) return CUDA_ERROR_NOT_FOUND;
+    }
     vgre::KernelId id = 0;
     auto r = vgre::core::RuntimeEngine::instance().registerKernel(name, src, id);
     if (r != vgre::VGREResult::SUCCESS) return CUDA_ERROR_INVALID_PTX;
@@ -156,14 +297,31 @@ CUresult cuLaunchKernel(CUfunction f,
                         unsigned int blockDimX, unsigned int blockDimY, unsigned int blockDimZ,
                         unsigned int sharedMemBytes, CUstream hStream,
                         void **kernelParams, void **extra) {
-  (void)extra;
-  if (f == 0) return CUDA_ERROR_INVALID_VALUE;
+  if (f == 0) return CUDA_ERROR_INVALID_HANDLE;
+  if (kernelParams && extra) return CUDA_ERROR_INVALID_VALUE;
+  auto &engine = vgre::core::RuntimeEngine::instance();
+  std::vector<void *> packed;
+  if (extra) {
+    // The parameters in one buffer, laid out as the kernel's `.param` space.
+    auto *buffer = static_cast<uint8_t *>(nullptr);
+    size_t size = 0;
+    for (; *extra; extra += 2) {
+      if (*extra == reinterpret_cast<void *>(1)) buffer = static_cast<uint8_t *>(extra[1]);            // CU_LAUNCH_PARAM_BUFFER_POINTER
+      else if (*extra == reinterpret_cast<void *>(2)) size = *static_cast<const size_t *>(extra[1]);   // CU_LAUNCH_PARAM_BUFFER_SIZE
+      else return CUDA_ERROR_INVALID_VALUE;
+    }
+    std::vector<size_t> offsets;
+    size_t need = 0;
+    if (!engine.kernelParameterOffsets(static_cast<vgre::KernelId>(f), offsets, need)) return CUDA_ERROR_INVALID_HANDLE;
+    if (need > size || (need && !buffer)) return CUDA_ERROR_INVALID_VALUE;
+    for (size_t at : offsets) packed.push_back(buffer + at);
+    kernelParams = packed.data();
+  }
   vgre::dim3 grid(gridDimX, gridDimY, gridDimZ);
   vgre::dim3 block(blockDimX, blockDimY, blockDimZ);
   vgre::advanced::ScopedProfileApi profileApi(vgre::advanced::ProfileApi::CudaDriver);
-  auto r = vgre::core::RuntimeEngine::instance().launchKernel(
-      static_cast<vgre::KernelId>(f), grid, block, kernelParams, sharedMemBytes, hStream);
-  return (r == vgre::VGREResult::SUCCESS) ? CUDA_SUCCESS : CUDA_ERROR_UNKNOWN;
+  return toCU(vgre::api::CUDAInterceptor::convertResult(engine.launchKernel(
+      static_cast<vgre::KernelId>(f), grid, block, kernelParams, sharedMemBytes, hStream)));
 }
 
 CUresult cuLaunchCooperativeKernel(CUfunction f,
@@ -265,7 +423,8 @@ vgre::dim3 parseClusterDim(const void* attrs, unsigned numAttrs) {
 
 CUresult cuLaunchKernelEx(const CUlaunchConfig *config, CUfunction f,
                           void **kernelParams, void **extra) {
-    if (!config || f == 0) return CUDA_ERROR_INVALID_VALUE;
+    if (!config) return CUDA_ERROR_INVALID_VALUE;
+    if (f == 0) return CUDA_ERROR_INVALID_HANDLE;
 
     // Hopper thread-block clusters (P3-6): if a cluster-dimension attribute is
     // present, route to the clustered execution path (cluster barrier + DSMEM).
@@ -287,40 +446,27 @@ CUresult cuLaunchKernelEx(const CUlaunchConfig *config, CUfunction f,
 }
 
 // ── cuModuleLoadFatBinary ─────────────────────────────────────────────────────
-// Fatbinary format wraps multiple PTX/SASS cubins for different SM targets.
-// In VGRE's CPU model there are no GPU hardware cubins, so we extract the
-// embedded PTX (if any) and register it, or succeed silently if the fatbinary
-// contains only SASS (which VGRE cannot execute — the caller will call
-// cuModuleGetFunction which will return CUDA_ERROR_INVALID_PTX for SASS-only).
 CUresult cuModuleLoadFatBinary(CUmodule *module, const void *fatCubin) {
-    if (!module || !fatCubin) return CUDA_ERROR_INVALID_VALUE;
-    // Attempt to treat the fatbinary as a raw PTX/ELF image
-    // (the most common case in framework-generated code).
-    CUresult r = cuModuleLoadData(module, fatCubin);
-    if (r == CUDA_SUCCESS) return CUDA_SUCCESS;
-    // If not valid PTX/ELF: allocate a sentinel handle so callers don't crash,
-    // and return success.  cuModuleGetFunction will handle the lookup.
-    static unsigned long long g_sentinel_counter = 0;
-    *module = reinterpret_cast<CUmodule>(
-                  static_cast<uintptr_t>(0xFAB10000ULL + (++g_sentinel_counter)));
-    return CUDA_SUCCESS;
+    return cuModuleLoadData(module, fatCubin);
 }
 
-// ── cuModuleLink* ─────────────────────────────────────────────────────────────
-// Module linker APIs are used to link PTX or device object files at runtime.
-// VGRE does not have a CUDA linker; we provide stubs that collect PTX data
-// and finish by creating a module via cuModuleLoadData.
+// ── cuLink* ───────────────────────────────────────────────────────────────────
+// Collects modules' PTX and links it into one module, whose text is the "cubin" that
+// cuModuleLoadData takes.
 
 struct CUlinkStateImpl {
-    std::vector<std::vector<uint8_t>> ptxBuffers;
+    std::vector<std::string> modules;
+    std::string linked;
+    JitOptions log;
 };
 
 CUresult cuLinkCreate(unsigned int numOptions, int *options, void **optionValues,
                       CUlinkState *stateOut) {
   VGRE_HOST_ACCESS();
-    (void)numOptions; (void)options; (void)optionValues;
     if (!stateOut) return CUDA_ERROR_INVALID_VALUE;
-    *stateOut = reinterpret_cast<CUlinkState>(new CUlinkStateImpl());
+    auto *state = new CUlinkStateImpl();
+    state->log = JitOptions(numOptions, options, optionValues);
+    *stateOut = reinterpret_cast<CUlinkState>(state);
     return CUDA_SUCCESS;
 }
 
@@ -331,95 +477,25 @@ CUresult cuLinkCreate_v2(unsigned int numOptions, int *options, void **optionVal
 }
 
 CUresult cuLinkAddData(CUlinkState state, int type, void *data, size_t size,
-                       const char * /*name*/, unsigned int /*numOptions*/,
-                       int * /*options*/, void ** /*optionValues*/) {
+                       const char *name, unsigned int numOptions,
+                       int *options, void **optionValues) {
   VGRE_HOST_ACCESS();
     if (!state || !data || size == 0) return CUDA_ERROR_INVALID_VALUE;
-    auto *ls = reinterpret_cast<CUlinkStateImpl*>(state);
-
-    // CU_JIT_INPUT_PTX (1): raw PTX text bytes, store directly
-    if (type == 1) {
-        ls->ptxBuffers.push_back(
-            std::vector<uint8_t>(static_cast<uint8_t*>(data),
-                                 static_cast<uint8_t*>(data) + size));
-        return CUDA_SUCCESS;
+    auto *link = reinterpret_cast<CUlinkStateImpl *>(state);
+    std::vector<std::string> found;
+    const std::string from = name ? std::string("'") + name + "'" : "the input";
+    const CUresult r = linkInput(type, static_cast<const uint8_t *>(data), size, found);
+    JitOptions own(numOptions, options, optionValues);
+    JitOptions &log = numOptions ? own : link->log;
+    if (r != CUDA_SUCCESS)
+        return log.done(r, r == CUDA_ERROR_NOT_SUPPORTED ? "cannot link inputs of type " + std::to_string(type)
+                                                        : from + " holds no PTX that can be linked");
+    for (std::string &m : found) {
+        std::string why;
+        if (isPtxText(m) && !vgre::debug::PtxModule::load(m, &why)) return log.done(CUDA_ERROR_INVALID_PTX, from + ": " + why);
+        link->modules.push_back(std::move(m));
     }
-
-    // CU_JIT_INPUT_FATBINARY (2): extract embedded PTX from fatbinary container
-    if (type == 2) {
-        std::string ptx = vgre::fatbin::parseSections(
-            static_cast<const uint8_t*>(data), size);
-        if (ptx == vgre::fatbin::kSassOnlyMarker || ptx.empty()) {
-            VGRE_LOG_ERROR("cuLinkAddData",
-                ptx == vgre::fatbin::kSassOnlyMarker
-                    ? "Fatbinary has no PTX sections (SASS-only). "
-                      "Rebuild with -gencode arch=compute_XX,code=compute_XX."
-                    : "Failed to extract PTX from fatbinary container.");
-            return CUDA_ERROR_INVALID_VALUE;
-        }
-        ls->ptxBuffers.push_back(std::vector<uint8_t>(ptx.begin(), ptx.end()));
-        return CUDA_SUCCESS;
-    }
-
-    // CU_JIT_INPUT_OBJECT (3): host ELF object embedding a .nv_fatbin section
-    if (type == 3) {
-        vgre::common::ELFReader elf(data, size);
-        size_t fbSize = 0;
-        const char* fbPtr = elf.getSectionData(".nv_fatbin", fbSize);
-        if (!fbPtr || fbSize == 0)
-            fbPtr = elf.getSectionData(".nvFatBinSegment", fbSize);
-        if (!fbPtr || fbSize == 0) {
-            VGRE_LOG_ERROR("cuLinkAddData",
-                "ELF object has no .nv_fatbin/.nvFatBinSegment section.");
-            return CUDA_ERROR_INVALID_VALUE;
-        }
-        std::string ptx = vgre::fatbin::parseSections(
-            reinterpret_cast<const uint8_t*>(fbPtr), fbSize);
-        if (ptx == vgre::fatbin::kSassOnlyMarker || ptx.empty()) {
-            VGRE_LOG_ERROR("cuLinkAddData",
-                "No extractable PTX in .nv_fatbin section of ELF object.");
-            return CUDA_ERROR_INVALID_VALUE;
-        }
-        ls->ptxBuffers.push_back(std::vector<uint8_t>(ptx.begin(), ptx.end()));
-        return CUDA_SUCCESS;
-    }
-
-    // CU_JIT_INPUT_CUBIN (0): standalone ELF cubin — look for .nv_ptx or SASS-decode.
-    // If data is not an ELF binary (no \x7fELF magic) treat it as raw PTX text,
-    // which some callers pass as type=0 for compatibility.
-    if (type == 0) {
-        static constexpr uint8_t kElfMagic[4] = {0x7f, 'E', 'L', 'F'};
-        const auto* bytes = static_cast<const uint8_t*>(data);
-        bool isElf = (size >= 4 && memcmp(bytes, kElfMagic, 4) == 0);
-        if (!isElf) {
-            ls->ptxBuffers.push_back(
-                std::vector<uint8_t>(bytes, bytes + size));
-            return CUDA_SUCCESS;
-        }
-        vgre::common::ELFReader elf(data, size);
-        size_t ptxSecSize = 0;
-        const char* ptxPtr = elf.getSectionData(".nv_ptx", ptxSecSize);
-        if (ptxPtr && ptxSecSize > 0) {
-            ls->ptxBuffers.push_back(
-                std::vector<uint8_t>(ptxPtr, ptxPtr + ptxSecSize));
-            return CUDA_SUCCESS;
-        }
-        std::string decoded = vgre::sass::decodeSassToPtx(bytes, size);
-        if (decoded.empty()) {
-            VGRE_LOG_ERROR("cuLinkAddData",
-                "CU_JIT_INPUT_CUBIN: no .nv_ptx section and SASS decode failed.");
-            return CUDA_ERROR_INVALID_VALUE;
-        }
-        ls->ptxBuffers.push_back(
-            std::vector<uint8_t>(decoded.begin(), decoded.end()));
-        return CUDA_SUCCESS;
-    }
-
-    // CU_JIT_INPUT_LIBRARY (4) and CU_JIT_INPUT_NVVM (5) are not supported
-    VGRE_LOG_ERROR("cuLinkAddData",
-        "Unsupported CUjitInputType=" + std::to_string(type) +
-        " — only CUBIN(0), PTX(1), FATBINARY(2), OBJECT(3) are supported.");
-    return CUDA_ERROR_INVALID_VALUE;
+    return CUDA_SUCCESS;
 }
 
 CUresult cuLinkAddData_v2(CUlinkState state, int type, void *data, size_t size,
@@ -434,21 +510,10 @@ CUresult cuLinkAddFile(CUlinkState state, int type, const char *path,
                        void **optionValues) {
   VGRE_HOST_ACCESS();
     if (!state || !path) return CUDA_ERROR_INVALID_VALUE;
-    std::vector<uint8_t> buf;
-    {
-        FILE *f = fopen(path, "rb");
-        if (!f) return CUDA_ERROR_FILE_NOT_FOUND;
-        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-        if (sz > 0) {
-            buf.resize(static_cast<size_t>(sz));
-            size_t nr = fread(buf.data(), 1, buf.size(), f);
-            if (nr != buf.size()) { buf.resize(nr); }
-        }
-        fclose(f);
-    }
-    if (buf.empty()) return CUDA_ERROR_INVALID_VALUE;
-    return cuLinkAddData(state, type, buf.data(), buf.size(),
-                         path, numOptions, options, optionValues);
+    std::string content;
+    if (!readFile(path, content)) return CUDA_ERROR_FILE_NOT_FOUND;
+    if (content.empty()) return CUDA_ERROR_INVALID_IMAGE;
+    return cuLinkAddData(state, type, &content[0], content.size(), path, numOptions, options, optionValues);
 }
 
 CUresult cuLinkAddFile_v2(CUlinkState state, int type, const char *path,
@@ -457,255 +522,18 @@ CUresult cuLinkAddFile_v2(CUlinkState state, int type, const char *path,
     return cuLinkAddFile(state, type, path, numOptions, options, optionValues);
 }
 
-} // extern "C" — PTX helpers below use std::string return type (incompatible with C linkage)
-
-// ── PTX symbol linker helpers ─────────────────────────────────────────────────
-
-// Extract every function name that has a real definition (not extern) in PTX src.
-// Matches:  [.visible] [.entry | .func] ... funcname (...) {  (curly brace = body)
-static void ptx_collect_defined_funcs(const std::string &src,
-                                       std::unordered_set<std::string> &out) {
-    const char *kws[] = { ".func ", ".entry ", nullptr };
-    for (int k = 0; kws[k]; ++k) {
-        size_t pos = 0;
-        while ((pos = src.find(kws[k], pos)) != std::string::npos) {
-            // Reject if preceded by .extern (skip whitespace backward)
-            size_t chk = pos;
-            while (chk > 0 && (src[chk-1] == ' ' || src[chk-1] == '\t')) --chk;
-            bool is_extern = (chk >= 7 && src.substr(chk-7, 7) == ".extern");
-            pos += strlen(kws[k]);
-            if (is_extern) continue;
-            // Skip optional return param  (.param ...) or (.b32 %r)
-            if (pos < src.size() && src[pos] == '(') {
-                int depth = 1; ++pos;
-                while (pos < src.size() && depth > 0) {
-                    if (src[pos] == '(') ++depth;
-                    else if (src[pos] == ')') --depth;
-                    ++pos;
-                }
-                while (pos < src.size() && (src[pos] == ' ' || src[pos] == '\t')) ++pos;
-            }
-            // Collect identifier
-            size_t name_start = pos;
-            while (pos < src.size() &&
-                   (std::isalnum((unsigned char)src[pos]) || src[pos] == '_' || src[pos] == '$'))
-                ++pos;
-            if (pos == name_start) continue;
-            std::string name = src.substr(name_start, pos - name_start);
-            // Verify a body follows (find '{' before next ';')
-            size_t scan = pos;
-            while (scan < src.size() && src[scan] != '{' && src[scan] != ';') ++scan;
-            if (scan < src.size() && src[scan] == '{') out.insert(name);
-        }
-    }
-}
-
-// Strip PTX module-level directives (.version, .target, .address_size) from
-// non-first modules so the concatenated stream has exactly one header block.
-// These directives are only valid at the top of a PTX file and cause parse errors
-// when repeated mid-stream.
-static std::string ptx_strip_module_header(const std::string &src) {
-    std::string out;
-    out.reserve(src.size());
-    size_t pos = 0;
-    while (pos <= src.size()) {
-        size_t end = src.find('\n', pos);
-        if (end == std::string::npos) end = src.size();
-        size_t len = end - pos;
-        // Locate first non-whitespace on this line
-        size_t first = pos;
-        while (first < end && (src[first] == ' ' || src[first] == '\t')) ++first;
-        bool skip = false;
-        auto starts_with = [&](const char* pfx) {
-            size_t pl = strlen(pfx);
-            return (end - first >= pl) && src.compare(first, pl, pfx) == 0;
-        };
-        if (starts_with(".version") || starts_with(".target") ||
-            starts_with(".address_size")) {
-            skip = true;
-        }
-        if (!skip) out.append(src, pos, len);
-        if (end < src.size()) { out.push_back('\n'); }
-        pos = end + 1;
-    }
-    return out;
-}
-
-// Collect names of .global variables that have a real definition (not extern).
-// Matches:  [.visible] .global .alignN? .typeN .name [=...]  ;
-static void ptx_collect_defined_globals(const std::string &src,
-                                         std::unordered_set<std::string> &out) {
-    size_t pos = 0;
-    while (pos < src.size()) {
-        size_t end = src.find('\n', pos);
-        if (end == std::string::npos) end = src.size();
-        std::string line = src.substr(pos, end - pos);
-        // Must contain .global but NOT .extern
-        if (line.find(".global") != std::string::npos &&
-            line.find(".extern") == std::string::npos) {
-            // Extract the symbol name: last identifier before ';', '[', or '='
-            // Walk backward from end of line
-            size_t scan = line.size();
-            while (scan > 0 && (line[scan-1] == ' ' || line[scan-1] == '\t' ||
-                                 line[scan-1] == ';' || line[scan-1] == '\n' ||
-                                 line[scan-1] == '\r')) --scan;
-            // Skip array size or initialiser
-            if (scan > 0 && (line[scan-1] == ']' || line[scan-1] == '}')) {
-                while (scan > 0 && line[scan-1] != '[' && line[scan-1] != '{') --scan;
-                --scan;
-                while (scan > 0 && (line[scan-1] == ' ' || line[scan-1] == '\t')) --scan;
-            }
-            // Name ends at scan
-            size_t ne = scan;
-            while (ne > 0 &&
-                   (std::isalnum((unsigned char)line[ne-1]) || line[ne-1] == '_' ||
-                    line[ne-1] == '$'))
-                --ne;
-            if (ne < scan) out.insert(line.substr(ne, scan - ne));
-        }
-        pos = end + 1;
-    }
-}
-
-// Remove all standalone .extern .func <name> ; lines where <name> is in defined.
-static std::string ptx_strip_extern_decls(const std::string &src,
-                                           const std::unordered_set<std::string> &defined) {
-    std::string out;
-    out.reserve(src.size());
-    size_t pos = 0;
-    while (pos < src.size()) {
-        size_t line_start = pos;
-        size_t line_end   = src.find('\n', pos);
-        if (line_end == std::string::npos) line_end = src.size();
-        std::string line = src.substr(line_start, line_end - line_start);
-        // Check if line is an .extern .func declaration for a defined symbol
-        bool skip = false;
-        auto ef = line.find(".extern");
-        if (ef != std::string::npos) {
-            auto ff = line.find(".func", ef);
-            if (ff == std::string::npos) ff = line.find(".entry", ef);
-            if (ff != std::string::npos) {
-                // Extract the function name from this line
-                size_t np = ff + 5; // skip .func
-                while (np < line.size() && (line[np] == ' ' || line[np] == '\t')) ++np;
-                if (np < line.size() && line[np] == '(') {
-                    int depth = 1; ++np;
-                    while (np < line.size() && depth > 0) {
-                        if (line[np] == '(') ++depth;
-                        else if (line[np] == ')') --depth;
-                        ++np;
-                    }
-                    while (np < line.size() && (line[np] == ' ' || line[np] == '\t')) ++np;
-                }
-                size_t ns = np;
-                while (np < line.size() &&
-                       (std::isalnum((unsigned char)line[np]) || line[np] == '_' || line[np] == '$'))
-                    ++np;
-                std::string name = line.substr(ns, np - ns);
-                if (!name.empty() && defined.count(name)) skip = true;
-            }
-        }
-        if (!skip) out.append(line);
-        if (line_end < src.size()) { out.push_back('\n'); pos = line_end + 1; }
-        else break;
-    }
-    return out;
-}
-
-// Strip .extern .global declarations for variables defined in the merged PTX.
-static std::string ptx_strip_extern_globals(const std::string &src,
-                                             const std::unordered_set<std::string> &defined) {
-    std::string out;
-    out.reserve(src.size());
-    size_t pos = 0;
-    while (pos <= src.size()) {
-        size_t end = src.find('\n', pos);
-        if (end == std::string::npos) end = src.size();
-        std::string line = src.substr(pos, end - pos);
-        bool skip = false;
-        if (line.find(".extern") != std::string::npos &&
-            line.find(".global") != std::string::npos) {
-            // Try to extract the symbol name (same logic as ptx_collect_defined_globals)
-            size_t scan = line.size();
-            while (scan > 0 && (line[scan-1] == ' ' || line[scan-1] == '\t' ||
-                                 line[scan-1] == ';' || line[scan-1] == '\n' ||
-                                 line[scan-1] == '\r')) --scan;
-            if (scan > 0 && line[scan-1] == ']') {
-                while (scan > 0 && line[scan-1] != '[') --scan;
-                --scan;
-                while (scan > 0 && (line[scan-1] == ' ' || line[scan-1] == '\t')) --scan;
-            }
-            size_t ne = scan;
-            while (ne > 0 &&
-                   (std::isalnum((unsigned char)line[ne-1]) || line[ne-1] == '_' ||
-                    line[ne-1] == '$')) --ne;
-            std::string name = line.substr(ne, scan - ne);
-            if (!name.empty() && defined.count(name)) skip = true;
-        }
-        if (!skip) out.append(line);
-        if (end < src.size()) out.push_back('\n');
-        pos = end + 1;
-    }
-    return out;
-}
-
-extern "C" {
-
 CUresult cuLinkComplete(CUlinkState state, void **cubinOut, size_t *sizeOut) {
   VGRE_HOST_ACCESS();
     if (!state || !cubinOut || !sizeOut) return CUDA_ERROR_INVALID_VALUE;
-    auto *ls = reinterpret_cast<CUlinkStateImpl*>(state);
-    if (ls->ptxBuffers.empty()) { *cubinOut = nullptr; *sizeOut = 0; return CUDA_SUCCESS; }
-
-    // ── Multi-TU PTX link algorithm ───────────────────────────────────────────
-    //
-    // 1. Keep the first module's .version / .target / .address_size header.
-    //    Strip those directives from all subsequent modules (they are module-
-    //    level declarations, not scoped, and the PTX assembler rejects duplicates).
-    //
-    // 2. Concatenate all (possibly stripped) module bodies.
-    //
-    // 3. Strip .extern .func declarations for symbols that are now defined
-    //    in the merged PTX (resolves cross-module function calls).
-    //
-    // 4. Strip .extern .global declarations for global variables defined
-    //    elsewhere in the merged PTX (resolves cross-module extern device vars).
-    //
-    // Result: a single valid PTX translation unit that the LLVM PTX JIT
-    // (cuModuleLoadData) can compile without duplicate-symbol or undefined-
-    // symbol errors.
-
-    std::string combined;
-    for (size_t i = 0; i < ls->ptxBuffers.size(); ++i) {
-        const auto &buf = ls->ptxBuffers[i];
-        std::string module(reinterpret_cast<const char*>(buf.data()), buf.size());
-        if (i == 0) {
-            combined.append(module);
-        } else {
-            // Strip per-module header directives before merging
-            combined.append(ptx_strip_module_header(module));
-        }
-        combined.push_back('\n');
-    }
-
-    // Pass 1: resolve cross-module function references
-    std::unordered_set<std::string> definedFuncs;
-    ptx_collect_defined_funcs(combined, definedFuncs);
-    if (!definedFuncs.empty())
-        combined = ptx_strip_extern_decls(combined, definedFuncs);
-
-    // Pass 2: resolve cross-module extern device variable references
-    std::unordered_set<std::string> definedGlobals;
-    ptx_collect_defined_globals(combined, definedGlobals);
-    if (!definedGlobals.empty())
-        combined = ptx_strip_extern_globals(combined, definedGlobals);
-
-    // Store resolved PTX so caller can pass it to cuModuleLoadData
-    ls->ptxBuffers.clear();
-    ls->ptxBuffers.push_back(std::vector<uint8_t>(combined.begin(), combined.end()));
-    *cubinOut = ls->ptxBuffers.back().data();
-    *sizeOut  = ls->ptxBuffers.back().size();
-    return CUDA_SUCCESS;
+    auto *link = reinterpret_cast<CUlinkStateImpl *>(state);
+    *cubinOut = nullptr;
+    *sizeOut = 0;
+    if (link->modules.empty()) return link->log.done(CUDA_SUCCESS);
+    std::string why;
+    if (!vgre::debug::PtxModule::link(link->modules, link->linked, why)) return link->log.done(CUDA_ERROR_INVALID_IMAGE, why);
+    *cubinOut = &link->linked[0];        // the link state's, NUL-terminated: gone with cuLinkDestroy
+    *sizeOut = link->linked.size() + 1;
+    return link->log.done(CUDA_SUCCESS);
 }
 
 CUresult cuLinkDestroy(CUlinkState state) {

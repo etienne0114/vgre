@@ -11,6 +11,12 @@
 namespace vgre {
 namespace core {
 
+// CUDA's two reserved stream handles: cudaStreamLegacy is the default stream by another
+// name; cudaStreamPerThread is a stream of the calling thread's own on its current device,
+// made when first used. resolveStream() gives the stream meant; other ids are themselves.
+constexpr StreamId kStreamLegacy = 1, kStreamPerThread = 2;
+StreamId resolveStream(StreamId id);
+
 // ── Stream descriptor ──────────────────────────────────────────────────────
 struct Stream {
   StreamId id = 0;
@@ -47,6 +53,7 @@ public:
   VGREResult createStream(StreamId &outId, int priority = 0,
                           unsigned int flags = 0);
   VGREResult destroyStream(StreamId id);
+  bool hasStream(StreamId id) const;
   VGREResult synchronizeStream(StreamId id);
   VGREResult synchronizeDevice();
   VGREResult getStreamPriority(StreamId id, int &outPriority) const;
@@ -60,7 +67,8 @@ private:
   DeviceId id_;
   DeviceProperties props_;
   bool contextActive_ = false;
-  std::atomic<StreamId> nextStreamId_{1};
+  // Ids are unique in the process: devices share schedulers' and callers' tables.
+  static inline std::atomic<StreamId> nextStreamId_{kStreamPerThread + 1};
   std::unordered_map<StreamId, Stream> streams_;
   mutable std::recursive_mutex mutex_;
 };

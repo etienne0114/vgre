@@ -405,11 +405,34 @@ static void testRsp() {
     srv.closeListener();
 }
 
+// A store to an address that is no memory stops the session with SIGSEGV at that instruction.
+static void testRspFault() {
+    PtxInterpreter in(".version 7.0\n.target sm_70\n.address_size 64\n.visible .entry bad()\n{\n .reg .b64 %rd<2>;\n .reg .b32 %r<2>;\n"
+                      " mov.u64 %rd1, 0;\n mov.u32 %r1, 1;\n st.global.u32 [%rd1], %r1;\n ret;\n}\n", "bad");
+    const int stPc = findPc(in, "st");
+    in.launch(1, 1, nullptr, 0);
+    GdbRspServer srv(in);
+    const int port = srv.listen(0);
+    std::thread th([&] { srv.serve(); });
+    RspClient cl;
+    CHECK(cl.connectTo(port), "client connected");
+    CHECK(cl.txn("QStartNoAckMode") == "OK", "no-ack mode");
+    cl.noAck = true;
+    const std::string stop = cl.txn("c");
+    CHECK(stop.rfind("T0b", 0) == 0 && stop.find("swbreak") == std::string::npos, "a fault is reported as SIGSEGV");
+    CHECK(cl.txn("?").rfind("T0b", 0) == 0 && cl.txn("qThreadStopInfo1").rfind("T0b", 0) == 0, "… also when asked again");
+    CHECK(in.pcOf(0) == stPc, "the thread is at the faulting instruction");
+    cl.kill();
+    th.join();
+    srv.closeListener();
+}
+
 int main() {
     testSaxpy();
     testReduce();
     testBreakpointStep();
     testRsp();
+    testRspFault();
     if (g_fail == 0) { std::printf("test_ptx_debugger: ALL CHECKS PASSED\n"); return 0; }
     std::printf("test_ptx_debugger: %d FAILURE(S)\n", g_fail);
     return 1;

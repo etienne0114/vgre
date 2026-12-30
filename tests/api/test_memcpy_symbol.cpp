@@ -75,16 +75,19 @@ int main() {
   std::cout << "  -> read back 42 (correct)\n";
 
   // 5. Test with offset
+  int hostArray[4] = {0, 0, 0, 0};
+  __cudaRegisterVar(nullptr, reinterpret_cast<char *>(hostArray),
+                      nullptr, "myArray", 0, sizeof(hostArray), 0, 1);
   int srcArr[4] = {10, 20, 30, 40};
   std::cout << "Testing offset copy...\n";
-  err = cudaMemcpyToSymbol(&hostSymbol, srcArr, sizeof(int) * 4, 0,
+  err = cudaMemcpyToSymbol(hostArray, srcArr, sizeof(int) * 4, 0,
                            cudaMemcpyHostToDevice);
   if (err != cudaSuccess) {
     std::cerr << "FAIL: cudaMemcpyToSymbol (array) failed (err=" << err << ")\n";
     return 1;
   }
   int readBack = 0;
-  err = cudaMemcpyFromSymbol(&readBack, &hostSymbol, sizeof(int), sizeof(int) * 2,
+  err = cudaMemcpyFromSymbol(&readBack, hostArray, sizeof(int), sizeof(int) * 2,
                              cudaMemcpyDeviceToHost);
   if (err != cudaSuccess) {
     std::cerr << "FAIL: cudaMemcpyFromSymbol (offset) failed (err=" << err << ")\n";
@@ -95,6 +98,13 @@ int main() {
     return 1;
   }
   std::cout << "  -> offset read back 30 (correct)\n";
+
+  // A copy past the variable's end is refused
+  if (cudaMemcpyToSymbol(&hostSymbol, srcArr, sizeof(int) * 2, 0, cudaMemcpyHostToDevice) != cudaErrorInvalidValue ||
+      cudaMemcpyFromSymbol(srcArr, hostArray, sizeof(int), sizeof(int) * 4, cudaMemcpyDeviceToHost) != cudaErrorInvalidValue) {
+    std::cerr << "FAIL: a copy past the end of a symbol was not refused\n";
+    return 1;
+  }
 
   // 6. Test unregistered symbol returns cudaErrorInvalidSymbol
   std::cout << "Testing unregistered symbol rejection...\n";

@@ -14,10 +14,14 @@
 #include "vgre/compiler/backend/execution_backend.h"
 #include "vgre/compiler/frontend/codegen.h"
 
+#include "vgre/compiler/cpu_cuda_intrinsics.h"   // the same functions as JIT-compiled kernels see them
+
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 using namespace vgre::compiler::frontend;
@@ -180,6 +184,59 @@ int main() {
         bool ok = true;
         for (int i = 0; i < N; ++i) if (out[i] != std::fma(da[i], db[i], dc[i])) { ok = false; break; }
         CHECK(ok, "__fma_rn == fma (f64, single rounding)");
+    }
+
+    // The directed modes, on the PTX path and in the header, against the host's rounding modes.
+    {
+        struct Mode { const char* name; int host; };
+        const Mode modes[] = {{"rn", FE_TONEAREST}, {"rz", FE_TOWARDZERO}, {"ru", FE_UPWARD}, {"rd", FE_DOWNWARD}};
+        for (int m = 0; m < 4; ++m) {
+            const std::string r = std::string("_") + modes[m].name + "(";
+            const std::string src = "extern \"C\" __global__ void k(float* f, double* d, const float* a, const float* b, const double* x, const double* y, int n) {\n"
+                "  int i = blockIdx.x * blockDim.x + threadIdx.x;\n  if (i >= n) return;\n"
+                "  f[i * 7] = __fadd" + r + "a[i], b[i]); f[i * 7 + 1] = __fsub" + r + "a[i], b[i]); f[i * 7 + 2] = __fmul" + r + "a[i], b[i]); f[i * 7 + 3] = __fdiv" + r + "a[i], b[i]);\n"
+                "  f[i * 7 + 4] = __frcp" + r + "a[i]); f[i * 7 + 5] = __fsqrt" + r + "a[i]); f[i * 7 + 6] = __fmaf" + r + "a[i], b[i], 0.3f);\n"
+                "  d[i * 7] = __dadd" + r + "x[i], y[i]); d[i * 7 + 1] = __dsub" + r + "x[i], y[i]); d[i * 7 + 2] = __dmul" + r + "x[i], y[i]); d[i * 7 + 3] = __ddiv" + r + "x[i], y[i]);\n"
+                "  d[i * 7 + 4] = __drcp" + r + "x[i]); d[i * 7 + 5] = __dsqrt" + r + "x[i]); d[i * 7 + 6] = __fma" + r + "x[i], y[i], 0.3);\n}";
+            const int n = 32;
+            std::vector<float> fa(n), fb(n), fo(n * 7), fh(n * 7); std::vector<double> dx(n), dy(n), dout(n * 7), dh(n * 7);
+            for (int i = 0; i < n; ++i) { fa[i] = 0.1f + 1.7f * i; fb[i] = 1e-4f * (i + 1); dx[i] = 0.1 + 1.7 * i; dy[i] = 1e-9 * (i + 1); }
+            void *p0 = fo.data(), *p1 = dout.data(), *p2 = fa.data(), *p3 = fb.data(), *p4 = dx.data(), *p5 = dy.data(); int cnt = n;
+            void* args[] = {&p0, &p1, &p2, &p3, &p4, &p5, &cnt};
+            CHECK(runInterp(src.c_str(), "k", 1, 32, args, 7), "directed rounding runs");
+#define HEADER(R) for (int i = 0; i < n; ++i) { using namespace vgre_cuda; float* f = &fh[i * 7]; double* d = &dh[i * 7]; const float a = fa[i], b = fb[i]; const double x = dx[i], y = dy[i]; \
+                f[0] = __fadd_##R(a, b); f[1] = __fsub_##R(a, b); f[2] = __fmul_##R(a, b); f[3] = __fdiv_##R(a, b); f[4] = __frcp_##R(a); f[5] = __fsqrt_##R(a); f[6] = __fmaf_##R(a, b, 0.3f); \
+                d[0] = __dadd_##R(x, y); d[1] = __dsub_##R(x, y); d[2] = __dmul_##R(x, y); d[3] = __ddiv_##R(x, y); d[4] = __drcp_##R(x); d[5] = __dsqrt_##R(x); d[6] = __fma_##R(x, y, 0.3); }
+            if (m == 0) { HEADER(rn) } else if (m == 1) { HEADER(rz) } else if (m == 2) { HEADER(ru) } else { HEADER(rd) }
+            int bad = 0, badHeader = 0;
+            for (int i = 0; i < n; ++i) {
+                volatile float a = fa[i], b = fb[i], c = 0.3f, one = 1.0f; volatile double x = dx[i], y = dy[i], z = 0.3, wide = 1.0;
+                std::fesetround(modes[m].host);
+                volatile float f[7]; volatile double d[7];
+                f[0] = a + b; f[1] = a - b; f[2] = a * b; f[3] = a / b; f[4] = one / a; f[5] = std::sqrt((float)a); f[6] = std::fma((float)a, (float)b, (float)c);
+                d[0] = x + y; d[1] = x - y; d[2] = x * y; d[3] = x / y; d[4] = wide / x; d[5] = std::sqrt((double)x); d[6] = std::fma((double)x, (double)y, (double)z);
+                std::fesetround(FE_TONEAREST);
+                for (int k = 0; k < 7; ++k) {
+                    bad += fo[i * 7 + k] != f[k] || dout[i * 7 + k] != d[k];
+                    badHeader += fh[i * 7 + k] != f[k] || dh[i * 7 + k] != d[k];
+                }
+            }
+            if (bad || badHeader) std::printf("  mode %s: %d wrong from PTX, %d from the header\n", modes[m].name, bad, badHeader);
+            CHECK(!bad && !badHeader, "directed rounding");
+        }
+    }
+
+    // A conditional between two calls has their type: double here, not float.
+    {
+        const char* src = "__device__ double third(double v) { return v / 3.0; }\n"
+            "extern \"C\" __global__ void k(double* d, const double* x) { int i = threadIdx.x; d[i] = (i & 1) ? sqrt(x[i]) : third(x[i]); }";
+        std::vector<double> x(32), o(32, -1);
+        for (int i = 0; i < 32; ++i) x[i] = 0.1 + i;
+        void *p0 = o.data(), *p1 = x.data(); void* args[] = {&p0, &p1};
+        CHECK(runInterp(src, "k", 1, 32, args, 2), "conditional of calls runs");
+        int bad = 0;
+        for (int i = 0; i < 32; ++i) bad += o[i] != ((i & 1) ? std::sqrt(x[i]) : x[i] / 3.0);
+        CHECK(!bad, "conditional of double calls keeps double precision");
     }
 
     if (g_fail == 0)

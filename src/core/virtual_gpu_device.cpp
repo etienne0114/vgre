@@ -528,6 +528,37 @@ bool VirtualGPUDevice::hasContext() const {
 }
 
 // ── Streams ────────────────────────────────────────────────────────────────
+namespace {
+// The calling thread's own streams, one per device it has used, destroyed with the thread.
+struct ThreadStreams {
+  std::unordered_map<DeviceId, StreamId> byDevice;
+  ~ThreadStreams() {
+    auto &engine = RuntimeEngine::instance();
+    if (byDevice.empty() || !engine.isInitialized()) return;
+    try {
+      for (const auto &entry : byDevice) (void)engine.getDevice(entry.first).destroyStream(entry.second);
+    } catch (const VGREException &) {}  // the engine shut down meanwhile, and its streams with it
+  }
+};
+thread_local ThreadStreams t_streams;
+}  // namespace
+
+StreamId resolveStream(StreamId id) {
+  if (id != kStreamLegacy && id != kStreamPerThread) return id;
+  auto &engine = RuntimeEngine::instance();
+  if (id == kStreamLegacy || !engine.isInitialized()) return 0;
+  VirtualGPUDevice &device = engine.getDevice();
+  StreamId &own = t_streams.byDevice[device.getId()];
+  if (own == 0 || !device.hasStream(own))       // none yet, or the engine has been restarted
+    if (device.createStream(own) != VGREResult::SUCCESS) return own = 0;
+  return own;
+}
+
+bool VirtualGPUDevice::hasStream(StreamId id) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  return streams_.count(id) != 0;
+}
+
 VGREResult VirtualGPUDevice::createStream(StreamId &outId, int priority,
                                           unsigned int flags) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -548,7 +579,7 @@ VGREResult VirtualGPUDevice::createStream(StreamId &outId, int priority,
 }
 
 VGREResult VirtualGPUDevice::destroyStream(StreamId id) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  std::unique_lock<std::recursive_mutex> lock(mutex_);
   if (!contextActive_) {
     return VGREResult::ERR_NOT_INITIALIZED;
   }
@@ -557,12 +588,15 @@ VGREResult VirtualGPUDevice::destroyStream(StreamId id) {
     return VGREResult::ERR_INVALID_VALUE;
   }
   streams_.erase(it);
+  lock.unlock();  // the engine's lock is taken before a device's, never after it
+  RuntimeEngine::instance().releaseStream(id);
   VGRE_LOG_DEBUG("VirtualGPUDevice",
                  "Stream " + std::to_string(id) + " destroyed");
   return VGREResult::SUCCESS;
 }
 
 VGREResult VirtualGPUDevice::synchronizeStream(StreamId id) {
+  id = resolveStream(id);
   {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!contextActive_) {
@@ -616,6 +650,7 @@ VGREResult VirtualGPUDevice::synchronizeDevice() {
 
 VGREResult VirtualGPUDevice::getStreamPriority(StreamId id,
                                                int &outPriority) const {
+  id = resolveStream(id);
   if (id == 0) {
     outPriority = 0;
     return VGREResult::SUCCESS;
@@ -633,6 +668,7 @@ VGREResult VirtualGPUDevice::getStreamPriority(StreamId id,
 }
 
 VGREResult VirtualGPUDevice::setStreamPriority(StreamId id, int priority) {
+  id = resolveStream(id);
   if (id == 0) return VGREResult::SUCCESS;
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!contextActive_) {
@@ -648,6 +684,7 @@ VGREResult VirtualGPUDevice::setStreamPriority(StreamId id, int priority) {
 
 VGREResult VirtualGPUDevice::getStreamFlags(StreamId id,
                                             unsigned int &outFlags) const {
+  id = resolveStream(id);
   if (id == 0) {
     outFlags = 0;
     return VGREResult::SUCCESS;
@@ -665,6 +702,7 @@ VGREResult VirtualGPUDevice::getStreamFlags(StreamId id,
 }
 
 VGREResult VirtualGPUDevice::getStreamDevice(StreamId id, int &outDevice) const {
+  id = resolveStream(id);
   if (id == 0) {
     outDevice = static_cast<int>(id_);
     return VGREResult::SUCCESS;

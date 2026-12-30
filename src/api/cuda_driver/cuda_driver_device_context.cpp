@@ -3,6 +3,9 @@
 #include "cuda_driver_internal.h"
 #include "vgre/common/platform.h"
 #include "vgre/mig/mig_manager.h"
+#include "vgre/core/virtual_gpu_device.h"
+#include <algorithm>
+#include <map>
 #include <unordered_map>
 #include <mutex>
 
@@ -320,42 +323,51 @@ enum CUfunction_attribute {
     CU_FUNC_ATTRIBUTE_CLUSTER_SCHEDULING_POLICY_PREFERENCE = 15,
 };
 
-CUresult cuFuncGetAttribute(int *pi, int attrib, CUfunction /*hfunc*/) {
-  if (!pi) return CUDA_ERROR_INVALID_VALUE;
+namespace {
+std::mutex g_functionAttributeMutex;
+std::map<CUfunction, std::map<int, int>> g_functionAttributes;   // set by cuFuncSetAttribute
+}
+
+CUresult cuFuncGetAttribute(int *pi, int attrib, CUfunction hfunc) {
+  if (!pi || attrib < 0 || attrib > CU_FUNC_ATTRIBUTE_CLUSTER_SCHEDULING_POLICY_PREFERENCE) return CUDA_ERROR_INVALID_VALUE;
+  auto &engine = vgre::core::RuntimeEngine::instance();
+  if (!engine.isInitialized()) return CUDA_ERROR_NOT_INITIALIZED;
+  vgre::core::RuntimeEngine::KernelAttributes k;
+  if (!engine.kernelAttributes(hfunc, k)) return CUDA_ERROR_INVALID_HANDLE;
+  {
+    std::lock_guard<std::mutex> lock(g_functionAttributeMutex);
+    const auto f = g_functionAttributes.find(hfunc);
+    if (f != g_functionAttributes.end()) {
+      const auto set = f->second.find(attrib);
+      if (set != f->second.end()) { *pi = set->second; return CUDA_SUCCESS; }
+    }
+  }
+  const int device = engine.getDevice().getProperties().computeCapability;
   switch (attrib) {
-  case CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK:    *pi = 1024;  break;
-  case CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES:         *pi = 0;     break;
-  case CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES:          *pi = 0;     break;
-  case CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES:          *pi = 0;     break;
-  case CU_FUNC_ATTRIBUTE_NUM_REGS:                  *pi = 32;    break;
-  case CU_FUNC_ATTRIBUTE_PTX_VERSION:               *pi = 86;    break;
-  case CU_FUNC_ATTRIBUTE_BINARY_VERSION:            *pi = 86;    break;
-  case CU_FUNC_ATTRIBUTE_CACHE_MODE_CA:             *pi = 0;     break;
-  case CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: *pi = 49152; break;
-  case CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: *pi = 0; break;
-  default: *pi = 0; break;
+  case CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK: *pi = k.maxThreadsPerBlock; break;
+  case CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES:     *pi = static_cast<int>(k.sharedBytes); break;
+  case CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES:      *pi = static_cast<int>(k.constBytes); break;
+  case CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES:      *pi = static_cast<int>(k.localBytes); break;
+  case CU_FUNC_ATTRIBUTE_NUM_REGS:              *pi = k.registers; break;
+  case CU_FUNC_ATTRIBUTE_PTX_VERSION:           *pi = k.computeCapability ? k.computeCapability : device; break;
+  case CU_FUNC_ATTRIBUTE_BINARY_VERSION:        *pi = device; break;   // translated for this device
+  case CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES: *pi = 49152 - static_cast<int>(std::min<size_t>(k.sharedBytes, 49152)); break;
+  case CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT: *pi = -1; break;   // the driver's choice
+  default: *pi = 0; break;                      // no cache preference, no cluster requirements
   }
   return CUDA_SUCCESS;
 }
 
-CUresult cuFuncSetAttribute(CUfunction /*hfunc*/, int attrib, int val) {
-  (void)val;
-  // Only MAX_DYNAMIC_SHARED_SIZE_BYTES has effect in VGRE; the runtime-level
-  // cudaFuncSetAttribute stores it per host-function pointer.  The driver-level
-  // CUfunction handle does not currently carry a separate map, but accepting
-  // silently is correct (runtime path already handles the value).
-  switch (attrib) {
-  case CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES:
-  case CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT:
-  case CU_FUNC_ATTRIBUTE_REQUIRED_CLUSTER_WIDTH:
-  case CU_FUNC_ATTRIBUTE_REQUIRED_CLUSTER_HEIGHT:
-  case CU_FUNC_ATTRIBUTE_REQUIRED_CLUSTER_DEPTH:
-  case CU_FUNC_ATTRIBUTE_NON_PORTABLE_CLUSTER_SIZE_ALLOWED:
-  case CU_FUNC_ATTRIBUTE_CLUSTER_SCHEDULING_POLICY_PREFERENCE:
-    return CUDA_SUCCESS;
-  default:
-    return CUDA_ERROR_INVALID_VALUE;
-  }
+CUresult cuFuncSetAttribute(CUfunction hfunc, int attrib, int val) {
+  const bool carveout = attrib == CU_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT;
+  if (attrib < CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES || attrib > CU_FUNC_ATTRIBUTE_CLUSTER_SCHEDULING_POLICY_PREFERENCE)
+    return CUDA_ERROR_INVALID_VALUE;            // the others are the compiler's to say
+  if (val < (carveout ? -1 : 0) || (carveout && val > 100)) return CUDA_ERROR_INVALID_VALUE;
+  vgre::core::RuntimeEngine::KernelAttributes k;
+  if (!vgre::core::RuntimeEngine::instance().kernelAttributes(hfunc, k)) return CUDA_ERROR_INVALID_HANDLE;
+  std::lock_guard<std::mutex> lock(g_functionAttributeMutex);
+  g_functionAttributes[hfunc][attrib] = val;
+  return CUDA_SUCCESS;
 }
 
 } // extern "C"

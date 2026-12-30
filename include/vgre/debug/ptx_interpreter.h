@@ -10,20 +10,23 @@
 //   • instruction-granular breakpoints, single-step, and register/memory
 //     inspection — the primitives a GDB stub needs
 //
-// Coverage is the arithmetic/control/memory core emitted by nvcc for compute
-// kernels (mov/ld/st/cvta/cvt, add/sub/mul/mad/fma/div/rem/min/max/neg/abs,
-// and/or/xor/not/shl/shr, setp/selp/set, predicated bra, bar.sync, ret,
-// %tid/%ntid/%ctaid/%nctaid/%laneid, mul.wide, sqrt/rsqrt/ex2/lg2/sin/cos).
-// Anything outside it throws — no silent skips.
+// It also runs every kernel that arrives as PTX (the output of nvcc and clang): the
+// whole instruction set those emit for compute, calls included (direct, recursive and
+// through pointers), module variables, textures and surfaces, warp operations, video
+// instructions, rounding modes. An instruction it does not have is refused when the
+// kernel is prepared, with its text; a fault at run time names the instruction, the
+// block and the thread.
 //
-// Grid semantics: CTAs are executed sequentially (this is a debugger, not a
-// throughput engine); threads within the running CTA are all live and
-// individually addressable, which is what cuda-gdb models too.
+// Grid semantics: a PtxInterpreter runs the blocks it is given one after the other
+// (runKernelRange lets several host threads share a launch); the threads within the
+// running block are all live and individually addressable, as in cuda-gdb.
 #ifndef VGRE_DEBUG_PTX_INTERPRETER_H
 #define VGRE_DEBUG_PTX_INTERPRETER_H
 
 #include <cstdint>
+#include <cstdlib>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -47,24 +50,25 @@ struct PtxParam {
     int offset = 0;                 // byte offset in the param block
 };
 
+struct PtxProgram;                  // the decoded form (src/debug/ptx_program.h)
+
 struct PtxKernel {
     std::string name;
     std::vector<PtxParam> params;
-    std::vector<PtxInstr> code;                 // PC = index into this vector
+    // The kernel's instructions, then those of the functions it can call. PC = index into
+    // this vector; the kernel starts at 0.
+    std::vector<PtxInstr> code;
     std::map<std::string, int> labels;          // label -> PC
-    std::map<std::string, int> sharedVars;      // .shared name -> arena offset
-    int sharedBytes = 0;
-    std::map<std::string, int> localVars;       // .local name -> per-thread arena offset
-    int localBytes = 0;
-    // Module-scope initialized data (`.global`/`.const .b8 $str[N] = {…}`, e.g.
-    // printf format strings): name -> bytes, addressed by host pointer.
-    std::map<std::string, std::vector<uint8_t>> moduleData;
-    std::map<std::string, int> callParams;      // call-frame `.param` name -> bytes
+    int sharedBytes = 0;                        // static `.shared` memory of a block
+    std::shared_ptr<const PtxProgram> program;
 };
 
-// 64-bit raw register value; interpretation (s32/u64/f32/…) is per-instruction.
-struct RegVal {
-    uint64_t u = 0;
+// What cudaFuncGetAttributes and cuFuncGetAttribute report of a kernel.
+struct PtxKernelFacts {
+    int smVersion = 0;              // the module's .target: 70 for sm_70
+    int maxThreads = 0;             // .maxntid / .reqntid; 0: no limit of its own
+    int registers = 0;              // 32-bit registers named by the kernel and what it calls
+    size_t sharedBytes = 0, constBytes = 0, localBytes = 0;
 };
 
 // Why the machine stopped.
@@ -77,16 +81,14 @@ struct Dim3 {
     int total() const { return x * y * z; }
 };
 
+struct Operand;
+struct PtxOp;
+
 class PtxInterpreter {
 public:
     // Parses `ptx` and prepares kernel `entry` for execution. Throws
     // std::runtime_error on parse failure or if the kernel is absent.
     PtxInterpreter(const std::string& ptx, const std::string& entry);
-
-    // Default-constructed: no kernel yet. Used by the non-throwing canParse(),
-    // which parses into a probe via tryParse() without going through the
-    // throwing constructor (see the macOS note on the static entry points).
-    PtxInterpreter() = default;
 
     // Launch configuration + kernel arguments (CUDA-style: one pointer per
     // .param, dereferenced to the param's size). Resets all execution state.
@@ -99,40 +101,25 @@ public:
     // beyond the kernel's statically-declared `.shared`. Set before launch/run*.
     void setDynamicSharedBytes(size_t bytes) { dynSharedBytes_ = (int)bytes; }
 
-    // ── Non-throwing entry points for other components ───────────────────────
-    // These handle every exception INSIDE this translation unit (returning a
-    // bool) so nothing propagates across the library boundary to a caller in
-    // another component. That matters on macOS, where an exception thrown here
-    // and caught in a different library fails to unwind at all (even catch(...)),
-    // aborting the process — so the backend calls these instead of constructing a
-    // PtxInterpreter + catching.
-    //   canParse:       is `entry` a parseable kernel in `ptx`? (used at prepare)
-    //   runKernel:      launch + run the whole grid to exit; true on success
-    //   runKernelRange: run CTAs [begin,end) to exit (the parallel backend path)
-    static bool canParse(const std::string& ptx, const std::string& entry) noexcept;
-    static bool runKernel(const std::string& ptx, const std::string& entry,
-                          const Dim3& grid, const Dim3& block,
-                          void* const* args, int numArgs,
-                          size_t dynSharedBytes = 0) noexcept;
-    static bool runKernelRange(const std::string& ptx, const std::string& entry,
+    // ── Bulk (non-debug) execution, for other components ─────────────────────
+    // Nothing here throws: on macOS an exception raised in this translation unit and
+    // caught in a different library fails to unwind (even catch(...)) and aborts.
+    //   prepare:        decodes `entry` of `ptx` once; null, with the reason, if it can't run
+    //   runKernelRange: runs blocks [ctaBegin, ctaEnd) of a launch to completion. Blocks are
+    //                   independent, so several ranges can run on different host threads.
+    static std::shared_ptr<const PtxKernel> prepare(const std::string& ptx, const std::string& entry,
+                                                    std::string& err) noexcept;
+    //   describe:       the attributes of `entry`; false if it can't run
+    static bool describe(const std::string& ptx, const std::string& entry, PtxKernelFacts& facts) noexcept;
+    static bool runKernelRange(const std::shared_ptr<const PtxKernel>& kernel,
                                const Dim3& grid, const Dim3& block,
                                void* const* args, int numArgs,
                                int ctaBegin, int ctaEnd,
-                               size_t dynSharedBytes = 0) noexcept;
-
-    // ── Bulk (non-debug) execution ───────────────────────────────────────────
-    // Set up launch state, then run the CTA sub-range [ctaBegin, ctaEnd) to
-    // completion (no breakpoints). Distinct CTAs are independent, so several
-    // instances can each run a disjoint range on different threads for a
-    // multi-core speedup — this is how the backend parallelises the interpreter
-    // tier. Completely separate from resume()/stepThread() (the debugger surface),
-    // which stay single-instance and sequential. Returns true if the range ran to
-    // exit; throws on a malformed launch or a barrier deadlock.
-    bool runCtaRange(const Dim3& grid, const Dim3& block, void* const* args,
-                     int numArgs, int ctaBegin, int ctaEnd);
+                               size_t dynSharedBytes, std::string& err) noexcept;
 
     // ── Execution (debugger surface) ─────────────────────────────────────────
-    // Run until a breakpoint fires on any thread, or the whole grid exits.
+    // Run until a breakpoint fires on any thread, the whole grid exits, or an instruction
+    // faults (see error()).
     StopReason resume();
     // Single-step one instruction on `thread` (global thread id within the
     // current CTA). Other threads do not advance.
@@ -143,7 +130,8 @@ public:
     bool hasBreakpoint(int pc) const { return breakpoints_.count(pc) != 0; }
 
     // ── Inspection ───────────────────────────────────────────────────────────
-    const PtxKernel& kernel() const { return kernel_; }
+    const PtxKernel& kernel() const { return *kernel_; }
+    const std::string& error() const { return error_; }   // why it stopped with Fault
     int  numThreads() const { return blockTotal_; }  // threads per CTA (x*y*z)
     int  currentCta() const { return cta_; }         // linear CTA index
     bool exited() const { return exited_; }
@@ -152,7 +140,8 @@ public:
     bool threadExited(int thread) const;
 
     // Ordered register names of `thread` (deterministic: declaration order).
-    std::vector<std::string> registerNames() const { return regNames_; }
+    // (those of the kernel; readRegister looks in the function the thread is in).
+    std::vector<std::string> registerNames() const;
     bool     readRegister(int thread, const std::string& name, uint64_t& out) const;
     bool     writeRegister(int thread, const std::string& name, uint64_t v);
 
@@ -162,6 +151,13 @@ public:
     static bool writeGlobal(uint64_t addr, const void* src, size_t n);
 
 private:
+    explicit PtxInterpreter(std::shared_ptr<const PtxKernel> kernel);
+
+    struct Frame {             // a caller, while a function it called runs
+        int returnPc = 0, function = 0, site = 0;
+        size_t regBase = 0, paramBase = 0, localBase = 0, localTop = 0;
+    };
+    struct FreeMemory { void operator()(uint8_t* p) const { std::free(p); } };
     struct Thread {
         int pc = 0;
         bool done = false;
@@ -170,12 +166,17 @@ private:
         bool atShfl = false;       // parked at a warp-shuffle rendezvous
         bool atVote = false;       // parked at a warp-vote (ballot/any/all) rendezvous
         bool atWarpSync = false;   // parked at a __syncwarp (bar.warp.sync) rendezvous
+        bool carry = false;        // the condition code add.cc / sub.cc / mad.cc leave
         uint64_t shflVal = 0;      // the value this lane offers to the shuffle
         uint32_t warpMask = 0;     // the member mask of the warp op it is parked at
-        std::map<std::string, RegVal> regs;
-        std::map<std::string, bool>   preds;
-        std::vector<char> local;   // per-thread .local scratch (sized to localBytes)
-        std::map<std::string, std::vector<uint8_t>> callParams;   // call-frame .param storage
+        int function = 0;
+        size_t regBase = 0;        // of the running function's registers in `regs`
+        size_t paramBase = 0, localBase = 0, localTop = 0;   // its `.param` and `.local` memory
+        std::vector<uint64_t> regs;
+        std::vector<Frame> callers;
+        // `.param` memory of the call stack, then `.local` memory; its address never changes,
+        // since pointers into it are handed out.
+        std::unique_ptr<uint8_t, FreeMemory> memory;
     };
 
     // A thread that can still execute an instruction right now (not exited, not
@@ -184,21 +185,17 @@ private:
         return !t.done && !t.atBarrier && !t.atBarrierRed && !t.atShfl && !t.atVote && !t.atWarpSync;
     }
 
-    // Non-throwing parse: fills kernel_/regNames_ and returns true, or leaves a
-    // human-readable reason in `err` and returns false. Reports every malformed
-    // -PTX condition by return value rather than by throwing, so the parse path
-    // never raises an exception that must unwind to a caller — the mechanism the
-    // static canParse() relies on (a thrown-then-caught exception aborts the
-    // process on macOS when two libc++abi runtimes are present, defeating even
-    // catch(...)). parse() is the throwing wrapper kept for the debugger API.
-    bool tryParse(const std::string& ptx, const std::string& entry, std::string& err);
-    void parse(const std::string& ptx, const std::string& entry);
     // Validate the config and load grid/block extents + the packed param block.
     // Shared by launch() (debugger entry) and runCtaRange() (parallel backend).
-    void setupLaunch(const Dim3& grid, const Dim3& block, void* const* args, int numArgs);
-    // Executes exactly one instruction on t; returns false if t blocked at a
-    // barrier without advancing.
-    bool execOne(Thread& t, int tid);
+    bool setupLaunch(const Dim3& grid, const Dim3& block, void* const* args, int numArgs);
+    bool runCtaRange(const Dim3& grid, const Dim3& block, void* const* args,
+                     int numArgs, int ctaBegin, int ctaEnd);
+    // Executes exactly one instruction on t (which then may be parked, done, or faulted_).
+    void execOne(Thread& t, int tid);
+    // Runs every thread as far as it goes and releases what is complete; false when nothing moved.
+    enum class Round { Moved, Finished, Breakpoint, Fault };
+    Round round(bool breakpoints);
+    void fault(const Thread& t, const std::string& why);
     void releaseBarrierIfReady();
     // CTA-wide barrier-reduce (bar.red → __syncthreads_count/and/or): once every
     // thread of the block has arrived, reduce over their predicates (popc count /
@@ -214,15 +211,21 @@ private:
     void startCta(int cta);
     bool ctaFinished() const;
 
-    uint64_t evalOperand(Thread& t, int tid, const std::string& s, int sizeBytes) const;
-    RegVal&  reg(Thread& t, const std::string& name);
-    uint64_t loadFrom(Thread& t, int tid, const std::string& memRef, const std::string& space,
-                      int size);
-    void storeTo(Thread& t, int tid, const std::string& memRef, const std::string& space,
-                 int size, uint64_t val);
+    uint64_t value(const Thread& t, int tid, const Operand& o) const;
+    uint64_t special(const Thread& t, int tid, const Operand& o) const;
+    // Host address of a memory operand (null after a fault).
+    uint8_t* locate(Thread& t, int tid, const PtxOp& op, size_t bytes, bool write);
+    void call(Thread& t, int tid, const PtxOp& op);
+    void ret(Thread& t, int tid);
+    void texture(Thread& t, int tid, const PtxOp& op);
+    void inTreeTexture(Thread& t, int tid, const PtxOp& op);
+    void inTreePrintf(Thread& t, int tid, const PtxOp& op);
+    int slotOf(const Thread& t, const std::string& name) const;
 
-    PtxKernel kernel_;
-    std::vector<std::string> regNames_;
+    std::shared_ptr<const PtxKernel> kernel_;
+    const PtxProgram* program_ = nullptr;
+    std::string error_;
+    bool faulted_ = false;
 
     // 3D launch geometry. gridDim_ = %nctaid.{x,y,z}, blockDim_ = %ntid.{x,y,z}.
     // cta_ is the linear CTA counter (0..gridTotal_); ctaIdx_ is its %ctaid.{x,y,z}.

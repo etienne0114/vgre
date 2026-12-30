@@ -220,7 +220,7 @@ static void test_bc_magic_detection() {
     CUmodule bad_mod = nullptr;
     CUresult r = cuModuleLoadData(&bad_mod, kNoopBC);
     check("bc_magic: cuModuleLoadData correctly rejects raw BC",
-          r == CUDA_ERROR_INVALID_VALUE && bad_mod == nullptr);
+          r == 200 /* CUDA_ERROR_INVALID_IMAGE */ && bad_mod == nullptr);
     if (mod) cuModuleUnload(static_cast<CUmodule>(mod));
 }
 

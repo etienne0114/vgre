@@ -314,6 +314,8 @@ public:
   // For teardown only: true if everything finished within the limit.
   bool waitAllFor(std::chrono::milliseconds limit);
   bool isStreamIdle(StreamId stream) const;
+  /// Forgets a destroyed stream; tasks already submitted to it still run.
+  void releaseStream(StreamId stream);
   // True on a scheduler worker thread (inside a stream or graph task).
   static bool onWorkerThread();
   // Runs a wait for other work. On a worker thread a spare thread takes the worker's place

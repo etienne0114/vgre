@@ -307,7 +307,11 @@ cooperative kernels run each CUDA thread as a fiber with block/warp rendezvous.
 
 **PTX interpreter.** The guaranteed fallback and the reference oracle. The front-end's
 code generator emits PTX (with in-house ops for textures and `printf`) and the interpreter
-executes it with full predication, memory spaces, barriers and warp semantics.
+executes it with full predication, memory spaces, barriers and warp semantics. It is also what
+runs the PTX that nvcc or clang made, in every build. `ptx_module.cpp` parses a module (functions,
+variables with their initial values) and links several into one; `ptx_decode.cpp` turns a kernel
+and the functions it calls into a compact program, refusing by name what it does not know;
+`ptx_interpreter.cpp` runs that program, thread by thread between barriers and warp operations.
 
 **Optional LLVM path** (`VGRE_ENABLE_JIT=ON`). Clang parses kernels against a CUDA prelude and
 LLVM ORC JITs them at `-O3 -march=native`, with a persistent kernel cache. `VGRE_EXEC_BACKEND`

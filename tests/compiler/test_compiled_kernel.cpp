@@ -11,6 +11,7 @@
 #include "vgre/compiler/frontend/codegen.h"
 #include "vgre/compiler/frontend/compiled_kernel.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -69,14 +70,18 @@ int main() {
         auto reset = [&]() { for (int i = 0; i < N; ++i) y[i] = N - i; };
         be::LaunchConfig lc; lc.gridDim[0] = grid.x; lc.blockDim[0] = 128;
 
-        auto t0 = std::chrono::steady_clock::now();
-        for (int r = 0; r < iters; ++r) { reset(); interp->launch(*ik, lc, args, 4); }
-        auto t1 = std::chrono::steady_clock::now();
-        for (int r = 0; r < iters; ++r) { reset(); ck->launch(grid, block, args, 4); }
-        auto t2 = std::chrono::steady_clock::now();
-
-        double interpMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        double compMs   = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        // The fastest launch of each, taken in turns: other programs only ever add time.
+        auto timed = [&](auto&& launch) {
+            reset();
+            const auto t = std::chrono::steady_clock::now();
+            launch();
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        };
+        double interpMs = 1e9, compMs = 1e9;
+        for (int r = 0; r < iters; ++r) {
+            interpMs = std::min(interpMs, timed([&] { interp->launch(*ik, lc, args, 4); }));
+            compMs = std::min(compMs, timed([&] { ck->launch(grid, block, args, 4); }));
+        }
         double speedup = interpMs / (compMs > 0 ? compMs : 1e-9);
         std::printf("  interpreter=%.2f ms  compiled=%.2f ms  speedup=%.1fx (N=%d, %d iters)\n",
                     interpMs, compMs, speedup, N, iters);

@@ -110,7 +110,9 @@ every library execution call syncs only the allocations it touches.
   signatures; multi-GPU plans over virtual devices), cuRAND, cuSOLVER (all 377 functions of NVIDIA's `cusolverDn.h` on their signatures, on an in-tree solver with no LAPACK dependency: factorizations, eigensolvers, SVDs, `Xgeev`, mixed-precision iterative refinement, the 64-bit X API; all 62 functions of `cusolverSp.h`: sparse LU, Cholesky, QR, least squares, eigenvalues, orderings, batched QR; all 26 functions of `cusolverRf.h`: refactorization on a fixed pattern, single and batched; all 19 functions of `cusolverMg.h` on the documented block-cyclic layout; all 110 of the low-level preview `cusolverSp_LOWLEVEL_PREVIEW.h`: staged LU, Cholesky and QR with their factors kept between calls), cuSPARSE (all 460 functions of NVIDIA's `cusparse.h` on their signatures: the generic API over COO / CSR / CSC / BSR / Blocked-ELL / Sliced-ELL, SpMV / SpMM / SpSV / SpSM / SDDMM / SpGEMM, and the legacy BSR, triangular, incomplete-factorization, tridiagonal, conversion and pruning calls; `SpMMOp` is not supported),
   NCCL (the 2.28 interface: collectives, point-to-point, groups, split / shrink / abort, non-blocking communicators, between the threads of a process and between processes over the TCP cluster).
 - **PTX:** raw PTX modules (nvcc output, fat binaries) execute on the in-house PTX
-  interpreter in every build, including nvcc's `printf` (`vprintf`) lowering; inline-asm
+  interpreter in every build: calls, recursion, indirect calls, module variables, video
+  instructions, nvcc's `printf`; NVIDIA's Thrust and CUB, compiled by clang, run on it; fat
+  binaries are read in NVIDIA's layout, compressed or not; `cuLink*` links modules; inline-asm
   PTX translation of the mapped instruction set (including `mma.sync`, WGMMA, `tcgen05`,
   TMA, FP8/BF16/TF32 conversions with explicit rounding); a GDB stub for the interpreter.
 - **Profiling:** VGRE-specific CUPTI-shaped counters (launch count, duration, threads), Chrome

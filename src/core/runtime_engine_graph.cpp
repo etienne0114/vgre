@@ -333,6 +333,7 @@ static void prefetchBodyGraphs(
 
 VGREResult RuntimeEngine::dispatchGraphNodes(const std::vector<GraphNode> &nodes,
                                              StreamId stream) {
+  stream = resolveStream(stream);
   if (nodes.empty()) return VGREResult::SUCCESS;
 
   // ── Step 1: topo-sort outer nodes (no locks needed) ─────────────────────

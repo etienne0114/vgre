@@ -1,11 +1,9 @@
-// Test: SASS fatbinary detection and PTX extraction
+// Test: fat binaries, as nvcc writes them, and the machine code (SASS) in them
 //
-// Verifies:
-// 1. PTX-only module: cuModuleLoadData + cuModuleGetFunction succeed
-// 2. Fatbinary with embedded PTX: PTX is extracted and function lookup succeeds
-// 3. SASS-only ELF cubin (no .nv_ptx section): cuModuleGetFunction returns
-//    CUDA_ERROR_NO_BINARY_FOR_GPU (209)
-// 4. Raw fatbin container with SASS-only section: same error
+// 1. PTX text, stored and compressed (LZ4, Zstandard) fat binaries load, and their kernels run
+// 2. Of several architectures the newest PTX is taken
+// 3. Machine code only: cuModuleLoadData returns CUDA_ERROR_NO_BINARY_FOR_GPU (209)
+// 4. Damaged and truncated input is refused, without reading past its end
 
 #include <cassert>
 #include <cstdint>
@@ -15,8 +13,10 @@
 #include <vector>
 #include "../../src/compiler/sass/sass_decoder.h"
 #include "vgre/api/cuda_interceptor.h"
+#include "vgre/api/fatbinary_utils.h"
+#include <algorithm>
 
-// ── Minimal CUDA driver stubs needed by the test harness ─────────────────────
+// ── The CUDA driver calls used here ─────────────────────
 using CUresult  = int;
 using CUmodule  = void*;
 using CUfunction = void*;
@@ -30,6 +30,8 @@ extern "C" {
     CUresult cuModuleLoadData(CUmodule* mod, const void* image);
     CUresult cuModuleGetFunction(CUfunction* fn, CUmodule mod, const char* name);
     CUresult cuModuleUnload(CUmodule mod);
+    CUresult cuLaunchKernel(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void*, void**, void**);
+    CUresult cuCtxSynchronize();
 }
 
 extern "C" vgre::api::cudaError_t cudaCreateSurfaceObject(
@@ -131,86 +133,104 @@ static std::vector<uint8_t> buildDecoderElf(bool withText, bool withOrphanInfo,
     return image;
 }
 
-// ── Minimal PTX source that defines one kernel ────────────────────────────────
-static const char kPtxSource[] =
-    ".version 7.5\n"
-    ".target sm_80\n"
-    ".address_size 64\n"
-    ".visible .entry sass_test_kernel() {\n"
-    "    ret;\n"
-    "}\n";
-
-// ── Minimal NVIDIA fatbinary container with one PTX section ──────────────────
-// Layout: FatbinContainerHdr (16 bytes) + FatbinSectionHdr (64 bytes) + PTX payload
-#pragma pack(push, 1)
-struct FatbinContainerHdr {
-    uint32_t magic;       // 0xba55ed50
-    uint16_t version;
-    uint16_t headerSize;
-    uint64_t fatSize;
-};
-struct FatbinSectionHdr {
-    uint32_t kind;        // 2 = PTX
-    uint32_t headerSize;  // 64
-    uint64_t dataSize;
-    uint8_t  minorSM;
-    uint8_t  majorSM;
-    uint16_t flags;
-    uint32_t cubinVersion;
-    uint64_t uncompressedSize; // 0 = not compressed
-    uint8_t  pad[32];     // padding to 64 bytes
-};
-#pragma pack(pop)
-
-static void buildFatbinPTX(std::vector<uint8_t>& out) {
-    const size_t ptxLen = strlen(kPtxSource);
-    const size_t secHdrSize = 64;
-    const size_t fatSize = secHdrSize + ptxLen;
-
-    FatbinContainerHdr cHdr{};
-    cHdr.magic      = 0xba55ed50u;
-    cHdr.version    = 1;
-    cHdr.headerSize = 16;
-    cHdr.fatSize    = static_cast<uint64_t>(fatSize);
-
-    FatbinSectionHdr sHdr{};
-    sHdr.kind             = 2u; // PTX
-    sHdr.headerSize       = static_cast<uint32_t>(secHdrSize);
-    sHdr.dataSize         = static_cast<uint64_t>(ptxLen);
-    sHdr.majorSM          = 8;
-    sHdr.minorSM          = 0;
-    sHdr.uncompressedSize = 0;
-
-    out.resize(sizeof(FatbinContainerHdr) + secHdrSize + ptxLen, 0);
-    memcpy(out.data(), &cHdr, sizeof(cHdr));
-    memcpy(out.data() + sizeof(cHdr), &sHdr, sizeof(sHdr));
-    memcpy(out.data() + sizeof(cHdr) + secHdrSize, kPtxSource, ptxLen);
+// ── A kernel that writes bias + its thread index ─────────────────────────────
+static std::string kernelPtx(int target, int extra) {
+    return ".version 7.5\n.target sm_" + std::to_string(target) + "\n.address_size 64\n"
+           ".visible .entry write_id(.param .u64 out, .param .u32 bias)\n{\n"
+           "    .reg .b32 %r<4>;\n    .reg .b64 %rd<4>;\n"
+           "    ld.param.u64 %rd1, [out];\n    ld.param.u32 %r1, [bias];\n"
+           "    mov.u32 %r2, %tid.x;\n    add.s32 %r3, %r1, %r2;\n    add.s32 %r3, %r3, " + std::to_string(extra) + ";\n"
+           "    mul.wide.u32 %rd2, %r2, 4;\n    add.s64 %rd3, %rd1, %rd2;\n    st.global.u32 [%rd3], %r3;\n    ret;\n}\n";
 }
 
-static void buildFatbinSASSOnly(std::vector<uint8_t>& out) {
-    // A fatbin with only kind=1 (SASS/cubin) section and 4-byte dummy payload
-    const size_t secHdrSize = 64;
-    const size_t fakeDataSize = 4;
-    const size_t fatSize = secHdrSize + fakeDataSize;
+// The same kernel without `extra`, 374 bytes, as lz4 (high compression) and `zstd -19` pack it.
+static constexpr size_t kPackedSize = 374;
+static const uint8_t kLz4[] = {
+    250,75,46,118,101,114,115,105,111,110,32,55,46,53,10,46,116,97,114,103,
+    101,116,32,115,109,95,56,48,10,46,97,100,100,114,101,115,115,95,115,105,
+    122,101,32,54,52,10,46,118,105,115,105,98,108,101,32,46,101,110,116,114,
+    121,32,119,114,105,116,101,95,105,100,40,10,32,32,32,32,46,112,97,114,
+    97,109,32,46,117,54,52,32,111,117,116,44,21,0,178,51,50,32,98,105,
+    97,115,10,41,10,123,25,0,248,0,114,101,103,32,46,98,51,50,32,37,
+    114,60,52,62,59,21,0,101,54,52,32,37,114,100,22,0,34,108,100,70,
+    0,34,46,117,25,0,140,49,44,32,91,111,117,116,93,30,0,1,76,0,
+    0,29,0,0,105,0,3,30,0,51,109,111,118,25,0,146,50,44,32,37,
+    116,105,100,46,120,25,0,81,97,100,100,46,115,25,0,34,51,44,55,0,
+    51,37,114,50,52,0,115,117,108,46,119,105,100,101,57,0,50,100,50,44,
+    63,0,23,52,58,0,2,138,0,35,51,44,144,0,0,38,0,2,30,0,
+    145,115,116,46,103,108,111,98,97,108,62,0,16,91,37,0,16,93,32,0,
+    18,51,31,0,112,114,101,116,59,10,125,10,
+};
+static const uint8_t kZstd[] = {
+    40,181,47,253,0,104,173,6,0,2,203,34,25,96,215,3,12,165,74,79,
+    172,88,87,151,120,4,1,179,125,60,142,226,148,176,131,156,43,48,175,123,
+    75,158,215,120,156,42,35,91,37,207,248,63,194,226,231,83,204,171,5,13,
+    236,255,50,243,167,25,104,88,92,118,122,178,101,157,134,132,229,95,63,34,
+    75,19,153,11,68,222,210,188,220,19,30,150,52,234,194,128,217,178,29,17,
+    203,123,146,87,86,222,47,120,10,205,76,47,214,218,205,212,244,158,53,162,
+    152,94,254,34,210,115,163,24,194,120,222,127,233,111,80,160,9,119,158,210,
+    149,217,223,225,73,83,150,226,59,47,15,31,40,80,68,116,222,13,80,138,
+    81,11,10,25,198,130,100,200,33,196,2,32,1,150,239,207,15,163,81,64,
+    7,87,224,224,101,183,193,36,208,26,35,77,15,203,132,4,88,3,240,224,
+    249,129,96,156,141,147,121,76,151,129,210,114,80,29,242,108,66,8,28,238,
+    70,1,
+};
 
-    FatbinContainerHdr cHdr{};
-    cHdr.magic      = 0xba55ed50u;
-    cHdr.version    = 1;
-    cHdr.headerSize = 16;
-    cHdr.fatSize    = static_cast<uint64_t>(fatSize);
+// ── NVIDIA's container: a 16-byte header, then per entry 64 bytes and the payload ────
+struct FatEntry {
+    uint16_t kind;                   // 1 = PTX, 2 = cubin
+    uint32_t arch;
+    std::vector<uint8_t> payload;
+    uint64_t flags = 0;              // 0x2000 LZ4, 0x8000 Zstandard
+    uint64_t uncompressed = 0;
+};
 
-    FatbinSectionHdr sHdr{};
-    sHdr.kind             = 1u; // SASS/cubin
-    sHdr.headerSize       = static_cast<uint32_t>(secHdrSize);
-    sHdr.dataSize         = static_cast<uint64_t>(fakeDataSize);
-    sHdr.majorSM          = 8;
-    sHdr.minorSM          = 0;
-    sHdr.uncompressedSize = 0;
+static std::vector<uint8_t> bytesOf(const std::string& s) { return {s.begin(), s.end()}; }
 
-    out.resize(sizeof(FatbinContainerHdr) + secHdrSize + fakeDataSize, 0);
-    memcpy(out.data(), &cHdr, sizeof(cHdr));
-    memcpy(out.data() + sizeof(cHdr), &sHdr, sizeof(sHdr));
-    // leave dummy payload as zeros
+static std::vector<uint8_t> buildFatbin(const std::vector<FatEntry>& entries) {
+    std::vector<uint8_t> out;
+    const auto put = [&](uint64_t v, int bytes) { for (int i = 0; i < bytes; ++i) out.push_back(uint8_t(v >> (8 * i))); };
+    put(0xba55ed50u, 4); put(1, 2); put(16, 2); put(0, 8);
+    for (const FatEntry& e : entries) {
+        const size_t padded = (e.payload.size() + 7) / 8 * 8;
+        put(e.kind, 2); put(0x101, 2); put(64, 4); put(padded, 8);
+        put(e.flags ? e.payload.size() : 0, 4); put(0, 4);           // bytes in use, options
+        put(7, 2); put(5, 2); put(e.arch, 4); put(0, 4); put(0, 4);  // version, architecture, name
+        put(e.flags | 0x11, 8); put(0, 8); put(e.uncompressed, 8);
+        out.insert(out.end(), e.payload.begin(), e.payload.end());
+        out.resize(out.size() + padded - e.payload.size(), 0);
+    }
+    const uint64_t size = out.size() - 16;
+    memcpy(out.data() + 8, &size, 8);
+    return out;
+}
+
+// Loads the image and runs its kernel; what thread 0 adds to the bias, -1 if anything fails.
+static int runImage(const void* image) {
+    CUmodule mod = nullptr;
+    CUfunction fn = nullptr;
+    int result = -1;
+    if (cuModuleLoadData(&mod, image) != CUDA_SUCCESS) return -1;
+    if (cuModuleGetFunction(&fn, mod, "write_id") == CUDA_SUCCESS) {
+        int out[8];
+        for (int& v : out) v = -7;
+        int* p = out;
+        int bias = 100;
+        void* args[] = {&p, &bias};
+        if (cuLaunchKernel(fn, 1, 1, 1, 8, 1, 1, 0, nullptr, args, nullptr) == CUDA_SUCCESS && cuCtxSynchronize() == CUDA_SUCCESS) {
+            result = out[0] - 100;
+            for (int i = 0; i < 8; ++i) if (out[i] != out[0] + i) result = -1;
+        }
+    }
+    cuModuleUnload(mod);
+    return result;
+}
+
+static CUresult loadOnly(const std::vector<uint8_t>& image) {
+    CUmodule mod = nullptr;
+    const CUresult r = cuModuleLoadData(&mod, image.data());
+    if (r == CUDA_SUCCESS) cuModuleUnload(mod);
+    return r;
 }
 
 int main() {
@@ -313,69 +333,64 @@ int main() {
               "recognized NOP-only kernel is decoded without fabricating instructions");
     }
 
-    // ── Test 1: raw PTX module creates a non-null module handle ──────────────
+    const std::vector<uint8_t> lz4(kLz4, kLz4 + sizeof kLz4), zstd(kZstd, kZstd + sizeof kZstd);
+    CHECK(runImage(kernelPtx(80, 3).c_str()) == 3, "PTX text loads and runs");
+    CHECK(runImage(buildFatbin({{1, 80, bytesOf(kernelPtx(80, 4))}}).data()) == 4, "stored PTX entry runs");
+    CHECK(runImage(buildFatbin({{1, 80, lz4, 0x2000, kPackedSize}}).data()) == 0, "LZ4 entry runs");
+    CHECK(runImage(buildFatbin({{1, 80, zstd, 0x8000, kPackedSize}}).data()) == 0, "Zstandard entry runs");
+    CHECK(runImage(buildFatbin({{1, 70, bytesOf(kernelPtx(70, 1))}, {2, 90, std::vector<uint8_t>(8)},
+                                {1, 90, bytesOf(kernelPtx(90, 2))}, {1, 80, bytesOf(kernelPtx(80, 3))}}).data()) == 2,
+          "of several architectures the newest PTX is taken");
+    {
+        const auto inner = buildFatbin({{1, 80, bytesOf(kernelPtx(80, 6))}});
+        struct { uint32_t magic, version; const void* data; void* unused; } wrapper = {0x466243b1u, 1, inner.data(), nullptr};
+        CHECK(runImage(&wrapper) == 6, "__fatBinC_Wrapper_t is followed to its container");
+    }
     {
         CUmodule mod = nullptr;
-        CUresult r = cuModuleLoadData(&mod, kPtxSource);
-        CHECK(r == CUDA_SUCCESS, "T1: raw PTX cuModuleLoadData succeeds");
-        CHECK(mod != nullptr,    "T1: raw PTX module handle is non-null");
-        // cuModuleGetFunction with PTX goes through the C++ kernel parser which
-        // only handles __global__ CUDA syntax. We verify the sentinel is NOT set.
-        if (r == CUDA_SUCCESS && mod) {
-            CUfunction fn = nullptr;
-            CUresult rf = cuModuleGetFunction(&fn, mod, "sass_test_kernel");
-            CHECK(rf != CUDA_ERROR_NO_BINARY_FOR_GPU,
-                  "T1: raw PTX module not marked as SASS-only");
-            cuModuleUnload(mod);
-        }
+        CUfunction fn = nullptr;
+        cuModuleLoadData(&mod, kernelPtx(80, 0).c_str());
+        CHECK(cuModuleGetFunction(&fn, mod, "other") == 500, "an unknown kernel is CUDA_ERROR_NOT_FOUND");
+        cuModuleUnload(mod);
     }
 
-    // ── Test 2: fatbin with embedded PTX section creates a non-null handle ───
-    {
-        std::vector<uint8_t> fatbin;
-        buildFatbinPTX(fatbin);
-        CUmodule mod = nullptr;
-        CUresult r = cuModuleLoadData(&mod, fatbin.data());
-        CHECK(r == CUDA_SUCCESS, "T2: fatbin-with-PTX cuModuleLoadData succeeds");
-        CHECK(mod != nullptr,    "T2: fatbin-with-PTX module handle is non-null");
-        if (r == CUDA_SUCCESS && mod) {
-            CUfunction fn = nullptr;
-            CUresult rf = cuModuleGetFunction(&fn, mod, "sass_test_kernel");
-            CHECK(rf != CUDA_ERROR_NO_BINARY_FOR_GPU,
-                  "T2: fatbin-with-PTX module not marked as SASS-only");
-            cuModuleUnload(mod);
-        }
-    }
+    // Machine code only: refused at load, each time.
+    const auto sass = buildFatbin({{2, 80, std::vector<uint8_t>(8)}});
+    CHECK(loadOnly(sass) == CUDA_ERROR_NO_BINARY_FOR_GPU && loadOnly(sass) == CUDA_ERROR_NO_BINARY_FOR_GPU,
+          "a fat binary with undecodable machine code only is CUDA_ERROR_NO_BINARY_FOR_GPU");
 
-    // ── Test 3: fatbin with SASS-only section → NO_BINARY_FOR_GPU (key test) ─
+    CHECK(loadOnly(bytesOf(std::string("neither PTX nor a cubin\0", 24))) == 200, "other text is CUDA_ERROR_INVALID_IMAGE");
+    CHECK(loadOnly(bytesOf(kernelPtx(80, 0).substr(0, 200) + '\0')) == CUDA_ERROR_INVALID_PTX, "cut PTX is CUDA_ERROR_INVALID_PTX");
+    CHECK(loadOnly(buildFatbin({})) == 200, "an empty container is CUDA_ERROR_INVALID_IMAGE");
     {
-        std::vector<uint8_t> fatbin;
-        buildFatbinSASSOnly(fatbin);
-        CUmodule mod = nullptr;
-        CUresult r = cuModuleLoadData(&mod, fatbin.data());
-        CHECK(r == CUDA_SUCCESS, "T3: SASS-only cuModuleLoadData succeeds (deferred error)");
-        if (r == CUDA_SUCCESS && mod) {
-            CUfunction fn = nullptr;
-            r = cuModuleGetFunction(&fn, mod, "any_kernel");
-            CHECK(r == CUDA_ERROR_NO_BINARY_FOR_GPU,
-                  "T3: SASS-only cuModuleGetFunction returns CUDA_ERROR_NO_BINARY_FOR_GPU(209)");
-            cuModuleUnload(mod);
+        // Every truncation, and damage at every byte, of both formats: each ends in a result of
+        // exactly the promised size or in a refusal. (The buffers are exact, for ASan and valgrind.)
+        int wrong = 0;
+        for (int format = 0; format < 2; ++format) {
+            const auto& packed = format ? zstd : lz4;
+            const auto decode = format ? vgre::common::zstdDecode : vgre::common::lz4Decode;
+            std::string out;
+            for (size_t n = 0; n < packed.size(); ++n) {
+                const std::vector<uint8_t> cut(packed.begin(), packed.begin() + n);
+                wrong += decode(cut.data(), n, kPackedSize, out);
+            }
+            wrong += !decode(packed.data(), packed.size(), kPackedSize, out) || out.size() != kPackedSize;
+            wrong += decode(packed.data(), packed.size(), kPackedSize - 1, out) + decode(packed.data(), packed.size(), kPackedSize + 1, out);
+            for (size_t i = 0; i < packed.size(); ++i)
+                for (int flip : {0x01, 0x80, 0xff}) {
+                    std::vector<uint8_t> bad = packed;
+                    bad[i] ^= uint8_t(flip);
+                    if (decode(bad.data(), bad.size(), kPackedSize, out)) wrong += out.size() != kPackedSize;
+                }
         }
-    }
-
-    // ── Test 4: two independent SASS-only loads both produce the sentinel ─────
-    {
-        std::vector<uint8_t> f1, f2;
-        buildFatbinSASSOnly(f1);
-        buildFatbinSASSOnly(f2);
-        CUmodule mod1 = nullptr, mod2 = nullptr;
-        cuModuleLoadData(&mod1, f1.data());
-        cuModuleLoadData(&mod2, f2.data());
-        CUresult r1 = CUDA_SUCCESS, r2 = CUDA_SUCCESS;
-        if (mod1) { CUfunction fn = nullptr; r1 = cuModuleGetFunction(&fn, mod1, "k"); cuModuleUnload(mod1); }
-        if (mod2) { CUfunction fn = nullptr; r2 = cuModuleGetFunction(&fn, mod2, "k"); cuModuleUnload(mod2); }
-        CHECK(r1 == CUDA_ERROR_NO_BINARY_FOR_GPU && r2 == CUDA_ERROR_NO_BINARY_FOR_GPU,
-              "T4: two independent SASS-only modules both return NO_BINARY_FOR_GPU");
+        CHECK(wrong == 0, "truncated and damaged compressed data never decodes to a wrong size");
+        const auto whole = buildFatbin({{1, 80, lz4, 0x2000, kPackedSize}, {1, 70, bytesOf(kernelPtx(70, 1))}});
+        size_t most = 0;
+        for (size_t n = 0; n < whole.size(); ++n) {
+            const std::vector<uint8_t> cut(whole.begin(), whole.begin() + n);
+            most = std::max(most, vgre::fatbin::entries(cut.data(), n).size());
+        }
+        CHECK(most == 1 && vgre::fatbin::entries(whole.data(), whole.size()).size() == 2, "a truncated container gives its whole entries only");
     }
 
     // ── Test 5: null image is rejected ───────────────────────────────────────

@@ -77,6 +77,7 @@ void registerStreamMeta(cudaStream_t stream, unsigned int flags, int priority) {
 }
 
 bool getStreamMeta(cudaStream_t stream, StreamMeta &out) {
+  stream = vgre::core::resolveStream(stream);
   if (stream == 0) {
     out.id = 0;
     out.flags = 0;
@@ -100,6 +101,7 @@ void eraseStreamMeta(cudaStream_t stream) {
 }
 
 void setStreamPriorityMeta(cudaStream_t stream, int priority) {
+  stream = vgre::core::resolveStream(stream);
   if (stream == 0) return;
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
   auto it = g_streamMeta.find(stream);
@@ -107,6 +109,7 @@ void setStreamPriorityMeta(cudaStream_t stream, int priority) {
 }
 
 void setStreamSyncPolicyMeta(cudaStream_t stream, int syncPolicy) {
+  stream = vgre::core::resolveStream(stream);
   if (stream == 0) return;
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
   auto it = g_streamMeta.find(stream);
@@ -115,6 +118,7 @@ void setStreamSyncPolicyMeta(cudaStream_t stream, int syncPolicy) {
 
 void setStreamAccessPolicyMeta(cudaStream_t stream,
                                const StreamAccessPolicyWindow &window) {
+  stream = vgre::core::resolveStream(stream);
   if (stream == 0) return;
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
   auto it = g_streamMeta.find(stream);

@@ -82,6 +82,7 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
                                        const dim3 &blockDim, void **args,
                                        size_t sharedMem, StreamId stream,
                                        const dim3 &gridOffset) {
+  stream = resolveStream(stream);
   if (gridDim.x == 0 || blockDim.x == 0)
     return VGREResult::ERR_INVALID_VALUE;
   if ((gridDim.y == 0 && gridDim.z != 0) ||
@@ -531,7 +532,8 @@ VGREResult RuntimeEngine::launchKernel(const std::string &name,
                                        const dim3 &blockDim, void **args,
                                        size_t sharedMem, StreamId stream,
                                        const dim3 &gridOffset) {
-  KernelId id;
+  stream = resolveStream(stream);
+  KernelId id = 0;
   auto r = registerKernel(name, source, id);
   if (r != VGREResult::SUCCESS)
     return r;
@@ -545,7 +547,8 @@ VGREResult RuntimeEngine::launchCooperativeKernel(const std::string &name,
                                                    void **args,
                                                    size_t sharedMem,
                                                    StreamId stream) {
-  KernelId id;
+  stream = resolveStream(stream);
+  KernelId id = 0;
   auto r = registerKernel(name, source, id);
   if (r != VGREResult::SUCCESS)
     return r;
@@ -598,7 +601,7 @@ VGREResult RuntimeEngine::launchCooperativeKernelMultiDevice(
       return VGREResult::ERR_INVALID_VALUE;
 
     // Register kernel — JIT-compiles if not already cached.
-    KernelId id;
+    KernelId id = 0;
     {
       auto r = registerKernel(p.name, p.source, id);
       if (r != VGREResult::SUCCESS) return r;
@@ -752,6 +755,7 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
                                                    StreamId stream,
                                                    const dim3 &gridOffset,
                                                    const dim3 &clusterDim) {
+  stream = resolveStream(stream);
   (void)gridOffset;
   VGRE_HOST_ACCESS();   // cooperative and clustered kernels run on the host
   if (gridDim.x == 0 || blockDim.x == 0)
@@ -931,6 +935,7 @@ VGREResult RuntimeEngine::launchClusteredKernel(KernelId id, const dim3 &gridDim
                                                 const dim3 &clusterDim,
                                                 void **args, size_t sharedMem,
                                                 StreamId stream) {
+  stream = resolveStream(stream);
   return launchCooperativeKernel(id, gridDim, blockDim, args, sharedMem, stream,
                                  dim3(0, 0, 0), clusterDim);
 }

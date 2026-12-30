@@ -7,7 +7,7 @@ typedef int cudaError_t;
 #define cudaSuccess 0
 #define cudaErrorInvalidValue 1
 #define cudaErrorMemoryAllocation 2
-#define cudaErrorNotReady 34
+#define cudaErrorNotReady 600
 #define cudaErrorUnknown 999
 
 const char *cudaGetErrorString(cudaError_t error);

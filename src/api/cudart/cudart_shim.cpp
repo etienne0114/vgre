@@ -9,6 +9,7 @@
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/api/fatbinary_utils.h"
+#include "vgre/debug/ptx_module.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/platform.h"
 #include "vgre/common/elf_reader.h"
@@ -18,6 +19,7 @@
 #include "../../compiler/sass/sass_decoder.h"
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <regex>
 #include <algorithm>
@@ -90,28 +92,18 @@ static std::string extractPTXFromImage(const void *image, size_t sizeHint = 0) {
     return kSassOnlyMarker;
   }
 
-  // ── 2. __fatBinC_Wrapper_t: wrapper struct whose [2] field is a data ptr ─
-  if (header[0] == kWrapper) {
-    // Layout: magic(4), version(4), data*(8), filename*(8)
-    const uint64_t* wrapperFields = reinterpret_cast<const uint64_t*>(image);
-    // data pointer is in the second 8-byte slot (bytes 8-15)
-    uint64_t dataPtr = wrapperFields[1];
-    if (dataPtr != 0) {
-      const uint8_t* fatbinData = reinterpret_cast<const uint8_t*>(
-          static_cast<uintptr_t>(dataPtr));
-      std::string parsed = parseSections(fatbinData, 64 * 1024 * 1024u);
-      if (!parsed.empty()) return parsed;
-    }
+  // ── 2. Fat binary, or the wrapper nvcc puts around one ──────────────────
+  // Its size is known, so nothing beyond it is read.
+  if (header[0] == kWrapper || header[0] == kMagic || header[0] == kMagicOld) {
+    const void *container = header[0] == kWrapper ? wrappedContainer(image) : image;
+    if (!container) return "";
+    size_t available = containerSize(container);
+    if (container == image && sizeHint > 0) available = std::min(available, sizeHint);
+    return fatBinaryCode(container, available, vgre::sass::decodeSassToPtx);
   }
+  if (sizeHint == 0) scanSize = strnlen(data, scanSize);   // text ends at its terminator
 
-  // ── 3. Raw fatbin container ──────────────────────────────────────────────
-  if (header[0] == kMagic || header[0] == kMagicOld) {
-    std::string parsed = parseSections(bytes, scanSize);
-    if (!parsed.empty()) return parsed;
-    // parseSections returned "" → compressed PTX; fall through to linear scan
-  }
-
-  // ── 4. Fallback: linear scan for PTX signature (.version + .target) ──────
+  // ── 3. Fallback: linear scan for PTX signature (.version + .target) ──────
   for (size_t i = 0; i + 64 < scanSize; ++i) {
     if (data[i] == '.' && std::strncmp(&data[i], ".version", 8) == 0) {
       bool foundTarget = false;
@@ -127,7 +119,7 @@ static std::string extractPTXFromImage(const void *image, size_t sizeHint = 0) {
     }
   }
 
-  // ── 5. CUDA/HIP C++ kernel source (VGRE extension) ───────────────────────
+  // ── 4. CUDA/HIP C++ kernel source (VGRE extension) ───────────────────────
   // Plain text containing a __global__ definition: accepted so that
   // cuModuleLoadData / hipModuleLoadData can take kernel source directly and
   // cuModuleGetFunction JIT-compiles it through the standard pipeline.
@@ -157,13 +149,12 @@ public:
     // The test calls vgre_unregister_module_data explicitly to clean up resources
     // Any remaining device memory will be reclaimed by the OS
     modules_.clear();
-    moduleVariables_.clear();
     moduleSources_.clear();
     moduleBitcode_.clear();
     hostToName_.clear();
-    hostToSource_.clear();
+    hostToModule_.clear();
     nameToHost_.clear();
-    hostVarToDevicePtr_.clear();
+    hostVariables_.clear();
     moduleNamedVariables_.clear();
     moduleTextureRefs_.clear();
     launchBoundsMap_.clear();
@@ -176,13 +167,9 @@ public:
     std::lock_guard<std::mutex> lock(mutex_);
     auto handle = new ModuleHandleWrapper{nextModuleId_++, fatCubin};
 
-    // Actively scan the fatbinary for PTX source code.
-    // This allows VGRE to JIT-compile kernels even when the original PTX
-    // is embedded in a complex container.
-    std::string extractedSource = extractPTXFromImage(fatCubin);
-
+    // Its code is extracted when a kernel is first looked up: a framework registers hundreds
+    // of modules when it is loaded and uses few of them.
     modules_[handle] = {};
-    moduleSources_[handle] = extractedSource; // Store extracted PTX
     return reinterpret_cast<void **>(handle);
   }
 
@@ -197,7 +184,6 @@ public:
     std::string extractedSource = extractPTXFromImage(data, size);
 
     modules_[handle] = {};
-    moduleSources_[handle] = extractedSource;
 
     // LLVM bitcode: store the raw bytes alongside the sentinel source string
     // so cuModuleGetFunction can retrieve and JIT them directly (Track N).
@@ -206,36 +192,21 @@ public:
       moduleBitcode_[handle] = std::vector<uint8_t>(bc, bc + size);
     }
 
-    // Enhanced metadata extraction for binary images
+    link(handle, extractedSource);
+
+    // A cubin names its variables in its symbol table.
     ELFReader reader(data, size);
-    if (reader.isValid()) {
-      auto globals = reader.getGlobalSymbols();
-      for (const auto& sym : globals) {
-        // Allocate device memory for this named global from the cubin
-        void *devPtr = nullptr;
-        auto err = vgre::api::CUDAInterceptor::instance().malloc(&devPtr, sym.size);
-        if (err == cudaSuccess && devPtr) {
-          moduleNamedVariables_[handle][sym.name] = {devPtr, sym.size};
-          VGRE_LOG_INFO("CUDART", "Registered global symbol '" + sym.name + "' (" + 
-                        std::to_string(sym.size) + " bytes) from cubin");
-        }
-      }
-    } else if (!extractedSource.empty()) {
-      // Fallback: Scan for global variables if it's raw PTX
-      parseGlobalsFromPTX(handle, extractedSource);
-    }
+    if (reader.isValid())
+      for (const auto &sym : reader.getGlobalSymbols())
+        if (!moduleNamedVariables_[handle].count(sym.name))
+          if (void *memory = zeroed(sym.size)) moduleNamedVariables_[handle][sym.name] = {memory, sym.size};
 
     return handle;
   }
 
   std::string lookupModuleSource(void *handlePtr) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto *handle = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
-    auto it = moduleSources_.find(handle);
-    if (it != moduleSources_.end()) {
-      return it->second;
-    }
-    return "";
+    return *moduleSource(reinterpret_cast<ModuleHandleWrapper *>(handlePtr));
   }
 
   // Returns the raw LLVM bitcode bytes for a module registered with BC image data.
@@ -263,18 +234,12 @@ public:
           nameToHost_.erase(nit->second);
           hostToName_.erase(nit);
         }
-        hostToSource_.erase(funcPtr);
+        hostToModule_.erase(funcPtr);
       }
-      auto mvIt = moduleVariables_.find(handle);
-      if (mvIt != moduleVariables_.end()) {
-        for (const auto &hostVar : mvIt->second) {
-          auto vit = hostVarToDevicePtr_.find(hostVar);
-          if (vit != hostVarToDevicePtr_.end()) {
-            varsToFree.push_back(vit->second);
-            hostVarToDevicePtr_.erase(vit);
-          }
-        }
-        moduleVariables_.erase(mvIt);
+      for (auto vit = hostVariables_.begin(); vit != hostVariables_.end();) {
+        if (vit->second.module != handle) { ++vit; continue; }
+        if (vit->second.owned) varsToFree.push_back(vit->second.memory);
+        vit = hostVariables_.erase(vit);
       }
 
       // Also free named variables
@@ -288,6 +253,7 @@ public:
 
       modules_.erase(handle);
       moduleSources_.erase(handle);
+      modulePtx_.erase(handle);
       moduleBitcode_.erase(handle);
       delete handle;
     }
@@ -317,8 +283,7 @@ public:
       auto *handle = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
       if (modules_.find(handle) != modules_.end()) {
         modules_[handle].push_back(hostFun);
-        // Link the host function to its module's extracted PTX source
-        hostToSource_[hostFun] = moduleSources_[handle];
+        hostToModule_[hostFun] = handle;
       }
     }
   }
@@ -331,12 +296,10 @@ public:
     return "";
   }
 
-  std::string lookupKernelSource(const void *hostFun) {
+  std::shared_ptr<const std::string> lookupKernelSource(const void *hostFun) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = hostToSource_.find(hostFun);
-    if (it != hostToSource_.end() && !it->second.empty())
-      return it->second;
-    return "";
+    auto it = hostToModule_.find(hostFun);
+    return moduleSource(it == hostToModule_.end() ? nullptr : it->second);
   }
 
   const void *lookupHostFunction(const std::string& name) {
@@ -347,50 +310,39 @@ public:
     return nullptr;
   }
 
-  void registerVariable(void **handlePtr, const void *hostVar, size_t size) {
-    if (!hostVar || size == 0) {
-      return;
-    }
-
-    ModuleHandleWrapper *owner = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (handlePtr) {
-        owner = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
-        if (modules_.find(owner) == modules_.end()) {
-          owner = nullptr;
-        }
-      }
-      if (owner) {
-        moduleVariables_[owner].push_back(hostVar);
-      }
-      if (hostVarToDevicePtr_.find(hostVar) != hostVarToDevicePtr_.end()) {
-        return;
-      }
-    }
-
-    // Allocate outside registry lock to avoid lock inversion with runtime
-    // allocation paths.
-    void *devPtr = nullptr;
-    auto err = vgre::api::CUDAInterceptor::instance().malloc(&devPtr, size);
-    if (err != cudaSuccess || !devPtr) {
-      return;
-    }
-
+  // A `__device__` / `__constant__` variable: the host's stand-in for it and its name in the module.
+  void registerVariable(void **handlePtr, const void *hostVar, const char *deviceName, size_t size) {
+    if (!hostVar || size == 0) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto [it, inserted] = hostVarToDevicePtr_.emplace(hostVar, devPtr);
-    if (!inserted) {
-      vgre::api::CUDAInterceptor::instance().free(devPtr);
-      (void)it;
-    }
+    auto *owner = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
+    if (modules_.find(owner) == modules_.end()) owner = nullptr;
+    HostVariable &v = hostVariables_[hostVar];
+    if (v.size) return;
+    v.module = owner;
+    v.name = deviceName ? deviceName : "";
+    v.size = size;
   }
 
-  void *lookupVariable(const void *hostVar) {
+  // Its device memory, found or made at the first call: where the module's kernels see it.
+  void *lookupVariable(const void *hostVar, size_t *size = nullptr) {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = hostVarToDevicePtr_.find(hostVar);
-    if (it != hostVarToDevicePtr_.end())
-      return it->second;
-    return nullptr;
+    auto it = hostVariables_.find(hostVar);
+    if (it == hostVariables_.end()) return nullptr;
+    HostVariable &v = it->second;
+    if (!v.memory) {
+      if (v.module) {
+        moduleSource(v.module);
+        auto &named = moduleNamedVariables_[v.module];
+        auto nit = named.find(v.name);
+        if (nit != named.end() && nit->second.size >= v.size) v.memory = nit->second.ptr;
+      }
+      if (!v.memory) {   // no kernel of the module uses it
+        v.memory = zeroed(v.size);
+        v.owned = v.memory != nullptr;
+      }
+    }
+    if (size) *size = v.size;
+    return v.memory;
   }
 
   void *lookupVariableByName(void *handlePtr, const char *name, size_t *size) {
@@ -438,45 +390,63 @@ private:
     size_t size;
   };
 
-  void parseGlobalsFromPTX(ModuleHandleWrapper *handle, const std::string &ptx) {
-    // Simple regex-based scanner for .global variables in PTX
-    const std::regex global_pattern(R"(\.global\s+\.align\s+\d+\s+\.(b8|b16|b32|b64)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\[\s*(\d*)\s*\]\s*;)");
-    std::smatch match;
-    std::string::const_iterator searchStart(ptx.begin());
-    while (std::regex_search(searchStart, ptx.end(), match, global_pattern)) {
-      std::string type = match[1];
-      std::string name = match[2];
-      std::string countStr = match[3];
-      size_t count = countStr.empty() ? 1 : std::stoul(countStr);
-      size_t elementSize = (type == "b8") ? 1 : (type == "b16") ? 2 : (type == "b32") ? 4 : 8;
-      size_t totalSize = elementSize * count;
+  struct HostVariable {
+    ModuleHandleWrapper *module = nullptr;
+    std::string name;
+    size_t size = 0;
+    void *memory = nullptr;
+    bool owned = false;   // by this entry, not by the module
+  };
 
-      // Allocate device memory for this named global
-      void *devPtr = nullptr;
-      auto err = vgre::api::CUDAInterceptor::instance().malloc(&devPtr, totalSize);
-      if (err == cudaSuccess && devPtr) {
-        moduleNamedVariables_[handle][name] = {devPtr, totalSize};
-        VGRE_LOG_INFO("CUDART", "Registered global variable '" + name + "' (" + std::to_string(totalSize) + " bytes)");
-      }
-      searchStart = match.suffix().first;
-    }
+  static void *zeroed(size_t size) {
+    void *memory = nullptr;
+    auto &api = vgre::api::CUDAInterceptor::instance();
+    if (api.malloc(&memory, size) != cudaSuccess || !memory) return nullptr;
+    api.memset(memory, 0, size);
+    return memory;
   }
 
+  // Keeps the module's code and gives every variable it defines device memory with its
+  // initial value, which is where its kernels then find it. Under mutex_.
+  void link(ModuleHandleWrapper *handle, std::string code) {
+    if (code.find(".version") != std::string::npos && code.find(".target") != std::string::npos) {
+      // Two modules can have the same text; each has variables of its own all the same.
+      const auto declares = [&code](const char *space) { return code.find(space) != std::string::npos; };
+      if (declares(".global") || declares(".const")) code += "\n// module " + std::to_string(handle->id) + "\n";
+      std::string why;
+      if (auto ptx = vgre::debug::PtxModule::load(code, &why)) {
+        for (const auto &v : ptx->variables()) {
+          if (v->external) continue;
+          void *memory = zeroed(v->size);
+          if (memory && ptx->bind(v->name, memory, v->size)) moduleNamedVariables_[handle][v->name] = {memory, v->size};
+        }
+        modulePtx_[handle] = std::move(ptx);
+      } else VGRE_LOG_WARN("CUDART", "module " + std::to_string(handle->id) + ": " + why);
+    }
+    moduleSources_[handle] = std::make_shared<const std::string>(std::move(code));
+  }
+
+  // The module's code, extracted at the first call; empty for an unknown module. Under mutex_.
+  std::shared_ptr<const std::string> moduleSource(ModuleHandleWrapper *handle) {
+    static const auto none = std::make_shared<const std::string>();
+    if (modules_.find(handle) == modules_.end()) return none;
+    if (!moduleSources_[handle]) link(handle, extractPTXFromImage(handle->fatCubin));
+    return moduleSources_[handle];
+  }
 
   std::mutex mutex_;
   uint64_t nextModuleId_ = 1;
   uint64_t nextFunctionId_ = 1;
 
   std::unordered_map<ModuleHandleWrapper *, std::vector<const void *>> modules_;
-  std::unordered_map<ModuleHandleWrapper *, std::vector<const void *>>
-      moduleVariables_;
-  std::unordered_map<ModuleHandleWrapper *, std::string> moduleSources_;
+  std::unordered_map<ModuleHandleWrapper *, std::shared_ptr<const std::string>> moduleSources_;
   // Raw bitcode bytes for modules loaded via cuModuleLoadData with LLVM BC blobs (Track N).
   std::unordered_map<ModuleHandleWrapper *, std::vector<uint8_t>> moduleBitcode_;
   std::unordered_map<const void *, std::string> hostToName_;
-  std::unordered_map<const void *, std::string> hostToSource_;
+  std::unordered_map<const void *, ModuleHandleWrapper *> hostToModule_;
   std::unordered_map<std::string, const void *> nameToHost_;
-  std::unordered_map<const void *, void *> hostVarToDevicePtr_;
+  std::unordered_map<const void *, HostVariable> hostVariables_;
+  std::unordered_map<ModuleHandleWrapper *, std::shared_ptr<vgre::debug::PtxModule>> modulePtx_;   // its variables' addresses
   std::unordered_map<ModuleHandleWrapper *, std::unordered_map<std::string, VariableMetadata>> moduleNamedVariables_;
   std::unordered_map<ModuleHandleWrapper *, std::unordered_map<std::string, void *>> moduleTextureRefs_;
 
@@ -561,6 +531,15 @@ void **__cudaRegisterFatBinary(void *fatCubin) {
   return CUDAModuleRegistry::instance().registerFatBinary(fatCubin);
 }
 
+// Everything was registered as it was announced, so the end of a module's list and the
+// initialization of its managed variables have nothing left to do.
+VGRE_PUBLIC_API
+void __cudaRegisterFatBinaryEnd(void **fatCubinHandle) { (void)fatCubinHandle; }
+
+VGRE_PUBLIC_API
+char __cudaInitModule(void **fatCubinHandle) { return fatCubinHandle != nullptr; }
+
+VGRE_PUBLIC_API
 void __cudaUnregisterFatBinary(void **fatCubinHandle) {
   CUDAModuleRegistry::instance().unregisterFatBinary(fatCubinHandle);
 }
@@ -591,20 +570,11 @@ void __cudaRegisterFunction(void **fatCubinHandle, const char *hostFun,
 void __cudaRegisterVar(void **fatCubinHandle, char *hostVar,
                        char *deviceAddress, const char *deviceName, int ext,
                        size_t size, int constant, int global) {
-  (void)fatCubinHandle;
   (void)deviceAddress;
-  (void)deviceName;
   (void)ext;
   (void)constant;
   (void)global;
-
-  // High-level business logic: Actively allocate backend VRAM for the detected
-  // global variable so that ML frameworks can transparently copy data into/out
-  // of `.cu` constant boundaries.
-  if (size > 0 && hostVar) {
-    CUDAModuleRegistry::instance().registerVariable(fatCubinHandle, hostVar,
-                                                    size);
-  }
+  CUDAModuleRegistry::instance().registerVariable(fatCubinHandle, hostVar, deviceName, size);
 }
 
 cudaError_t cudaGetSymbolAddress(void **devPtr, const void *symbol) {
@@ -613,8 +583,15 @@ cudaError_t cudaGetSymbolAddress(void **devPtr, const void *symbol) {
   }
   *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
   if (!*devPtr)
-    return cudaErrorInvalidValue;
+    return cudaErrorInvalidSymbol;
   return cudaSuccess;
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGetSymbolSize(size_t *size, const void *symbol) {
+  VGRE_HOST_ARGS(size);
+  if (!size || !symbol) return cudaErrorInvalidValue;
+  return CUDAModuleRegistry::instance().lookupVariable(symbol, size) ? cudaSuccess : cudaErrorInvalidSymbol;
 }
 
 cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count,
@@ -623,9 +600,12 @@ cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count
   if (!symbol || !src || count == 0) {
     return cudaErrorInvalidValue;
   }
-  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
+  size_t size = 0;
+  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
     return cudaErrorInvalidSymbol;
+  if (offset > size || count > size - offset)
+    return cudaErrorInvalidValue;
   return vgre::api::CUDAInterceptor::instance().memcpy(
       static_cast<char *>(devPtr) + offset, src, count, kind);
 }
@@ -638,9 +618,12 @@ cudaError_t cudaMemcpyToSymbolAsync(const void *symbol, const void *src,
   if (!symbol || !src || count == 0) {
     return cudaErrorInvalidValue;
   }
-  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
+  size_t size = 0;
+  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
     return cudaErrorInvalidSymbol;
+  if (offset > size || count > size - offset)
+    return cudaErrorInvalidValue;
   return vgre::api::CUDAInterceptor::instance().memcpyAsync(
       static_cast<char *>(devPtr) + offset, src, count, kind, stream);
 }
@@ -651,9 +634,12 @@ cudaError_t cudaMemcpyFromSymbol(void *dst, const void *symbol, size_t count,
   if (!dst || !symbol || count == 0) {
     return cudaErrorInvalidValue;
   }
-  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
+  size_t size = 0;
+  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
     return cudaErrorInvalidSymbol;
+  if (offset > size || count > size - offset)
+    return cudaErrorInvalidValue;
   return vgre::api::CUDAInterceptor::instance().memcpy(
       dst, static_cast<char *>(devPtr) + offset, count, kind);
 }
@@ -666,9 +652,12 @@ cudaError_t cudaMemcpyFromSymbolAsync(void *dst, const void *symbol,
   if (!dst || !symbol || count == 0) {
     return cudaErrorInvalidValue;
   }
-  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
+  size_t size = 0;
+  void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
     return cudaErrorInvalidSymbol;
+  if (offset > size || count > size - offset)
+    return cudaErrorInvalidValue;
   return vgre::api::CUDAInterceptor::instance().memcpyAsync(
       dst, static_cast<char *>(devPtr) + offset, count, kind, stream);
 }
@@ -682,9 +671,8 @@ cudaError_t cudaLaunchKernel(const void *hostFun, dim3 gridDim, dim3 blockDim,
   }
   std::string kernelName =
       CUDAModuleRegistry::instance().lookupKernelName(hostFun);
-  std::string kernelSource =
-      CUDAModuleRegistry::instance().lookupKernelSource(hostFun);
-  if (kernelName.empty() || kernelSource.empty()) {
+  const auto kernelSource = CUDAModuleRegistry::instance().lookupKernelSource(hostFun);
+  if (kernelName.empty() || kernelSource->empty()) {
     return cudaErrorInvalidDeviceFunction;
   }
 
@@ -693,7 +681,77 @@ cudaError_t cudaLaunchKernel(const void *hostFun, dim3 gridDim, dim3 blockDim,
 
   // Launch via VGRE interceptor using extracted source code.
   return vgre::api::CUDAInterceptor::instance().launchKernel(
-      kernelName, kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream);
+      kernelName, *kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream);
+}
+
+// What the code nvcc and clang generate for `kernel<<<grid, block, shared, stream>>>(args)` calls:
+// push the configuration, then the kernel's host stub pops it and launches. A stack per thread,
+// since evaluating the arguments can launch another kernel.
+extern "C++" {
+struct CallConfiguration {
+  dim3 grid, block;
+  size_t shared;
+  cudaStream_t stream;
+};
+static std::vector<CallConfiguration> &callConfigurations() {
+  static thread_local std::vector<CallConfiguration> stack;
+  return stack;
+}
+} // extern "C++"
+
+VGRE_PUBLIC_API
+cudaError_t __cudaPushCallConfiguration(dim3 gridDim, dim3 blockDim, size_t sharedMem,
+                                        cudaStream_t stream) {
+  callConfigurations().push_back({gridDim, blockDim, sharedMem, stream});
+  return cudaSuccess;
+}
+
+VGRE_PUBLIC_API
+cudaError_t __cudaPopCallConfiguration(dim3 *gridDim, dim3 *blockDim, size_t *sharedMem,
+                                       void *stream) {
+  auto &stack = callConfigurations();
+  if (stack.empty()) return cudaErrorMissingConfiguration;
+  const CallConfiguration c = stack.back();
+  stack.pop_back();
+  if (gridDim) *gridDim = c.grid;
+  if (blockDim) *blockDim = c.block;
+  if (sharedMem) *sharedMem = c.shared;
+  if (stream) std::memcpy(stream, &c.stream, sizeof(c.stream));
+  return cudaSuccess;
+}
+
+// A kernel handle is the kernel's host stub, which cudaLaunchKernel takes too.
+VGRE_PUBLIC_API
+cudaError_t cudaGetKernel(const void **kernelPtr, const void *entryFuncAddr) {
+  if (!kernelPtr || !entryFuncAddr) return cudaErrorInvalidValue;
+  if (CUDAModuleRegistry::instance().lookupKernelName(entryFuncAddr).empty())
+    return cudaErrorInvalidDeviceFunction;
+  *kernelPtr = entryFuncAddr;
+  return cudaSuccess;
+}
+
+VGRE_PUBLIC_API
+cudaError_t __cudaGetKernel(const void **kernelPtr, const void *entryFuncAddr) {
+  return cudaGetKernel(kernelPtr, entryFuncAddr);
+}
+
+VGRE_PUBLIC_API
+cudaError_t __cudaLaunchKernel(const void *kernel, dim3 gridDim, dim3 blockDim, void **args,
+                               size_t sharedMem, cudaStream_t stream) {
+  return cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream);
+}
+
+// The same calls from code built with -DCUDA_API_PER_THREAD_DEFAULT_STREAM.
+VGRE_PUBLIC_API
+cudaError_t cudaLaunchKernel_ptsz(const void *hostFun, dim3 gridDim, dim3 blockDim, void **args,
+                                  size_t sharedMem, cudaStream_t stream) {
+  return cudaLaunchKernel(hostFun, gridDim, blockDim, args, sharedMem, stream);
+}
+
+VGRE_PUBLIC_API
+cudaError_t __cudaLaunchKernel_ptsz(const void *kernel, dim3 gridDim, dim3 blockDim, void **args,
+                                    size_t sharedMem, cudaStream_t stream) {
+  return cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream);
 }
 
 // ── Memory Pool APIs ──────────────────────────────────────────────────────
@@ -774,5 +832,5 @@ std::string vgre_lookup_kernel_name(const void *hostFn) {
 
 std::string vgre_lookup_kernel_source(const void *hostFn) {
   VGRE_HOST_ACCESS();
-  return CUDAModuleRegistry::instance().lookupKernelSource(hostFn);
+  return *CUDAModuleRegistry::instance().lookupKernelSource(hostFn);
 }

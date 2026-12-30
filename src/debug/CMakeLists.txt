@@ -2,6 +2,8 @@
 # §  vgre_debug — CUDA-GDB-compatible debug stepping (missingFeatures §6.1):
 #    PTX single-step interpreter + GDB remote-serial-protocol server.
 add_library(vgre_debug OBJECT
+    ptx_module.cpp
+    ptx_decode.cpp
     ptx_interpreter.cpp
     gdb_rsp_server.cpp
 )

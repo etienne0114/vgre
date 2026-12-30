@@ -18,10 +18,13 @@
 // function — strictly more accurate than the hardware approximation, never less.
 // ─────────────────────────────────────────────────────────────────────────────
 
+#include <cfenv>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <atomic>
+#include <limits>
+#include <type_traits>
 
 // ── Built-in vector types ───────────────────────────────────────────────────
 // Defined at global scope (matching CUDA) and guarded so the device cuRAND
@@ -118,10 +121,9 @@ static inline unsigned __byte_perm(unsigned lo, unsigned hi, unsigned sel) {
     unsigned long long both = ((unsigned long long)hi << 32) | lo;
     unsigned res = 0;
     for (int i = 0; i < 4; ++i) {
-        unsigned s = (sel >> (i * 4)) & 0xF;
-        unsigned byte = (unsigned)((both >> ((s & 0x7) * 8)) & 0xFF);
-        if (s & 0x8) byte = (byte & 0x80) ? 0xFF : 0x00; // sign-replicate
-        res |= byte << (i * 8);
+        // three bits per byte; CUDA ignores the fourth (prmt's sign bit)
+        const unsigned s = (sel >> (i * 4)) & 0x7;
+        res |= (unsigned)((both >> (s * 8)) & 0xFF) << (i * 8);
     }
     return res;
 }
@@ -151,33 +153,78 @@ static inline void __nanosleep(unsigned ns) {
 }
 static inline void  __trap()  { std::abort(); }
 
-// ── Single-precision rounded arithmetic ─────────────────────────────────────
-// The host FPU already rounds to nearest-even; rz/ru/rd map to the same result
-// (the JIT does not model alternate IEEE rounding modes for these helpers).
-static inline float __fadd_rz(float a, float b) { return a + b; }
-static inline float __fadd_ru(float a, float b) { return a + b; }
-static inline float __fadd_rd(float a, float b) { return a + b; }
-static inline float __fsub_rn(float a, float b) { return a - b; }
-static inline float __fmul_rz(float a, float b) { return a * b; }
-static inline float __fmul_ru(float a, float b) { return a * b; }
-static inline float __fmul_rd(float a, float b) { return a * b; }
-static inline float __fmaf_rn(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __fmaf_rz(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __fmaf_ru(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __fmaf_rd(float a, float b, float c) { return std::fma(a, b, c); }
-static inline float __frcp_rn(float x) { return 1.0f / x; }
-static inline float __fdiv_rn(float a, float b) { return a / b; }
-static inline float __fsqrt_rn(float x) { return std::sqrt(x); }
-static inline float __frsqrt_rn(float x) { return 1.0f / std::sqrt(x); }
+// ── Rounded arithmetic ──────────────────────────────────────────────────────
+// __fadd_rn / _rz / _ru / _rd and so on: correctly rounded to nearest-even, toward zero,
+// up or down. Kernels run with the host rounding to nearest, so _rn is the plain operation;
+// the others change the host's mode for one operation. Their operands and result go through
+// volatile, so that the operation is done neither at compile time nor outside the change.
+struct RoundingMode {
+    int old;
+    explicit RoundingMode(int mode) : old(std::fegetround()) { std::fesetround(mode); }
+    ~RoundingMode() { std::fesetround(old); }
+};
+template <typename T> static inline T opaque(T v) { volatile T hidden = v; return hidden; }
+#define VGRE_ROUNDED_AS(type, name, params, hide, expr, mode) \
+    static inline type name params { const RoundingMode m(mode); hide; return opaque<type>(expr); }
+#define VGRE_ROUNDED(type, name, params, hide, expr)                       \
+    static inline type __##name##_rn params { return expr; }               \
+    VGRE_ROUNDED_AS(type, __##name##_rz, params, hide, expr, FE_TOWARDZERO) \
+    VGRE_ROUNDED_AS(type, __##name##_ru, params, hide, expr, FE_UPWARD)     \
+    VGRE_ROUNDED_AS(type, __##name##_rd, params, hide, expr, FE_DOWNWARD)
+VGRE_ROUNDED(float, fadd, (float a, float b), a = opaque(a); b = opaque(b), a + b)
+VGRE_ROUNDED(float, fsub, (float a, float b), a = opaque(a); b = opaque(b), a - b)
+VGRE_ROUNDED(float, fmul, (float a, float b), a = opaque(a); b = opaque(b), a * b)
+VGRE_ROUNDED(float, fdiv, (float a, float b), a = opaque(a); b = opaque(b), a / b)
+VGRE_ROUNDED(float, frcp, (float a), a = opaque(a), float(1) / a)
+VGRE_ROUNDED(float, fsqrt, (float a), a = opaque(a), std::sqrt(a))
+VGRE_ROUNDED(float, fmaf, (float a, float b, float c), a = opaque(a); b = opaque(b); c = opaque(c), std::fma(a, b, c))
+VGRE_ROUNDED(double, dadd, (double a, double b), a = opaque(a); b = opaque(b), a + b)
+VGRE_ROUNDED(double, dsub, (double a, double b), a = opaque(a); b = opaque(b), a - b)
+VGRE_ROUNDED(double, dmul, (double a, double b), a = opaque(a); b = opaque(b), a * b)
+VGRE_ROUNDED(double, ddiv, (double a, double b), a = opaque(a); b = opaque(b), a / b)
+VGRE_ROUNDED(double, drcp, (double a), a = opaque(a), double(1) / a)
+VGRE_ROUNDED(double, dsqrt, (double a), a = opaque(a), std::sqrt(a))
+VGRE_ROUNDED(double, fma, (double a, double b, double c), a = opaque(a); b = opaque(b); c = opaque(c), std::fma(a, b, c))
+#undef VGRE_ROUNDED
+#undef VGRE_ROUNDED_AS
 
-// ── Double-precision rounded arithmetic ─────────────────────────────────────
-static inline double __dadd_rn(double a, double b) { return a + b; }
-static inline double __dsub_rn(double a, double b) { return a - b; }
-static inline double __dmul_rn(double a, double b) { return a * b; }
-static inline double __ddiv_rn(double a, double b) { return a / b; }
-static inline double __drcp_rn(double x) { return 1.0 / x; }
-static inline double __dsqrt_rn(double x) { return std::sqrt(x); }
-static inline double __fma_rn(double a, double b, double c) { return std::fma(a, b, c); }
+// ── Conversions with a rounding mode ────────────────────────────────────────
+// To an integer the value saturates and a NaN gives 0, as the device's cvt does; to a floating-point type the result is correctly rounded.
+template <typename To, typename From> static inline To toInteger(From v) {
+    if (v != v) return To(0);
+    const From end = std::ldexp(From(1), (int)sizeof(To) * 8 - (std::is_signed<To>::value ? 1 : 0));
+    if (v >= end) return std::numeric_limits<To>::max();
+    if (std::is_signed<To>::value ? v < -end : v <= From(0)) return std::numeric_limits<To>::min();
+    return (To)v;
+}
+template <typename To, typename From> static inline To toFloating(From v, int mode) {
+    const RoundingMode m(mode);
+    return opaque<To>((To)opaque(v));
+}
+#define VGRE_TO_INTEGER(from, F, to, T)                                                               \
+    static inline T __##from##2##to##_rn(F v) { return toInteger<T>(std::nearbyint(v)); }             \
+    static inline T __##from##2##to##_rz(F v) { return toInteger<T>(std::trunc(v)); }                 \
+    static inline T __##from##2##to##_ru(F v) { return toInteger<T>(std::ceil(v)); }                  \
+    static inline T __##from##2##to##_rd(F v) { return toInteger<T>(std::floor(v)); }
+#define VGRE_TO_FLOATING(from, F, to, T)                                                              \
+    static inline T __##from##2##to##_rn(F v) { return (T)v; }                                        \
+    static inline T __##from##2##to##_rz(F v) { return toFloating<T>(v, FE_TOWARDZERO); }             \
+    static inline T __##from##2##to##_ru(F v) { return toFloating<T>(v, FE_UPWARD); }                 \
+    static inline T __##from##2##to##_rd(F v) { return toFloating<T>(v, FE_DOWNWARD); }
+#define VGRE_WITH_INTEGERS(X, f, F)                                                                   \
+    X(f, F, int, int) X(f, F, uint, unsigned) X(f, F, ll, long long) X(f, F, ull, unsigned long long)
+#define VGRE_FROM_INTEGERS(X, f, F)                                                                   \
+    X(int, int, f, F) X(uint, unsigned, f, F) X(ll, long long, f, F) X(ull, unsigned long long, f, F)
+VGRE_WITH_INTEGERS(VGRE_TO_INTEGER, float, float)
+VGRE_WITH_INTEGERS(VGRE_TO_INTEGER, double, double)
+VGRE_FROM_INTEGERS(VGRE_TO_FLOATING, float, float)
+VGRE_FROM_INTEGERS(VGRE_TO_FLOATING, double, double)
+VGRE_TO_FLOATING(double, double, float, float)
+#undef VGRE_TO_INTEGER
+#undef VGRE_TO_FLOATING
+#undef VGRE_WITH_INTEGERS
+#undef VGRE_FROM_INTEGERS
+static inline float __frsqrt_rn(float x) { return (float)(1.0 / std::sqrt((double)x)); }
 
 } // namespace vgre_cuda
 

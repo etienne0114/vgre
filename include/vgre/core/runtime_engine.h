@@ -140,6 +140,17 @@ public:
   // True for a raw PTX module (".version" + ".target" + an ".entry"), which runs
   // on the PTX interpreter in every build.
   static bool isPtxModuleSource(const std::string &source);
+  // What cudaFuncGetAttributes and cuFuncGetAttribute report of a kernel. `source` is PTX
+  // or CUDA C; an unknown kernel is false.
+  struct KernelAttributes {
+    size_t sharedBytes = 0, constBytes = 0, localBytes = 0;
+    int maxThreadsPerBlock = 1024, registers = 0;
+    int computeCapability = 0;   // it was compiled for (70: sm_70); 0: for the device it runs on
+  };
+  bool kernelAttributes(const std::string &name, const std::string &source, KernelAttributes &out);
+  bool kernelAttributes(KernelId id, KernelAttributes &out);
+  // Where each parameter lies in a launch's parameter buffer, and the buffer's size.
+  bool kernelParameterOffsets(KernelId id, std::vector<size_t> &offsets, size_t &size);
   // Fill `ir` (name, source, per-parameter ArgType/size) from the `.entry name(…)`
   // signature of a PTX module. False if the entry is missing or malformed.
   static bool parsePtxEntrySignature(const std::string &ptx, const std::string &name,
@@ -202,6 +213,8 @@ public:
   // Synchronization
   VGREResult synchronize();
   VGREResult streamSynchronize(StreamId stream);
+  /// The schedulers forget a destroyed stream; work already submitted to it still runs.
+  void releaseStream(StreamId stream);
 
   // Unified Virtual Memory
   VGREResult malloc(size_t size, MemoryHandle &outHandle);
@@ -459,6 +472,11 @@ private:
   std::unordered_map<void*, KernelId> kernelFnAddrMap_; // reverse map for CDP
   std::unordered_map<KernelId, JITFuture> pendingKernels_;
   RobinHoodHashTable<std::string, KernelId, vgre::common::SipHash24> kernelNames_;
+  // Which kernel a (name, source) pair is; an empty source marks a name registered from one.
+  std::unordered_map<std::string, KernelId> kernelsBySource_;
+  static std::string kernelKey(const std::string &name, const std::string &source) {
+    return name + '\n' + (source.empty() ? std::string() : std::to_string(source.size()) + '/' + std::to_string(std::hash<std::string>{}(source)));
+  }
   KernelId nextKernelId_ = 1;
   std::unordered_set<KernelId> warnedSyncthreads_;
   std::thread benchmarkThread_;

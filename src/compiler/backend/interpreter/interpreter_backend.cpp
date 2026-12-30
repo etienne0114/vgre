@@ -16,36 +16,29 @@ namespace backend {
 
 namespace {
 
-// Holds the PTX text + entry name. The PtxInterpreter carries per-launch
-// execution state, so a fresh instance is constructed for each launch to keep
-// launches independent; the parsed text is cheap to re-parse and this keeps the
-// handle trivially reusable across concurrent launches.
+// The decoded kernel, which launches only read; each launch has interpreters of its own.
 class InterpreterKernel : public PreparedKernel {
 public:
-    InterpreterKernel(std::string ptx, std::string entry)
-        : ptx_(std::move(ptx)), entry_(std::move(entry)) {}
+    explicit InterpreterKernel(std::shared_ptr<const vgre::debug::PtxKernel> kernel) : kernel_(std::move(kernel)) {}
 
-    const std::string& entry() const override { return entry_; }
-    const std::string& ptx() const { return ptx_; }
+    const std::string& entry() const override { return kernel_->name; }
+    const std::shared_ptr<const vgre::debug::PtxKernel>& kernel() const { return kernel_; }
 
 private:
-    std::string ptx_;
-    std::string entry_;
+    std::shared_ptr<const vgre::debug::PtxKernel> kernel_;
 };
 
 }  // namespace
 
 std::unique_ptr<PreparedKernel> InterpreterBackend::preparePtx(
     const std::string& ptx, const std::string& entry) {
-    // canParse constructs+parses the interpreter and handles any exception INSIDE
-    // the debug component (returning bool), so a malformed kernel is rejected here
-    // without an exception crossing the library boundary — which on macOS fails to
-    // unwind at all and would std::terminate the process.
-    if (!vgre::debug::PtxInterpreter::canParse(ptx, entry)) {
-        VGRE_LOG_ERROR("InterpreterBackend", "preparePtx failed (malformed PTX): " + entry);
+    std::string why;
+    auto kernel = vgre::debug::PtxInterpreter::prepare(ptx, entry, why);
+    if (!kernel) {
+        VGRE_LOG_ERROR("InterpreterBackend", "cannot run '" + entry + "': " + why);
         return nullptr;
     }
-    return std::unique_ptr<PreparedKernel>(new InterpreterKernel(ptx, entry));
+    return std::unique_ptr<PreparedKernel>(new InterpreterKernel(std::move(kernel)));
 }
 
 bool InterpreterBackend::launch(PreparedKernel& kernel, const LaunchConfig& cfg,
@@ -66,33 +59,19 @@ bool InterpreterBackend::launch(PreparedKernel& kernel, const LaunchConfig& cfg,
     auto& pool = vgre::xla::ThreadPool::global();
     const int workers = static_cast<int>(pool.concurrency());
 
-    // Small grids / single-core: run the whole grid in one interpreter. The
-    // debug component swallows any exception internally and returns a bool, so
-    // nothing crosses the library boundary (see PtxInterpreter::runKernel).
-    if (gridTotal <= 1 || workers <= 1) {
-        if (!vgre::debug::PtxInterpreter::runKernel(k->ptx(), k->entry(), grid, block, args, numArgs, cfg.sharedBytes)) {
-            VGRE_LOG_ERROR("InterpreterBackend", "launch failed");
-            return false;
-        }
-        return true;
-    }
-
-    // Parallel: partition the grid into `chunks` contiguous CTA ranges, each run
-    // by its own interpreter instance (independent per-CTA shared memory + thread
-    // state) on a pool worker. Tier-0 has no cross-CTA atomics, and barrier
-    // kernels write disjoint output tiles per block, so this is race-free.
-    const int chunks = std::min(workers, gridTotal);
+    // The grid in contiguous ranges of blocks, each run by an interpreter of its own on a
+    // pool worker (blocks are independent, and atomics are the host's).
+    const int chunks = std::max(1, std::min(workers, gridTotal));
     std::atomic<bool> ok{true};
-    pool.parallelFor(chunks, 1, [&](int64_t c) {
+    auto run = [&](int64_t c) {
         const int begin = static_cast<int>(c * gridTotal / chunks);
         const int end   = static_cast<int>((c + 1) * gridTotal / chunks);
-        if (begin >= end) return;
-        if (!vgre::debug::PtxInterpreter::runKernelRange(k->ptx(), k->entry(), grid, block,
-                                                         args, numArgs, begin, end, cfg.sharedBytes)) {
-            ok.store(false, std::memory_order_relaxed);
-            VGRE_LOG_ERROR("InterpreterBackend", "launch failed (interpreter error)");
-        }
-    });
+        std::string why;
+        if (!vgre::debug::PtxInterpreter::runKernelRange(k->kernel(), grid, block, args, numArgs, begin, end, cfg.sharedBytes, why) &&
+            ok.exchange(false)) VGRE_LOG_ERROR("InterpreterBackend", "kernel '" + k->entry() + "': " + why);
+    };
+    if (chunks == 1) run(0);
+    else pool.parallelFor(chunks, 1, run);
     return ok.load(std::memory_order_relaxed);
 }
 

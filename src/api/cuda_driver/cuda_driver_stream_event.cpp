@@ -14,7 +14,6 @@ static constexpr unsigned int CU_STREAM_WAIT_VALUE_EQ   = 0x1;
 static constexpr unsigned int CU_STREAM_WAIT_VALUE_AND  = 0x2;
 static constexpr unsigned int CU_STREAM_WAIT_VALUE_NOR  = 0x3;
 static constexpr unsigned int CU_STREAM_WAIT_VALUE_FLUSH = 0x40000000u;
-static constexpr CUresult CUDA_ERROR_TIMEOUT = 6;
 
 using cuuint32_t = unsigned int;
 using cuuint64_t = unsigned long long;

@@ -2593,8 +2593,8 @@ private:
     // The texture's texel (x, y, z) after its address mode, as float: TextureManager::
     // sampleTexel (border colour outside a BORDER texture, element types as
     // readElementValue: integers converted exactly, half decoded).
-    // channel ≥ 0: TextureManager::sampleTexelChan — float channel `channel` of a FLOAT32
-    // texel (0 past its channels), the value for channel 0 of other types, else 0.
+    // channel ≥ 0: that channel of the texel, 0 if the texture does not have it
+    // (TextureManager::sample).
     Val texel(const TexParam& t, Val x, Val y, Val z, int channel = -1, Val layer = Val{}) {
         auto pw = [&](uint32_t i) { return texWord(t, i); };
         const Val w = pw(0), h = pw(1), d = pw(2), esize = pw(3), type = pw(4), mode = pw(5), border = pw(8);
@@ -2627,8 +2627,16 @@ private:
         const Val lin = bin(OpIAdd, VK::I32, bin(OpIMul, VK::I32, bin(OpIAdd, VK::I32,
                                      bin(OpIMul, VK::I32, rz.id, h.id).id, ry.id).id, w.id).id, rx.id);
         Val byte = bin(OpIMul, VK::U32, lin.id, esize.id);
-        if (channel > 0)   // a float channel's bytes (only FLOAT32 texels have channels)
-            byte = bin(OpIAdd, VK::U32, byte.id, constU(4u * (uint32_t)channel));
+        Val has{constBool(true), VK::Bool};
+        if (channel > 0) {   // the channel's bytes: 1 (INT8, UINT8), 2 (FP16, INT16, UINT16), 8 (FLOAT64), else 4
+            Val bytes{constU(4), VK::U32};
+            for (uint32_t ty : {3u, 6u}) bytes = select(ieq(type, ty), Val{constU(1), VK::U32}, bytes);
+            for (uint32_t ty : {2u, 4u, 7u}) bytes = select(ieq(type, ty), Val{constU(2), VK::U32}, bytes);
+            bytes = select(ieq(type, 1), Val{constU(8), VK::U32}, bytes);
+            const Val at = bin(OpIMul, VK::U32, bytes.id, constU((uint32_t)channel));
+            has = bin(OpUGreaterThanEqual, VK::Bool, esize.id, bin(OpIAdd, VK::U32, at.id, bytes.id).id);
+            byte = select(has, bin(OpIAdd, VK::U32, byte.id, at.id), byte);
+        }
         // stay inside the uploaded texels for the outside (border) case
         const Val safeByte = select(outside, Val{constU(0), VK::U32}, byte);
         const uint32_t wp = newId();
@@ -2660,7 +2668,7 @@ private:
         }
         const std::pair<uint32_t, Val> byType[] = {{2, vF16}, {3, vI8}, {4, vI16}, {5, vI32}, {6, vU8}, {7, vU16}, {8, vU32}};
         for (const auto& bt : byType) v = select(ieq(type, bt.first), bt.second, v);
-        if (channel < 0 && !target_.exactMath) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
+        if (channel != 3 && !target_.exactMath) {   // sRGB decode of 8/16-bit unsigned texels (flags bit 1), as readElementValue
             auto pw = [&](uint32_t i) { return texWord(t, i); };
             const Val srgb = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(2)).id, constU(0));
             auto decode = [&](Val raw, float scale) {
@@ -2674,16 +2682,12 @@ private:
             v = select(bin(OpLogicalAnd, VK::Bool, srgb.id, ieq(type, 6).id), decode(vU8, 255.0f), v);
             v = select(bin(OpLogicalAnd, VK::Bool, srgb.id, ieq(type, 7).id), decode(vU16, 65535.0f), v);
         }
-        if (channel > 0) {   // FLOAT32 with more than `channel` channels, else 0
-            const Val has = bin(OpLogicalAnd, VK::Bool, ieq(type, 0).id,
-                                bin(OpUGreaterThan, VK::Bool, esize.id, constU(4u * (uint32_t)channel)).id);
-            v = select(has, vF32, Val{constF(0.0f), VK::F32});
-        }
-        return select(outside, un(OpBitcast, VK::F32, border.id), v);
+        v = select(outside, un(OpBitcast, VK::F32, border.id), v);
+        return channel > 0 ? select(has, v, Val{constF(0.0f), VK::F32}) : v;
     }
     // `V v = tex1D/2D/3D<V>(t, …)` (a float2/float4/int4… fetch): each member is the
-    // TextureManager::tex*Chan channel — 1D and 3D sample the nearest texel, 2D blends
-    // the 4 neighbours in float under linear filtering.
+    // TextureManager::tex*Chan channel: the nearest texel, or the 2/4/8 neighbours blended
+    // in float under linear filtering.
     std::vector<Val> textureFetchVec(const Expr& e, const SLay& L) {
         const std::string& n = e.str;
         if (e.args.empty() || e.args[0]->kind != Expr::Ident || !texParams_.count(e.args[0]->str))
@@ -2703,33 +2707,30 @@ private:
         const Val zero{constU(0), VK::I32};
         Val pi[3] = {zero, zero, zero};
         for (uint32_t i = 0; i < dims; ++i) pi[i] = ifloor(c[i]);
-        Val i0[2] = {zero, zero}, fr[2];
-        if (dims == 2)
-            for (uint32_t i = 0; i < 2; ++i) {
-                const Val fc = bin(OpFSub, VK::F32, c[i].id, constF(0.5f));
-                i0[i] = ifloor(fc);
-                fr[i] = bin(OpFSub, VK::F32, fc.id, un(OpConvertSToF, VK::F32, i0[i].id).id);
-            }
-        const Val linear = bin(OpIEqual, VK::Bool, pw(6).id, constU(1));
+        Val i0[3] = {zero, zero, zero}, fr[3];
+        for (uint32_t i = 0; i < dims; ++i) {
+            const Val fc = bin(OpFSub, VK::F32, c[i].id, constF(0.5f));
+            i0[i] = ifloor(fc);
+            fr[i] = bin(OpFSub, VK::F32, fc.id, un(OpConvertSToF, VK::F32, i0[i].id).id);
+        }
+        const Val point = bin(OpIEqual, VK::Bool, pw(6).id, constU(0));
         std::vector<Val> vals;
         for (uint32_t m = 0; m < L.names.size(); ++m) {
-            Val v = texel(t, pi[0], pi[1], pi[2], (int)m);
-            if (dims == 2) {   // float bilinear, as tex2DChan
-                auto at = [&](uint32_t dx, uint32_t dy) {
-                    return texel(t, dx ? bin(OpIAdd, VK::I32, i0[0].id, constU(1)) : i0[0],
-                                 dy ? bin(OpIAdd, VK::I32, i0[1].id, constU(1)) : i0[1], zero, (int)m);
-                };
-                auto lerp = [&](Val a, Val b, Val f) {
-                    const Val l = bin(OpFMul, VK::F32, a.id, bin(OpFSub, VK::F32, constF(1.0f), f.id).id);
-                    const Val r = bin(OpFMul, VK::F32, b.id, f.id);
-                    const Val sum = bin(OpFAdd, VK::F32, l.id, r.id);
-                    noContract(l); noContract(r); noContract(sum);
-                    return sum;
-                };
-                const Val bl = lerp(lerp(at(0, 0), at(1, 0), fr[0]), lerp(at(0, 1), at(1, 1), fr[0]), fr[1]);
-                v = select(linear, bl, v);
-            }
-            vals.push_back(v);
+            auto at = [&](uint32_t dx, uint32_t dy, uint32_t dz) {
+                auto off = [&](uint32_t i, uint32_t d) { return d ? bin(OpIAdd, VK::I32, i0[i].id, constU(1)) : i0[i]; };
+                return texel(t, off(0, dx), dims > 1 ? off(1, dy) : zero, dims > 2 ? off(2, dz) : zero, (int)m);
+            };
+            auto lerp = [&](Val a, Val b, Val f) {
+                const Val l = bin(OpFMul, VK::F32, a.id, bin(OpFSub, VK::F32, constF(1.0f), f.id).id);
+                const Val r = bin(OpFMul, VK::F32, b.id, f.id);
+                const Val sum = bin(OpFAdd, VK::F32, l.id, r.id);
+                noContract(l); noContract(r); noContract(sum);
+                return sum;
+            };
+            auto row = [&](uint32_t dy, uint32_t dz) { return lerp(at(0, dy, dz), at(1, dy, dz), fr[0]); };
+            auto plane = [&](uint32_t dz) { return dims > 1 ? lerp(row(0, dz), row(1, dz), fr[1]) : row(0, dz); };
+            const Val lin = dims > 2 ? lerp(plane(0), plane(1), fr[2]) : plane(0);
+            vals.push_back(select(point, texel(t, pi[0], pi[1], pi[2], (int)m), lin));
         }
         return vals;
     }

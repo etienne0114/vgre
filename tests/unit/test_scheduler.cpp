@@ -60,7 +60,8 @@ void test_cross_stream_parallelism() {
   // Two streams must run concurrently. Prove it directly instead of timing it
   // (wall-clock thresholds are flaky on loaded CI machines): each task waits
   // until the OTHER stream's task is running too. Serialized streams would
-  // never see both active and time out.
+  // never see both active and time out. (Handles 1 and 2 are reserved: the default stream
+  // and the per-thread one, which without an engine is the default stream too.)
   Scheduler sched(4);
   std::atomic<int> active{0};
   std::atomic<bool> overlapped1{false}, overlapped2{false};
@@ -72,8 +73,8 @@ void test_cross_stream_parallelism() {
     overlapped = active.load() >= 2;
   };
 
-  auto f1 = sched.submitStreamTask(1, [&]() { rendezvous(overlapped1); });
-  auto f2 = sched.submitStreamTask(2, [&]() { rendezvous(overlapped2); });
+  auto f1 = sched.submitStreamTask(11, [&]() { rendezvous(overlapped1); });
+  auto f2 = sched.submitStreamTask(12, [&]() { rendezvous(overlapped2); });
   f1.get();
   f2.get();
 

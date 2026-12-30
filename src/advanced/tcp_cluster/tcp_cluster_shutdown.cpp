@@ -25,7 +25,7 @@ static void forceCloseSocket(vgre::common::vgre_socket_t &fd) {
     fd = vgre::common::VGRE_INVALID_SOCKET;
 }
 
-// joinWithTimeout: join the thread directly.
+// joinThread: join the thread directly.
 //
 // A prior version transferred ownership into a spawned "joiner" thread and
 // waited on it with a timeout, to avoid std::async's future destructor
@@ -40,11 +40,8 @@ static void forceCloseSocket(vgre::common::vgre_socket_t &fd) {
 // and every CV already notified (see call sites below), so each thread's own
 // wait predicate is satisfied and it returns within ~50 ms — a direct join
 // is both safe and prompt; no timeout wrapper is needed.
-static void joinWithTimeout(std::thread& t, const char* name, int /*timeoutSec*/ = 5) {
-    if (!t.joinable()) return;
-    fprintf(stderr, "DEBUG [TCPCluster] Joining %s\n", name);
-    t.join();
-    fprintf(stderr, "DEBUG [TCPCluster] %s joined cleanly\n", name);
+static void joinThread(std::thread& t) {
+    if (t.joinable()) t.join();
 }
 
 void TCPClusterManager::shutdown() {
@@ -70,10 +67,10 @@ void TCPClusterManager::shutdown() {
     staging_cv_.notify_all();
     remote_results_cv_.notify_all();
     client_tx_cv_.notify_all();
-    joinWithTimeout(data_processor_thread_, "data_processor_thread_");
-    joinWithTimeout(client_loop_thread_,    "client_loop_thread_");
-    joinWithTimeout(cluster_thread_,        "cluster_thread_");
-    joinWithTimeout(monitoring_thread_,     "monitoring_thread_");
+    joinThread(data_processor_thread_);
+    joinThread(client_loop_thread_);
+    joinThread(cluster_thread_);
+    joinThread(monitoring_thread_);
     return;
   }
 
@@ -94,12 +91,10 @@ void TCPClusterManager::shutdown() {
 
   // 2. Stop discovery UDP threads.
   if (discovery_manager_) {
-    fprintf(stderr, "DEBUG [TCPCluster] Calling discovery_manager_->stopAll()\n");
     discovery_manager_->stopAll();
   }
 
   // 3. Notify all condition variables so blocked threads wake immediately.
-  fprintf(stderr, "DEBUG [TCPCluster] Notifying CVs...\n");
   shutdown_cv_.notify_all();
   staging_cv_.notify_all();
   remote_results_cv_.notify_all();
@@ -108,17 +103,17 @@ void TCPClusterManager::shutdown() {
   // 4. Join cluster threads with 5-second timeout each.
   //    After socket close + CV notify, threads check enabled_ (now false)
   //    and exit within one poll cycle (~50 ms).
-  joinWithTimeout(data_processor_thread_, "data_processor_thread_");
-  joinWithTimeout(client_loop_thread_,    "client_loop_thread_");
-  joinWithTimeout(cluster_thread_,        "cluster_thread_");
-  joinWithTimeout(monitoring_thread_,     "monitoring_thread_");
+  joinThread(data_processor_thread_);
+  joinThread(client_loop_thread_);
+  joinThread(cluster_thread_);
+  joinThread(monitoring_thread_);
 
   // 5. Join auth threads — sockets are already closed above.
   {
     std::lock_guard<std::mutex> lk(server_auth_mutex_);
     for (auto &e : server_auth_threads_)
         if (e.t.joinable())
-            joinWithTimeout(e.t, "server_auth_thread");
+            joinThread(e.t);
     server_auth_threads_.clear();
   }
 

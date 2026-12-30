@@ -4,6 +4,49 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-30 — Programs built by CUDA compilers: fat binaries, launches, PTX
+
+Checked with programs compiled by clang's CUDA front-end against VGRE's `libcudart`, among them
+NVIDIA's own Thrust and CUB (sort, scan, reduce, select, run-length and more), and with the
+fat binaries inside NVIDIA's shipped libraries.
+
+- **Fat binaries.** The entry layout was wrong (kind 1 is PTX and 2 a cubin, not the reverse), so
+  no fat binary written by nvcc loaded. The layout is now the real one, LZ4 and Zstandard entries
+  are decoded (`src/common/decompress.cpp`), and the PTX of the newest architecture is used.
+- **Launches.** `__cudaRegisterFatBinary`, `__cudaRegisterFunction`, `__cudaRegisterVar`,
+  `cudaLaunchKernel` and the `_ptsz` variants a compiled program calls work together; kernels of
+  one name in two modules stay apart; `__device__` and `__constant__` variables are one memory
+  for the kernel and the host, with their initial values.
+- **PTX interpreter** rewritten: a kernel is decoded once into a compact program, and what it
+  cannot run is refused by name when the kernel is prepared. New: functions with calls, recursion and calls
+  through pointers, `brx.idx`, module variables with addresses in their initial values, nested
+  scopes, `mov` of register pairs, the video (SIMD-in-a-word) instructions, sign extension of
+  narrow loads into wide registers, `vprintf`, `malloc`/`free`, `__assertfail`. A bad address, a
+  trap or a failed assertion ends the launch with an error that names the instruction; under gdb
+  it is a SIGSEGV stop.
+- **Modules.** `cuModuleLoadData` reads an image's size from its own header (it copied up to 8 MB
+  past the image), and tells apart an invalid image (200), invalid PTX (218) and machine code
+  only (209, at the load). `cuModuleLoad` takes PTX, cubin and fat binary files.
+  `cuModuleLoadDataEx` and `cuLink*` fill the JIT log and wall-time options. An unknown kernel or
+  variable is `CUDA_ERROR_NOT_FOUND`. `cuLaunchKernel` takes its parameters as one buffer
+  (`extra`) too. `cuModuleGetGlobal_v2` is exported.
+- **Linking.** `cuLinkComplete` links PTX as a linker does: `.extern` meets its definition, one of
+  several `.weak` definitions is kept, module-local names that clash are renamed, and a symbol
+  defined twice is an error. Host objects and archives are searched for all their fat binaries.
+- **Errors.** Every CUDA error code of both APIs has its number, name and text.
+- **Attributes.** `cudaFuncGetAttributes` and `cuFuncGetAttribute` report the kernel's own values
+  (CUB picks its algorithms by them); `cudaFuncSetAttribute` and `cuFuncSetAttribute` keep what is set.
+- **Streams.** The reserved handles `cudaStreamLegacy` and `cudaStreamPerThread` are accepted, and
+  each host thread has its own per-thread stream.
+- **Source front-ends.** Directed rounding (`_rz`, `_ru`, `_rd`) and every `__A2B_r{n,z,u,d}`
+  conversion round as named; `__byte_perm` ignores the selector's top bit; a conditional between
+  double-valued calls stays double; NaN comparisons.
+- **Vector texture fetches** (`tex1D<float4>` …) filter in one and three dimensions too (they took
+  the nearest texel), read every channel of half, 8-bit and 16-bit textures, and give 0 for a
+  channel the texture does not have, on the CPU, Vulkan and Metal tiers alike.
+- The ELF reader checks every offset against the image's size.
+- `test_cudnn_rnn` read past its own weights (one bias where cuDNN's default is two).
+
 ## 2026-12-30 — Streams wait for as long as the work takes
 
 - `cudaStreamSynchronize` returned success after 5 seconds, and `cudaDeviceSynchronize` after 30,

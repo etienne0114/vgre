@@ -1848,7 +1848,7 @@ extern "C" __global__ void tx(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
         std::printf("texture      %zu type/mode/filter/coordinate combinations, %zu failing\n", combos, bad);
         CHECK(bad == 0, "texture combinations");
         {   // vector fetches (TextureManager::tex*Chan): float4 / float2 / int4 from float4,
-            // float2 and scalar textures — 1D and 3D nearest, 2D nearest or float bilinear
+            // float2 and scalar textures — nearest or filtered in float
             const char* vsrc = R"(
 extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cudaTextureObject_t t3,
                               float* out, const float* cx, int n) {
@@ -1863,22 +1863,28 @@ extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
   out[7 * n + i] = c.x; out[8 * n + i] = c.y; out[9 * n + i] = (float)(d.x + d.z);
 })";
             size_t vbad = 0, vcombos = 0;
-            for (int combo = 0; combo < 3 * 4 * 2 * 2; ++combo) {
+            for (int combo = 0; combo < 3 * 4 * 2 * 2 * 4; ++combo) {
                 const int chans = combo % 3 == 0 ? 4 : combo % 3 == 1 ? 2 : 1;   // texel float channels
                 const TextureAddressMode am = modes[(combo / 3) % 4];
-                const bool linear = (combo / 12) % 2, norm = combo / 24;
+                const bool linear = (combo / 12) % 2, norm = (combo / 24) % 2;
+            // the texel type and its largest value
+            static const std::pair<TextureElementType, float> kTypes[] = {{TextureElementType::FLOAT32, 50.0f},
+                {TextureElementType::FP16, 512.0f}, {TextureElementType::INT8, 128.0f}, {TextureElementType::UINT16, 65535.0f}};
+            const TextureElementType ty = kTypes[combo / 48].first;
                 TextureDescriptor desc;
                 desc.addressMode = am;
                 desc.filterMode = linear ? TextureFilterMode::LINEAR : TextureFilterMode::POINT;
                 desc.normalizedCoords = norm;
                 desc.borderColor = 3.5f;
-                std::uniform_real_distribution<float> U(-20, 20);
-                std::vector<float> d1((size_t)W * chans), d2((size_t)W * H * chans), d3((size_t)W * H * D * chans);
-                for (auto* dv : {&d1, &d2, &d3}) for (auto& v : *dv) v = U(tr);
+            desc.elementType = ty;
+                size_t es = 0;
+                finiteOnly = true;
+                auto d1 = texelsOf(ty, (size_t)W * chans, es), d2 = texelsOf(ty, (size_t)W * H * chans, es), d3 = texelsOf(ty, (size_t)W * H * D * chans, es);
+                finiteOnly = false;
                 vgre::core::TextureId t1 = 0, t2 = 0, t3 = 0;
-                TextureManager::instance().createTexture(t1, d1.data(), W, 1, 4 * chans, desc);
-                TextureManager::instance().createTexture(t2, d2.data(), W, H, 4 * chans, desc);
-                TextureManager::instance().createTexture3D(t3, d3.data(), W, H, D, 4 * chans, desc);
+                TextureManager::instance().createTexture(t1, d1.data(), W, 1, es * chans, desc);
+                TextureManager::instance().createTexture(t2, d2.data(), W, H, es * chans, desc);
+                TextureManager::instance().createTexture3D(t3, d3.data(), W, H, D, es * chans, desc);
                 for (int i = 0; i < n; ++i)
                     for (int a = 0; a < 3; ++a) {
                         const float span = norm ? 1.0f : (float)(a == 0 ? W : a == 1 ? H : D);
@@ -1888,6 +1894,8 @@ extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                 Case c;
                 c.name = "tv";
                 c.src = vsrc;
+                // (a blend a rounding away from an integer may truncate to either side)
+                if (linear) if (const size_t at = c.src.find("int4 d = tex2D<int4>"); at != std::string::npos) c.src.replace(at, 20, "float4 d = tex2D<float4>");
                 c.block = {64, 1, 1};
                 c.grid = {(uint32_t)((n + 63) / 64), 1, 1};
                 c.bufs = {std::vector<uint32_t>((size_t)10 * n, 0), coords};
@@ -1897,9 +1905,7 @@ extern "C" __global__ void tv(cudaTextureObject_t t1, cudaTextureObject_t t2, cu
                 // point sampling is exact; the float bilinear blend agrees up to how the host
                 // compiler contracts the CPU tier's multiply-adds (aarch64 GCC and clang-cl fuse
                 // them; the GPU does not): within float's error of the largest texel
-                float vmax = std::fabs(desc.borderColor);
-                for (auto* dv : {&d1, &d2, &d3}) for (float v : *dv) vmax = std::max(vmax, std::fabs(v));
-                g_absTol = 8.0f * 6e-8f * vmax;
+                g_absTol = 8.0f * 6e-8f * std::max(std::fabs(desc.borderColor), kTypes[combo / 48].second);
                 c.cmp = linear ? Cmp::Abs : Cmp::Exact;
                 const int before = g_fail;
                 runCase(c);

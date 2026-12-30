@@ -13,6 +13,7 @@
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/virtual_gpu_device.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/types.h"
 
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <map>
 #include <unordered_map>
 #if defined(_WIN32)
 #include <windows.h>  // MEMORYSTATUSEX, GlobalMemoryStatusEx
@@ -28,9 +30,6 @@
 #endif
 
 using namespace vgre::api;
-
-// cudaErrorUnsupportedLimit = 42 (matches CUDA headers)
-static constexpr cudaError_t cudaErrorUnsupportedLimit = 42;
 
 // ── cudaFuncAttributes ────────────────────────────────────────────────────────
 
@@ -45,10 +44,15 @@ struct cudaFuncAttributes {
     int    cacheModeCA;          // cache mode set for function
     int    maxDynamicSharedSizeBytes; // max allowed dynamic smem per block
     int    preferredShmemCarveout;    // shared memory / L1 split preference
+    int    clusterDimMustBeSet;       // thread block clusters (sm_90)
+    int    requiredClusterWidth, requiredClusterHeight, requiredClusterDepth;
+    int    clusterSchedulingPolicyPreference;
+    int    nonPortableClusterSizeAllowed;
 };
 
 // Forward declarations from cudart_shim.cpp (same library).
 std::string vgre_lookup_kernel_name(const void *hostFn);
+std::string vgre_lookup_kernel_source(const void *hostFn);
 
 // ── Per-device limit tracking ─────────────────────────────────────────────────
 
@@ -68,22 +72,6 @@ static size_t hostPhysicalRamBytes() {
 #else
     return 0;
 #endif
-}
-
-// Parse VGRE_COMPUTE_CAPABILITY env var (format "major.minor" or "majorminor").
-// Returns SM version as major*10+minor (e.g. "8.6" or "86" → 86).
-// Falls back to 86 (Ampere SM 8.6) when unset or malformed.
-static int defaultComputeCapabilityVersion() {
-    const char* env = std::getenv("VGRE_COMPUTE_CAPABILITY");
-    if (env && env[0] != '\0') {
-        // Accept "8.6" or "86"
-        int major = 0, minor = 0;
-        if (std::sscanf(env, "%d.%d", &major, &minor) == 2)
-            return major * 10 + minor;
-        if (std::sscanf(env, "%d", &major) == 1 && major >= 10)
-            return major;  // already encoded as e.g. 86
-    }
-    return 86;  // default: SM 8.6 (Ampere)
 }
 
 // Compute the default malloc heap as min(totalRam/16, 512MB), but at least 8MB.
@@ -137,6 +125,11 @@ int g_cacheConfig[4]     = {cudaFuncCachePreferNone, cudaFuncCachePreferNone,
 int g_sharedMemConfig[4] = {cudaSharedMemBankSizeDefault, cudaSharedMemBankSizeDefault,
                              cudaSharedMemBankSizeDefault, cudaSharedMemBankSizeDefault};
 
+// Per-function attributes set by cudaFuncSetAttribute, by enum cudaFuncAttribute.
+enum : int { kMaxDynamicShared = 8, kCarveout, kClusterDimMustBeSet, kClusterWidth, kClusterHeight, kClusterDepth,
+             kNonPortableCluster, kClusterPolicy, kFuncAttributeEnd };
+std::unordered_map<const void *, std::map<int, int>> g_funcAttributes;
+
 // Per-device graph memory pool attribute: graph pool reserved memory (bytes).
 std::unordered_map<int, size_t> g_graphMemReserved;
 std::unordered_map<int, size_t> g_graphMemUsed;
@@ -164,32 +157,37 @@ extern "C" cudaError_t cudaFuncGetAttributes(
         cudaFuncAttributes *attr, const void *func) {
     if (!attr || !func) return cudaErrorInvalidValue;
 
+    const std::string name = vgre_lookup_kernel_name(func);
+    if (name.empty()) return cudaErrorInvalidDeviceFunction;
+    int device = 0;
+    if (const cudaError_t e = CUDAInterceptor::instance().getDevice(&device); e != cudaSuccess) return e;   // initializes, too
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    vgre::core::RuntimeEngine::KernelAttributes k;
+    if (!re.kernelAttributes(name, vgre_lookup_kernel_source(func), k)) return cudaErrorInvalidDeviceFunction;
 
     memset(attr, 0, sizeof(*attr));
-    attr->maxThreadsPerBlock       = 1024;
-    attr->ptxVersion               = defaultComputeCapabilityVersion();
-    attr->binaryVersion            = attr->ptxVersion;
-
-    // Attempt to query real kernel metadata from KernelIR.
-    std::string kname = vgre_lookup_kernel_name(func);
-    if (!kname.empty()) {
-        vgre::KernelId kid = re.lookupKernelIdByName(kname.c_str());
-        if (kid != 0) {
-            const vgre::KernelIR *ir = re.getKernelIR(kid);
-            if (ir) {
-                attr->sharedSizeBytes  = ir->sharedMemSize;
-                attr->numRegs          = (ir->registersPerThread > 0)
-                                         ? ir->registersPerThread : 32;
-                // maxThreadsPerBlock: not stored in KernelIR directly;
-                // use the device's hardware maximum.
-                attr->maxThreadsPerBlock = 1024;
-            }
-        }
-    }
-    attr->maxDynamicSharedSizeBytes = 49152;  // 48 KB default
-    attr->preferredShmemCarveout    = 0;      // driver default
+    attr->sharedSizeBytes    = k.sharedBytes;
+    attr->constSizeBytes     = k.constBytes;
+    attr->localSizeBytes     = k.localBytes;
+    attr->maxThreadsPerBlock = k.maxThreadsPerBlock;
+    attr->numRegs            = k.registers;
+    attr->binaryVersion      = re.getDevice(device).getProperties().computeCapability;   // translated for this device
+    attr->ptxVersion         = k.computeCapability ? k.computeCapability : attr->binaryVersion;
+    std::lock_guard<std::mutex> lk(g_limitMu);
+    attr->cacheModeCA        = g_cacheConfig[device >= 0 && device < 4 ? device : 0];
+    const auto &set = g_funcAttributes[func];
+    const auto value = [&set](int which, int otherwise) {
+        const auto it = set.find(which);
+        return it != set.end() ? it->second : otherwise;
+    };
+    attr->maxDynamicSharedSizeBytes = value(kMaxDynamicShared, 49152 - (int)std::min<size_t>(k.sharedBytes, 49152));
+    attr->preferredShmemCarveout    = value(kCarveout, -1);      // -1: the driver's choice
+    attr->clusterDimMustBeSet       = value(kClusterDimMustBeSet, 0);
+    attr->requiredClusterWidth      = value(kClusterWidth, 0);
+    attr->requiredClusterHeight     = value(kClusterHeight, 0);
+    attr->requiredClusterDepth      = value(kClusterDepth, 0);
+    attr->clusterSchedulingPolicyPreference = value(kClusterPolicy, 0);
+    attr->nonPortableClusterSizeAllowed     = value(kNonPortableCluster, 0);
     return cudaSuccess;
 }
 
@@ -197,40 +195,16 @@ extern "C" cudaError_t cudaFuncGetAttributes(
 // On CPU these are no-ops; we record the requested configuration so queries return it.
 
 // ── cudaFuncSetAttribute ──────────────────────────────────────────────────────
-// Store per-function overrides. The only attribute that changes VGRE's behaviour
-// is cudaFuncAttributeMaxDynamicSharedMemorySize — it enlarges the JIT-allocated
-// SharedMemory buffer limit beyond the default 48 KB.
-
-namespace {
-static std::unordered_map<const void*, size_t> g_funcMaxSharedMem;
-static constexpr int cudaFuncAttributeMaxDynamicSharedMemorySize = 8;
-static constexpr int cudaFuncAttributePreferredSharedMemoryCarveout = 9;
-} // namespace
-
-// Allow other compilation units (e.g., cuda_interceptor.cpp) to query the limit.
-size_t vgre_func_max_shared_mem(const void* func) {
-  VGRE_HOST_ACCESS();
-    std::lock_guard<std::mutex> lk(g_limitMu);
-    auto it = g_funcMaxSharedMem.find(func);
-    return (it != g_funcMaxSharedMem.end()) ? it->second : 0;
-}
+// Kept per function and reported by cudaFuncGetAttributes. A launch's shared memory is
+// allocated as it asks, so neither attribute changes what runs.
 
 extern "C" cudaError_t cudaFuncSetAttribute(
         const void *func, int attr, int value) {
-    if (!func) return cudaErrorInvalidValue;
-    if (value < 0) return cudaErrorInvalidValue;
-    switch (attr) {
-    case cudaFuncAttributeMaxDynamicSharedMemorySize: {
-        std::lock_guard<std::mutex> lk(g_limitMu);
-        g_funcMaxSharedMem[func] = static_cast<size_t>(value);
-        break;
-    }
-    case cudaFuncAttributePreferredSharedMemoryCarveout:
-        // No L1/shared partition on CPU emulator; silently accepted.
-        break;
-    default:
-        return cudaErrorInvalidValue;
-    }
+    if (!func || vgre_lookup_kernel_name(func).empty()) return cudaErrorInvalidDeviceFunction;
+    if (attr < kMaxDynamicShared || attr >= kFuncAttributeEnd) return cudaErrorInvalidValue;
+    if (value < (attr == kCarveout ? -1 : 0) || (attr == kCarveout && value > 100)) return cudaErrorInvalidValue;
+    std::lock_guard<std::mutex> lk(g_limitMu);
+    g_funcAttributes[func][attr] = value;
     return cudaSuccess;
 }
 
@@ -476,8 +450,6 @@ struct cudaLaunchConfig_t {
     void         *attrs;     // cudaLaunchAttribute array (unused in VGRE)
     unsigned int  numAttrs;
 };
-
-std::string vgre_lookup_kernel_source(const void *hostFn);
 
 extern "C" cudaError_t cudaLaunchKernelExC(
         const cudaLaunchConfig_t *config,

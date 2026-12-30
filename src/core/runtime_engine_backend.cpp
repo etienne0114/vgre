@@ -8,9 +8,11 @@
 // here on the PTX interpreter.
 
 #include "vgre/core/device_residency.h"
+#include "vgre/debug/ptx_interpreter.h"
 #include "vgre/core/scheduler.h"
 #include "vgre/core/tier_chooser.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/virtual_gpu_device.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 
@@ -123,6 +125,74 @@ bool RuntimeEngine::isPtxModuleSource(const std::string &source) {
     return source.find(".version") != std::string::npos &&
            source.find(".target") != std::string::npos &&
            source.find(".entry") != std::string::npos;
+}
+
+bool RuntimeEngine::kernelAttributes(const std::string &name, const std::string &source, KernelAttributes &out) {
+    out = KernelAttributes();
+    if (isPtxModuleSource(source)) {
+        debug::PtxKernelFacts facts;
+        if (!debug::PtxInterpreter::describe(source, name, facts)) return false;
+        out.sharedBytes = facts.sharedBytes;
+        out.constBytes = facts.constBytes;
+        out.localBytes = facts.localBytes;
+        out.registers = std::min(facts.registers, 255);   // what a thread can have
+        out.computeCapability = facts.smVersion;
+        if (facts.maxThreads > 0) out.maxThreadsPerBlock = std::min(facts.maxThreads, out.maxThreadsPerBlock);
+        return true;
+    }
+    KernelId id = 0;
+    if (registerKernel(name, source, id) != VGREResult::SUCCESS) return false;   // finds one already registered
+    return kernelAttributes(id, out);
+}
+
+bool RuntimeEngine::kernelAttributes(KernelId id, KernelAttributes &out) {
+    std::string name, source;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        const auto it = kernelIRCache_.find(id);
+        if (it == kernelIRCache_.end()) return false;
+        if (!isPtxModuleSource(it->second.source)) {
+            out = KernelAttributes();
+            out.sharedBytes = std::max(it->second.sharedMemSize, it->second.staticSMemSize);
+            out.registers = it->second.registersPerThread;
+            return true;
+        }
+        name = it->second.name;
+        source = it->second.source;
+    }
+    return kernelAttributes(name, source, out);
+}
+
+bool RuntimeEngine::kernelParameterOffsets(KernelId id, std::vector<size_t> &offsets, size_t &size) {
+    KernelIR ir;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        const auto it = kernelIRCache_.find(id);
+        if (it == kernelIRCache_.end()) return false;
+        ir = it->second;
+    }
+    offsets.clear();
+    size = 0;
+    if (isPtxModuleSource(ir.source)) {
+        std::string err;
+        const auto kernel = debug::PtxInterpreter::prepare(ir.source, ir.name, err);
+        if (!kernel) return false;
+        for (const debug::PtxParam &p : kernel->params) {
+            offsets.push_back((size_t)p.offset);
+            size = std::max(size, (size_t)(p.offset + p.sizeBytes));
+        }
+        return true;
+    }
+    // CUDA C: a scalar is aligned to its size, a struct to 8 bytes at most.
+    for (size_t i = 0; i < ir.argTypes.size(); ++i) {
+        const size_t bytes = i < ir.argSizes.size() && ir.argSizes[i] ? ir.argSizes[i] : vgre_get_type_size(static_cast<int>(ir.argTypes[i]));
+        size_t align = 1;
+        while (align < 8 && bytes % (align * 2) == 0) align *= 2;
+        size = (size + align - 1) / align * align;
+        offsets.push_back(size);
+        size += bytes;
+    }
+    return true;
 }
 
 // Kernel signature of `.entry <name>( .param … )` in a PTX module: one ArgType +
@@ -330,6 +400,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
                                               void **args, size_t sharedMem,
                                               const std::string &kernelName,
                                               bool recordProfile, StreamId stream) {
+  stream = resolveStream(stream);
     // Stream order: these tiers run the kernel here and now, so work already queued on the
     // stream (asynchronous launches and copies) finishes first — what it writes is what this
     // kernel reads. A scheduler worker (graph and stream tasks) is already in order.

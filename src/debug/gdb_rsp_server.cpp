@@ -194,8 +194,10 @@ std::string GdbRspServer::stopReply(StopReason r) const {
     char buf[64];
     // 'swbreak' tells gdb the PC needs no decrement adjustment (we advertise
     // swbreak+ in qSupported, so gdb expects the reason on breakpoint stops).
-    std::snprintf(buf, sizeof(buf), "T05%sthread:%x;",
-                  r == StopReason::Breakpoint ? "swbreak:;" : "",
+    // A fault (an access out of bounds, a trap) is SIGSEGV; the program is at the instruction.
+    const bool fault = r == StopReason::Fault || !interp_.error().empty();
+    std::snprintf(buf, sizeof(buf), "T%02x%sthread:%x;", fault ? 11 : 5,
+                  !fault && r == StopReason::Breakpoint ? "swbreak:;" : "",
                   interp_.stoppedThread() + 1);
     // lldb names threads from `hexname` in stop replies (gdb ignores the key
     // and uses qThreadExtraInfo instead).
@@ -213,7 +215,6 @@ std::string GdbRspServer::laneNameHex(int thread) const {
 std::string GdbRspServer::handlePacket(const std::string& p) {
     static const bool trace = std::getenv("VGRE_RSP_TRACE") != nullptr;
     if (trace) std::fprintf(stderr, "rsp <- %s\n", p.c_str());
-    if (p.empty()) return "";
     if (p.empty()) return "";
 
     if (p == "?") return interp_.exited() ? "W00" : stopReply(StopReason::Breakpoint);
@@ -254,7 +255,7 @@ std::string GdbRspServer::handlePacket(const std::string& p) {
         if (tid < 0 || tid >= interp_.numThreads()) return "E01";
         if (interp_.exited()) return "W00";
         char b[48];
-        std::snprintf(b, sizeof(b), "T%02xthread:%x;", tid == interp_.stoppedThread() ? 5 : 0, tid + 1);
+        std::snprintf(b, sizeof(b), "T%02xthread:%x;", tid != interp_.stoppedThread() ? 0 : interp_.error().empty() ? 5 : 11, tid + 1);
         return std::string(b) + "hexname:" + laneNameHex(tid) + ";";
     }
     if (p.rfind("qXfer:features:read:target.xml:", 0) == 0) {

@@ -59,29 +59,18 @@ enum CUmemorytype {
   CU_MEMORYTYPE_UNIFIED = 4
 };
 
-// CUresult values (minimal)
-static constexpr CUresult CUDA_SUCCESS = 0;
-static constexpr CUresult CUDA_ERROR_INVALID_VALUE = 1;
-static constexpr CUresult CUDA_ERROR_NOT_INITIALIZED = 3;
-static constexpr CUresult CUDA_ERROR_OUT_OF_MEMORY = 2;
-static constexpr CUresult CUDA_ERROR_INVALID_DEVICE = 101;
-static constexpr CUresult CUDA_ERROR_FILE_NOT_FOUND = 301;
-static constexpr CUresult CUDA_ERROR_INVALID_PTX = 218;
-static constexpr CUresult CUDA_ERROR_NO_BINARY_FOR_GPU = 209;
-static constexpr CUresult CUDA_ERROR_INVALID_IMAGE = 200;
-static constexpr CUresult CUDA_ERROR_NOT_SUPPORTED = 801;
-static constexpr CUresult CUDA_ERROR_UNKNOWN = 999;
+#define VGRE_CUDRV_ERROR(name, value, message) [[maybe_unused]] static constexpr CUresult name = value;
+#include "vgre/api/cuda_errors.def"
 
+// The two APIs share their error numbers; a runtime code the driver does not have is "unknown".
 [[maybe_unused]] static CUresult toCU(vgre::api::cudaError_t err) {
   switch (err) {
-  case vgre::api::cudaSuccess:
-    return CUDA_SUCCESS;
-  case vgre::api::cudaErrorInvalidValue:
-    return CUDA_ERROR_INVALID_VALUE;
-  case vgre::api::cudaErrorInvalidDevice:
-    return CUDA_ERROR_INVALID_DEVICE;
-  case vgre::api::cudaErrorNotInitialized:
-    return CUDA_ERROR_NOT_INITIALIZED;
+#define VGRE_CUDRV_ERROR(name, value, message) case value: return name;
+#include "vgre/api/cuda_errors.def"
+  case vgre::api::cudaErrorInvalidDeviceFunction:
+    return CUDA_ERROR_INVALID_HANDLE;
+  case vgre::api::cudaErrorInvalidSymbol:
+    return CUDA_ERROR_NOT_FOUND;
   default:
     return CUDA_ERROR_UNKNOWN;
   }

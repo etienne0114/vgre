@@ -334,6 +334,7 @@ VGREResult RuntimeEngine::shutdown(bool isProcessExit) {
   // registration's id with the previous kernel's code.
   backendKernels_.clear();
   kernelNames_.clear();
+  kernelsBySource_.clear();
   warnedSyncthreads_.clear();
   captureState_.clear();
   lastCapturedNodeId_.clear();
@@ -443,7 +444,14 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
   // existing ID immediately.  This prevents an uninitialized outId (non-zero
   // garbage) from colliding with a previously-compiled kernel's cache entry.
   {
+    // The name alone is not enough: static kernels of two files, or the kernels of two
+    // modules, can share one. Without a source, the latest of that name is meant.
     auto nameIt = kernelNames_.find(name);
+    if (nameIt != kernelNames_.end() && !source.empty()) {
+      const auto known = kernelsBySource_.find(kernelKey(name, source));
+      if (known != kernelsBySource_.end()) nameIt->second = known->second;
+      else if (kernelsBySource_.count(kernelKey(name, std::string()))) nameIt = kernelNames_.end();
+    }
     if (nameIt != kernelNames_.end()) {
       outId = nameIt->second;
       VGRE_LOG_INFO("RuntimeEngine",
@@ -573,6 +581,8 @@ VGREResult RuntimeEngine::registerKernel(const std::string &name,
   outId = id;
   kernelIRCache_[id] = ir;
   kernelNames_[name] = id;
+  kernelsBySource_[kernelKey(name, source)] = id;
+  kernelsBySource_[kernelKey(name, std::string())] = id;   // "registered from a source"
 
   // Track kernel source for runtime profiling/inspection
   vgre::advanced::RuntimeProfiler::instance().setKernelSource(name, ir.source, ir.irCode);
@@ -801,6 +811,7 @@ VGREResult RuntimeEngine::synchronize() {
 }
 
 VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
+  stream = resolveStream(stream);
   Scheduler *sched = nullptr;
   VirtualGPUDevice *dev = nullptr;
   {
@@ -819,6 +830,11 @@ VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
     return dev->synchronizeStream(stream);
   }
   return sched->waitStream(stream);
+}
+
+void RuntimeEngine::releaseStream(StreamId stream) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto &scheduler : deviceSchedulers_) scheduler->releaseStream(stream);
 }
 
 VGREResult RuntimeEngine::malloc(size_t size, MemoryHandle &outHandle) {
@@ -917,6 +933,7 @@ VGREResult RuntimeEngine::graphClone(GraphId srcGraph, GraphId &outCloneGraph) {
 }
 
 VGREResult RuntimeEngine::streamBeginCapture(StreamId stream) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -939,6 +956,7 @@ VGREResult RuntimeEngine::streamBeginCapture(StreamId stream) {
 VGREResult RuntimeEngine::streamBeginCaptureToGraph(
     StreamId stream, uint64_t graphHandle,
     const std::vector<uint64_t> &dependencies) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -966,6 +984,7 @@ VGREResult RuntimeEngine::streamBeginCaptureToGraph(
 }
 
 VGREResult RuntimeEngine::streamEndCapture(StreamId stream, GraphId &outGraph) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -984,12 +1003,14 @@ VGREResult RuntimeEngine::streamEndCapture(StreamId stream, GraphId &outGraph) {
 }
 
 bool RuntimeEngine::isStreamCapturing(StreamId stream) const {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   return captureState_.count(stream) > 0;
 }
 
 bool RuntimeEngine::getStreamCaptureInfo(StreamId stream,
                                           GraphId &outGraphId) const {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = captureState_.find(stream);
   if (it == captureState_.end()) {
@@ -1003,6 +1024,7 @@ bool RuntimeEngine::getStreamCaptureInfo(StreamId stream,
 bool RuntimeEngine::getStreamCaptureInfoV2(StreamId stream,
                                             GraphId &outGraphId,
                                             std::vector<uint64_t> &outDeps) const {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = captureState_.find(stream);
   if (it == captureState_.end()) {
@@ -1028,6 +1050,7 @@ bool RuntimeEngine::getStreamCaptureInfoV2(StreamId stream,
 
 VGREResult RuntimeEngine::streamUpdateCaptureDependencies(
     StreamId stream, const std::vector<uint64_t> &deps, bool replace) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (captureState_.find(stream) == captureState_.end())
     return VGREResult::ERR_INVALID_VALUE;
@@ -1053,6 +1076,7 @@ VGREResult RuntimeEngine::streamCopyAttributes(StreamId dst, StreamId src) {
 }
 
 VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -1101,6 +1125,7 @@ VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const 
 // depends on the previous node captured on this stream (or the seed deps after a
 // stream-wait-event), giving a faithful capture-from-stream dependency chain.
 VGREResult RuntimeEngine::recordMemsetToGraph(StreamId stream, void *dst, int value, size_t count) {
+  stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -1155,6 +1180,7 @@ VGREResult RuntimeEngine::graphUpdateExecV2(GraphExecId exec, GraphId graph,
 }
 
 VGREResult RuntimeEngine::graphLaunch(GraphExecId exec, StreamId stream) {
+  stream = resolveStream(stream);
   // No hook here: the nodes run later, on the stream, and each syncs what it touches
   // when it runs (executeOpsInline, runtime_engine_graph.cpp).
   {

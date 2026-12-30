@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -54,51 +55,46 @@ public:
     uint64_t size;
   };
 
+  // `size` bounds every read, so a damaged file gives nothing instead of a crash.
   ELFReader(const void* data, size_t size) : data_(reinterpret_cast<const uint8_t*>(data)), size_(size) {}
 
   bool isValid() const {
-    if (size_ < sizeof(Header)) return false;
-    const Header* h = reinterpret_cast<const Header*>(data_);
-    return h->magic[0] == 0x7f && h->magic[1] == 'E' && h->magic[2] == 'L' && h->magic[3] == 'F';
+    return size_ >= sizeof(Header) && std::memcmp(data_, "\x7f" "ELF", 4) == 0;
   }
 
+  uint16_t machine() const { return isValid() ? header().machine : 0; }
+
+  // The end of the last section or header table, whichever is further; 0 if that is not
+  // known because the section table lies outside the image.
   size_t getTotalSize() const {
     if (!isValid()) return 0;
-    const Header* h = reinterpret_cast<const Header*>(data_);
-    
-    // The total size of an ELF image is determined by the end of the last section
-    // or the end of the section header table, whichever is further.
-    size_t maxSize = h->shoff + (h->shnum * h->shentsize);
-    
-    // Also check section boundaries to be absolutely sure
-    for (int i = 0; i < h->shnum; ++i) {
-      if (h->shoff + (i + 1) * h->shentsize > size_) break;
-      const SectionHeader* sh = reinterpret_cast<const SectionHeader*>(data_ + h->shoff + i * h->shentsize);
-      if (sh->offset + sh->size > maxSize) {
-        maxSize = sh->offset + sh->size;
-      }
+    const Header h = header();
+    size_t end = sizeof(Header);
+    if (h.shnum) {
+      const size_t bytes = size_t{h.shnum} * h.shentsize;
+      if (h.shentsize < sizeof(SectionHeader) || !inside(h.shoff, bytes)) return 0;
+      end = std::max(end, static_cast<size_t>(h.shoff) + bytes);
     }
-    return maxSize;
+    if (h.phnum) {                                       // a cubin ends with these
+      const size_t bytes = size_t{h.phnum} * h.phentsize;
+      if (!inside(h.phoff, bytes)) return 0;
+      end = std::max(end, static_cast<size_t>(h.phoff) + bytes);
+    }
+    for (size_t i = 0; i < h.shnum; ++i) {
+      SectionHeader sh;
+      if (!section(i, sh)) return 0;
+      if (sh.type == kNoBits) continue;
+      if (!inside(sh.offset, sh.size)) return 0;
+      end = std::max(end, static_cast<size_t>(sh.offset + sh.size));
+    }
+    return end;
   }
 
-  const char* getSectionData(const char* targetName, size_t& outSize) {
-    if (!isValid()) return nullptr;
-    const Header* h = reinterpret_cast<const Header*>(data_);
-    if (h->shoff == 0 || h->shnum == 0 || h->shstrndx >= h->shnum) return nullptr;
-
-    const SectionHeader* shstr = reinterpret_cast<const SectionHeader*>(data_ + h->shoff + h->shstrndx * h->shentsize);
-    if (shstr->offset + shstr->size > size_) return nullptr;
-    const char* strtab = reinterpret_cast<const char*>(data_ + shstr->offset);
-
-    for (int i = 0; i < h->shnum; ++i) {
-      const SectionHeader* sh = reinterpret_cast<const SectionHeader*>(data_ + h->shoff + i * h->shentsize);
-      const char* name = strtab + sh->name;
-      if (std::strcmp(name, targetName) == 0) {
-        outSize = sh->size;
-        return reinterpret_cast<const char*>(data_ + sh->offset);
-      }
-    }
-    return nullptr;
+  const char* getSectionData(const char* targetName, size_t& outSize) const {
+    SectionHeader sh;
+    if (!isValid() || !find(targetName, sh) || sh.type == kNoBits || !inside(sh.offset, sh.size)) return nullptr;
+    outSize = static_cast<size_t>(sh.size);
+    return reinterpret_cast<const char*>(data_ + sh.offset);
   }
 
   struct SymbolInfo {
@@ -107,46 +103,60 @@ public:
     uint64_t size;
   };
 
-  std::vector<SymbolInfo> getGlobalSymbols() {
+  // The global functions and objects.
+  std::vector<SymbolInfo> getGlobalSymbols() const {
     std::vector<SymbolInfo> results;
     if (!isValid()) return results;
-    const Header* h = reinterpret_cast<const Header*>(data_);
-    
-    const SectionHeader* symtab_sh = nullptr;
-    const SectionHeader* strtab_sh = nullptr;
-
-    const SectionHeader* shstr = reinterpret_cast<const SectionHeader*>(data_ + h->shoff + h->shstrndx * h->shentsize);
-    const char* shstrtab = reinterpret_cast<const char*>(data_ + shstr->offset);
-
-    for (int i = 0; i < h->shnum; ++i) {
-      const SectionHeader* sh = reinterpret_cast<const SectionHeader*>(data_ + h->shoff + i * h->shentsize);
-      const char* name = shstrtab + sh->name;
-      if (sh->type == 2) { // SHT_SYMTAB
-        symtab_sh = sh;
-      } else if (std::strcmp(name, ".strtab") == 0) {
-        strtab_sh = sh;
-      }
+    SectionHeader table, strings;
+    bool have = false;
+    for (size_t i = 0; i < header().shnum; ++i) {
+      SectionHeader sh;
+      if (section(i, sh) && sh.type == 2 /* SHT_SYMTAB */) { table = sh; have = true; }
     }
-
-    if (symtab_sh && strtab_sh) {
-      const Symbol* syms = reinterpret_cast<const Symbol*>(data_ + symtab_sh->offset);
-      const char* strings = reinterpret_cast<const char*>(data_ + strtab_sh->offset);
-      size_t numSyms = symtab_sh->size / sizeof(Symbol);
-
-      for (size_t i = 0; i < numSyms; ++i) {
-        const Symbol& s = syms[i];
-        uint8_t bind = s.info >> 4;
-        uint8_t type = s.info & 0xf;
-        // STB_GLOBAL and (STT_OBJECT or STT_FUNC)
-        if (bind == 1 && (type == 1 || type == 2) && s.name != 0) {
-          results.push_back({strings + s.name, s.value, s.size});
-        }
-      }
+    if (!have || !find(".strtab", strings) || !inside(table.offset, table.size)) return results;
+    for (uint64_t at = 0; table.size - at >= sizeof(Symbol); at += sizeof(Symbol)) {
+      Symbol s;
+      std::memcpy(&s, data_ + table.offset + at, sizeof(s));
+      const uint8_t bind = s.info >> 4, type = s.info & 0xf;
+      if (bind == 1 && (type == 1 || type == 2) && s.name != 0)   // STB_GLOBAL; STT_OBJECT, STT_FUNC
+        results.push_back({string(strings, s.name), s.value, s.size});
     }
     return results;
   }
 
 private:
+  static constexpr uint32_t kNoBits = 8;                 // SHT_NOBITS: no bytes in the file
+
+  bool inside(uint64_t offset, uint64_t bytes) const { return offset <= size_ && bytes <= size_ - offset; }
+
+  Header header() const {
+    Header h;
+    std::memcpy(&h, data_, sizeof(h));
+    return h;
+  }
+
+  bool section(size_t i, SectionHeader& out) const {
+    const Header h = header();
+    if (i >= h.shnum || h.shentsize < sizeof(SectionHeader) || !inside(h.shoff, (i + 1) * size_t{h.shentsize})) return false;
+    std::memcpy(&out, data_ + h.shoff + i * h.shentsize, sizeof(out));
+    return true;
+  }
+
+  std::string string(const SectionHeader& table, uint32_t at) const {
+    if (!inside(table.offset, table.size) || at >= table.size) return "";
+    const char* s = reinterpret_cast<const char*>(data_ + table.offset + at);
+    const void* end = std::memchr(s, 0, static_cast<size_t>(table.size - at));
+    return end ? std::string(s, static_cast<const char*>(end)) : std::string();
+  }
+
+  bool find(const char* name, SectionHeader& out) const {
+    SectionHeader names;
+    if (!section(header().shstrndx, names)) return false;
+    for (size_t i = 0; i < header().shnum; ++i)
+      if (section(i, out) && string(names, out.name) == name) return true;
+    return false;
+  }
+
   const uint8_t* data_;
   size_t size_;
 };

@@ -158,11 +158,23 @@ public:
     size_t   height   = 0;
     size_t   depth    = 0;
     unsigned channels = 1; // 1 for scalar; 2/3/4 for packed float2/float3/float4
+    bool     normalized = false; // coordinates in [0, 1)
   };
   bool getTextureInfo(TextureId id, TextureInfo &out) const;
 
+  // What a PTX `tex` instruction reads: every channel at once, for any element type,
+  // with the texture's filter in all its dimensions. `dims` coordinates (3, a direction,
+  // for a cubemap); layer < 0: not a layered texture; lod 0: the base level;
+  // integerCoords: texel indices, never filtered. Missing channels are 0. False for an
+  // unknown texture.
+  bool sample(TextureId id, int dims, bool cube, const float *xyz, int layer, float lod,
+              bool integerCoords, double out[4]) const;
+  // `tld4`: channel `channel` of the four texels a bilinear fetch at (x, y) would blend,
+  // in the hardware's order: (0,1), (1,1), (1,0), (0,0).
+  bool gather(TextureId id, float x, float y, unsigned channel, double out[4]) const;
+
   // Per-channel 2D/1D/3D fetch for PTX tex.*.v2/v4 instructions.
-  // channel is zero-based; out-of-range channel returns 0.0f.
+  // channel is zero-based; one the texture does not have reads 0.
   float tex2DChan(TextureId id, float x, float y, unsigned channel) const;
   float tex1DChan(TextureId id, float x, unsigned channel) const;
   float tex3DChan(TextureId id, float x, float y, float z, unsigned channel) const;
@@ -276,11 +288,9 @@ private:
   // ── Helpers ─────────────────────────────────────────────────────────────
   double readElementValue(const TextureObject &tex,
                           size_t linearIndex) const;
-  float  readElementChannel(const TextureObject &tex,
-                             size_t linearIndex, unsigned channel) const;
   double sampleTexel(const TextureObject &tex, int x, int y, int z) const;
-  float  sampleTexelChan(const TextureObject &tex,
-                          int x, int y, int z, unsigned channel) const;
+  // Channel `channel` of an element, 0 past its last one.
+  double readChannel(const TextureObject &tex, size_t linearIndex, unsigned channel) const;
   // Bilinear/point sample of layer `layer` at pixel-space (sx,sy). Shared by the
   // layered and cubemap fetches (the backing data is layer-major, layer × H × W).
   float  sampleLayer2D(const TextureObject &tex, float sx, float sy, int layer) const;

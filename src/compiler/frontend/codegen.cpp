@@ -90,6 +90,8 @@ struct Codegen {
 
     CodegenOptions opts_;             // target/version for the PTX header
 
+    std::unordered_map<const Expr*, Type> callTypes_;   // see estimateType
+
     explicit Codegen(const Kernel& kernel,
                      const std::unordered_map<std::string, const Kernel*>* deviceFns = nullptr,
                      const Module* mod = nullptr,
@@ -547,7 +549,17 @@ struct Codegen {
                 if ((fn == "__shfl_sync" || fn == "__shfl_up_sync" || fn == "__shfl_down_sync" ||
                      fn == "__shfl_xor_sync") && e.args.size() >= 2)
                     return estimateType(*e.args[1]);
-                return floatType();  // sqrtf/expf/fmaf/… return float
+                // Any other call has the type of the value its emission gives; a copy of the
+                // generator emits it, and the text is dropped.
+                const auto known = callTypes_.find(&e);
+                if (known != callTypes_.end()) return known->second;
+                std::string kept;
+                kept.swap(body);
+                Codegen probe(*this);
+                kept.swap(body);
+                const Val v = probe.emitExpr(e);
+                callTypes_ = std::move(probe.callTypes_);
+                return callTypes_[&e] = probe.failed ? floatType() : v.type;
             }
         }
         return intType();
@@ -1087,7 +1099,7 @@ struct Codegen {
         a = coerce(a, ct); b = coerce(b, ct);
         if (failed) return {};
         const char* cc = op == "<" ? "lt" : op == "<=" ? "le" : op == ">" ? "gt" :
-                         op == ">=" ? "ge" : op == "==" ? "eq" : "ne";
+                         op == ">=" ? "ge" : op == "==" ? "eq" : ct.isFloating() ? "neu" : "ne";
         const std::string suf = cmpSuffix(ct, op);
         std::string p = fresh(RC::Pred), d = fresh(RC::R32);
         emit("setp." + std::string(cc) + "." + suf + " " + p + ", " + a.reg + ", " + b.reg + ";");
@@ -1256,7 +1268,6 @@ struct Codegen {
     void emitStructInit(const std::string& dst, const Expr& src, const Type& dstType) {
         const StructDef* def = mod_ ? mod_->findStruct(dstType.structName) : nullptr;
         if (!def) { fail("unknown struct '" + dstType.structName + "'"); return; }
-        auto& dm = localStructMembers_[dst];
         if (emitVecTexInit(dst, def, src)) return;                              // vecT v = texND<vecT>(…)
         if (src.kind == Expr::Call && src.str.rfind("make_", 0) == 0) {          // make_T(c0,…)
             if (src.args.size() != def->members.size()) { fail("'" + src.str + "' component count mismatch"); return; }
@@ -1722,14 +1733,36 @@ struct Codegen {
             {"fsqrt","sqrt",false,1},{"dsqrt","sqrt",true,1},
             {"frsqrt","rsqrt",false,1},
         };
-        for (const E& e : tbl) if (b == e.name) { op = e.op; dbl = e.dbl; arity = e.arity; return true; }
+        for (const E& e : tbl) if (b == e.name) {
+            op = e.op; dbl = e.dbl; arity = e.arity;
+            if (mode[1] == 'u') mode = "rp";        // PTX's names for up and down
+            else if (mode[1] == 'd') mode = "rm";
+            return true;
+        }
         return false;
     }
 
+    // __<from>2<to>_{rn,rz,ru,rd} between float, double, int, uint, ll and ull.
+    static bool recognizeConversion(const std::string& fn, Type& from, Type& to, char& mode) {
+        if (fn.size() < 11 || fn.compare(0, 2, "__") != 0 || fn.compare(fn.size() - 3, 2, "_r") != 0) return false;
+        mode = fn.back();
+        if (mode != 'n' && mode != 'z' && mode != 'u' && mode != 'd') return false;
+        const size_t two = fn.find('2');
+        if (two == std::string::npos) return false;
+        auto typeNamed = [](const std::string& n, Type& t) {
+            t = Type();
+            t.base = n == "float" ? Type::Float : n == "double" ? Type::Double : n == "ll" || n == "ull" ? Type::Long : Type::Int;
+            t.isUnsigned = n == "uint" || n == "ull";
+            return n == "float" || n == "double" || n == "int" || n == "uint" || n == "ll" || n == "ull";
+        };
+        return typeNamed(fn.substr(2, two - 2), from) && typeNamed(fn.substr(two + 1, fn.size() - two - 4), to) &&
+               (from.isFloating() || to.isFloating()) && from.base != to.base;
+    }
+
     // Warp shuffle: __shfl[_up|_down|_xor]_sync(mask, var, lane [, width]).
-    // Lowers to `shfl.sync.<mode>.b32 d, var, lane, <width>, mask` — the c operand
-    // carries the subwarp width (our interpreter's encoding). 32-bit values shuffle
-    // directly; 64-bit values (double / long) split into two .b32 shuffles.
+    // Lowers to `shfl.sync.<mode>.b32 d, var, lane, c, mask`; c holds the subwarp of
+    // `width` lanes as PTX wants it: the segment mask in bits 8-12 and, except for `up`,
+    // the last lane in bits 0-4. 32-bit values shuffle directly; 64-bit values (double / long) split into two .b32 shuffles.
     Val emitShfl(const Expr& e) {
         const std::string& fn = e.str;
         if (e.args.size() < 3 || e.args.size() > 4) { fail("'" + fn + "' expects (mask, var, lane[, width])"); return {}; }
@@ -1744,7 +1777,7 @@ struct Codegen {
         }
         const char* mode = fn == "__shfl_sync" ? "idx" : fn == "__shfl_up_sync" ? "up" :
                            fn == "__shfl_down_sync" ? "down" : "bfly";
-        const std::string wc = std::to_string(width);
+        const std::string wc = std::to_string(((32 - width) << 8) | (fn == "__shfl_up_sync" ? 0 : width - 1));
         auto shfl32 = [&](const std::string& dst, const std::string& srcReg) {
             emit("shfl.sync." + std::string(mode) + ".b32 " + dst + ", " + srcReg + ", " +
                  lane.reg + ", " + wc + ", " + mask.reg + ";");
@@ -2068,6 +2101,23 @@ struct Codegen {
                 return {d, ft};
             }
         }
+        // ── Conversions with a rounding mode ──
+        {
+            Type from, to; char m = 0;
+            if (recognizeConversion(fn, from, to, m)) {
+                if (e.args.size() != 1) { fail("'" + fn + "' expects 1 argument"); return {}; }
+                Val a = coerce(emitExpr(*e.args[0]), from); if (failed) return {};
+                auto name = [](const Type& t) {
+                    const bool wide = t.base == Type::Long || t.base == Type::Double;
+                    return std::string(t.isFloating() ? "f" : t.isUnsigned ? "u" : "s") + (wide ? "64" : "32");
+                };
+                std::string d = fresh(classOf(to)), rnd = m == 'n' ? ".rn" : m == 'z' ? ".rz" : m == 'u' ? ".rp" : ".rm";
+                if (!to.isFloating()) rnd += "i";                              // to an integral value
+                else if (to.base == Type::Double && from.base != Type::Long) rnd.clear();   // exact
+                emit("cvt" + rnd + "." + name(to) + "." + name(from) + " " + d + ", " + a.reg + ";");
+                return {d, to};
+            }
+        }
         // ── Half arithmetic: compute in float, result __half (or bool for cmp) ──
         if (e.args.size() == 2 &&
             (fn == "__hadd" || fn == "__hsub" || fn == "__hmul" || fn == "__hdiv" ||
@@ -2292,30 +2342,6 @@ struct Codegen {
                 Val a = emitExpr(*e.args[0]); if (failed) return {};   // operand is __half
                 std::string d = fresh(RC::F32);
                 emit("cvt.f32.f16 " + d + ", " + a.reg + ";");
-                return {d, floatType()};
-            }
-            // Rounding-mode conversions f32 -> int32 (rn=nearest, rz=toward-zero,
-            // ru=+inf, rd=-inf) — these VALUE conversions differ from the bit
-            // reinterprets above.
-            if (fn == "__float2int_rn"  || fn == "__float2int_rz"  ||
-                fn == "__float2int_ru"  || fn == "__float2int_rd"  ||
-                fn == "__float2uint_rn" || fn == "__float2uint_rz" ||
-                fn == "__float2uint_ru" || fn == "__float2uint_rd") {
-                const bool uns = (fn.find("uint") != std::string::npos);
-                const char m = fn.back();       // n / z / u / d
-                const std::string rnd = (m == 'n') ? "rni" : (m == 'z') ? "rzi"
-                                      : (m == 'u') ? "rpi" : "rmi";
-                Val a = coerce(emitExpr(*e.args[0]), floatType()); if (failed) return {};
-                std::string d = fresh(RC::R32);
-                emit("cvt." + rnd + "." + std::string(uns ? "u32" : "s32") + ".f32 " + d + ", " + a.reg + ";");
-                return {d, intType()};
-            }
-            // int32/uint32 -> f32 (round to nearest even).
-            if (fn == "__int2float_rn" || fn == "__uint2float_rn") {
-                const bool uns = (fn.find("uint") != std::string::npos);
-                Val a = coerce(emitExpr(*e.args[0]), intType()); if (failed) return {};
-                std::string d = fresh(RC::F32);
-                emit("cvt.rn.f32." + std::string(uns ? "u32" : "s32") + " " + d + ", " + a.reg + ";");
                 return {d, floatType()};
             }
             // Round-to-integer-in-float. cvt rounding modes: .rmi=floor, .rpi=ceil,
@@ -2565,13 +2591,15 @@ struct Codegen {
             Val b = emitExpr(*cond.args[1]); if (failed) return;
             Type ct = promote(a.type, b.type);
             a = coerce(a, ct); b = coerce(b, ct);
-            // Inverted predicate → branch when the original condition is false.
+            // Inverted predicate → branch when the original condition is false. With a NaN
+            // every comparison but != is false, so the inverted ones are the unordered ones.
             const std::string& o = cond.str;
             const char* inv = o == "<" ? "ge" : o == "<=" ? "gt" : o == ">" ? "le" :
                               o == ">=" ? "lt" : o == "==" ? "ne" : "eq";
+            const std::string un = ct.isFloating() && o != "!=" ? "u" : "";
             const std::string suf = cmpSuffix(ct, o);
             std::string p = fresh(RC::Pred);
-            emit("setp." + std::string(inv) + "." + suf + " " + p + ", " + a.reg + ", " + b.reg + ";");
+            emit("setp." + (un.empty() ? inv : std::string(inv) + un) + "." + suf + " " + p + ", " + a.reg + ", " + b.reg + ";");
             emit("@" + p + " bra " + lbl + ";");
             return;
         }

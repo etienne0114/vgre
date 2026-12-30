@@ -1,4 +1,5 @@
 #include "vgre/core/scheduler.h"
+#include "vgre/core/virtual_gpu_device.h"   // resolveStream
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
 #include "vgre/common/logger.h"
 #include "vgre/api/vgre_c_api.h"
@@ -17,6 +18,7 @@ extern thread_local const void *t_streamQueue;
 bool Scheduler::onWorkerThread() { return t_workerIdx >= 0; }
 
 VGREResult Scheduler::waitStream(StreamId stream) {
+  stream = resolveStream(stream);
   VGRE_LOG_DEBUG("Scheduler", "Waiting for stream " + std::to_string(stream));
   std::shared_ptr<StreamQueue> sq;
   {
@@ -40,7 +42,13 @@ VGREResult Scheduler::waitStream(StreamId stream) {
   return VGREResult::SUCCESS;
 }
 
+void Scheduler::releaseStream(StreamId stream) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  streamQueues_.erase(stream);
+}
+
 bool Scheduler::isStreamIdle(StreamId stream) const {
+  stream = resolveStream(stream);
   std::shared_ptr<StreamQueue> sq;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -185,6 +193,7 @@ uint64_t Scheduler::getCompletedTasks() const { return completed_.load(); }
 uint64_t Scheduler::getPendingTasks() const { return pending_.load(); }
 
 void Scheduler::updateStreamPriority(StreamId stream, int newPriority) {
+  stream = resolveStream(stream);
   std::lock_guard<std::mutex> lock(mutex_);
   queue_.updatePriority(stream, newPriority);
   for (auto& [node, heap] : numaQueues_)

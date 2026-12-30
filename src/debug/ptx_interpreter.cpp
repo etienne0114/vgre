@@ -1,23 +1,24 @@
-// PTX single-step interpreter — see include/vgre/debug/ptx_interpreter.h.
+// PTX interpreter — see include/vgre/debug/ptx_interpreter.h.
 
 #include "vgre/debug/ptx_interpreter.h"
 
+#include "ptx_program.h"
 #include "vgre/common/atomic_rmw.h"
+#include "vgre/common/device_printf.h"
+#include "vgre/compiler/cpu_cuda_intrinsics.h"   // __mul64hi / __umul64hi
 #include "vgre/core/texture_manager.h"
-#include "vgre/common/device_printf.h"   // shared sampler for vgretex*/vgresurf* ops
-#include "vgre/xla/half.h"   // f16<->f32 codec (header-only, dependency-free)
-#include "vgre/compiler/cpu_cuda_intrinsics.h"   // __mul64hi/__umul64hi (64-bit high multiply)
+#include "vgre/xla/half.h"                       // f16 / bf16 codecs
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
+#include <cfenv>
+#include <cfloat>
+#include <chrono>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
@@ -41,66 +42,6 @@ namespace debug {
 
 namespace {
 
-std::string trim(const std::string& s) {
-    size_t a = s.find_first_not_of(" \t\r\n");
-    if (a == std::string::npos) return "";
-    size_t b = s.find_last_not_of(" \t\r\n");
-    return s.substr(a, b - a + 1);
-}
-
-// Size in bytes of a PTX type suffix ("u32" → 4, "f64" → 8, …).
-int typeSize(const std::string& t) {
-    if (t.size() < 2) return 0;
-    if (t == "pred") return 1;
-    int bits = std::atoi(t.c_str() + 1);
-    return bits / 8;
-}
-
-bool isFloatType(const std::string& t) { return !t.empty() && t[0] == 'f'; }
-bool isSignedType(const std::string& t) { return !t.empty() && t[0] == 's'; }
-
-// Split "mad.lo.s32" → {"mad","lo","s32"}.
-std::vector<std::string> splitDots(const std::string& op) {
-    std::vector<std::string> out;
-    std::stringstream ss(op);
-    std::string part;
-    while (std::getline(ss, part, '.')) out.push_back(part);
-    return out;
-}
-
-// Last dotted component that looks like a type (s32/u64/f32/b16/pred).
-std::string lastType(const std::vector<std::string>& parts) {
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-        const std::string& p = *it;
-        if (p == "pred") return p;
-        if (p.size() >= 2 && (p[0] == 's' || p[0] == 'u' || p[0] == 'f' || p[0] == 'b') &&
-            std::isdigit((unsigned char)p[1]))
-            return p;
-    }
-    return "";
-}
-
-// Operand splitting: commas at bracket depth 0.
-std::vector<std::string> splitArgs(const std::string& s) {
-    std::vector<std::string> out;
-    int depth = 0;
-    std::string cur;
-    for (char c : s) {
-        if (c == '[' || c == '{' || c == '(') ++depth;
-        if (c == ']' || c == '}' || c == ')') --depth;
-        if (c == ',' && depth == 0) { out.push_back(trim(cur)); cur.clear(); }
-        else cur += c;
-    }
-    cur = trim(cur);
-    if (!cur.empty()) out.push_back(cur);
-    return out;
-}
-
-float  asF32(uint64_t v) { float f;  uint32_t u = (uint32_t)v; std::memcpy(&f, &u, 4); return f; }
-double asF64(uint64_t v) { double d; std::memcpy(&d, &v, 8); return d; }
-uint64_t fromF32(float f)  { uint32_t u; std::memcpy(&u, &f, 4); return u; }
-uint64_t fromF64(double d) { uint64_t u; std::memcpy(&u, &d, 8); return u; }
-
 // Portable population count / count-leading-zeros over the low `bits` of v (no
 // compiler builtins, so this stays correct on every toolchain the engine builds
 // with). clz of 0 is the full width (matches PTX clz.b{32,64}).
@@ -121,6 +62,12 @@ uint64_t brevBits(uint64_t v, int bits) {
     return r;
 }
 
+
+float  asF32(uint64_t v) { float f; const uint32_t u = (uint32_t)v; std::memcpy(&f, &u, 4); return f; }
+double asF64(uint64_t v) { double d; std::memcpy(&d, &v, 8); return d; }
+uint64_t fromF32(float f)  { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+uint64_t fromF64(double d) { uint64_t u; std::memcpy(&u, &d, 8); return u; }
+
 int64_t signExtend(uint64_t v, int bytes) {
     switch (bytes) {
         case 1: return (int8_t)v;
@@ -129,373 +76,624 @@ int64_t signExtend(uint64_t v, int bytes) {
         default: return (int64_t)v;
     }
 }
-uint64_t zeroExtend(uint64_t v, int bytes) {
-    switch (bytes) {
-        case 1: return v & 0xFFull;
-        case 2: return v & 0xFFFFull;
-        case 4: return v & 0xFFFFFFFFull;
-        default: return v;
+uint64_t zeroExtend(uint64_t v, int bytes) { return bytes >= 8 ? v : v & (((uint64_t)1 << (bytes * 8)) - 1); }
+// An integer operand of type ty, widened to 64 bits the way its signedness says.
+int64_t widened(uint64_t v, Ty ty) { return tySigned(ty) ? signExtend(v, tyBytes(ty)) : (int64_t)zeroExtend(v, tyBytes(ty)); }
+// What a register holds after a write of type ty. A narrow signed value fills a 32-bit
+// register, since a register can be wider than the instruction's type.
+uint64_t registerValue(uint64_t v, Ty ty) {
+    switch (ty) {
+        case Ty::Pred: return v != 0;
+        case Ty::S8: case Ty::S16: return (uint32_t)signExtend(v, tyBytes(ty));
+        default: return zeroExtend(v, tyBytes(ty));
     }
 }
 
-}  // namespace
-
-// ── Parsing ───────────────────────────────────────────────────────────────────
-
-PtxInterpreter::PtxInterpreter(const std::string& ptx, const std::string& entry) {
-    parse(ptx, entry);
+double toDouble(uint64_t v, Ty ty) {
+    switch (ty) {
+        case Ty::F64: return asF64(v);
+        case Ty::F16: return vgre::xla::f16_to_f32((uint16_t)v);
+        case Ty::BF16: return vgre::xla::bf16_to_f32((uint16_t)v);
+        default: return asF32(v);
+    }
+}
+uint64_t fromDouble(double d, Ty ty) {
+    switch (ty) {
+        case Ty::F64: return fromF64(d);
+        case Ty::F16: return vgre::xla::f32_to_f16((float)d);
+        case Ty::BF16: return vgre::xla::f32_to_bf16((float)d);
+        default: { volatile float f = (float)d; return fromF32(f); }   // in the rounding mode in force
+    }
 }
 
-void PtxInterpreter::parse(const std::string& ptx, const std::string& entry) {
-    std::string err;
-    if (!tryParse(ptx, entry, err)) throw std::runtime_error(err);
+// The host's rounding mode, for the lifetime of the object: .rz / .rm / .rp operations.
+class Rounding {
+public:
+    explicit Rounding(Rnd r) : old_(r == Rnd::None || r == Rnd::N ? -1 : std::fegetround()) {
+        if (old_ != -1) std::fesetround(r == Rnd::Z ? FE_TOWARDZERO : r == Rnd::M ? FE_DOWNWARD : FE_UPWARD);
+    }
+    ~Rounding() { if (old_ != -1) std::fesetround(old_); }
+private:
+    int old_;
+};
+
+double flushed(double x, Ty ty) { return ty == Ty::F32 && x != 0 && std::fabs(x) < (double)FLT_MIN ? std::copysign(0.0, x) : x; }
+double saturated(double x) { return x > 0 ? (x < 1 ? x : 1.0) : 0.0; }          // NaN → 0
+
+// min / max as PTX has them: a NaN loses (or wins, with .NaN), and -0 is below +0.
+double minMax(double a, double b, bool isMax, bool nanWins) {
+    if (std::isnan(a) || std::isnan(b)) return nanWins || (std::isnan(a) && std::isnan(b)) ? NAN : std::isnan(a) ? b : a;
+    if (a == b) return std::signbit(a) == isMax ? b : a;
+    return (a < b) == isMax ? b : a;
 }
 
-bool PtxInterpreter::tryParse(const std::string& ptx, const std::string& entry,
-                              std::string& err) {
-    // Locate ".entry <name>" (with or without .visible).
-    size_t ep = std::string::npos;
-    for (size_t at = ptx.find(".entry"); at != std::string::npos;
-         at = ptx.find(".entry", at + 6)) {
-        size_t ns = ptx.find_first_not_of(" \t\r\n", at + 6);
-        if (ns != std::string::npos && ptx.compare(ns, entry.size(), entry) == 0) {
-            char after = ns + entry.size() < ptx.size() ? ptx[ns + entry.size()] : ' ';
-            if (!std::isalnum((unsigned char)after) && after != '_') { ep = ns; break; }
+bool compareFloats(Cmp c, double a, double b) {
+    const bool nan = std::isnan(a) || std::isnan(b);
+    switch (c) {
+        case Cmp::Eq: return a == b;
+        case Cmp::Ne: return !nan && a != b;
+        case Cmp::Lt: return a < b;
+        case Cmp::Le: return a <= b;
+        case Cmp::Gt: return a > b;
+        case Cmp::Ge: return a >= b;
+        case Cmp::Equ: return nan || a == b;
+        case Cmp::Neu: return nan || a != b;
+        case Cmp::Ltu: return nan || a < b;
+        case Cmp::Leu: return nan || a <= b;
+        case Cmp::Gtu: return nan || a > b;
+        case Cmp::Geu: return nan || a >= b;
+        case Cmp::Num: return !nan;
+        case Cmp::Nan: return nan;
+    }
+    return false;
+}
+template <typename T> bool compareInts(Cmp c, T a, T b) {
+    switch (c) {
+        case Cmp::Eq: case Cmp::Equ: return a == b;
+        case Cmp::Ne: case Cmp::Neu: return a != b;
+        case Cmp::Lt: case Cmp::Ltu: return a < b;
+        case Cmp::Le: case Cmp::Leu: return a <= b;
+        case Cmp::Gt: case Cmp::Gtu: return a > b;
+        default: return a >= b;
+    }
+}
+bool combined(Bool op, bool a, bool b) { return op == Bool::And ? a && b : op == Bool::Or ? a || b : op == Bool::Xor ? a != b : a; }
+
+// One read-modify-write on memory other threads may be changing; returns the old bits.
+uint64_t readModifyWrite(void* p, const PtxOp& op, uint64_t v, uint64_t swap) {
+    namespace at = vgre::common;
+    const bool w8 = tyBytes(op.ty) == 8;
+    if (tyFloat(op.ty) && op.rmw == Rmw::Add) return w8 ? fromF64(at::atomicAddF64(p, asF64(v))) : fromF32(at::atomicAddF32(p, asF32(v)));
+    if ((op.rmw == Rmw::Min || op.rmw == Rmw::Max) && !tyFloat(op.ty)) {
+        const bool lo = op.rmw == Rmw::Min;
+        if (tySigned(op.ty))
+            return w8 ? (uint64_t)(lo ? at::atomicMinS64(p, (int64_t)v) : at::atomicMaxS64(p, (int64_t)v))
+                      : (uint64_t)(uint32_t)(lo ? at::atomicMinS32(p, (int32_t)v) : at::atomicMaxS32(p, (int32_t)v));
+        return w8 ? (lo ? at::atomicMinU64(p, v) : at::atomicMaxU64(p, v))
+                  : (lo ? at::atomicMinU32(p, (uint32_t)v) : at::atomicMaxU32(p, (uint32_t)v));
+    }
+    switch (op.rmw) {
+        case Rmw::Add:  return w8 ? at::atomicAddU64(p, v) : at::atomicAddU32(p, (uint32_t)v);
+        case Rmw::Exch: return w8 ? at::atomicExchU64(p, v) : at::atomicExchU32(p, (uint32_t)v);
+        case Rmw::Cas:  return w8 ? at::atomicCasU64(p, v, swap) : at::atomicCasU32(p, (uint32_t)v, (uint32_t)swap);
+        case Rmw::And:  return w8 ? at::atomicAndU64(p, v) : at::atomicAndU32(p, (uint32_t)v);
+        case Rmw::Or:   return w8 ? at::atomicOrU64(p, v) : at::atomicOrU32(p, (uint32_t)v);
+        case Rmw::Xor:  return w8 ? at::atomicXorU64(p, v) : at::atomicXorU32(p, (uint32_t)v);
+        default: break;
+    }
+    // inc, dec (they wrap at v) and floating-point min / max: a compare-and-swap loop.
+    uint64_t old = w8 ? at::atomicOrU64(p, 0) : at::atomicOrU32(p, 0);
+    v = zeroExtend(v, w8 ? 8 : 4);
+    while (true) {
+        uint64_t now;
+        if (op.rmw == Rmw::Inc) now = old >= v ? 0 : old + 1;
+        else if (op.rmw == Rmw::Dec) now = old == 0 || old > v ? v : old - 1;
+        else now = fromDouble(minMax(toDouble(old, op.ty), toDouble(v, op.ty), op.rmw == Rmw::Max, false), op.ty);
+        const uint64_t seen = w8 ? at::atomicCasU64(p, old, now) : at::atomicCasU32(p, (uint32_t)old, (uint32_t)now);
+        if (seen == old) return old;
+        old = seen;
+    }
+}
+
+// The fields of the packed 2 × 16-bit types.
+uint64_t eachHalf(uint64_t a, uint64_t b, uint64_t c, uint64_t (*f)(uint64_t, uint64_t, uint64_t, const PtxOp&, Ty), const PtxOp& op, Ty half) {
+    const uint64_t lo = f(a & 0xffff, b & 0xffff, c & 0xffff, op, half) & 0xffff;
+    return lo | (f((a >> 16) & 0xffff, (b >> 16) & 0xffff, (c >> 16) & 0xffff, op, half) & 0xffff) << 16;
+}
+
+uint64_t floatArithmetic(uint64_t ua, uint64_t ub, uint64_t uc, const PtxOp& op, Ty ty) {
+    double a = toDouble(ua, ty), b = toDouble(ub, ty), c = toDouble(uc, ty);
+    if (op.flags & kFtz) { a = flushed(a, ty); b = flushed(b, ty); c = flushed(c, ty); }
+    double r = 0;
+    {
+        const Rounding mode(op.rnd);
+        // volatile: neither computed ahead of the change of mode nor folded
+        volatile double x = a, y = b, z = c, w = 0;
+        switch (op.op) {
+            case Op::Add: w = x + y; break;
+            case Op::Sub: w = x - y; break;
+            case Op::Mul: w = x * y; break;
+            case Op::Div: w = x / y; break;
+            case Op::Mad:
+                if (ty == Ty::F32 && (op.rnd == Rnd::None || op.rnd == Rnd::N)) w = std::fmaf((float)a, (float)b, (float)c);
+                else w = std::fma(x, y, z);
+                break;
+            case Op::Sqrt: w = std::sqrt(x); break;
+            case Op::Rcp: w = 1.0 / x; break;
+            case Op::Rsqrt: w = 1.0 / std::sqrt(x); break;
+            case Op::Min: w = (op.flags & kAbsMode) ? minMax(std::fabs(a), std::fabs(b), false, op.flags & kNanMode) : minMax(a, b, false, op.flags & kNanMode); break;
+            case Op::Max: w = (op.flags & kAbsMode) ? minMax(std::fabs(a), std::fabs(b), true, op.flags & kNanMode) : minMax(a, b, true, op.flags & kNanMode); break;
+            case Op::Ex2: w = std::exp2(a); break;
+            case Op::Lg2: w = std::log2(a); break;
+            case Op::Sin: w = std::sin(a); break;
+            case Op::Cos: w = std::cos(a); break;
+            case Op::Tanh: w = std::tanh(a); break;
+            case Op::Atan: w = std::atan(a); break;
+            case Op::Asin: w = std::asin(a); break;
+            case Op::Acos: w = std::acos(a); break;
+            case Op::Cbrt: w = std::cbrt(a); break;
+            case Op::Erf: w = std::erf(a); break;
+            case Op::Atan2: w = std::atan2(a, b); break;
+            default: break;
+        }
+        r = w;
+        if (!(op.flags & (kSat | kFtz | kRelu))) {
+            const uint64_t out = fromDouble(r, ty);
+            // rcp / rsqrt.approx.ftz.f64 give the upper word only (their ftz is mandatory)
+            return out;
+        }
+        r = toDouble(fromDouble(r, ty), ty);
+    }
+    if (op.flags & kSat) r = saturated(r);
+    if ((op.flags & kRelu) && !(r > 0)) r = std::isnan(r) ? r : 0;
+    if (op.flags & kFtz) r = flushed(r, ty);
+    uint64_t out = fromDouble(r, ty);
+    if (ty == Ty::F64 && (op.flags & kApprox) && (op.op == Op::Rcp || op.op == Op::Rsqrt)) out &= 0xffffffff00000000ull;
+    return out;
+}
+uint64_t halfInt(uint64_t a, uint64_t b, uint64_t, const PtxOp& op, Ty ty) {
+    const int64_t x = widened(a, ty), y = widened(b, ty);
+    switch (op.op) {
+        case Op::Add: return (uint64_t)(x + y);
+        case Op::Sub: return (uint64_t)(x - y);
+        case Op::Mul: return (uint64_t)(x * y);
+        case Op::Min: return (uint64_t)std::min(x, y);
+        case Op::Max: return (uint64_t)std::max(x, y);
+        case Op::Neg: return (uint64_t)-x;
+        case Op::Abs: return (uint64_t)(x < 0 ? -x : x);
+        default: return 0;
+    }
+}
+
+// The integer add / sub / mul / mad family, with the carry the .cc forms chain.
+uint64_t integerArithmetic(uint64_t ua, uint64_t ub, uint64_t uc, const PtxOp& op, bool& carry) {
+    const int size = tyBytes(op.ty), bits = size * 8;
+    const bool sgn = tySigned(op.ty);
+    const int64_t a = widened(ua, op.ty), b = widened(ub, op.ty);
+    auto sum = [&](uint64_t x, uint64_t y) {                     // x + y [+ carry], leaving the carry
+        x = zeroExtend(x, size); y = zeroExtend(y, size);
+        const uint64_t in = (op.flags & kCcIn) && carry, r = x + y + in;
+        if (op.flags & kCcOut) carry = size == 8 ? r < x || (in && r == x) : (r >> bits) != 0;
+        return r;
+    };
+    auto clamped = [&](int64_t r) { return (uint64_t)std::max<int64_t>(INT32_MIN, std::min<int64_t>(INT32_MAX, r)); };
+    auto product = [&]() -> uint64_t {
+        if (!(op.flags & kHi)) return (uint64_t)a * (uint64_t)b;
+        if (size == 8) return sgn ? (uint64_t)vgre_cuda::__mul64hi(a, b) : vgre_cuda::__umul64hi((uint64_t)a, (uint64_t)b);
+        return sgn ? (uint64_t)((a * b) >> bits) : ((uint64_t)a * (uint64_t)b) >> bits;
+    };
+    switch (op.op) {
+        case Op::Add: return (op.flags & kSat) ? clamped(a + b) : sum(ua, ub);
+        case Op::Sub: {
+            if (op.flags & kSat) return clamped(a - b);
+            const uint64_t x = zeroExtend(ua, size), y = zeroExtend(ub, size), in = (op.flags & kCcIn) && carry;
+            if (op.flags & kCcOut) carry = x < y || (in && x == y);  // the borrow
+            return x - y - in;
+        }
+        case Op::Mul: return (op.flags & kWide) ? (uint64_t)a * (uint64_t)b : product();
+        case Op::Mad:
+            if (op.flags & kWide) return (uint64_t)a * (uint64_t)b + uc;   // c is as wide as the result
+            if (op.flags & kSat) return clamped((int64_t)product() + widened(uc, op.ty));
+            return sum(product(), uc);
+        case Op::Div:                                                // a zero divisor does not trap
+            if (zeroExtend(ub, size) == 0) return ~0ull;
+            if (sgn) return b == -1 ? (uint64_t)0 - (uint64_t)a : (uint64_t)(a / b);
+            return (uint64_t)a / (uint64_t)b;
+        case Op::Rem:
+            if (zeroExtend(ub, size) == 0) return ua;
+            if (sgn) return b == -1 ? 0 : (uint64_t)(a % b);
+            return (uint64_t)a % (uint64_t)b;
+        case Op::Min: case Op::Max: {
+            const bool less = sgn ? a < b : (uint64_t)a < (uint64_t)b;
+            const int64_t r = less == (op.op == Op::Min) ? a : b;
+            return (op.flags & kRelu) && sgn && r < 0 ? 0 : (uint64_t)r;
+        }
+        case Op::Sad: return uc + (uint64_t)((sgn ? a < b : (uint64_t)a < (uint64_t)b) ? b - a : a - b);
+        default: return 0;
+    }
+}
+
+uint32_t videoResult(const PtxOp& op, uint32_t a, uint32_t b, uint32_t c) {
+    const PtxVideo& v = op.video;
+    const uint64_t both = (uint64_t)b << 32 | a;
+    const auto part = [&](int from, int bits, bool sgn) {
+        const int64_t raw = (int64_t)(both >> (8 * from)) & (((int64_t)1 << bits) - 1);
+        return sgn && (raw >> (bits - 1)) ? raw - ((int64_t)1 << bits) : raw;
+    };
+    const int width = v.lanes == 1 ? v.dBits : 32 / v.lanes;
+    const int64_t lo = v.dSigned ? -((int64_t)1 << (width - 1)) : 0, hi = ((int64_t)1 << (v.dSigned ? width - 1 : width)) - 1;
+    uint32_t out = v.lanes == 1 ? 0 : c;
+    int64_t sum = 0;
+    for (int i = 0; i < v.lanes; ++i) {
+        if (v.lanes > 1 && !(v.mask >> i & 1)) continue;
+        const int64_t x = part(v.aFrom[i], v.aBits, v.aSigned), y = part(v.bFrom[i], v.bBits, v.bSigned);
+        int64_t r = 0;
+        switch (v.op) {
+            case VideoOp::Add: r = x + y; break;
+            case VideoOp::Sub: r = x - y; break;
+            case VideoOp::AbsDiff: r = x > y ? x - y : y - x; break;
+            case VideoOp::Avrg: r = (x + y + (x + y >= 0)) >> 1; break;
+            case VideoOp::Min: r = std::min(x, y); break;
+            case VideoOp::Max: r = std::max(x, y); break;
+            case VideoOp::Shl: case VideoOp::Shr: {
+                const uint32_t n = v.clamp ? (uint32_t)std::min<uint64_t>((uint64_t)y & 0xffffffffu, 32) : (uint32_t)y & 31;
+                r = v.op == VideoOp::Shl ? (int64_t)((uint64_t)x << n) : x >> n;
+                break;
+            }
+            case VideoOp::Mad: {
+                const int64_t third = v.dSigned || v.aSigned || v.bSigned ? (int64_t)(int32_t)c : (int64_t)c;
+                const int64_t product = (int64_t)((uint64_t)x * (uint64_t)y);
+                r = (int64_t)((v.negA != v.negB ? 0 - (uint64_t)product : (uint64_t)product) + (uint64_t)(v.negC ? -third : third) + v.plusOne);
+                r = v.dSigned || v.aSigned || v.bSigned ? r >> v.shift : (int64_t)((uint64_t)r >> v.shift);
+                break;
+            }
+            case VideoOp::Set: {
+                const Cmp k = op.cmp;
+                r = k == Cmp::Eq ? x == y : k == Cmp::Ne ? x != y : k == Cmp::Lt ? x < y : k == Cmp::Le ? x <= y : k == Cmp::Gt ? x > y : x >= y;
+                break;
+            }
+        }
+        if (v.sat) r = std::min(hi, std::max(lo, r));
+        if (v.lanes == 1) { out = (uint32_t)r; break; }
+        const uint32_t keep = ((1u << width) - 1) << (i * width);
+        out = (out & ~keep) | ((uint32_t)r << (i * width) & keep);
+        sum += v.dSigned || v.op == VideoOp::Set ? r : (int64_t)((uint64_t)r & ((1ull << width) - 1));
+    }
+    if (v.lanes > 1) return v.second == PtxVideo::Sum ? c + (uint32_t)sum : out;
+    if (v.mask) {                                                     // into a byte or a half of c
+        const uint32_t at = 8u * (uint32_t)(v.mask - 1), keep = (uint32_t)((1ull << width) - 1) << at;
+        return (c & ~keep) | (out << at & keep);
+    }
+    switch (v.second) {
+        case PtxVideo::Sum: return out + c;
+        case PtxVideo::Least: return v.dSigned ? (uint32_t)std::min((int32_t)out, (int32_t)c) : std::min(out, c);
+        case PtxVideo::Greatest: return v.dSigned ? (uint32_t)std::max((int32_t)out, (int32_t)c) : std::max(out, c);
+        default: return out;
+    }
+}
+
+uint64_t convert(uint64_t raw, const PtxOp& op) {
+    const Ty to = op.ty, from = op.ty2;
+    if (tyFloat(from)) {
+        double d = toDouble(raw, from);
+        if (op.flags & kFtz) d = flushed(d, from);
+        if (tyFloat(to)) {
+            if (op.flags & kInt) d = op.rnd == Rnd::M ? std::floor(d) : op.rnd == Rnd::P ? std::ceil(d) : op.rnd == Rnd::Z ? std::trunc(d) : std::nearbyint(d);
+            uint64_t out;
+            {
+                const Rounding mode((op.flags & kInt) ? Rnd::None : op.rnd);
+                volatile double v = d;
+                out = fromDouble(v, to);
+            }
+            if (op.flags & (kSat | kFtz)) {
+                double r = toDouble(out, to);
+                if (op.flags & kSat) r = saturated(r);
+                if (op.flags & kFtz) r = flushed(r, to);
+                out = fromDouble(r, to);
+            }
+            return out;
+        }
+        // To an integer: rounded as asked, then clamped to the type's range; NaN is 0.
+        const double r = op.rnd == Rnd::N ? std::nearbyint(d) : op.rnd == Rnd::M ? std::floor(d) : op.rnd == Rnd::P ? std::ceil(d) : std::trunc(d);
+        const int bits = tyBytes(to) * 8;
+        if (std::isnan(r)) return 0;
+        if (tySigned(to)) {
+            const int64_t hi = bits >= 64 ? INT64_MAX : ((int64_t)1 << (bits - 1)) - 1, lo = -hi - 1;
+            return (uint64_t)(r >= (double)hi ? hi : r <= (double)lo ? lo : (int64_t)r);
+        }
+        const uint64_t hi = bits >= 64 ? UINT64_MAX : ((uint64_t)1 << bits) - 1;
+        return r <= 0 ? 0 : r >= (double)hi ? hi : (uint64_t)r;
+    }
+    const int64_t v = widened(raw, from);
+    if (tyFloat(to)) {
+        const Rounding mode(op.rnd);
+        const bool sgn = tySigned(from);
+        volatile int64_t s = v;
+        volatile uint64_t u = (uint64_t)v;
+        uint64_t out;
+        if (to == Ty::F64) { volatile double d = sgn ? (double)s : (double)u; out = fromF64(d); }
+        else { volatile float f = sgn ? (float)s : (float)u; out = to == Ty::F32 ? fromF32(f) : fromDouble(f, to); }
+        return (op.flags & kSat) ? fromDouble(saturated(toDouble(out, to)), to) : out;
+    }
+    if (op.flags & kSat) {
+        const int bits = tyBytes(to) * 8;
+        if (tySigned(to)) {
+            const int64_t hi = bits >= 64 ? INT64_MAX : ((int64_t)1 << (bits - 1)) - 1, lo = -hi - 1;
+            if (!tySigned(from)) return (uint64_t)v > (uint64_t)hi ? (uint64_t)hi : (uint64_t)v;
+            return (uint64_t)std::max(lo, std::min(hi, v));
+        }
+        const uint64_t hi = bits >= 64 ? UINT64_MAX : ((uint64_t)1 << bits) - 1;
+        if (tySigned(from) && v < 0) return 0;
+        return std::min((uint64_t)v, hi);
+    }
+    return (uint64_t)v;
+}
+
+// Permutes the 8 bytes of b:a.
+uint64_t permuted(uint32_t a, uint32_t b, uint32_t c, int mode) {
+    int pick[4];
+    bool sign[4] = {false, false, false, false};
+    const int k = (int)(c & 3);
+    for (int i = 0; i < 4; ++i) {
+        switch (mode) {
+            case 1: pick[i] = i + k; break;                          // f4e
+            case 2: pick[i] = 4 + i - k; break;                      // b4e
+            case 3: pick[i] = k; break;                              // rc8
+            case 4: pick[i] = std::max(i, k); break;                 // ecl
+            case 5: pick[i] = std::min(i, k); break;                 // ecr
+            case 6: pick[i] = (k & 2) + (i & 1); break;              // rc16
+            default: pick[i] = (int)(c >> (4 * i)) & 7; sign[i] = (c >> (4 * i)) & 8; break;
         }
     }
-    if (ep == std::string::npos) {
-        err = "PTX kernel not found: " + entry;
+    const uint64_t both = ((uint64_t)b << 32) | a;
+    uint32_t r = 0;
+    for (int i = 0; i < 4; ++i) {
+        uint32_t byte = (uint32_t)(both >> (8 * pick[i])) & 0xff;
+        if (sign[i]) byte = byte & 0x80 ? 0xff : 0;
+        r |= byte << (8 * i);
+    }
+    return r;
+}
+
+uint64_t bitField(uint64_t a, uint32_t pos, uint32_t len, Ty ty) {
+    const uint32_t msb = (uint32_t)tyBytes(ty) * 8 - 1;
+    pos &= 0xff; len &= 0xff;
+    a = zeroExtend(a, tyBytes(ty));
+    const bool sign = tySigned(ty) && len != 0 && ((a >> std::min(pos + len - 1, msb)) & 1);
+    uint64_t d = 0;
+    for (uint32_t i = 0; i <= msb; ++i) d |= (uint64_t)(i < len && pos + i <= msb ? (a >> (pos + i)) & 1 : sign) << i;
+    return d;
+}
+
+uint32_t nthSet(uint32_t mask, uint32_t base, int32_t offset) {      // fns
+    int pos = (int)(base & 31), left = offset == 0 ? 0 : std::abs(offset) - 1;
+    const int step = offset == 0 ? 0 : offset > 0 ? 1 : -1;
+    for (; pos >= 0 && pos < 32; pos += step) {
+        if ((mask >> pos) & 1) { if (left == 0) return (uint32_t)pos; --left; }
+        if (step == 0) break;
+    }
+    return 0xffffffffu;
+}
+
+// Is [addr, addr+n) mapped (and writable when `write`)? Global loads and stores
+// — and debugger memory packets, which carry arbitrary addresses — must fail
+// cleanly rather than fault, like gdbserver's EFAULT. The ranges
+// found good are remembered per thread (and per direction) until the next launch, so a
+// kernel pays one probe per mapping, not per access.
+struct KnownRanges {
+    static constexpr int kCount = 8;
+    uint64_t lo[kCount] = {}, hi[kCount] = {};
+    int next = 0;
+    bool has(uint64_t a, size_t n) const {
+        for (int i = 0; i < kCount; ++i) if (a >= lo[i] && a + n <= hi[i]) return true;
         return false;
     }
-    kernel_.name = entry;
+    void add(uint64_t a, uint64_t b) { lo[next] = a; hi[next] = b; next = (next + 1) % kCount; }
+};
+thread_local KnownRanges knownRanges[2];
+void forgetRanges() { knownRanges[0] = KnownRanges(); knownRanges[1] = KnownRanges(); }
 
-    // Module-scope initialized byte data: `.global|.const [.align A] .b8|.u8
-    // name[N] = {v, v, …};` — nvcc emits printf format strings this way.
-    {
-        size_t at = 0;
-        while ((at = ptx.find('=', at)) != std::string::npos) {
-            const size_t lineStart = ptx.rfind('\n', at) == std::string::npos ? 0 : ptx.rfind('\n', at) + 1;
-            const std::string head = trim(ptx.substr(lineStart, at - lineStart));
-            ++at;
-            if (head.rfind(".global", 0) != 0 && head.rfind(".const", 0) != 0) continue;
-            if (head.find(".b8") == std::string::npos && head.find(".u8") == std::string::npos &&
-                head.find(".s8") == std::string::npos) continue;
-            const size_t lb = head.find('[');
-            if (lb == std::string::npos) continue;
-            size_t ns = head.find_last_of(" \t", lb);
-            const std::string name = head.substr(ns == std::string::npos ? 0 : ns + 1,
-                                                 lb - (ns == std::string::npos ? 0 : ns + 1));
-            const size_t open = ptx.find('{', at), close = ptx.find('}', at);
-            if (open == std::string::npos || close == std::string::npos || close < open) continue;
-            std::vector<uint8_t> bytes;
-            std::stringstream vs(ptx.substr(open + 1, close - open - 1));
-            std::string v;
-            while (std::getline(vs, v, ',')) {
-                v = trim(v);
-                if (!v.empty()) bytes.push_back((uint8_t)std::strtol(v.c_str(), nullptr, 0));
-            }
-            const int count = std::atoi(head.c_str() + lb + 1);
-            if (count > (int)bytes.size()) bytes.resize((size_t)count, 0);
-            kernel_.moduleData[name] = std::move(bytes);
-        }
+bool hostRangeOk(uint64_t addr, size_t n, bool write) {
+    if (!addr || n == 0 || addr + n < addr) return false;   // null or wraps the address space
+    if (knownRanges[write].has(addr, n)) return true;
+#if defined(__APPLE__)
+    // macOS's mincore() reports unmapped pages as merely non-resident, so ask the
+    // VM system for the regions and their protections instead.
+    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
+    while (cur < end) {
+        mach_vm_address_t a = cur;
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t object = MACH_PORT_NULL;
+        if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64,
+                           (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS)
+            return false;
+        if (a > cur) return false;                                  // a hole before the next region
+        if (!(info.protection & VM_PROT_READ)) return false;
+        if (write && !(info.protection & VM_PROT_WRITE)) return false;
+        if (!lo) lo = a;
+        hi = a + size;
+        cur = hi;
     }
-
-    // Parameters: "(.param .u64 name, .param .f32 name, …)".
-    size_t po = ptx.find('(', ep);
-    size_t body = ptx.find('{', ep);
-    if (body == std::string::npos) { err = "PTX: missing kernel body"; return false; }
-    int paramOff = 0;
-    if (po != std::string::npos && po < body) {
-        size_t pc = ptx.find(')', po);
-        for (const std::string& p : splitArgs(ptx.substr(po + 1, pc - po - 1))) {
-            // ".param .u64 x" or ".param .align 8 .b8 x[16]" (aggregate: treat as bytes)
-            std::stringstream ss(p);
-            std::string tok, type, name;
-            while (ss >> tok) {
-                if (tok == ".param" || tok == ".align") { if (tok == ".align") ss >> tok; continue; }
-                if (tok[0] == '.') type = tok.substr(1);
-                else name = tok;
-            }
-            int sz = typeSize(type);
-            size_t br = name.find('[');
-            if (br != std::string::npos) {           // byte-array param
-                sz *= std::atoi(name.c_str() + br + 1);
-                name = name.substr(0, br);
-            }
-            if (name.empty() || sz <= 0) { err = "PTX: bad param: " + p; return false; }
-            paramOff = (paramOff + sz - 1) / sz * sz;    // natural alignment
-            kernel_.params.push_back({name, sz, paramOff});
-            paramOff += sz;
+    knownRanges[write].add(lo, hi);
+    return true;
+#elif defined(__linux__)
+    static const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
+    const uint64_t first = addr / pg, last = (addr + n - 1) / pg;
+    if (last - first > (1u << 20)) return false;              // > 4 GiB in one access: refuse
+    std::vector<unsigned char> vec((size_t)(last - first + 1));
+    if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
+        return false;                                          // some page is unmapped
+    uint64_t good0 = first * pg, good1 = (last + 1) * pg;
+    if (write) {
+        // mincore says nothing about protection: a store also needs every page
+        // writable, which /proc/self/maps records (consulted once per range).
+        std::FILE* maps = std::fopen("/proc/self/maps", "r");
+        if (!maps) return false;
+        uint64_t cur = first * pg;
+        const uint64_t end = (last + 1) * pg;
+        char line[512];
+        while (cur < end && std::fgets(line, sizeof line, maps)) {
+            unsigned long long lo = 0, hi = 0;
+            char perms[8] = {0};
+            if (std::sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
+            if (hi <= cur || lo > cur) continue;               // maps is sorted by address
+            if (perms[1] != 'w') break;
+            good0 = std::min<uint64_t>(good0, lo);             // the whole mapping will do
+            good1 = std::max<uint64_t>(good1, hi);
+            cur = hi;
         }
+        std::fclose(maps);
+        if (cur < end) return false;
     }
-
-    // Body: match braces from `body`.
-    int depth = 0;
-    size_t end = body;
-    for (; end < ptx.size(); ++end) {
-        if (ptx[end] == '{') ++depth;
-        if (ptx[end] == '}') { if (--depth == 0) break; }
+    knownRanges[write].add(good0, good1);
+    return true;
+#elif defined(_WIN32)
+    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((LPCVOID)(uintptr_t)cur, &mbi, sizeof(mbi)) == 0) return false;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+        const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (write && !(mbi.Protect & writable)) return false;
+        const uint64_t rBase = (uint64_t)(uintptr_t)mbi.BaseAddress, rEnd = rBase + mbi.RegionSize;
+        if (!lo) lo = rBase;
+        hi = rEnd;
+        cur = rEnd;
     }
-    std::string src = ptx.substr(body + 1, end - body - 1);
+    knownRanges[write].add(lo, hi);
+    return true;
+#else
+    (void)write;
+    return true;
+#endif
+}
+}  // namespace
 
-    // Line-by-line: declarations, labels, instructions.
-    std::istringstream lines(src);
-    std::string raw;
-    int lineNo = 0;
-    std::set<std::string> regSeen;
-    auto declReg = [&](const std::string& name) {
-        if (regSeen.insert(name).second) regNames_.push_back(name);
-    };
-    std::string pendingCall;   // nvcc spreads `call … ( a, b );` over several lines
-    while (std::getline(lines, raw)) {
-        ++lineNo;
-        size_t cm = raw.find("//");
-        if (cm != std::string::npos) raw = raw.substr(0, cm);
-        std::string line = trim(raw);
-        if (line.empty()) continue;
-        if (!pendingCall.empty() || line.rfind("call", 0) == 0) {
-            pendingCall += (pendingCall.empty() ? "" : " ") + line;
-            if (line.find(';') == std::string::npos) continue;
-            line = pendingCall;
-            pendingCall.clear();
-        }
-
-        // Labels (possibly followed by an instruction on the same line).
-        while (true) {
-            size_t col = line.find(':');
-            if (col == std::string::npos) break;
-            std::string lbl = trim(line.substr(0, col));
-            bool plain = !lbl.empty();
-            for (char c : lbl)
-                if (!std::isalnum((unsigned char)c) && c != '_' && c != '$') plain = false;
-            if (!plain) break;
-            kernel_.labels[lbl] = (int)kernel_.code.size();
-            line = trim(line.substr(col + 1));
-        }
-        if (line.empty()) continue;
-        // Call-sequence scopes `{ … }` only delimit `.param` declarations.
-        while (!line.empty() && (line[0] == '{' || line[0] == '}')) line = trim(line.substr(1));
-        if (line.empty()) continue;
-
-        if (line[0] == '.') {
-            // ".reg .f32 %f<4>;" | ".reg .u32 %r0;" | ".shared .align 4 .b8 s[128];"
-            std::string decl = line;
-            if (!decl.empty() && decl.back() == ';') decl.pop_back();
-            std::stringstream ss(decl);
-            std::string kind; ss >> kind;
-            if (kind == ".reg") {
-                std::string type, name; ss >> type >> name;
-                size_t lt = name.find('<');
-                if (lt != std::string::npos) {
-                    int n = std::atoi(name.c_str() + lt + 1);
-                    std::string base = name.substr(0, lt);
-                    for (int i = 0; i < n; ++i) declReg(base + std::to_string(i));
-                } else declReg(name);
-            } else if (kind == ".extern") {
-                // ".extern .shared .align A .b8 name[];" — dynamic `extern
-                // __shared__`, sized by the launch. All such arrays alias the
-                // region immediately after the static shared area (base offset =
-                // the static shared byte count).
-                std::string tok, name; bool isShared = false;
-                while (ss >> tok) {
-                    if (tok == ".shared") { isShared = true; continue; }
-                    if (tok == ".align") { ss >> tok; continue; }
-                    if (!tok.empty() && tok[0] != '.') name = tok;
-                }
-                if (isShared && !name.empty()) {
-                    size_t br = name.find('[');
-                    if (br != std::string::npos) name = name.substr(0, br);
-                    kernel_.sharedVars[name] = kernel_.sharedBytes;   // dynamic base
-                }
-            } else if (kind == ".shared") {
-                std::string tok, type, name;
-                while (ss >> tok) {
-                    if (tok == ".align") { ss >> tok; continue; }
-                    if (tok[0] == '.') type = tok.substr(1);
-                    else name = tok;
-                }
-                size_t br = name.find('[');
-                int count = 1;
-                if (br != std::string::npos) {
-                    count = std::atoi(name.c_str() + br + 1);
-                    name = name.substr(0, br);
-                }
-                int bytes = typeSize(type) * count;
-                kernel_.sharedBytes = (kernel_.sharedBytes + 15) / 16 * 16;
-                kernel_.sharedVars[name] = kernel_.sharedBytes;
-                kernel_.sharedBytes += bytes;
-            } else if (kind == ".param") {
-                // Call-frame parameter: `.param .b64 param0;` (ABI call sequence).
-                std::string tok, type, name;
-                while (ss >> tok) {
-                    if (tok == ".align") { ss >> tok; continue; }
-                    if (tok[0] == '.') type = tok.substr(1);
-                    else name = tok;
-                }
-                int count = 1;
-                size_t br = name.find('[');
-                if (br != std::string::npos) { count = std::atoi(name.c_str() + br + 1); name = name.substr(0, br); }
-                const int bytes = typeSize(type) * count;
-                if (!name.empty() && bytes > 0) kernel_.callParams[name] = bytes;
-            } else if (kind == ".local") {
-                std::string tok, type, name;
-                while (ss >> tok) {
-                    if (tok == ".align") { ss >> tok; continue; }
-                    if (tok[0] == '.') type = tok.substr(1);
-                    else name = tok;
-                }
-                size_t br = name.find('[');
-                int count = 1;
-                if (br != std::string::npos) {
-                    count = std::atoi(name.c_str() + br + 1);
-                    name = name.substr(0, br);
-                }
-                int bytes = typeSize(type) * count;
-                kernel_.localBytes = (kernel_.localBytes + 15) / 16 * 16;
-                kernel_.localVars[name] = kernel_.localBytes;
-                kernel_.localBytes += bytes;
-            }
-            // .local/.maxntid/… are accepted and ignored for execution.
-            continue;
-        }
-
-        // One or more instructions separated by ';'.
-        std::stringstream stmts(line);
-        std::string stmt;
-        while (std::getline(stmts, stmt, ';')) {
-            stmt = trim(stmt);
-            if (stmt.empty()) continue;
-            PtxInstr ins;
-            ins.line = lineNo;
-            ins.text = stmt;
-            if (stmt[0] == '@') {
-                size_t sp = stmt.find_first_of(" \t");
-                std::string p = stmt.substr(1, sp - 1);
-                if (!p.empty() && p[0] == '!') { ins.predNeg = true; p = p.substr(1); }
-                ins.pred = p;
-                stmt = trim(stmt.substr(sp + 1));
-            }
-            size_t sp = stmt.find_first_of(" \t");
-            ins.op = (sp == std::string::npos) ? stmt : stmt.substr(0, sp);
-            if (sp != std::string::npos) ins.args = splitArgs(trim(stmt.substr(sp + 1)));
-            kernel_.code.push_back(std::move(ins));
-        }
-    }
-    if (kernel_.code.empty()) { err = "PTX: empty kernel body"; return false; }
+bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
+    if (!hostRangeOk(addr, n, false)) return false;
+    std::memcpy(dst, (const void*)(uintptr_t)addr, n);
     return true;
 }
 
-// ── Launch / scheduling ───────────────────────────────────────────────────────
+bool PtxInterpreter::writeGlobal(uint64_t addr, const void* src, size_t n) {
+    if (!hostRangeOk(addr, n, true)) return false;
+    std::memcpy((void*)(uintptr_t)addr, src, n);
+    return true;
+}
+
+// ── Preparing and launching ───────────────────────────────────────────────────
+
+PtxInterpreter::PtxInterpreter(std::shared_ptr<const PtxKernel> kernel) : kernel_(std::move(kernel)), program_(kernel_->program.get()) {}
+
+PtxInterpreter::PtxInterpreter(const std::string& ptx, const std::string& entry) {
+    std::string err;
+    kernel_ = prepare(ptx, entry, err);
+    if (!kernel_) throw std::runtime_error(err);
+    program_ = kernel_->program.get();
+}
+
+std::shared_ptr<const PtxKernel> PtxInterpreter::prepare(const std::string& ptx, const std::string& entry,
+                                                         std::string& err) noexcept {
+    try {
+        const std::shared_ptr<PtxModule> module = PtxModule::load(ptx, &err);
+        if (!module) return nullptr;
+        auto kernel = std::make_shared<PtxKernel>();
+        if (!decodePtx(module, entry, *kernel, err)) return nullptr;
+        return kernel;
+    } catch (...) {
+        err = "PTX: out of memory";
+        return nullptr;
+    }
+}
+
+bool PtxInterpreter::describe(const std::string& ptx, const std::string& entry, PtxKernelFacts& facts) noexcept {
+    try {
+        std::string err;
+        const std::shared_ptr<const PtxKernel> kernel = prepare(ptx, entry, err);
+        if (!kernel) return false;
+        const PtxProgram& program = *kernel->program;
+        facts = PtxKernelFacts();
+        facts.smVersion = program.module->smVersion();
+        facts.sharedBytes = (size_t)program.sharedBytes;
+        facts.localBytes = program.frameLocalBytes;
+        for (const auto& v : program.module->variables()) if (v->constant) facts.constBytes += v->size;
+        for (const PtxFunctionCode& f : program.functions)
+            for (size_t i = 0; i < f.regNames.size(); ++i)
+                if (!f.regPred[i]) facts.registers += f.regWide[i] ? 2 : 1;
+        const std::string& d = program.module->function(entry)->directives;
+        for (const char* word : {".maxntid", ".reqntid"}) {
+            const size_t at = d.find(word);
+            if (at == std::string::npos) continue;
+            int n[3] = {1, 1, 1};
+            const char* p = d.c_str() + at + 8;
+            for (int k = 0; k < 3; ++k) {
+                char* end = nullptr;
+                n[k] = (int)std::strtol(p, &end, 10);
+                while (*end == ' ' || *end == '\t') ++end;
+                if (*end != ',') { for (int j = k + 1; j < 3; ++j) n[j] = 1; break; }
+                p = end + 1;
+            }
+            facts.maxThreads = n[0] * n[1] * n[2];
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool PtxInterpreter::runKernelRange(const std::shared_ptr<const PtxKernel>& kernel, const Dim3& grid, const Dim3& block,
+                                    void* const* args, int numArgs, int ctaBegin, int ctaEnd,
+                                    size_t dynSharedBytes, std::string& err) noexcept {
+    try {
+        PtxInterpreter in(kernel);
+        in.setDynamicSharedBytes(dynSharedBytes);
+        const bool ok = in.runCtaRange(grid, block, args, numArgs, ctaBegin, ctaEnd);
+        if (!ok) err = in.error_;
+        return ok;
+    } catch (...) {
+        err = "PTX: out of memory";
+        return false;
+    }
+}
 
 void PtxInterpreter::launch(int gridX, int blockX, void* const* args, int numArgs) {
-    // 1D convenience: {gridX,1,1} × {blockX,1,1}.
     launch(Dim3{gridX, 1, 1}, Dim3{blockX, 1, 1}, args, numArgs);
 }
 
-void PtxInterpreter::setupLaunch(const Dim3& grid, const Dim3& block, void* const* args, int numArgs) {
-    if (grid.x <= 0 || grid.y <= 0 || grid.z <= 0 ||
-        block.x <= 0 || block.y <= 0 || block.z <= 0)
-        throw std::runtime_error("PTX: bad launch config");
-    if (numArgs != (int)kernel_.params.size())
-        throw std::runtime_error("PTX: kernel expects " +
-                                 std::to_string(kernel_.params.size()) + " args");
+bool PtxInterpreter::setupLaunch(const Dim3& grid, const Dim3& block, void* const* args, int numArgs) {
+    faulted_ = false;
+    error_.clear();
+    forgetRanges();                                                  // memory can have been freed since
+    if (grid.x <= 0 || grid.y <= 0 || grid.z <= 0 || block.x <= 0 || block.y <= 0 || block.z <= 0)
+        error_ = "PTX: bad launch config";
+    else if (numArgs != (int)kernel_->params.size())
+        error_ = "PTX: kernel expects " + std::to_string(kernel_->params.size()) + " args";
+    if (!error_.empty()) { faulted_ = true; return false; }
     gridDim_[0] = grid.x;   gridDim_[1] = grid.y;   gridDim_[2] = grid.z;
     blockDim_[0] = block.x; blockDim_[1] = block.y; blockDim_[2] = block.z;
     gridTotal_  = grid.total();
     blockTotal_ = block.total();
-    int total = 0;
-    for (const auto& p : kernel_.params) total = std::max(total, p.offset + p.sizeBytes);
-    paramBlock_.assign((size_t)total, 0);
+    paramBlock_.assign((size_t)program_->entryParamBytes, 0);
     for (int i = 0; i < numArgs; ++i)
-        std::memcpy(paramBlock_.data() + kernel_.params[i].offset, args[i],
-                    (size_t)kernel_.params[i].sizeBytes);
+        std::memcpy(paramBlock_.data() + kernel_->params[(size_t)i].offset, args[i], (size_t)kernel_->params[(size_t)i].sizeBytes);
     exited_ = false;
+    return true;
 }
 
 void PtxInterpreter::launch(const Dim3& grid, const Dim3& block, void* const* args, int numArgs) {
-    setupLaunch(grid, block, args, numArgs);
+    if (!setupLaunch(grid, block, args, numArgs)) throw std::runtime_error(error_);
     startCta(0);
 }
 
-// ── Non-throwing entry points (all exceptions handled in this TU) ────────────
-bool PtxInterpreter::canParse(const std::string& ptx, const std::string& entry) noexcept {
-    // Parse into a throwaway probe. tryParse reports malformed PTX by return
-    // value (no exception), so nothing is ever thrown here — which is what makes
-    // this safe on macOS: a thrown-and-caught std::runtime_error aborts the
-    // process there when two libc++abi runtimes are loaded (catch(...) included).
-    try {
-        PtxInterpreter probe;
-        std::string err;
-        return probe.tryParse(ptx, entry, err);
-    } catch (...) {
-        // Belt-and-suspenders for a truly exceptional failure (e.g. bad_alloc);
-        // the normal malformed-PTX path returns false above without throwing.
-        return false;
-    }
-}
-
-bool PtxInterpreter::runKernel(const std::string& ptx, const std::string& entry,
-                               const Dim3& grid, const Dim3& block,
-                               void* const* args, int numArgs,
-                               size_t dynSharedBytes) noexcept {
-    try {
-        PtxInterpreter in(ptx, entry);
-        in.setDynamicSharedBytes(dynSharedBytes);
-        in.launch(grid, block, args, numArgs);
-        return in.resume() == StopReason::Exited;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool PtxInterpreter::runKernelRange(const std::string& ptx, const std::string& entry,
-                                    const Dim3& grid, const Dim3& block,
-                                    void* const* args, int numArgs,
-                                    int ctaBegin, int ctaEnd,
-                                    size_t dynSharedBytes) noexcept {
-    try {
-        PtxInterpreter in(ptx, entry);
-        in.setDynamicSharedBytes(dynSharedBytes);
-        return in.runCtaRange(grid, block, args, numArgs, ctaBegin, ctaEnd);
-    } catch (...) {
-        return false;
-    }
-}
-
-bool PtxInterpreter::runCtaRange(const Dim3& grid, const Dim3& block, void* const* args,
-                                 int numArgs, int ctaBegin, int ctaEnd) {
-    setupLaunch(grid, block, args, numArgs);
-
-    if (ctaBegin < 0) ctaBegin = 0;
-    if (ctaEnd > gridTotal_) ctaEnd = gridTotal_;
-
-    // Run each CTA in the range to completion, honouring bar.sync / shfl.sync
-    // between its threads — the same cooperative scheduler resume() uses, minus
-    // breakpoints.
-    for (int cta = ctaBegin; cta < ctaEnd; ++cta) {
+bool PtxInterpreter::runCtaRange(const Dim3& grid, const Dim3& block, void* const* args, int numArgs, int ctaBegin, int ctaEnd) {
+    if (!setupLaunch(grid, block, args, numArgs)) return false;
+    for (int cta = std::max(ctaBegin, 0); cta < std::min(ctaEnd, gridTotal_); ++cta) {
         startCta(cta);
-        while (true) {
-            releaseBarrierIfReady();
-            releaseBarrierRedIfReady();
-            bool progressed = false;
-            for (int tid = 0; tid < (int)threads_.size(); ++tid) {
-                Thread& t = threads_[tid];
-                while (runnable(t)) {
-                    if (!execOne(t, tid)) break;
-                    progressed = true;
-                }
-            }
-            if (ctaFinished()) break;
-            if (!progressed) {
-                for (int w = 0; w < (int)threads_.size(); w += 32) releaseWarpIfReady(w);
-                releaseBarrierIfReady();
-                releaseBarrierRedIfReady();
-                bool anyRunnable = false;
-                for (const auto& t : threads_)
-                    if (runnable(t)) { anyRunnable = true; break; }
-                if (!anyRunnable)
-                    throw std::runtime_error("PTX: deadlock — threads blocked at bar.sync / shfl.sync");
-            }
+        for (Round r = Round::Moved; r != Round::Finished;) {
+            r = round(false);
+            if (r == Round::Fault) return false;
         }
     }
     exited_ = true;
@@ -508,12 +706,26 @@ void PtxInterpreter::startCta(int cta) {
     ctaIdx_[0] = cta % gridDim_[0];
     ctaIdx_[1] = (cta / gridDim_[0]) % gridDim_[1];
     ctaIdx_[2] = cta / (gridDim_[0] * gridDim_[1]);
-    // Static `.shared` plus the launch's dynamic `extern __shared__` bytes, which
-    // alias the region immediately after the static shared area.
-    shared_.assign((size_t)std::max(kernel_.sharedBytes + dynSharedBytes_, 1), 0);
-    threads_.assign((size_t)blockTotal_, Thread{});
-    if (kernel_.localBytes > 0)
-        for (auto& t : threads_) t.local.assign((size_t)kernel_.localBytes, 0);
+    // Static `.shared` memory plus the launch's `extern __shared__` bytes after it.
+    shared_.assign((size_t)std::max(program_->sharedBytes + dynSharedBytes_, 1), 0);
+    const PtxFunctionCode& f = program_->functions[0];
+    const size_t stack = program_->frameParamBytes + program_->frameLocalBytes;
+    threads_.resize((size_t)blockTotal_);
+    for (Thread& t : threads_) {
+        std::vector<uint64_t> regs = std::move(t.regs);              // keep the allocations
+        std::vector<Frame> callers = std::move(t.callers);
+        auto memory = std::move(t.memory);
+        t = Thread{};
+        t.regs = std::move(regs);
+        t.regs.assign(f.regNames.size(), 0);
+        t.callers = std::move(callers);
+        t.callers.clear();
+        t.memory = std::move(memory);
+        t.localTop = (size_t)f.localBytes;
+        if (stack && !t.memory) t.memory.reset(static_cast<uint8_t*>(std::calloc(stack, 1)));
+        else if (stack) std::memset(t.memory.get() + program_->frameParamBytes, 0, (size_t)f.localBytes);
+        if (stack && !t.memory) { fault(t, "out of memory for the threads' stacks"); return; }
+    }
 }
 
 bool PtxInterpreter::ctaFinished() const {
@@ -523,11 +735,24 @@ bool PtxInterpreter::ctaFinished() const {
 }
 
 int PtxInterpreter::pcOf(int thread) const {
-    return (thread >= 0 && thread < (int)threads_.size()) ? threads_[thread].pc : 0;
+    return (thread >= 0 && thread < (int)threads_.size()) ? threads_[(size_t)thread].pc : 0;
 }
 bool PtxInterpreter::threadExited(int thread) const {
-    return thread < 0 || thread >= (int)threads_.size() || threads_[thread].done;
+    return thread < 0 || thread >= (int)threads_.size() || threads_[(size_t)thread].done;
 }
+
+void PtxInterpreter::fault(const Thread& t, const std::string& why) {
+    if (faulted_) return;                                            // the first one is what matters
+    faulted_ = true;
+    error_ = "PTX: " + why;
+    if (t.pc >= 0 && t.pc < (int)kernel_->code.size() && !threads_.empty()) {
+        const PtxInstr& i = kernel_->code[(size_t)t.pc];
+        const std::ptrdiff_t tid = &t - threads_.data();
+        error_ += " at '" + i.text + "' (line " + std::to_string(i.line) + ", block " + std::to_string(cta_) + ", thread " + std::to_string(tid) + ")";
+    }
+}
+
+// ── Scheduling ────────────────────────────────────────────────────────────────
 
 void PtxInterpreter::releaseBarrierIfReady() {
     for (const auto& t : threads_)
@@ -536,39 +761,28 @@ void PtxInterpreter::releaseBarrierIfReady() {
 }
 
 void PtxInterpreter::releaseBarrierRedIfReady() {
-    // CTA-wide: ready only when every non-exited thread has reached the bar.red.
-    for (const auto& t : threads_)
+    // Block-wide: ready only when every thread that has not exited has reached the bar.red.
+    bool any = false;
+    for (const auto& t : threads_) {
         if (!t.done && !t.atBarrierRed) return;
-
-    // Read each parked thread's source predicate (the last operand, optionally
-    // negated with '!'), reducing over the whole block.
-    auto srcPred = [&](Thread& t) -> bool {
-        const PtxInstr& I = kernel_.code[t.pc];
-        std::string s = I.args.back();
-        bool neg = !s.empty() && s[0] == '!';
-        if (neg) s = s.substr(1);
-        auto it = t.preds.find(s);
-        bool v = (it != t.preds.end()) ? it->second : false;
-        return neg ? !v : v;
-    };
-    uint32_t count = 0; bool anyTrue = false, allTrue = true;
-    for (auto& t : threads_) {
-        if (!t.atBarrierRed) continue;                 // an exited thread
-        bool p = srcPred(t);
-        if (p) { ++count; anyTrue = true; } else allTrue = false;
+        any |= t.atBarrierRed;
     }
-
+    if (!any) return;
+    uint32_t count = 0;
+    bool all = true;
+    for (size_t i = 0; i < threads_.size(); ++i) {
+        if (!threads_[i].atBarrierRed) continue;
+        const PtxOp& op = program_->code[(size_t)threads_[i].pc];
+        const bool p = value(threads_[i], (int)i, op.s.back()) != 0;
+        count += p;
+        all &= p;
+    }
     for (auto& t : threads_) {
         if (!t.atBarrierRed) continue;
-        const PtxInstr& I = kernel_.code[t.pc];
-        std::vector<std::string> parts = splitDots(I.op);   // bar.red.<op>.<type>
-        const std::string op = parts.size() > 2 ? parts[2] : "popc";
-        if (op == "popc") t.regs[I.args[0]].u = zeroExtend(count, 4);  // count → u32 dest
-        else if (op == "and") t.preds[I.args[0]] = allTrue;           // all → pred dest
-        else                  t.preds[I.args[0]] = anyTrue;           // or  → pred dest
+        const PtxOp& op = program_->code[(size_t)t.pc];
+        t.regs[t.regBase + (size_t)op.d[0].slot] = op.boolOp == Bool::And ? all : op.boolOp == Bool::Or ? count != 0 : count;
         t.atBarrierRed = false;
         ++t.pc;
-        if (t.pc >= (int)kernel_.code.size()) t.done = true;
     }
 }
 
@@ -606,971 +820,806 @@ void PtxInterpreter::releaseWarpIfReady(int anyTid) {
 void PtxInterpreter::releaseWarpGroup(int warpBase, int warpEnd, uint32_t group) {
     const int n = warpEnd - warpBase;
     auto in = [&](int lane) { return lane >= 0 && lane < n && (group & (1u << lane)) != 0; };
+    auto at = [&](int lane) -> Thread& { return threads_[(size_t)(warpBase + lane)]; };
+    auto opOf = [&](int lane) -> const PtxOp& { return program_->code[(size_t)at(lane).pc]; };
+    auto operandOf = [&](int lane, size_t i) { return value(at(lane), warpBase + lane, opOf(lane).s[i]); };
     // Pass 1: every lane's result from the group's offered values (all read before any
     // lane's destination is written).
-    struct Out { uint64_t d = 0; bool hasP = false, p = false; };
+    struct Out { uint64_t d = 0; bool p = false; };
     Out out[32];
     for (int lane = 0; lane < n; ++lane) {
-        if (!in(lane)) continue;
-        Thread& t = threads_[warpBase + lane];
-        if (t.atWarpSync) continue;
-        const PtxInstr& I = kernel_.code[t.pc];
-        std::vector<std::string> parts = splitDots(I.op);
-        const std::string& mn = parts[0];
-        const int L = warpBase + lane;
-        if (mn == "shfl") {   // shfl.sync.<mode>.b32 d, a, b, c, membermask
-            const std::string mode = parts.size() > 2 ? parts[2] : "idx";
-            int width = (int)evalOperand(t, L, I.args[3], 4);    // c = subwarp width (our encoding)
-            if (width <= 0 || width > 32) width = 32;
-            const int laneArg = (int)evalOperand(t, L, I.args[2], 4);
-            const int subBase = (lane / width) * width;
-            const int laneInSub = lane % width;
-            int srcSub = laneInSub;
-            bool own = false;
-            if (mode == "idx")       srcSub = laneArg % width;
-            else if (mode == "up")   { srcSub = laneInSub - laneArg; if (srcSub < 0) own = true; }
-            else if (mode == "down") { srcSub = laneInSub + laneArg; if (srcSub >= width) own = true; }
-            else if (mode == "bfly") {   // PTX: lane ^ b[4:0], own value past the segment's end
-                const int j = lane ^ (laneArg & 31);
-                if (j > subBase + width - 1) own = true; else srcSub = j - subBase;
+        if (!in(lane) || at(lane).atWarpSync) continue;
+        const PtxOp& op = opOf(lane);
+        if (op.op == Op::Shfl) {                                     // d[|p], a, b, c [, membermask]
+            const uint32_t b = (uint32_t)operandOf(lane, 1) & 31, c = (uint32_t)operandOf(lane, 2);
+            const uint32_t segment = (c >> 8) & 31, limit = c & 31, first = (uint32_t)lane & segment, last = first | (limit & ~segment);
+            int from = lane;
+            bool ok = true;
+            switch (op.mode) {
+                case 1: from = lane - (int)b; ok = from >= (int)first; break;          // up
+                case 2: from = lane + (int)b; ok = from <= (int)last; break;           // down
+                case 3: from = lane ^ (int)b; ok = from <= (int)last; break;           // bfly
+                default: from = (int)(first | (b & ~segment)); ok = from <= (int)last; // idx
             }
-            const int src = subBase + srcSub;
-            // a source outside the group (exited, elsewhere) → keep own value (CUDA)
-            out[lane].d = zeroExtend(own || !in(src) ? t.shflVal : threads_[warpBase + src].shflVal, 4);
+            // a source outside the segment, or not taking part, leaves the lane its own value
+            ok = ok && in(from);
+            out[lane].d = (uint32_t)(ok ? at(from) : at(lane)).shflVal;
+            out[lane].p = ok;
             continue;
         }
-        const uint32_t memMask = (uint32_t)evalOperand(t, L, I.args[2], 4);
-        const uint32_t part = group & memMask;   // participating lanes
-        if (mn == "match") {   // match.<any|all>.sync.b{32,64} d[|p], a, membermask
-            const bool all = parts.size() > 1 && parts[1] == "all";
-            auto key = [&](int M) {
-                Thread& o = threads_[warpBase + M];
-                const PtxInstr& J = kernel_.code[o.pc];
-                const int bytes = J.op.size() >= 4 && J.op.compare(J.op.size() - 4, 4, ".b64") == 0 ? 8 : 4;
-                return zeroExtend(evalOperand(o, warpBase + M, J.args[1], bytes), bytes);
-            };
-            const uint64_t mine = key(lane);
+        const uint32_t part = group & (op.s.size() > 1 ? (uint32_t)operandOf(lane, 1) : 0xffffffffu);   // participating lanes
+        if (op.op == Op::Match) {                                    // d[|p], a, membermask
+            const int bytes = tyBytes(op.ty);
+            const uint64_t mine = zeroExtend(operandOf(lane, 0), bytes);
             uint32_t same = 0;
-            for (int M = 0; M < n; ++M)
-                if ((part & (1u << M)) && key(M) == mine) same |= 1u << M;
-            if (all) {
-                const bool allSame = same == part;
-                out[lane].d = allSame ? part : 0u;
-                out[lane].hasP = true;
-                out[lane].p = allSame;
-            } else {
-                out[lane].d = same;
-            }
-        } else if (mn == "redux") {   // redux.sync.<op>.<type> d, a, membermask
-            const std::string op = parts.size() > 2 ? parts[2] : "add";
-            const bool sgn = parts.size() > 3 && parts[3] == "s32";
+            for (int m = 0; m < n; ++m)
+                if ((part & (1u << m)) && zeroExtend(operandOf(m, 0), bytes) == mine) same |= 1u << m;
+            out[lane].p = same == part;
+            out[lane].d = op.mode ? (same == part ? part : 0u) : same;
+        } else if (op.op == Op::Redux) {                             // d, a, membermask
             bool first = true;
-            int64_t acc = 0;
-            for (int M = 0; M < n; ++M) {
-                if (!(part & (1u << M))) continue;
-                Thread& o = threads_[warpBase + M];
-                const uint32_t raw = (uint32_t)evalOperand(o, warpBase + M, kernel_.code[o.pc].args[1], 4);
-                const int64_t v = sgn ? (int64_t)(int32_t)raw : (int64_t)raw;
-                if (first) { acc = v; first = false; continue; }
-                if (op == "add")      acc = v + acc;
-                else if (op == "min") acc = std::min(acc, v);
-                else if (op == "max") acc = std::max(acc, v);
-                else if (op == "and") acc &= v;
-                else if (op == "or")  acc |= v;
-                else if (op == "xor") acc ^= v;
+            uint64_t acc = 0;
+            for (int m = 0; m < n; ++m) {
+                if (!(part & (1u << m))) continue;
+                const uint64_t raw = operandOf(m, 0);
+                if (first) { acc = raw; first = false; continue; }
+                if (tyFloat(op.ty)) {
+                    const double a = toDouble(acc, op.ty), b = toDouble(raw, op.ty);
+                    acc = fromDouble(op.rmw == Rmw::Add ? a + b : minMax(a, b, op.rmw == Rmw::Max, op.flags & kNanMode), op.ty);
+                    continue;
+                }
+                const int64_t a = widened(acc, op.ty), b = widened(raw, op.ty);
+                switch (op.rmw) {
+                    case Rmw::Min: acc = (uint64_t)std::min(a, b); break;
+                    case Rmw::Max: acc = (uint64_t)std::max(a, b); break;
+                    case Rmw::And: acc &= raw; break;
+                    case Rmw::Or: acc |= raw; break;
+                    case Rmw::Xor: acc ^= raw; break;
+                    default: acc = (uint64_t)(a + b); break;
+                }
             }
-            out[lane].d = zeroExtend((uint32_t)acc, 4);
-        } else {   // vote.sync.<ballot|any|all> d, b(pred), c(membermask)
+            out[lane].d = registerValue(acc, op.ty);
+        } else {                                                     // vote d, p [, membermask]
             uint32_t ballot = 0;
-            for (int M = 0; M < n; ++M) {
-                if (!in(M)) continue;
-                Thread& o = threads_[warpBase + M];
-                if (evalOperand(o, warpBase + M, kernel_.code[o.pc].args[1], 4) != 0) ballot |= 1u << M;
-            }
-            const std::string op = parts.size() > 2 ? parts[2] : "ballot";
-            const uint32_t masked = ballot & memMask;
-            if (op == "ballot") out[lane].d = zeroExtend(masked, 4);
-            else { out[lane].hasP = true; out[lane].p = op == "all" ? masked == part : masked != 0; }
+            for (int m = 0; m < n; ++m) if (in(m) && operandOf(m, 0) != 0) ballot |= 1u << m;
+            const uint32_t yes = ballot & part;
+            out[lane].d = op.mode == 0 ? yes : op.mode == 1 ? yes == part : op.mode == 2 ? yes != 0 : yes == 0 || yes == part;
         }
     }
     // Pass 2: write the results, release the lanes, advance.
     for (int lane = 0; lane < n; ++lane) {
         if (!in(lane)) continue;
-        Thread& t = threads_[warpBase + lane];
-        if (t.atWarpSync) { t.atWarpSync = false; continue; }   // its pc already advanced
-        const PtxInstr& I = kernel_.code[t.pc];
-        const std::string mn = splitDots(I.op)[0];
-        const std::string& dp = I.args[0];
-        if (mn == "vote" && out[lane].hasP) {
-            t.preds[dp] = out[lane].p;
-        } else {
-            const size_t bar = dp.find('|');   // match.all's "d|p"
-            t.regs[bar == std::string::npos ? dp : dp.substr(0, bar)].u = out[lane].d;
-            if (bar != std::string::npos) t.preds[dp.substr(bar + 1)] = out[lane].p;
-        }
+        Thread& t = at(lane);
+        if (t.atWarpSync) { t.atWarpSync = false; continue; }        // its pc already advanced
+        const PtxOp& op = opOf(lane);
+        if (op.d[0].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[0].slot] = out[lane].d;
+        if (op.d.size() > 1 && op.d[1].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[1].slot] = out[lane].p;
         t.atShfl = t.atVote = false;
         ++t.pc;
-        if (t.pc >= (int)kernel_.code.size()) t.done = true;
     }
 }
 
+PtxInterpreter::Round PtxInterpreter::round(bool breakpoints) {
+    if (faulted_) return Round::Fault;
+    releaseBarrierIfReady();
+    releaseBarrierRedIfReady();
+    bool moved = false;
+    for (int tid = 0; tid < (int)threads_.size(); ++tid) {
+        Thread& t = threads_[(size_t)tid];
+        while (runnable(t)) {
+            if (breakpoints && breakpoints_.count(t.pc)) { stoppedThread_ = tid; return Round::Breakpoint; }
+            execOne(t, tid);
+            if (faulted_) { stoppedThread_ = tid; return Round::Fault; }
+            moved = true;
+        }
+    }
+    if (ctaFinished()) return Round::Finished;
+    if (moved) return Round::Moved;
+    for (int w = 0; w < (int)threads_.size(); w += 32) releaseWarpIfReady(w);
+    releaseBarrierIfReady();
+    releaseBarrierRedIfReady();
+    for (const auto& t : threads_) if (runnable(t)) return Round::Moved;
+    for (const auto& t : threads_) if (!t.done) { fault(t, "deadlock: every thread waits, at a barrier or a warp operation"); break; }
+    return Round::Fault;
+}
+
 StopReason PtxInterpreter::resume() {
+    if (faulted_) return StopReason::Fault;
     if (exited_) return StopReason::Exited;
     // Step the previously-stopped thread over its breakpoint first (gdb also
     // does the z0/s/Z0 dance, but a plain 'c' at a bp must still make progress).
     if (stoppedThread_ < (int)threads_.size()) {
-        Thread& st = threads_[stoppedThread_];
-        if (!st.done && !st.atBarrier && breakpoints_.count(st.pc)) execOne(st, stoppedThread_);
+        Thread& st = threads_[(size_t)stoppedThread_];
+        if (runnable(st) && breakpoints_.count(st.pc)) execOne(st, stoppedThread_);
     }
     while (true) {
-        releaseBarrierIfReady();
-        releaseBarrierRedIfReady();
-        bool progressed = false;
-        for (int tid = 0; tid < (int)threads_.size(); ++tid) {
-            Thread& t = threads_[tid];
-            while (runnable(t)) {
-                if (breakpoints_.count(t.pc)) { stoppedThread_ = tid; return StopReason::Breakpoint; }
-                if (!execOne(t, tid)) break;
-                progressed = true;
-            }
+        switch (round(true)) {
+            case Round::Breakpoint: return StopReason::Breakpoint;
+            case Round::Fault: return StopReason::Fault;
+            case Round::Finished:
+                if (cta_ + 1 < gridTotal_) { startCta(cta_ + 1); break; }
+                exited_ = true;
+                return StopReason::Exited;
+            case Round::Moved: break;
         }
-        if (ctaFinished()) {
-            if (cta_ + 1 < gridTotal_) { startCta(cta_ + 1); continue; }
-            exited_ = true;
-            return StopReason::Exited;
-        }
-        if (!progressed) {
-            for (int w = 0; w < (int)threads_.size(); w += 32) releaseWarpIfReady(w);
-            releaseBarrierIfReady();
-            releaseBarrierRedIfReady();
-            for (const auto& t : threads_)
-                if (runnable(t)) goto again;   // barrier/shuffle released
-            throw std::runtime_error("PTX: deadlock — threads blocked at bar.sync / shfl.sync");
-        }
-    again:;
     }
 }
 
 StopReason PtxInterpreter::stepThread(int thread) {
+    if (faulted_) return StopReason::Fault;
     if (exited_ || thread < 0 || thread >= (int)threads_.size()) return StopReason::Exited;
-    Thread& t = threads_[thread];
+    Thread& t = threads_[(size_t)thread];
     stoppedThread_ = thread;
     if (t.done) return StopReason::Step;
     if (t.atBarrier) releaseBarrierIfReady();
     if (t.atBarrierRed) releaseBarrierRedIfReady();
     if (runnable(t)) execOne(t, thread);
+    if (faulted_) return StopReason::Fault;
     if (ctaFinished() && cta_ + 1 >= gridTotal_) { exited_ = true; return StopReason::Exited; }
     return StopReason::Step;
 }
 
-// ── Operands / registers / memory ─────────────────────────────────────────────
+// ── Registers and memory ──────────────────────────────────────────────────────
 
-RegVal& PtxInterpreter::reg(Thread& t, const std::string& name) { return t.regs[name]; }
+std::vector<std::string> PtxInterpreter::registerNames() const { return program_->functions[0].regNames; }
 
+int PtxInterpreter::slotOf(const Thread& t, const std::string& name) const {
+    const auto& regs = program_->functions[(size_t)t.function].regs;
+    const auto it = regs.find(name);
+    return it == regs.end() ? -1 : it->second;
+}
 bool PtxInterpreter::readRegister(int thread, const std::string& name, uint64_t& out) const {
     if (thread < 0 || thread >= (int)threads_.size()) return false;
-    const Thread& t = threads_[thread];
-    auto p = t.preds.find(name);
-    if (p != t.preds.end()) { out = p->second ? 1 : 0; return true; }
-    auto r = t.regs.find(name);
-    out = (r != t.regs.end()) ? r->second.u : 0;
+    const Thread& t = threads_[(size_t)thread];
+    const int slot = slotOf(t, name);
+    out = slot < 0 ? 0 : t.regs[t.regBase + (size_t)slot];
     return true;
 }
-
 bool PtxInterpreter::writeRegister(int thread, const std::string& name, uint64_t v) {
     if (thread < 0 || thread >= (int)threads_.size()) return false;
-    Thread& t = threads_[thread];
-    if (!name.empty() && name.find("%p") == 0 &&
-        (t.preds.count(name) || t.regs.count(name) == 0)) {
-        t.preds[name] = v != 0;
-        return true;
-    }
-    t.regs[name].u = v;
+    Thread& t = threads_[(size_t)thread];
+    const int slot = slotOf(t, name);
+    if (slot < 0) return false;
+    t.regs[t.regBase + (size_t)slot] = program_->functions[(size_t)t.function].regPred[(size_t)slot] ? v != 0 : v;
     return true;
 }
+
+uint64_t PtxInterpreter::special(const Thread& t, int tid, const Operand& o) const {
+    const int lane = tid & 31;
+    (void)t;
+    switch (o.slot) {
+        // Thread index within the block, x fastest.
+        case kTid: return (uint64_t)(o.axis == 0 ? tid % blockDim_[0] : o.axis == 1 ? (tid / blockDim_[0]) % blockDim_[1] : tid / (blockDim_[0] * blockDim_[1]));
+        case kNtid: return (uint64_t)blockDim_[o.axis];
+        case kCtaid: return (uint64_t)ctaIdx_[o.axis];
+        case kNctaid: return (uint64_t)gridDim_[o.axis];
+        case kLaneid: return (uint64_t)lane;
+        case kWarpid: return (uint64_t)(tid >> 5);
+        case kNwarpid: return (uint64_t)((blockTotal_ + 31) / 32);
+        case kNsmid: case kOne: return 1;
+        case kLanemaskEq: return 1u << lane;
+        case kLanemaskLt: return (1u << lane) - 1u;
+        case kLanemaskLe: return (2u << lane) - 1u;
+        case kLanemaskGe: return (uint32_t)~((1u << lane) - 1u);
+        case kLanemaskGt: return (uint32_t)~((2u << lane) - 1u);
+        case kClock: case kClockHi: case kTimer: case kTimerHi: {
+            const uint64_t ns = (uint64_t)(o.slot == kTimer || o.slot == kTimerHi
+                ? std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+                : std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+            return o.slot == kClockHi || o.slot == kTimerHi ? ns >> 32 : ns;
+        }
+        default: return 0;                                           // %smid, %gridid, the only cluster member's index
+    }
+}
+
+uint64_t PtxInterpreter::value(const Thread& t, int tid, const Operand& o) const {
+    switch (o.kind) {
+        case Operand::Reg: return t.regs[t.regBase + (size_t)o.slot];
+        case Operand::NotReg: return !t.regs[t.regBase + (size_t)o.slot];
+        case Operand::Imm: return o.imm;
+        case Operand::Special: return special(t, tid, o);
+        case Operand::Variable: return (uint64_t)(uintptr_t)program_->module->address(*o.var) + o.imm;
+        case Operand::Local: return t.localBase + o.imm;
+        case Operand::FrameParam: return (uint64_t)(uintptr_t)(t.memory.get() + t.paramBase) + o.imm;
+        case Operand::EntryParam: return (uint64_t)(uintptr_t)paramBlock_.data() + o.imm;
+        case Operand::None: break;
+    }
+    return 0;
+}
+
+uint8_t* PtxInterpreter::locate(Thread& t, int tid, const PtxOp& op, size_t bytes, bool write) {
+    const uint64_t addr = value(t, tid, op.base) + (uint64_t)op.off;
+    if (op.base.kind == Operand::EntryParam || op.base.kind == Operand::FrameParam) {
+        const size_t limit = op.base.kind == Operand::EntryParam ? paramBlock_.size() : (size_t)program_->functions[(size_t)t.function].paramBytes;
+        if (op.base.imm + (uint64_t)op.off + bytes <= limit && !(write && op.base.kind == Operand::EntryParam)) return (uint8_t*)(uintptr_t)addr;
+        fault(t, write ? "store outside the parameters" : "load outside the parameters");
+        return nullptr;
+    }
+    const char* what = write ? "store" : "load";
+    if (op.space == Space::Shared) {
+        if (addr + bytes >= addr && addr + bytes <= shared_.size()) return shared_.data() + addr;
+        fault(t, std::string("shared memory ") + what + " out of bounds (" + std::to_string(addr) + " of " + std::to_string(shared_.size()) + ")");
+        return nullptr;
+    }
+    if (op.space == Space::Local) {
+        if (addr + bytes >= addr && addr + bytes <= program_->frameLocalBytes) return t.memory.get() + program_->frameParamBytes + addr;
+        fault(t, std::string("local memory ") + what + " out of bounds (" + std::to_string(addr) + " of " + std::to_string(program_->frameLocalBytes) + ")");
+        return nullptr;
+    }
+    if (hostRangeOk(addr, bytes, write)) return (uint8_t*)(uintptr_t)addr;
+    char hex[32];
+    std::snprintf(hex, sizeof(hex), "0x%llx", (unsigned long long)addr);
+    fault(t, std::string("invalid ") + what + " address " + hex);
+    return nullptr;
+}
+
+// ── Calls ─────────────────────────────────────────────────────────────────────
+
+void PtxInterpreter::call(Thread& t, int tid, const PtxOp& op) {
+    const PtxCallSite& site = program_->calls[(size_t)op.target];
+    const PtxFunctionCode& caller = program_->functions[(size_t)t.function];
+    uint8_t* const params = t.memory.get();
+    auto arg = [&](size_t i, int bytes) -> uint64_t {
+        if (!site.args[i].param) return value(t, tid, site.argValues[i]);
+        uint64_t v = 0;
+        std::memcpy(&v, params + t.paramBase + site.args[i].off, (size_t)std::min(bytes, site.args[i].size));
+        return v;
+    };
+    auto give = [&](uint64_t v) {
+        if (site.returns.empty()) return;
+        const PtxFormal& r = site.returns[0];
+        if (r.param) std::memcpy(params + t.paramBase + r.off, &v, (size_t)std::min(r.size, 8));
+        else t.regs[t.regBase + (size_t)r.slot] = v;
+    };
+    int callee = site.callee;
+    if (callee == PtxCallSite::Indirect) {
+        const auto it = program_->byAddress.find(value(t, tid, site.through));
+        if (it == program_->byAddress.end()) return fault(t, "call through a pointer that is no function's");
+        callee = it->second;
+    }
+    if (callee < 0) {
+        const size_t want = callee == PtxCallSite::Vprintf ? 2 : callee == PtxCallSite::AssertFail ? 5 : 1;
+        if (site.args.size() != want) return fault(t, "wrong number of arguments");
+        if (callee == PtxCallSite::Vprintf) {
+            const char* fmt = (const char*)(uintptr_t)arg(0, 8);
+            if (!fmt) return fault(t, "vprintf with a null format");
+            give((uint64_t)(uint32_t)::vgre::common::devicePrintfPacked(fmt, (const uint8_t*)(uintptr_t)arg(1, 8)));
+        } else if (callee == PtxCallSite::Malloc) give((uint64_t)(uintptr_t)std::malloc((size_t)arg(0, 8)));
+        else if (callee == PtxCallSite::Free) std::free((void*)(uintptr_t)arg(0, 8));
+        else {                                                       // assert(): message, file, line, function
+            auto text = [&](size_t i) { const char* s = (const char*)(uintptr_t)arg(i, 8); return std::string(s ? s : ""); };
+            std::fprintf(stderr, "%s:%u: %s: block: [%d,%d,%d], thread: [%d,%d,%d] Assertion `%s` failed.\n", text(1).c_str(), (unsigned)arg(2, 4),
+                         text(3).c_str(), ctaIdx_[0], ctaIdx_[1], ctaIdx_[2], tid % blockDim_[0], (tid / blockDim_[0]) % blockDim_[1],
+                         tid / (blockDim_[0] * blockDim_[1]), text(0).c_str());
+            return fault(t, "assertion failed");
+        }
+        ++t.pc;
+        return;
+    }
+    const PtxFunctionCode& f = program_->functions[(size_t)callee];
+    if (site.args.size() != f.params.size() || site.returns.size() != f.returns.size()) return fault(t, "wrong number of arguments for '" + f.name + "'");
+    const size_t paramBase = t.paramBase + (size_t)caller.paramBytes, localBase = t.localTop;
+    if (paramBase + (size_t)f.paramBytes > program_->frameParamBytes || localBase + (size_t)f.localBytes > program_->frameLocalBytes)
+        return fault(t, "stack overflow in '" + f.name + "'");
+    const size_t regBase = t.regBase + caller.regNames.size();
+    std::vector<uint64_t> in(site.args.size());
+    for (size_t i = 0; i < in.size(); ++i) in[i] = arg(i, 8);
+    if (t.regs.size() < regBase + f.regNames.size()) t.regs.resize(regBase + f.regNames.size());
+    std::fill(t.regs.begin() + (std::ptrdiff_t)regBase, t.regs.begin() + (std::ptrdiff_t)(regBase + f.regNames.size()), 0);
+    if (f.paramBytes) std::memset(params + paramBase, 0, (size_t)f.paramBytes);
+    for (size_t i = 0; i < in.size(); ++i) {
+        const PtxFormal& to = f.params[i];
+        if (!to.param) t.regs[regBase + (size_t)to.slot] = in[i];
+        else if (site.args[i].param) std::memcpy(params + paramBase + to.off, params + t.paramBase + site.args[i].off, (size_t)std::min(to.size, site.args[i].size));
+        else std::memcpy(params + paramBase + to.off, &in[i], (size_t)std::min(to.size, 8));
+    }
+    Frame back;
+    back.returnPc = t.pc + 1; back.function = t.function; back.site = op.target;
+    back.regBase = t.regBase; back.paramBase = t.paramBase; back.localBase = t.localBase; back.localTop = t.localTop;
+    t.callers.push_back(back);
+    t.function = callee;
+    t.regBase = regBase; t.paramBase = paramBase; t.localBase = localBase; t.localTop = localBase + (size_t)f.localBytes;
+    t.pc = f.entry;
+}
+
+void PtxInterpreter::ret(Thread& t, int tid) {
+    if (t.callers.empty()) {
+        t.done = true;
+        releaseWarpIfReady(tid);                                     // lanes parked on a mask that named this one may now go
+        return;
+    }
+    const PtxFunctionCode& f = program_->functions[(size_t)t.function];
+    const Frame back = t.callers.back();
+    t.callers.pop_back();
+    const PtxCallSite& site = program_->calls[(size_t)back.site];
+    uint8_t* const params = t.memory.get();
+    for (size_t i = 0; i < f.returns.size(); ++i) {
+        const PtxFormal& from = f.returns[i];
+        const PtxFormal& to = site.returns[i];
+        uint64_t reg = from.param ? 0 : t.regs[t.regBase + (size_t)from.slot];
+        const uint8_t* src = from.param ? params + t.paramBase + from.off : reinterpret_cast<const uint8_t*>(&reg);
+        if (to.param) std::memcpy(params + back.paramBase + to.off, src, (size_t)std::min(to.size, from.param ? from.size : 8));
+        else {
+            uint64_t v = 0;
+            std::memcpy(&v, src, (size_t)(from.param ? std::min(from.size, 8) : 8));
+            t.regs[back.regBase + (size_t)to.slot] = v;
+        }
+    }
+    t.pc = back.returnPc;
+    t.function = back.function;
+    t.regBase = back.regBase; t.paramBase = back.paramBase; t.localBase = back.localBase; t.localTop = back.localTop;
+}
+
+// ── Textures, surfaces, printf ────────────────────────────────────────────────
 
 namespace {
-// Is [addr, addr+n) mapped (and writable when `write`)? Global loads and stores
-// — and debugger memory packets, which carry arbitrary addresses — must fail
-// cleanly rather than fault, like gdbserver's EFAULT. The last validated page
-// range is cached per thread (and per direction) so streaming kernels pay one
-// probe per page, not per access.
-bool hostRangeOk(uint64_t addr, size_t n, bool write) {
-    if (!addr || n == 0 || addr + n < addr) return false;   // null or wraps the address space
-#if defined(__APPLE__)
-    // macOS's mincore() reports unmapped pages as merely non-resident, so ask the
-    // VM system for the regions and their protections instead.
-    thread_local uint64_t okLo[2] = {1, 1}, okHi[2] = {0, 0};
-    if (addr >= okLo[write] && addr + n <= okHi[write]) return true;
-    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
-    while (cur < end) {
-        mach_vm_address_t a = cur;
-        mach_vm_size_t size = 0;
-        vm_region_basic_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t object = MACH_PORT_NULL;
-        if (mach_vm_region(mach_task_self(), &a, &size, VM_REGION_BASIC_INFO_64,
-                           (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS)
-            return false;
-        if (a > cur) return false;                                  // a hole before the next region
-        if (!(info.protection & VM_PROT_READ)) return false;
-        if (write && !(info.protection & VM_PROT_WRITE)) return false;
-        if (!lo) lo = a;
-        hi = a + size;
-        cur = hi;
-    }
-    okLo[write] = lo; okHi[write] = hi;
-    return true;
-#elif defined(__linux__)
-    static const uint64_t pg = (uint64_t)sysconf(_SC_PAGESIZE);
-    const uint64_t first = addr / pg, last = (addr + n - 1) / pg;
-    thread_local uint64_t okFirst[2] = {1, 1}, okLast[2] = {0, 0};
-    if (first >= okFirst[write] && last <= okLast[write]) return true;
-    if (last - first > (1u << 20)) return false;              // > 4 GiB in one access: refuse
-    std::vector<unsigned char> vec((size_t)(last - first + 1));
-    if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
-        return false;                                          // some page is unmapped
-    if (write) {
-        // mincore says nothing about protection: a store also needs every page
-        // writable, which /proc/self/maps records (consulted once per range).
-        std::FILE* maps = std::fopen("/proc/self/maps", "r");
-        if (!maps) return false;
-        uint64_t cur = first * pg;
-        const uint64_t end = (last + 1) * pg;
-        char line[512];
-        while (cur < end && std::fgets(line, sizeof line, maps)) {
-            unsigned long long lo = 0, hi = 0;
-            char perms[8] = {0};
-            if (std::sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
-            if (hi <= cur || lo > cur) continue;               // maps is sorted by address
-            if (perms[1] != 'w') break;
-            cur = hi;
-        }
-        std::fclose(maps);
-        if (cur < end) return false;
-    }
-    okFirst[write] = first; okLast[write] = last;
-    return true;
-#elif defined(_WIN32)
-    thread_local uint64_t okLo[2] = {1, 1}, okHi[2] = {0, 0};
-    if (addr >= okLo[write] && addr + n <= okHi[write]) return true;
-    uint64_t cur = addr, end = addr + n, lo = 0, hi = 0;
-    while (cur < end) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery((LPCVOID)(uintptr_t)cur, &mbi, sizeof(mbi)) == 0) return false;
-        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
-        const DWORD writable = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-        if (write && !(mbi.Protect & writable)) return false;
-        const uint64_t rBase = (uint64_t)(uintptr_t)mbi.BaseAddress, rEnd = rBase + mbi.RegionSize;
-        if (!lo) lo = rBase;
-        hi = rEnd;
-        cur = rEnd;
-    }
-    okLo[write] = lo; okHi[write] = hi;
-    return true;
-#else
-    (void)write;
-    return true;
-#endif
-}
+// A sampled channel as the instruction's type wants it: numbers for an integer texture,
+// the value for a floating-point one.
+uint64_t texelBits(double v, Ty ty) { return tyFloat(ty) ? fromDouble(v, ty) : tySigned(ty) ? registerValue((uint64_t)(int64_t)v, ty) : (uint64_t)(uint32_t)(int64_t)v; }
 }  // namespace
 
-bool PtxInterpreter::readGlobal(uint64_t addr, void* dst, size_t n) {
-    if (!hostRangeOk(addr, n, false)) return false;
-    std::memcpy(dst, (const void*)(uintptr_t)addr, n);
-    return true;
-}
-
-bool PtxInterpreter::writeGlobal(uint64_t addr, const void* src, size_t n) {
-    if (!hostRangeOk(addr, n, true)) return false;
-    std::memcpy((void*)(uintptr_t)addr, src, n);
-    return true;
-}
-
-// Value of a non-memory operand: register, special register, immediate,
-// or a shared-variable name (its arena offset).
-uint64_t PtxInterpreter::evalOperand(Thread& t, int tid, const std::string& s,
-                                     int /*sizeBytes*/) const {
-    if (s.empty()) return 0;
-    if (s[0] == '%') {
-        // Thread index within the CTA: decompose the linear tid into
-        // %tid.{x,y,z} using the block extents (x fastest).
-        const int bx = blockDim_[0], by = blockDim_[1];
-        if (s == "%tid.x") return (uint64_t)(tid % bx);
-        if (s == "%tid.y") return (uint64_t)((tid / bx) % by);
-        if (s == "%tid.z") return (uint64_t)(tid / (bx * by));
-        if (s == "%ntid.x") return (uint64_t)blockDim_[0];
-        if (s == "%ntid.y") return (uint64_t)blockDim_[1];
-        if (s == "%ntid.z") return (uint64_t)blockDim_[2];
-        if (s == "%ctaid.x") return (uint64_t)ctaIdx_[0];
-        if (s == "%ctaid.y") return (uint64_t)ctaIdx_[1];
-        if (s == "%ctaid.z") return (uint64_t)ctaIdx_[2];
-        if (s == "%nctaid.x") return (uint64_t)gridDim_[0];
-        if (s == "%nctaid.y") return (uint64_t)gridDim_[1];
-        if (s == "%nctaid.z") return (uint64_t)gridDim_[2];
-        if (s == "%laneid") return (uint64_t)(tid & 31);
-        if (s == "%warpid") return (uint64_t)(tid >> 5);
-        auto p = t.preds.find(s);
-        if (p != t.preds.end()) return p->second ? 1 : 0;
-        auto r = t.regs.find(s);
-        return r != t.regs.end() ? r->second.u : 0;
+void PtxInterpreter::texture(Thread& t, int tid, const PtxOp& op) {
+    auto& TM = ::vgre::core::TextureManager::instance();
+    const uint64_t handle = value(t, tid, op.base) + (uint64_t)op.off;
+    auto set = [&](size_t i, uint64_t v) {
+        if (i < op.d.size() && op.d[i].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[i].slot] = v;
+    };
+    if (op.op == Op::Txq) {
+        ::vgre::core::TextureManager::TextureInfo info;
+        if (!TM.getTextureInfo(handle, info)) return fault(t, "query of an unknown texture");
+        if (op.mode > 2) return fault(t, "unsupported texture query");
+        return set(0, op.mode == 0 ? info.width : op.mode == 1 ? info.height : info.depth);
     }
-    if (s.size() > 2 && s[0] == '0' && (s[1] == 'f' || s[1] == 'F'))
-        return std::stoul(s.substr(2), nullptr, 16);                 // f32 bit pattern
-    if (s.size() > 2 && s[0] == '0' && (s[1] == 'd' || s[1] == 'D'))
-        return std::stoull(s.substr(2), nullptr, 16);                // f64 bit pattern
-    if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
-        return std::stoull(s.substr(2), nullptr, 16);
-    if (s[0] == '-' || std::isdigit((unsigned char)s[0]))
-        return (uint64_t)std::stoll(s);
-    auto sh = kernel_.sharedVars.find(s);                            // mov %r, sharedName
-    if (sh != kernel_.sharedVars.end()) return (uint64_t)sh->second;
-    auto lo = kernel_.localVars.find(s);                             // mov %r, localName
-    if (lo != kernel_.localVars.end()) return (uint64_t)lo->second;
-    auto md = kernel_.moduleData.find(s);                            // mov %rd, $str (global data)
-    if (md != kernel_.moduleData.end()) return (uint64_t)(uintptr_t)md->second.data();
-    throw std::runtime_error("PTX: unknown operand '" + s + "'");
-}
-
-// "[%rd6+8]" / "[name]" → (base string, byte offset).
-static void parseMemRef(const std::string& m, std::string& base, int64_t& off) {
-    std::string inner = m;
-    if (!inner.empty() && inner.front() == '[') inner = inner.substr(1, inner.size() - 2);
-    size_t plus = inner.find_last_of("+-");
-    off = 0;
-    base = trim(inner);
-    if (plus != std::string::npos && plus > 0) {
-        // '+8' → +8; nvcc writes negative offsets as '+-8' (find_last_of lands
-        // on the '-'); a trailing '+' left on the base after the cut is dropped.
-        off = std::stoll(inner.substr(inner[plus] == '+' ? plus + 1 : plus));
-        base = trim(inner.substr(0, plus));
-        if (!base.empty() && base.back() == '+') base.pop_back();
-        base = trim(base);
-    }
-}
-
-uint64_t PtxInterpreter::loadFrom(Thread& t, int tid, const std::string& memRef,
-                                  const std::string& space, int size) {
-    std::string base; int64_t off;
-    parseMemRef(memRef, base, off);
-    uint64_t val = 0;
-    if (space == "param") {
-        auto cp = t.callParams.find(base);                       // call-frame (retval/args)
-        if (cp != t.callParams.end()) {
-            if (off < 0 || (size_t)off + (size_t)size > cp->second.size())
-                throw std::runtime_error("PTX: call param OOB load");
-            std::memcpy(&val, cp->second.data() + off, (size_t)size);
-            return val;
+    if (op.op == Op::Suq || op.op == Op::Suld || op.op == Op::Sust) {
+        ::vgre::core::SurfaceObject s;
+        if (!TM.surfaceObject(handle, s) || !s.data) return fault(t, "unknown surface");
+        if (op.op == Op::Suq) {
+            if (op.mode > 2) return fault(t, "unsupported surface query");
+            return set(0, op.mode == 0 ? s.width : op.mode == 1 ? std::max<size_t>(s.height, 1) : 1);
         }
-        int po = -1;
-        for (const auto& p : kernel_.params)
-            if (p.name == base) { po = p.offset; break; }
-        if (po < 0) throw std::runtime_error("PTX: unknown param '" + base + "'");
-        std::memcpy(&val, paramBlock_.data() + po + off, (size_t)size);
-        return val;
-    }
-    uint64_t addr = evalOperand(t, tid, base, 8) + (uint64_t)off;
-    if (space == "shared") {
-        if (addr + size > shared_.size()) throw std::runtime_error("PTX: shared OOB load");
-        std::memcpy(&val, shared_.data() + addr, (size_t)size);
-        return val;
-    }
-    if (space == "local") {
-        if (addr + size > t.local.size()) throw std::runtime_error("PTX: local OOB load");
-        std::memcpy(&val, t.local.data() + addr, (size_t)size);
-        return val;
-    }
-    if (!readGlobal(addr, &val, (size_t)size))
-        throw std::runtime_error("PTX: global load fault @" + std::to_string(addr));
-    return val;
-}
-
-void PtxInterpreter::storeTo(Thread& t, int tid, const std::string& memRef,
-                             const std::string& space, int size, uint64_t val) {
-    std::string base; int64_t off;
-    parseMemRef(memRef, base, off);
-    if (space == "param") {
-        auto decl = kernel_.callParams.find(base);
-        if (decl == kernel_.callParams.end())
-            throw std::runtime_error("PTX: st.param to unknown call parameter '" + base + "'");
-        std::vector<uint8_t>& slot = t.callParams[base];
-        if (slot.size() < (size_t)decl->second) slot.resize((size_t)decl->second, 0);
-        if (off < 0 || (size_t)off + (size_t)size > slot.size())
-            throw std::runtime_error("PTX: call param OOB store");
-        std::memcpy(slot.data() + off, &val, (size_t)size);
-        return;
-    }
-    uint64_t addr = evalOperand(t, tid, base, 8) + (uint64_t)off;
-    if (space == "shared") {
-        if (addr + size > shared_.size()) throw std::runtime_error("PTX: shared OOB store");
-        std::memcpy(shared_.data() + addr, &val, (size_t)size);
-        return;
-    }
-    if (space == "local") {
-        if (addr + size > t.local.size()) throw std::runtime_error("PTX: local OOB store");
-        std::memcpy(t.local.data() + addr, &val, (size_t)size);
-        return;
-    }
-    if (space == "param") throw std::runtime_error("PTX: st.param outside call frames unsupported");
-    if (!writeGlobal(addr, &val, (size_t)size))
-        throw std::runtime_error("PTX: global store fault @" + std::to_string(addr));
-}
-
-namespace {
-// atom.global.add over the interpreter's raw-bits convention, returning the OLD
-// value's raw bits — correct when a grid's CTAs run concurrently on separate
-// interpreter instances (see InterpreterBackend::launch). `isF` selects float vs
-// integer; for floats `fAdd` is the addend, for ints `intBits`. Dispatches to the
-// shared lock-free RMW primitives in <vgre/common/atomic_rmw.h>.
-uint64_t atomicAddGlobal(void* p, int size, bool isF, uint64_t intBits, double fAdd) {
-    if (isF) {
-        if (size == 8) {
-            double o = vgre::common::atomicAddF64(p, fAdd);
-            uint64_t r; std::memcpy(&r, &o, 8); return r;
+        if (op.dims == 3 || (op.flags & kArray)) return fault(t, "unsupported surface geometry");
+        // x counts bytes
+        const size_t bytes = (size_t)tyBytes(op.ty), n = op.op == Op::Suld ? op.d.size() : op.s.size() - op.coords;
+        int64_t x = (int32_t)value(t, tid, op.s[0]), y = op.dims > 1 ? (int32_t)value(t, tid, op.s[1]) : 0;
+        const int64_t row = (int64_t)(s.width * s.elementSize), rows = (int64_t)std::max<size_t>(s.height, 1), size = (int64_t)(bytes * n);
+        const bool in = x >= 0 && x + size <= row && y >= 0 && y < rows;
+        if (!in) {
+            if (op.flags & kTrapMode) return fault(t, "surface access out of bounds");
+            if (op.flags & kZeroMode) { for (size_t i = 0; i < op.d.size(); ++i) set(i, 0); return; }
+            if (size > row) return fault(t, "surface access wider than the surface");
+            x = std::max<int64_t>(0, std::min(x, row - size));
+            y = std::max<int64_t>(0, std::min(y, rows - 1));
         }
-        float o = vgre::common::atomicAddF32(p, static_cast<float>(fAdd));
-        uint32_t r; std::memcpy(&r, &o, 4); return static_cast<uint64_t>(r);
+        uint8_t* p = static_cast<uint8_t*>(s.data) + y * row + x;
+        for (size_t i = 0; i < n; ++i, p += bytes) {
+            uint64_t v = 0;
+            if (op.op == Op::Suld) { std::memcpy(&v, p, bytes); set(i, registerValue(v, op.ty)); }
+            else { v = value(t, tid, op.s[op.coords + i]); std::memcpy(p, &v, bytes); }
+        }
+        return;
     }
-    if (size == 8) return vgre::common::atomicAddU64(p, intBits);
-    return static_cast<uint64_t>(vgre::common::atomicAddU32(p, static_cast<uint32_t>(intBits)));
+    // tex / tld4
+    size_t c = 0;
+    int layer = -1;
+    if (op.flags & kArray) layer = (int)(int32_t)value(t, tid, op.s[c++]);
+    float xyz[3] = {0, 0, 0};
+    const bool integer = op.ty2 == Ty::S32;
+    for (int i = 0; i < op.dims; ++i, ++c) {
+        const uint64_t v = value(t, tid, op.s[c]);
+        xyz[i] = integer ? (float)(int32_t)v : asF32(v);
+    }
+    const size_t extra = op.coords;                                  // operands after the coordinates
+    double out[4] = {0, 0, 0, 0};
+    if (op.op == Op::Tld4) {                                         // one channel of the 4 texels linear filtering would read
+        if (op.dims != 2 || (op.flags & kArray)) return fault(t, "unsupported gather geometry");
+        ::vgre::core::TextureManager::TextureInfo info;
+        if (!TM.getTextureInfo(handle, info)) return fault(t, "unknown texture");
+        if (!TM.gather(handle, xyz[0], xyz[1], op.mode, out)) return fault(t, "unknown texture");
+        for (size_t i = 0; i < 4; ++i) set(i, texelBits(out[i], op.ty));
+        return;
+    }
+    float lod = 0;
+    if (op.flags & kLevel) lod = op.s.size() > extra ? asF32(value(t, tid, op.s[extra])) : 0;
+    else if (op.flags & kGrad) {                                     // the level whose texels the steps are as long as
+        ::vgre::core::TextureManager::TextureInfo info;
+        if (!TM.getTextureInfo(handle, info)) return fault(t, "unknown texture");
+        const double size[3] = {(double)info.width, (double)info.height, (double)info.depth};
+        double longest = 0;
+        const size_t per = (op.s.size() - extra) / 2;
+        for (size_t g = 0; g < 2; ++g) {
+            double sum = 0;
+            for (size_t i = 0; i < per && i < (size_t)op.dims; ++i) {
+                const double step = asF32(value(t, tid, op.s[extra + g * per + i])) * (info.normalized ? size[i] : 1.0);
+                sum += step * step;
+            }
+            longest = std::max(longest, std::sqrt(sum));
+        }
+        lod = longest > 1 ? (float)std::log2(longest) : 0;
+    }
+    if (!TM.sample(handle, op.dims, (op.flags & kCube) != 0, xyz, layer, lod, integer, out)) return fault(t, "unknown texture");
+    for (size_t i = 0; i < 4; ++i) set(i, texelBits(out[i], op.ty));
 }
-}  // namespace
+
+// In-house texture / surface fetches of the in-tree code generator (codegen emitTex):
+// dest, handle(u64), coords… → an f32 sample from the shared TextureManager.
+void PtxInterpreter::inTreeTexture(Thread& t, int tid, const PtxOp& op) {
+    auto& TM = ::vgre::core::TextureManager::instance();
+    const std::string& text = kernel_->code[(size_t)t.pc].op;
+    const std::string m = text.substr(0, text.find('.'));
+    auto f = [&](size_t i) { return asF32(value(t, tid, op.s[i])); };
+    auto n = [&](size_t i) { return (int)value(t, tid, op.s[i]); };
+    if (m == "vgresurf2dwrite") {                                    // value, surface, x, y
+        TM.surf2Dwrite(value(t, tid, op.s[1]), f(0), n(2), n(3));
+        return;
+    }
+    const uint64_t h = value(t, tid, op.s[0]);
+    float r = 0;
+    if (m == "vgretex1d") r = TM.tex1D(h, f(1));
+    else if (m == "vgretex1dfetch") r = TM.tex1Dfetch(h, n(1));
+    else if (m == "vgretex2d") r = TM.tex2D(h, f(1), f(2));
+    else if (m == "vgretex3d") r = TM.tex3D(h, f(1), f(2), f(3));
+    else if (m == "vgresurf2dread") TM.surf2Dread(h, r, n(1), n(2));
+    else if (m == "vgretex1dlayered") r = TM.tex1DLayered(h, f(1), n(2));
+    else if (m == "vgretex2dlayered") r = TM.tex2DLayered(h, f(1), f(2), n(3));
+    else if (m == "vgretex2dlayeredlod") r = TM.tex2DLayeredLod(h, f(1), f(2), n(3), f(4));
+    else if (m == "vgretexcubemap") r = TM.texCubemap(h, f(1), f(2), f(3));
+    else if (m == "vgretexcubemaplayered") r = TM.texCubemapLayered(h, f(1), f(2), f(3), n(4));
+    else if (m == "vgretex1dchan") r = TM.tex1DChan(h, f(1), (unsigned)n(2));
+    else if (m == "vgretex2dchan") r = TM.tex2DChan(h, f(1), f(2), (unsigned)n(3));
+    else if (m == "vgretex3dchan") r = TM.tex3DChan(h, f(1), f(2), f(3), (unsigned)n(4));
+    else if (m == "vgretex2dlod") r = TM.tex2DLod(h, f(1), f(2), f(3));
+    else return fault(t, "unsupported instruction");
+    t.regs[t.regBase + (size_t)op.d[0].slot] = fromF32(r);
+}
+
+// In-house device printf (codegen emitPrintf): vgreprintf.<k1>.<k2>… x<fmt-hex>, a1, a2, …
+// with k ∈ s32 u32 s64 u64 f64 p64 str (str operands are x<hex> literals).
+void PtxInterpreter::inTreePrintf(Thread& t, int tid, const PtxOp& op) {
+    using ::vgre::common::PrintfArg;
+    const PtxInstr& ins = kernel_->code[(size_t)t.pc];
+    std::string fmt;
+    if (!::vgre::common::decodePtxString(ins.args[0], fmt)) return fault(t, "malformed printf format");
+    std::vector<std::string> strs;                                   // keeps decoded %s literals alive for the call
+    std::vector<PrintfArg> av;
+    strs.reserve(op.s.size());
+    size_t at = ins.op.find('.');
+    for (size_t k = 0; at != std::string::npos; ++k) {
+        const size_t end = ins.op.find('.', at + 1);
+        const std::string kind = ins.op.substr(at + 1, end == std::string::npos ? end : end - at - 1);
+        at = end;
+        if (k >= op.s.size()) return fault(t, "printf operand count mismatch");
+        const uint64_t v = value(t, tid, op.s[k]);
+        if (kind == "s32") av.push_back(PrintfArg::i32((int32_t)v));
+        else if (kind == "u32") av.push_back(PrintfArg::u32((uint32_t)v));
+        else if (kind == "s64") av.push_back(PrintfArg::i64((int64_t)v));
+        else if (kind == "u64") av.push_back(PrintfArg::u64(v));
+        else if (kind == "f64") av.push_back(PrintfArg::f64(asF64(v)));
+        else if (kind == "p64") av.push_back(PrintfArg::ptr(v));
+        else if (kind == "str") {
+            strs.emplace_back();
+            if (!::vgre::common::decodePtxString(ins.args[k + 1], strs.back())) return fault(t, "malformed printf string");
+            av.push_back(PrintfArg::ptr((uint64_t)(uintptr_t)strs.back().c_str()));
+        } else return fault(t, "unknown printf argument kind ." + kind);
+    }
+    ::vgre::common::devicePrintf(fmt, av.data(), av.size());
+}
 
 // ── The instruction set ───────────────────────────────────────────────────────
 
-bool PtxInterpreter::execOne(Thread& t, int tid) {
-    const PtxInstr& I = kernel_.code[t.pc];
+void PtxInterpreter::execOne(Thread& t, int tid) {
+    const PtxOp& op = program_->code[(size_t)t.pc];
+    if (op.pred >= 0 && (t.regs[t.regBase + (size_t)op.pred] != 0) == op.predNeg) { ++t.pc; return; }
 
-    // Predication.
-    if (!I.pred.empty()) {
-        bool p = false;
-        auto it = t.preds.find(I.pred);
-        if (it != t.preds.end()) p = it->second;
-        if (p == I.predNeg) {
-            ++t.pc;
-            if (t.pc >= (int)kernel_.code.size()) { t.done = true; releaseWarpIfReady(tid); }
-            return true;
+    auto val = [&](size_t i) { return value(t, tid, op.s[i]); };
+    auto set = [&](size_t i, uint64_t v, Ty ty) {
+        if (op.d[i].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[i].slot] = registerValue(v, ty);
+    };
+    auto fill = [&](size_t i, uint64_t v) {                          // …of a register that may be wider than the type
+        if ((op.flags & kWide) && op.d[i].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[i].slot] = (uint64_t)signExtend(v, tyBytes(op.ty));
+        else set(i, v, op.ty);
+    };
+    auto put = [&](uint64_t v) { set(0, v, op.ty); };
+    const int bits = tyBytes(op.ty) * 8;
+
+    switch (op.op) {
+        case Op::Nop: break;
+        case Op::Ret: return ret(t, tid);
+        case Op::Exit: t.done = true; releaseWarpIfReady(tid); return;
+        case Op::Trap: return fault(t, "trap");
+        case Op::Bra: t.pc = op.target; return;
+        case Op::BrxIdx: {
+            const auto& table = program_->tables[(size_t)op.target];
+            const uint32_t i = (uint32_t)val(0);
+            if (i >= table.size()) return fault(t, "branch index out of range");
+            t.pc = table[i];
+            return;
         }
-    }
+        case Op::Call: return call(t, tid, op);
 
-    auto parts = splitDots(I.op);
-    const std::string& mnem = parts[0];
-    std::string ty = lastType(parts);
-    int size = typeSize(ty);
-    bool isF = isFloatType(ty);
-    bool isS = isSignedType(ty);
-    auto has = [&](const char* p) {
-        for (const auto& s : parts) if (s == p) return true;
-        return false;
-    };
-    auto A = [&](int i) -> const std::string& { return I.args[i]; };
-    auto val = [&](int i) { return evalOperand(t, tid, A(i), size ? size : 8); };
-    auto setReg = [&](const std::string& name, uint64_t v) {
-        if (ty == "pred" || name.find("%p") == 0) t.preds[name] = v != 0;
-        else t.regs[name].u = (size == 4) ? zeroExtend(v, 4) : v;
-    };
-    auto fval = [&](int i) {
-        uint64_t v = val(i);
-        return size == 8 ? asF64(v) : (double)asF32(v);
-    };
-    auto setF = [&](const std::string& name, double d) {
-        t.regs[name].u = (size == 8) ? fromF64(d) : fromF32((float)d);
-    };
-    auto ival = [&](int i) -> int64_t {
-        return isS ? signExtend(val(i), size) : (int64_t)zeroExtend(val(i), size);
-    };
-
-    bool branched = false;
-
-    if (mnem == "ret" || mnem == "exit") {
-        t.done = true;
-        releaseWarpIfReady(tid);   // lanes parked on a mask that named this lane may now go
-        return true;
-    } else if (mnem == "bar" || mnem == "barrier") {
-        if (has("warp")) {          // bar.warp.sync — 32-lane barrier (__syncwarp)
-            t.warpMask = I.args.empty() ? 0xffffffffu : (uint32_t)evalOperand(t, tid, I.args[0], 4);
-            t.atWarpSync = true;
-            ++t.pc;
-            releaseWarpIfReady(tid);
-        } else if (has("red")) {    // bar.red — CTA-wide barrier + predicate reduction
-            // Park WITHOUT advancing pc: the reduction reads this instruction's
-            // operands and writes its result when the whole block has arrived.
-            t.atBarrierRed = true;
-            releaseBarrierRedIfReady();
-        } else {                    // bar.sync — CTA-wide barrier (__syncthreads)
+        // ── Synchronization ──
+        case Op::BarSync:                                            // __syncthreads
             t.atBarrier = true;
             ++t.pc;
             releaseBarrierIfReady();
+            return;
+        case Op::BarRed:                                             // the release reads this instruction, so pc stays
+            t.atBarrierRed = true;
+            releaseBarrierRedIfReady();
+            return;
+        case Op::BarWarp:                                            // __syncwarp
+            t.warpMask = op.s.empty() ? 0xffffffffu : (uint32_t)val(0);
+            t.atWarpSync = true;
+            ++t.pc;
+            releaseWarpIfReady(tid);
+            return;
+        case Op::Shfl:                                               // parks offering its value; so do vote, redux, match
+            t.shflVal = (uint32_t)val(0);
+            t.warpMask = op.s.size() > 3 ? (uint32_t)val(3) : 0xffffffffu;
+            t.atShfl = true;
+            releaseWarpIfReady(tid);
+            return;
+        case Op::Vote: case Op::Redux: case Op::Match:
+            t.warpMask = op.s.size() > 1 ? (uint32_t)val(1) : 0xffffffffu;
+            t.atVote = true;
+            releaseWarpIfReady(tid);
+            return;
+        case Op::ActiveMask: {                                       // the warp's lanes that have not exited
+            const int base = tid - tid % 32, end = std::min(base + 32, (int)threads_.size());
+            uint32_t mask = 0;
+            for (int l = base; l < end; ++l) if (!threads_[(size_t)l].done) mask |= 1u << (l - base);
+            put(mask);
+            break;
         }
-        return true;
-    } else if (mnem == "activemask") {
-        // activemask.b32 d — bitmask of the warp's currently non-exited lanes.
-        const int total = (int)threads_.size();
-        const int warpBase = tid - (tid % 32);
-        const int warpEnd = std::min(warpBase + 32, total);
-        uint32_t mask = 0;
-        for (int L = warpBase; L < warpEnd; ++L)
-            if (!threads_[L].done) mask |= (1u << (L - warpBase));
-        setReg(A(0), mask);
-    } else if (mnem == "membar" || mnem == "fence") {
-        // Memory fence (membar.{cta,gl,sys} / fence.*) — the __threadfence family.
-        // Within one CTA the cooperative scheduler already runs a thread's memory
-        // ops in program order, but the backend executes different CTAs on parallel
-        // host threads (ThreadPool), so a device/system-scope fence orders global
-        // memory that a concurrently-running block observes. Issue a real CPU
-        // barrier: device/system scope → a full seq_cst fence (mfence on x86);
-        // block scope → acquire-release (intra-CTA ordering only). This makes a
-        // producer's writes-before-fence precede its writes-after-fence as seen by
-        // another block, exactly as membar specifies.
-        const bool blockScope = has("cta");
-        std::atomic_thread_fence(blockScope ? std::memory_order_acq_rel
-                                            : std::memory_order_seq_cst);
-    } else if (mnem == "shfl") {
-        // Warp shuffle: park at this instruction offering our value; the last
-        // lane of the warp to arrive performs the exchange for everyone. pc is
-        // NOT advanced here — releaseWarpIfReady writes the result and advances.
-        t.shflVal = evalOperand(t, tid, A(1), 4) & 0xffffffffu;   // 'a' (b32 value)
-        t.warpMask = I.args.size() > 4 ? (uint32_t)evalOperand(t, tid, A(4), 4) : 0xffffffffu;
-        t.atShfl = true;
-        releaseWarpIfReady(tid);
-        return true;
-    } else if (mnem == "vote") {
-        // Warp vote (vote.sync.{ballot,any,all}): park offering our predicate; the
-        // last active lane of the warp performs the reduction for everyone. pc is
-        // NOT advanced here — releaseWarpIfReady writes the results and advances.
-        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
-        t.atVote = true;
-        releaseWarpIfReady(tid);
-        return true;
-    } else if (mnem == "redux") {
-        // Warp reduce (redux.sync.<op>): park like a vote; releaseWarpIfReady detects
-        // the redux and folds `a` across the warp's participating lanes for everyone.
-        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
-        t.atVote = true;
-        releaseWarpIfReady(tid);
-        return true;
-    } else if (mnem == "match") {
-        // Warp match (match.{any,all}.sync.b32): park like a vote; releaseWarpIfReady
-        // detects the match and gives each lane the mask of same-valued warp lanes.
-        t.warpMask = (uint32_t)evalOperand(t, tid, A(2), 4);
-        t.atVote = true;
-        releaseWarpIfReady(tid);
-        return true;
-    } else if (mnem == "bra") {
-        const std::string& target = I.args.back();
-        auto it = kernel_.labels.find(target);
-        if (it == kernel_.labels.end())
-            throw std::runtime_error("PTX: unknown label '" + target + "'");
-        t.pc = it->second;
-        branched = true;
-    } else if (mnem == "cvta" && has("local")) {
-        // Local window ↔ generic address. The per-thread .local arena is real host
-        // memory, so its generic address is a host pointer (what nvcc passes to
-        // vprintf for the argument buffer); `cvta.to.local` maps it back.
-        const uint64_t base = (uint64_t)(uintptr_t)t.local.data();
-        const uint64_t v = val(1);
-        setReg(A(0), has("to") ? v - base : base + v);
-    } else if (mnem == "cvta" && has("shared")) {
-        // Shared window ↔ generic address: the block's shared memory is host
-        // memory, so a generic pointer into it is a host pointer.
-        const uint64_t base = (uint64_t)(uintptr_t)shared_.data();
-        const uint64_t v = val(1);
-        setReg(A(0), has("to") ? v - base : base + v);
-    } else if (mnem == "mov" || mnem == "cvta") {
-        // cvta(.to).global on a flat CPU address space is the identity.
-        setReg(A(0), val(1));
-    } else if (mnem == "call") {
-        // ABI call sequence. The device runtime provides `vprintf(fmt, args)`:
-        //   call.uni (retval0), vprintf, (param0, param1);
-        const std::string& text = I.text;
-        size_t c = text.find_first_of(" \t");
-        std::string rest = c == std::string::npos ? std::string() : trim(text.substr(c));
-        std::string retName;
-        if (!rest.empty() && rest[0] == '(') {
-            const size_t rp = rest.find(')');
-            retName = trim(rest.substr(1, rp - 1));
-            rest = trim(rest.substr(rp + 1));
-            if (!rest.empty() && rest[0] == ',') rest = trim(rest.substr(1));
-        }
-        const size_t comma = rest.find(',');
-        const std::string callee = trim(rest.substr(0, comma));
-        std::vector<std::string> argNames;
-        if (comma != std::string::npos) {
-            std::string list = trim(rest.substr(comma + 1));
-            if (!list.empty() && list.front() == '(') list = list.substr(1);
-            if (!list.empty() && list.back() == ')') list.pop_back();
-            std::stringstream ls(list);
-            std::string a;
-            while (std::getline(ls, a, ',')) if (!trim(a).empty()) argNames.push_back(trim(a));
-        }
-        auto argU64 = [&](size_t i) -> uint64_t {
-            auto it = t.callParams.find(argNames.at(i));
-            if (it == t.callParams.end() || it->second.size() < 8)
-                throw std::runtime_error("PTX: call argument '" + argNames.at(i) + "' was not stored");
-            uint64_t v = 0;
-            std::memcpy(&v, it->second.data(), 8);
-            return v;
-        };
-        if (callee != "vprintf" || argNames.size() != 2)
-            throw std::runtime_error("PTX: call to unsupported device function '" + callee + "'");
-        const char* fmt = reinterpret_cast<const char*>(static_cast<uintptr_t>(argU64(0)));
-        const uint8_t* buf = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(argU64(1)));
-        if (!fmt) throw std::runtime_error("PTX: vprintf with a null format");
-        const int32_t ret = (int32_t)::vgre::common::devicePrintfPacked(fmt, buf);
-        if (!retName.empty()) {
-            std::vector<uint8_t>& slot = t.callParams[retName];
-            const auto decl = kernel_.callParams.find(retName);
-            slot.assign(decl != kernel_.callParams.end() ? (size_t)decl->second : 4, 0);
-            std::memcpy(slot.data(), &ret, std::min<size_t>(4, slot.size()));
-        }
-    } else if (mnem == "ld") {
-        std::string space = has("shared") ? "shared" : has("local") ? "local" : has("param") ? "param" : "global";
-        uint64_t v = loadFrom(t, tid, A(1), space, size);
-        if (isS && size < 8) v = (uint64_t)signExtend(v, size);
-        setReg(A(0), v);
-    } else if (mnem == "st") {
-        std::string space = has("shared") ? "shared" : has("local") ? "local" : has("param") ? "param" : "global";
-        storeTo(t, tid, A(0), space, size, val(1));
-    } else if (mnem == "atom") {
-        // atom.global.<op>.<ty> dst, [addr], val  (cas: …, [addr], cmp, val) — a
-        // real atomic RMW so a grid's CTAs stay correct when the backend runs them
-        // on parallel instances. Returns the OLD value, matching CUDA.
-        if (!has("global")) throw std::runtime_error("PTX: only atom.global.* is supported");
-        std::string base; int64_t off;
-        parseMemRef(A(1), base, off);
-        uint64_t addr = evalOperand(t, tid, base, 8) + (uint64_t)off;
-        uint64_t probe = 0;
-        if (!readGlobal(addr, &probe, (size_t)size))
-            throw std::runtime_error("PTX: atom global fault @" + std::to_string(addr));
-        void* pp = reinterpret_cast<void*>(addr);
-        const bool w8 = (size == 8);
-        uint64_t old = 0;
-        if (has("add")) {
-            old = atomicAddGlobal(pp, size, isF, val(2), fval(2));
-        } else if (has("exch")) {
-            old = w8 ? vgre::common::atomicExchU64(pp, val(2))
-                     : vgre::common::atomicExchU32(pp, (uint32_t)val(2));
-        } else if (has("cas")) {
-            old = w8 ? vgre::common::atomicCasU64(pp, val(2), val(3))
-                     : vgre::common::atomicCasU32(pp, (uint32_t)val(2), (uint32_t)val(3));
-        } else if (has("and")) {
-            old = w8 ? vgre::common::atomicAndU64(pp, val(2))
-                     : vgre::common::atomicAndU32(pp, (uint32_t)val(2));
-        } else if (has("or")) {
-            old = w8 ? vgre::common::atomicOrU64(pp, val(2))
-                     : vgre::common::atomicOrU32(pp, (uint32_t)val(2));
-        } else if (has("xor")) {
-            old = w8 ? vgre::common::atomicXorU64(pp, val(2))
-                     : vgre::common::atomicXorU32(pp, (uint32_t)val(2));
-        } else if (has("min")) {
-            old = w8 ? (isS ? (uint64_t)vgre::common::atomicMinS64(pp, (int64_t)val(2))
-                            : vgre::common::atomicMinU64(pp, val(2)))
-                     : (isS ? (uint64_t)(uint32_t)vgre::common::atomicMinS32(pp, (int32_t)val(2))
-                            : vgre::common::atomicMinU32(pp, (uint32_t)val(2)));
-        } else if (has("max")) {
-            old = w8 ? (isS ? (uint64_t)vgre::common::atomicMaxS64(pp, (int64_t)val(2))
-                            : vgre::common::atomicMaxU64(pp, val(2)))
-                     : (isS ? (uint64_t)(uint32_t)vgre::common::atomicMaxS32(pp, (int32_t)val(2))
-                            : vgre::common::atomicMaxU32(pp, (uint32_t)val(2)));
-        } else {
-            throw std::runtime_error("PTX: unsupported atom op '" + I.op + "'");
-        }
-        setReg(A(0), old);
-    } else if (mnem == "add" || mnem == "sub" || mnem == "mul" || mnem == "div" ||
-               mnem == "rem" || mnem == "min" || mnem == "max") {
-        if (isF) {
-            double a = fval(1), b = fval(2), r = 0;
-            if (mnem == "add") r = a + b;
-            else if (mnem == "sub") r = a - b;
-            else if (mnem == "mul") r = a * b;
-            else if (mnem == "div") r = a / b;
-            else if (mnem == "min") r = std::fmin(a, b);
-            else if (mnem == "max") r = std::fmax(a, b);
-            else throw std::runtime_error("PTX: rem on float");
-            setF(A(0), r);
-        } else if (mnem == "mul" && has("wide")) {
-            int64_t a = ival(1), b = ival(2);
-            t.regs[A(0)].u = (uint64_t)(a * b);       // result is 2× width
-        } else if (!isS && (mnem == "div" || mnem == "rem" || mnem == "min" || mnem == "max")) {
-            // Unsigned div/rem/min/max: these are the integer ops whose result
-            // differs by signedness (add/sub/mul.lo are identical in two's
-            // complement). Operate on zero-extended magnitudes.
-            uint64_t a = zeroExtend(val(1), size), b = zeroExtend(val(2), size), r = 0;
-            if (mnem == "div") { if (!b) throw std::runtime_error("PTX: div by zero"); r = a / b; }
-            else if (mnem == "rem") { if (!b) throw std::runtime_error("PTX: rem by zero"); r = a % b; }
-            else if (mnem == "min") r = a < b ? a : b;
-            else r = a > b ? a : b;
-            setReg(A(0), r);
-        } else {
-            int64_t a = ival(1), b = ival(2), r = 0;
-            if (mnem == "add") r = a + b;
-            else if (mnem == "sub") r = a - b;
-            else if (mnem == "mul") {
-                if (has("hi"))
-                    r = (size > 4) ? (isS ? vgre_cuda::__mul64hi(a, b)                             // high 64 of a 64×64 product
-                                          : (int64_t)vgre_cuda::__umul64hi((uint64_t)a, (uint64_t)b))
-                                   : ((a * b) >> (size * 8));                            // ≤32-bit: product fits in int64
-                else r = a * b;
-            }
-            else if (mnem == "div") { if (!b) throw std::runtime_error("PTX: div by zero"); r = a / b; }
-            else if (mnem == "rem") { if (!b) throw std::runtime_error("PTX: rem by zero"); r = a % b; }
-            else if (mnem == "min") r = std::min(a, b);
-            else if (mnem == "max") r = std::max(a, b);
-            setReg(A(0), (uint64_t)r);
-        }
-    } else if (mnem == "mad" || mnem == "fma") {
-        if (isF) {
-            if (size == 4)
-                setF(A(0), (double)std::fmaf((float)fval(1), (float)fval(2), (float)fval(3)));
-            else
-                setF(A(0), std::fma(fval(1), fval(2), fval(3)));
-        } else if (has("wide")) {
-            // d (2× width) = a*b + c(2× width)
-            int64_t r = ival(1) * ival(2) + (int64_t)evalOperand(t, tid, A(3), 8);
-            t.regs[A(0)].u = (uint64_t)r;
-        } else {
-            int64_t r;
-            if (has("hi"))
-                r = (size > 4) ? (isS ? vgre_cuda::__mul64hi(ival(1), ival(2))
-                                      : (int64_t)vgre_cuda::__umul64hi((uint64_t)ival(1), (uint64_t)ival(2)))
-                               : ((ival(1) * ival(2)) >> (size * 8));
-            else r = ival(1) * ival(2);
-            setReg(A(0), (uint64_t)(r + ival(3)));
-        }
-    } else if (mnem == "neg") {
-        if (isF) setF(A(0), -fval(1));
-        else setReg(A(0), (uint64_t)(-ival(1)));
-    } else if (mnem == "abs") {
-        if (isF) setF(A(0), std::fabs(fval(1)));
-        else setReg(A(0), (uint64_t)std::llabs(ival(1)));
-    } else if (mnem == "popc") {
-        // popc.b{32,64}: population count of the source → 32-bit result (__popc/ll).
-        setReg(A(0), (uint64_t)popcountBits(val(1), size * 8));
-    } else if (mnem == "clz") {
-        // clz.b{32,64}: leading-zero count of the source → 32-bit result (__clz/ll).
-        setReg(A(0), (uint64_t)clzBits(val(1), size * 8));
-    } else if (mnem == "brev") {
-        // brev.b{32,64}: bit reversal of the source (width-preserving).
-        setReg(A(0), brevBits(val(1), size * 8));
-    } else if (mnem == "sqrt")  { setF(A(0), std::sqrt(fval(1)));
-    } else if (mnem == "rsqrt") { setF(A(0), 1.0 / std::sqrt(fval(1)));
-    } else if (mnem == "rcp")   { setF(A(0), 1.0 / fval(1));
-    } else if (mnem == "ex2")   { setF(A(0), std::exp2(fval(1)));
-    } else if (mnem == "lg2")   { setF(A(0), std::log2(fval(1)));
-    } else if (mnem == "sin")   { setF(A(0), std::sin(fval(1)));
-    } else if (mnem == "cos")   { setF(A(0), std::cos(fval(1)));
-    } else if (mnem == "tanh")  { setF(A(0), std::tanh(fval(1)));
-    // Interpreter-tier math (no PTX approx op exists): inverse trig, cbrt, erf,
-    // and the two-argument atan2. Emitted by the front-end as <op>.approx.<ty>.
-    } else if (mnem == "atan")  { setF(A(0), std::atan(fval(1)));
-    } else if (mnem == "asin")  { setF(A(0), std::asin(fval(1)));
-    } else if (mnem == "acos")  { setF(A(0), std::acos(fval(1)));
-    } else if (mnem == "cbrt")  { setF(A(0), std::cbrt(fval(1)));
-    } else if (mnem == "erf")   { setF(A(0), std::erf(fval(1)));
-    } else if (mnem == "atan2") { setF(A(0), std::atan2(fval(1), fval(2)));
-    } else if (mnem == "and" || mnem == "or" || mnem == "xor") {
-        uint64_t a = val(1), b = val(2);
-        uint64_t r = (mnem == "and") ? (a & b) : (mnem == "or") ? (a | b) : (a ^ b);
-        if (ty == "pred") t.preds[A(0)] = r != 0;
-        else setReg(A(0), r);
-    } else if (mnem == "not") {
-        if (ty == "pred") t.preds[A(0)] = !(val(1) != 0);
-        else setReg(A(0), ~val(1));
-    } else if (mnem == "shl") {
-        setReg(A(0), zeroExtend(val(1), size) << (val(2) & 63));
-    } else if (mnem == "shr") {
-        uint64_t sh = val(2) & 63;
-        if (isS) setReg(A(0), (uint64_t)(signExtend(val(1), size) >> sh));
-        else setReg(A(0), zeroExtend(val(1), size) >> sh);
-    } else if (mnem == "setp" || mnem == "set") {
-        const std::string& cmp = parts[1];
-        bool r;
-        if (isF) {
-            double a = fval(1), b = fval(2);
-            r = cmp == "eq" ? a == b : cmp == "ne" ? a != b :
-                cmp == "lt" || cmp == "ltu" ? a < b : cmp == "le" || cmp == "leu" ? a <= b :
-                cmp == "gt" || cmp == "gtu" ? a > b : cmp == "ge" || cmp == "geu" ? a >= b :
-                cmp == "neu" ? !(a == b) : cmp == "equ" ? a == b || std::isnan(a) || std::isnan(b)
-                             : throw std::runtime_error("PTX: setp cmp " + cmp);
-        } else if (isS) {
-            int64_t a = ival(1), b = ival(2);
-            r = cmp == "eq" ? a == b : cmp == "ne" ? a != b : cmp == "lt" ? a < b :
-                cmp == "le" ? a <= b : cmp == "gt" ? a > b : cmp == "ge" ? a >= b
-                            : throw std::runtime_error("PTX: setp cmp " + cmp);
-        } else {
-            uint64_t a = zeroExtend(val(1), size), b = zeroExtend(val(2), size);
-            r = cmp == "eq" ? a == b : cmp == "ne" ? a != b :
-                cmp == "lt" || cmp == "lo" ? a < b : cmp == "le" || cmp == "ls" ? a <= b :
-                cmp == "gt" || cmp == "hi" ? a > b : cmp == "ge" || cmp == "hs" ? a >= b
-                            : throw std::runtime_error("PTX: setp cmp " + cmp);
-        }
-        if (mnem == "setp") t.preds[A(0)] = r;
-        else setReg(A(0), r ? (isF ? fromF32(1.0f) : ~0ull) : 0);   // set: 0 / -1 (or 1.0f)
-    } else if (mnem == "selp") {
-        bool p = t.preds.count(A(3)) ? t.preds[A(3)] : (val(3) != 0);
-        setReg(A(0), p ? val(1) : val(2));
-    } else if (mnem == "cvt") {
-        // cvt[.rnd].DST.SRC — parts: cvt, [rn/rni/rzi/…], dst, src (last two are types).
-        std::string dstT = parts[parts.size() - 2], srcT = parts[parts.size() - 1];
-        int ss = typeSize(srcT);
-        uint64_t raw = evalOperand(t, tid, A(1), ss);
-        uint64_t out;
-        if (isFloatType(srcT) && isFloatType(dstT)) {
-            // Read source (f16 needs the codec; f32/f64 are raw bits).
-            double d = (srcT == "f16") ? (double)vgre::xla::f16_to_f32((uint16_t)raw)
-                     : (ss == 8)       ? asF64(raw)
-                     :                   (double)asF32(raw);
-            if (has("rmi")) d = std::floor(d);            // floorf/floor
-            else if (has("rpi")) d = std::ceil(d);        // ceilf/ceil
-            else if (has("rni")) d = std::nearbyint(d);   // round-to-nearest-even
-            else if (has("rzi")) d = std::trunc(d);       // round-toward-zero
-            out = (dstT == "f16")        ? (uint64_t)vgre::xla::f32_to_f16((float)d)
-                : (typeSize(dstT) == 8)  ? fromF64(d)
-                :                          fromF32((float)d);
-        } else if (isFloatType(srcT)) {                              // float → int
-            double d = ss == 8 ? asF64(raw) : (double)asF32(raw);
-            // Integer rounding mode: rni=nearest-even, rmi=floor, rpi=ceil,
-            // rzi=toward-zero (default).
-            double r = has("rni") ? std::nearbyint(d)
-                     : has("rmi") ? std::floor(d)
-                     : has("rpi") ? std::ceil(d)
-                     :              std::trunc(d);
-            // PTX float→int conversions SATURATE to the destination range and map
-            // NaN to 0 — unlike a C cast, which is undefined out of range. Clamp
-            // before the narrowing cast so an out-of-range magnitude (or a division
-            // by zero producing ±inf) yields INT_MAX/INT_MIN, not wrapped garbage.
-            const int dbits = typeSize(dstT) * 8;
-            if (std::isnan(r)) {
-                out = 0;
-            } else if (isSignedType(dstT)) {
-                const int64_t hi = dbits >= 64 ? INT64_MAX : (((int64_t)1 << (dbits - 1)) - 1);
-                const int64_t lo = dbits >= 64 ? INT64_MIN : -((int64_t)1 << (dbits - 1));
-                int64_t sv = r >= (double)hi ? hi : r <= (double)lo ? lo : (int64_t)r;
-                out = (uint64_t)sv;
-            } else {
-                const uint64_t hi = dbits >= 64 ? UINT64_MAX : (((uint64_t)1 << dbits) - 1);
-                out = r <= 0.0 ? 0 : r >= (double)hi ? hi : (uint64_t)r;
-            }
-            out = zeroExtend(out, typeSize(dstT));
-        } else if (isFloatType(dstT)) {                              // int → float
-            int64_t v = isSignedType(srcT) ? signExtend(raw, ss) : (int64_t)zeroExtend(raw, ss);
-            double d = isSignedType(srcT) ? (double)v : (double)(uint64_t)v;
-            out = typeSize(dstT) == 8 ? fromF64(d) : fromF32((float)d);
-        } else {                                                     // int → int
-            int64_t v = isSignedType(srcT) ? signExtend(raw, ss) : (int64_t)zeroExtend(raw, ss);
-            out = zeroExtend((uint64_t)v, typeSize(dstT));
-        }
-        t.regs[A(0)].u = out;
-    } else if (mnem == "vgreprintf") {
-        // In-house device printf (see codegen emitPrintf):
-        //   vgreprintf.<k1>.<k2>… x<fmt-hex>, a1, a2, …
-        // with k ∈ s32 u32 s64 u64 f64 p64 str (str operands are x<hex> literals).
-        using ::vgre::common::PrintfArg;
-        std::string fmt;
-        if (!::vgre::common::decodePtxString(A(0), fmt))
-            throw std::runtime_error("PTX: vgreprintf has a malformed format operand");
-        std::vector<std::string> strs;     // keeps decoded %s literals alive for the call
-        strs.reserve(parts.size());
-        std::vector<PrintfArg> av;
-        for (size_t k = 1; k < parts.size(); ++k) {
-            const std::string& kind = parts[k];
-            if (k >= I.args.size()) throw std::runtime_error("PTX: vgreprintf operand count mismatch");
-            const std::string& op = I.args[k];
-            if (kind == "s32")      av.push_back(PrintfArg::i32((int32_t)evalOperand(t, tid, op, 4)));
-            else if (kind == "u32") av.push_back(PrintfArg::u32((uint32_t)evalOperand(t, tid, op, 4)));
-            else if (kind == "s64") av.push_back(PrintfArg::i64((int64_t)evalOperand(t, tid, op, 8)));
-            else if (kind == "u64") av.push_back(PrintfArg::u64(evalOperand(t, tid, op, 8)));
-            else if (kind == "f64") av.push_back(PrintfArg::f64(asF64(evalOperand(t, tid, op, 8))));
-            else if (kind == "p64") av.push_back(PrintfArg::ptr(evalOperand(t, tid, op, 8)));
-            else if (kind == "str") {
-                strs.emplace_back();
-                if (!::vgre::common::decodePtxString(op, strs.back()))
-                    throw std::runtime_error("PTX: vgreprintf has a malformed string operand");
-                av.push_back(PrintfArg::ptr((uint64_t)(uintptr_t)strs.back().c_str()));
-            }
-            else throw std::runtime_error("PTX: vgreprintf unknown argument kind ." + kind);
-        }
-        ::vgre::common::devicePrintf(fmt, av.data(), av.size());
-    } else if (mnem == "vgretex1d" || mnem == "vgretex1dfetch" || mnem == "vgretex2d" ||
-               mnem == "vgretex3d" || mnem == "vgresurf2dread") {
-        // In-house texture/surface fetch (see codegen emitTex): dest, handle(u64),
-        // coords. Dispatches to the shared TextureManager → an f32 sample.
-        auto& TM = ::vgre::core::TextureManager::instance();
-        const uint64_t handle = evalOperand(t, tid, A(1), 8);
-        float res = 0.0f;
-        if (mnem == "vgretex1d")           res = TM.tex1D(handle, asF32(evalOperand(t, tid, A(2), 4)));
-        else if (mnem == "vgretex1dfetch") res = TM.tex1Dfetch(handle, (int)evalOperand(t, tid, A(2), 4));
-        else if (mnem == "vgretex2d")      res = TM.tex2D(handle, asF32(evalOperand(t, tid, A(2), 4)), asF32(evalOperand(t, tid, A(3), 4)));
-        else if (mnem == "vgretex3d")      res = TM.tex3D(handle, asF32(evalOperand(t, tid, A(2), 4)), asF32(evalOperand(t, tid, A(3), 4)), asF32(evalOperand(t, tid, A(4), 4)));
-        else { float v = 0.0f; TM.surf2Dread(handle, v, (int)evalOperand(t, tid, A(2), 4), (int)evalOperand(t, tid, A(3), 4)); res = v; }
-        setReg(A(0), fromF32(res));
-    } else if (mnem == "vgretex1dlayered" || mnem == "vgretex2dlayered" ||
-               mnem == "vgretexcubemap" || mnem == "vgretexcubemaplayered" ||
-               mnem == "vgretex2dlayeredlod") {
-        // Layered (array) fetch: dest, handle(u64), coords…, layer index.
-        // Cubemap fetch: dest, handle(u64), direction x,y,z.
-        auto& TM = ::vgre::core::TextureManager::instance();
-        const uint64_t handle = evalOperand(t, tid, A(1), 8);
-        float res = 0.0f;
-        if (mnem == "vgretex2dlayeredlod")
-            res = TM.tex2DLayeredLod(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                                     asF32(evalOperand(t, tid, A(3), 4)),
-                                     (int)evalOperand(t, tid, A(4), 4),
-                                     asF32(evalOperand(t, tid, A(5), 4)));
-        else if (mnem == "vgretex1dlayered")
-            res = TM.tex1DLayered(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                                  (int)evalOperand(t, tid, A(3), 4));
-        else if (mnem == "vgretex2dlayered")
-            res = TM.tex2DLayered(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                                  asF32(evalOperand(t, tid, A(3), 4)),
-                                  (int)evalOperand(t, tid, A(4), 4));
-        else if (mnem == "vgretexcubemap")
-            res = TM.texCubemap(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                                asF32(evalOperand(t, tid, A(3), 4)),
-                                asF32(evalOperand(t, tid, A(4), 4)));
-        else  // vgretexcubemaplayered
-            res = TM.texCubemapLayered(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                                       asF32(evalOperand(t, tid, A(3), 4)),
-                                       asF32(evalOperand(t, tid, A(4), 4)),
-                                       (int)evalOperand(t, tid, A(5), 4));
-        setReg(A(0), fromF32(res));
-    } else if (mnem == "vgretex1dchan" || mnem == "vgretex2dchan" ||
-               mnem == "vgretex3dchan" || mnem == "vgretex2dlod") {
-        // Per-channel vector fetch (float2/3/4 textures) + explicit-LOD 2D fetch.
-        // dest, handle(u64), coords…, and a trailing channel index (chan ops) or LOD
-        // (lod op). Each returns one f32 lane; the front-end packs channels into a vector.
-        auto& TM = ::vgre::core::TextureManager::instance();
-        const uint64_t handle = evalOperand(t, tid, A(1), 8);
-        float res = 0.0f;
-        if (mnem == "vgretex1dchan")
-            res = TM.tex1DChan(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                               (unsigned)evalOperand(t, tid, A(3), 4));
-        else if (mnem == "vgretex2dchan")
-            res = TM.tex2DChan(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                               asF32(evalOperand(t, tid, A(3), 4)),
-                               (unsigned)evalOperand(t, tid, A(4), 4));
-        else if (mnem == "vgretex3dchan")
-            res = TM.tex3DChan(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                               asF32(evalOperand(t, tid, A(3), 4)),
-                               asF32(evalOperand(t, tid, A(4), 4)),
-                               (unsigned)evalOperand(t, tid, A(5), 4));
-        else  // vgretex2dlod
-            res = TM.tex2DLod(handle, asF32(evalOperand(t, tid, A(2), 4)),
-                              asF32(evalOperand(t, tid, A(3), 4)),
-                              asF32(evalOperand(t, tid, A(4), 4)));
-        setReg(A(0), fromF32(res));
-    } else if (mnem == "vgresurf2dwrite") {          // surf2Dwrite(val, surf, x, y) — no dest
-        const float v = asF32(evalOperand(t, tid, A(0), 4));
-        const uint64_t handle = evalOperand(t, tid, A(1), 8);
-        ::vgre::core::TextureManager::instance().surf2Dwrite(
-            handle, v, (int)evalOperand(t, tid, A(2), 4), (int)evalOperand(t, tid, A(3), 4));
-    } else {
-        throw std::runtime_error("PTX: unsupported instruction '" + I.op + "' (" + I.text + ")");
-    }
+        case Op::Fence:
+            // Blocks run on parallel host threads, so a device- or system-wide fence is a
+            // real one; within a block, threads already see each other's accesses in order.
+            std::atomic_thread_fence((op.flags & kBlock) ? std::memory_order_acq_rel : std::memory_order_seq_cst);
+            break;
+        case Op::Nanosleep: std::this_thread::sleep_for(std::chrono::nanoseconds((uint32_t)val(0))); break;
 
-    if (!branched) ++t.pc;
-    if (t.pc >= (int)kernel_.code.size()) { t.done = true; releaseWarpIfReady(tid); }
-    return true;
+        // ── Memory ──
+        case Op::Mov: {
+            if (op.d.size() <= 1 && op.s.size() <= 1) { put(val(0)); break; }
+            // Packs `{lo, hi}` into one register, or takes one apart.
+            const int total = tyBytes(op.ty), from = total / (int)op.s.size(), to = total / (int)op.d.size();
+            uint64_t v = 0;
+            for (size_t i = 0; i < op.s.size(); ++i) v |= zeroExtend(val(i), from) << (8 * from * (int)i);
+            for (size_t i = 0; i < op.d.size(); ++i) set(i, v >> (8 * to * (int)i), to == 4 ? Ty::B32 : to == 2 ? Ty::B16 : to == 1 ? Ty::B8 : op.ty);
+            break;
+        }
+        case Op::CvtaShared: {                                       // a generic address into shared memory is the host's
+            const uint64_t base = (uint64_t)(uintptr_t)shared_.data(), v = val(0);
+            put((op.flags & kTo) ? v - base : base + v);
+            break;
+        }
+        case Op::CvtaLocal: {
+            const uint64_t base = (uint64_t)(uintptr_t)t.memory.get() + program_->frameParamBytes, v = val(0);
+            put((op.flags & kTo) ? v - base : base + v);
+            break;
+        }
+        case Op::Isspacep: {
+            const uint64_t a = val(0), sh = (uint64_t)(uintptr_t)shared_.data(), lo = (uint64_t)(uintptr_t)t.memory.get() + program_->frameParamBytes;
+            const bool shared = a >= sh && a < sh + shared_.size(), local = t.memory && a >= lo && a < lo + program_->frameLocalBytes;
+            put(op.space == Space::Shared ? shared : op.space == Space::Local ? local : !shared && !local);
+            break;
+        }
+        case Op::Ld: {
+            const size_t size = (size_t)tyBytes(op.ty);
+            const uint8_t* p = locate(t, tid, op, size * op.d.size(), false);
+            if (!p) return;
+            uint64_t v[8] = {0};
+            // One access per element: a value another block is storing is seen whole.
+            for (size_t i = 0; i < op.d.size() && i < 8; ++i, p += size) {
+                if (size == 4 && ((uintptr_t)p & 3) == 0) v[i] = *reinterpret_cast<const volatile uint32_t*>(p);
+                else if (size == 8 && ((uintptr_t)p & 7) == 0) v[i] = *reinterpret_cast<const volatile uint64_t*>(p);
+                else std::memcpy(&v[i], p, size);
+            }
+            for (size_t i = 0; i < op.d.size() && i < 8; ++i) fill(i, v[i]);
+            if (op.flags & kAcquire) std::atomic_thread_fence(std::memory_order_acquire);
+            break;
+        }
+        case Op::St: {
+            const size_t size = (size_t)tyBytes(op.ty);
+            uint8_t* p = locate(t, tid, op, size * op.s.size(), true);
+            if (!p) return;
+            if (op.flags & kRelease) std::atomic_thread_fence(std::memory_order_seq_cst);
+            for (size_t i = 0; i < op.s.size(); ++i, p += size) {
+                const uint64_t v = val(i);
+                if (size == 4 && ((uintptr_t)p & 3) == 0) *reinterpret_cast<volatile uint32_t*>(p) = (uint32_t)v;
+                else if (size == 8 && ((uintptr_t)p & 7) == 0) *reinterpret_cast<volatile uint64_t*>(p) = v;
+                else std::memcpy(p, &v, size);
+            }
+            break;
+        }
+        case Op::Atom: {
+            const size_t size = (size_t)tyBytes(op.ty);
+            uint8_t* p = locate(t, tid, op, size, true);
+            if (!p) return;
+            if ((uintptr_t)p % size) return fault(t, "misaligned atomic access");
+            const uint64_t old = readModifyWrite(p, op, val(0), op.s.size() > 1 ? val(1) : 0);
+            if (!op.d.empty()) put(old);
+            break;
+        }
+        case Op::Alloca: {
+            const size_t align = std::max<size_t>(op.s.size() > 1 ? (size_t)val(1) : 8, 1), size = (size_t)zeroExtend(val(0), tyBytes(op.ty));
+            const size_t at = (t.localTop + align - 1) / align * align;
+            if (size > program_->frameLocalBytes || at + size > program_->frameLocalBytes) return fault(t, "stack overflow");
+            t.localTop = at + size;
+            put(at);
+            break;
+        }
+        case Op::StackSave: put(t.localTop); break;
+        case Op::StackRestore: t.localTop = std::min((size_t)zeroExtend(val(0), tyBytes(op.ty)), program_->frameLocalBytes); break;
+
+        // ── Arithmetic ──
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Mad: case Op::Div: case Op::Rem: case Op::Min: case Op::Max: case Op::Sad:
+        case Op::Sqrt: case Op::Rsqrt: case Op::Rcp: case Op::Ex2: case Op::Lg2: case Op::Sin: case Op::Cos: case Op::Tanh: case Op::Atan:
+        case Op::Asin: case Op::Acos: case Op::Cbrt: case Op::Erf: case Op::Atan2: {
+            const uint64_t a = val(0), b = op.s.size() > 1 ? val(1) : 0, c = op.s.size() > 2 ? val(2) : 0;
+            if (tyFloat(op.ty)) { put(floatArithmetic(a, b, c, op, op.ty)); break; }
+            if (op.ty == Ty::F16x2) { put(eachHalf(a, b, c, floatArithmetic, op, Ty::F16)); break; }
+            if (op.ty == Ty::U16x2 || op.ty == Ty::S16x2) { put(eachHalf(a, b, c, halfInt, op, op.ty == Ty::S16x2 ? Ty::S16 : Ty::U16)); break; }
+            const uint64_t r = integerArithmetic(a, b, c, op, t.carry);
+            if ((op.flags & kWide) && (op.op == Op::Mul || op.op == Op::Mad))   // twice as wide
+                set(0, r, op.ty == Ty::U16 ? Ty::U32 : op.ty == Ty::S16 ? Ty::S32 : Ty::U64);
+            else put(r);
+            break;
+        }
+        case Op::Mul24: case Op::Mad24: {
+            const bool sgn = tySigned(op.ty);
+            auto low24 = [&](uint64_t v) { return sgn ? (int64_t)(int32_t)((uint32_t)v << 8) >> 8 : (int64_t)(v & 0xffffff); };
+            const int64_t p = low24(val(0)) * low24(val(1));
+            const uint64_t r = (op.flags & kHi) ? (uint64_t)(p >> 16) : (uint64_t)p;
+            put(op.op == Op::Mad24 ? r + val(2) : r);
+            break;
+        }
+        case Op::Neg: case Op::Abs: {
+            const uint64_t a = val(0);
+            // On floating point only the sign bit changes, a NaN's too.
+            if (tyFloat(op.ty) || op.ty == Ty::F16x2) {
+                const uint64_t sign = op.ty == Ty::F16x2 ? 0x80008000ull : (uint64_t)1 << (bits - 1);
+                uint64_t r = op.op == Op::Neg ? a ^ sign : a & ~sign;
+                if ((op.flags & kFtz) && op.ty == Ty::F32) r = fromDouble(flushed(asF32(r), op.ty), op.ty);
+                put(r);
+            } else if (op.ty == Ty::U16x2 || op.ty == Ty::S16x2) put(eachHalf(a, 0, 0, halfInt, op, op.ty == Ty::S16x2 ? Ty::S16 : Ty::U16));
+            else {
+                const int64_t x = widened(a, op.ty);
+                put(op.op == Op::Neg || x < 0 ? (uint64_t)0 - (uint64_t)x : (uint64_t)x);
+            }
+            break;
+        }
+        case Op::Copysign: {
+            const uint64_t sign = (uint64_t)1 << (bits - 1);
+            put((val(0) & sign) | (val(1) & ~sign));
+            break;
+        }
+        case Op::Dp4a: case Op::Dp2a: {
+            const uint64_t a = val(0), b = val(1);
+            int64_t sum = 0;
+            const bool sa = tySigned(op.ty2), sb = op.mode != 0;
+            auto field = [](uint64_t v, int i, int w, bool s) { v >>= i * w; return s ? (w == 8 ? (int64_t)(int8_t)v : (int64_t)(int16_t)v) : (int64_t)(v & (w == 8 ? 0xff : 0xffff)); };
+            if (op.op == Op::Dp4a) for (int i = 0; i < 4; ++i) sum += field(a, i, 8, sa) * field(b, i, 8, sb);
+            else for (int i = 0; i < 2; ++i) sum += field(a, i, 16, sa) * field(b, i + ((op.flags & kHi) ? 2 : 0), 8, sb);
+            sum += widened(val(2), op.ty);
+            if (op.flags & kSat) sum = tySigned(op.ty) ? std::max<int64_t>(INT32_MIN, std::min<int64_t>(INT32_MAX, sum)) : std::max<int64_t>(0, std::min<int64_t>(UINT32_MAX, sum));
+            put((uint64_t)sum);
+            break;
+        }
+
+        // ── Bits ──
+        case Op::And: put(val(0) & val(1)); break;
+        case Op::Or:  put(val(0) | val(1)); break;
+        case Op::Xor: put(val(0) ^ val(1)); break;
+        case Op::Not: put(op.ty == Ty::Pred ? !val(0) : ~val(0)); break;
+        case Op::Cnot: put(zeroExtend(val(0), tyBytes(op.ty)) == 0); break;
+        case Op::Lop3: {
+            const uint32_t a = (uint32_t)val(0), b = (uint32_t)val(1), c = (uint32_t)val(2), lut = (uint32_t)val(3);
+            uint32_t r = 0;
+            for (int i = 0; i < 8; ++i) if ((lut >> i) & 1) r |= ((i & 4) ? a : ~a) & ((i & 2) ? b : ~b) & ((i & 1) ? c : ~c);
+            put(r);
+            if (op.d.size() > 1) set(1, combined(op.boolOp, r != 0, op.s.size() > 4 && val(4)), Ty::Pred);
+            break;
+        }
+        case Op::Shl: {                                              // amounts past the width leave nothing
+            const uint32_t n = (uint32_t)val(1);
+            put(n >= (uint32_t)bits ? 0 : val(0) << n);
+            break;
+        }
+        case Op::Shr: {
+            const uint32_t n = std::min((uint32_t)val(1), (uint32_t)bits);
+            const int64_t a = widened(val(0), op.ty);
+            put(n >= (uint32_t)bits ? (tySigned(op.ty) && a < 0 ? ~0ull : 0) : tySigned(op.ty) ? (uint64_t)(a >> n) : (uint64_t)a >> n);
+            break;
+        }
+        case Op::Shf: {                                              // a: the low, b: the high word
+            const uint64_t both = (uint64_t)(uint32_t)val(1) << 32 | (uint32_t)val(0);
+            const uint32_t n = (op.flags & kWrap) ? (uint32_t)val(2) & 31 : std::min((uint32_t)val(2), 32u);
+            put((op.flags & kLeft) ? (both << n) >> 32 : both >> n);
+            break;
+        }
+        case Op::Popc: set(0, (uint64_t)popcountBits(val(0), bits), Ty::U32); break;
+        case Op::Clz: set(0, (uint64_t)clzBits(val(0), bits), Ty::U32); break;
+        case Op::Brev: put(brevBits(val(0), bits)); break;
+        case Op::Bfind: {
+            int64_t a = widened(val(0), op.ty);
+            if (tySigned(op.ty) && a < 0) a = ~a;
+            const int lead = clzBits((uint64_t)a, bits);
+            set(0, lead == bits ? 0xffffffffu : (uint64_t)((op.flags & kShiftAmt) ? lead : bits - 1 - lead), Ty::U32);
+            break;
+        }
+        case Op::Fns: put(nthSet((uint32_t)val(0), (uint32_t)val(1), (int32_t)val(2))); break;
+        case Op::Bfe: put(bitField(val(0), (uint32_t)val(1), (uint32_t)val(2), op.ty)); break;
+        case Op::Bfi: {
+            const uint32_t pos = (uint32_t)val(2) & 0xff, len = (uint32_t)val(3) & 0xff;
+            uint64_t mask = 0;
+            for (uint32_t i = pos; i < pos + len && i < (uint32_t)bits; ++i) mask |= (uint64_t)1 << i;
+            const uint64_t a = val(0), b = val(1);
+            put(mask ? ((a << pos) & mask) | (b & ~mask) : b);
+            break;
+        }
+        case Op::Bmsk: {                                             // len ones from pos on
+            uint32_t pos = (uint32_t)val(0), len = (uint32_t)val(1);
+            if (op.flags & kWrap) { pos &= 31; len &= 31; }
+            const uint64_t ones = len >= 32 ? 0xffffffffull : ((uint64_t)1 << len) - 1;
+            put(pos >= 32 ? 0 : ones << pos);
+            break;
+        }
+        case Op::Szext: {                                            // the low n bits, extended
+            uint32_t n = (uint32_t)val(1);
+            n = (op.flags & kWrap) ? n & 31 : std::min(n, 32u);
+            const uint32_t a = (uint32_t)val(0);
+            put(n == 32 ? a : n == 0 ? 0 : tySigned(op.ty) ? (uint64_t)(int64_t)((int32_t)(a << (32 - n)) >> (32 - n)) : a & ((1u << n) - 1));
+            break;
+        }
+        case Op::Prmt: {
+            const bool two = op.s.size() > 2;
+            put(permuted((uint32_t)val(0), two ? (uint32_t)val(1) : 0, (uint32_t)val(two ? 2 : 1), op.mode));
+            break;
+        }
+
+        // ── Comparison and selection ──
+        case Op::Set: case Op::Setp: {
+            bool r;
+            const uint64_t a = val(0), b = val(1);
+            if (tyFloat(op.ty2)) {
+                double x = toDouble(a, op.ty2), y = toDouble(b, op.ty2);
+                if (op.flags & kFtz) { x = flushed(x, op.ty2); y = flushed(y, op.ty2); }
+                r = compareFloats(op.cmp, x, y);
+            } else if (tySigned(op.ty2)) r = compareInts<int64_t>(op.cmp, widened(a, op.ty2), widened(b, op.ty2));
+            else r = compareInts<uint64_t>(op.cmp, zeroExtend(a, tyBytes(op.ty2)), zeroExtend(b, tyBytes(op.ty2)));
+            const bool other = op.boolOp != Bool::None && val(2);
+            const bool d = combined(op.boolOp, r, other);
+            if (op.op == Op::Setp) {
+                set(0, d, Ty::Pred);
+                if (op.d.size() > 1) set(1, combined(op.boolOp, !r, other), Ty::Pred);
+            } else put(!d ? 0 : tyFloat(op.ty) ? fromDouble(1.0, op.ty) : ~0ull);
+            break;
+        }
+        case Op::Selp: put(val(2) ? val(0) : val(1)); break;
+        case Op::Slct: {
+            bool first;
+            if (tyFloat(op.ty2)) { double c = toDouble(val(2), op.ty2); if (op.flags & kFtz) c = flushed(c, op.ty2); first = c >= 0; }
+            else first = widened(val(2), Ty::S32) >= 0;
+            put(first ? val(0) : val(1));
+            break;
+        }
+        case Op::Testp: {
+            const double x = toDouble(val(0), op.ty);
+            const bool normal = op.ty == Ty::F32 ? std::isnormal(asF32(val(0))) : std::isnormal(x);
+            const bool r = op.mode == 0 ? std::isfinite(x) : op.mode == 1 ? std::isinf(x) : op.mode == 2 ? !std::isnan(x) : op.mode == 3 ? std::isnan(x)
+                         : op.mode == 4 ? normal : x != 0 && std::isfinite(x) && !normal;
+            set(0, r, Ty::Pred);
+            break;
+        }
+        case Op::Cvt: fill(0, convert(val(0), op)); break;
+        case Op::Video: put(videoResult(op, (uint32_t)val(0), (uint32_t)val(1), op.s.size() > 2 ? (uint32_t)val(2) : 0)); break;
+        case Op::Getctarank: put(0); break;
+
+        case Op::Tex: case Op::Tld4: case Op::Txq: case Op::Suq: case Op::Suld: case Op::Sust: texture(t, tid, op); break;
+        case Op::VgreTex: inTreeTexture(t, tid, op); break;
+        case Op::VgrePrintf: inTreePrintf(t, tid, op); break;
+    }
+    if (!faulted_) ++t.pc;
 }
 
 }  // namespace debug
