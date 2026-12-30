@@ -152,7 +152,7 @@ distributable product.
 cheap nodes) but no GPUs. **Algorithm (delivered ✅):** authenticated, LZ4-
 compressed TCP transport; NCCL-style ring/tree AllReduce; tensor- and
 pipeline-parallel executors; a GSPMD auto-partitioner; MoE grouped-GEMM — all
-verified across real OS processes (`TensorParallel`, `NCCLRingAllReduce`,
+verified across real OS processes (`TensorParallel`, `NCCLCluster`,
 `XlaGspmd`, `MoEGroupedGemm`, `test_cluster_exec`). **Next (◇):** overlap
 compute with the compressed transfer (double-buffered, latency-hiding schedule)
 and a bandwidth-aware partitioner that places shards to minimize cross-node

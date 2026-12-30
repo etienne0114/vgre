@@ -16,7 +16,9 @@ public:
     ~ShmManager();
 
     /**
-     * @brief Creates or opens a shared memory segment.
+     * @brief Creates a shared memory segment, or opens one another process created.
+     * A created segment is this object's: its name is removed again by close() (processes
+     * that have opened it keep their mapping). The name must be unique on the machine.
      */
     VGREResult open(const std::string& name, size_t size, bool create = true);
 
@@ -50,6 +52,7 @@ private:
     size_t size_ = 0;
     intptr_t fd_ = -1;
     void* basePtr_ = nullptr;
+    int creatorPid_ = 0;   // the process that created the segment (a forked child must not remove it), else 0
 };
 
 } // namespace core

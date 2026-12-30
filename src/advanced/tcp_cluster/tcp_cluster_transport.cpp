@@ -84,7 +84,8 @@ VGREResult TCPClusterManager::send_packet(vgre_socket_t fd, PacketType type, con
   }
 
   // CRITICAL: Validate packet size to prevent buffer overflow
-  if (common::InputValidator::validatePacketSize(payloadLen) != VGREResult::SUCCESS) {
+  // (a packet without a payload is its header)
+  if (payloadLen > 0 && common::InputValidator::validatePacketSize(payloadLen) != VGREResult::SUCCESS) {
     std::string error_msg = "Packet size validation failed: " + std::to_string(payloadLen);
     VGRE_LOG_ERROR("TCPCluster", error_msg);
     DiagnosticLogger::instance().logPacketCorruption(
@@ -163,6 +164,7 @@ VGREResult TCPClusterManager::send_packet(vgre_socket_t fd, PacketType type, con
       } else {
           client_low_priority_tx_.push_back(std::move(pkt));
       }
+      client_tx_cv_.notify_one();
       return VGREResult::SUCCESS;
   }
 

@@ -337,5 +337,23 @@ VGREResult TCPClusterManager::barrier() {
   return collective_ops_manager_->barrier();
 }
 
+std::shared_ptr<CollectiveGather> TCPClusterManager::gatherPost(const std::pair<uint64_t, uint64_t> &key,
+                                                                const std::pair<uint64_t, uint64_t> &session, uint32_t expected,
+                                                                uint32_t rank, std::vector<uint8_t> data, int timeoutMs) {
+  return collective_ops_manager_->gatherPost(key, session, expected, rank, std::move(data), timeoutMs);
+}
+
+VGREResult TCPClusterManager::gatherWait(const std::shared_ptr<CollectiveGather> &g, bool wait) {
+  return collective_ops_manager_->gatherWait(g, wait);
+}
+
+void TCPClusterManager::gatherCancel(const std::shared_ptr<CollectiveGather> &g, VGREResult why) {
+  collective_ops_manager_->gatherCancel(g, why);
+}
+
+void TCPClusterManager::gatherSessionCancel(const std::pair<uint64_t, uint64_t> &session) {
+  collective_ops_manager_->sessionCancel(session);
+}
+
 } // namespace advanced
 } // namespace vgre

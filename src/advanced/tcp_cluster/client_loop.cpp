@@ -382,6 +382,47 @@ void TCPClusterManager::clientLoop() {
         }
     }
 
+    // ── Transmit thread ───────────────────────────────────────────
+    // Drains the TSS2 queues, high priority first. Sending has its own thread so that the
+    // loop below always receives: with both ends blocked in a large send to each other,
+    // neither would ever read.
+    std::atomic<bool> tx_stop{false}, tx_failed{false};
+    vgre_socket_t tx_fd;
+    {
+      std::lock_guard<std::mutex> lock(client_mutex_);
+      tx_fd = client_fd_;
+    }
+    // However it was opened: a second small packet must not wait for the first one's ACK.
+    if (tx_fd != VGRE_INVALID_SOCKET) vgre::common::vgre_set_tcp_nodelay(tx_fd);
+    std::thread tx_thread([this, tx_fd, &tx_stop, &tx_failed]() {
+      while (enabled_ && !tx_stop) {
+        ClientConnection::OutgoingPacket pkt;
+        {
+          std::unique_lock<std::mutex> lock(client_tx_mutex_);
+          client_tx_cv_.wait_for(lock, std::chrono::milliseconds(50), [&]() {
+            return !enabled_ || tx_stop || !client_high_priority_tx_.empty() || !client_low_priority_tx_.empty();
+          });
+          if (!enabled_ || tx_stop) return;
+          if (!client_high_priority_tx_.empty()) {
+            pkt = std::move(client_high_priority_tx_.back());
+            client_high_priority_tx_.pop_back();
+          } else if (!client_low_priority_tx_.empty()) {
+            pkt = std::move(client_low_priority_tx_.front());
+            client_low_priority_tx_.pop_front();
+          } else {
+            continue;
+          }
+        }
+        const bool sent = client_secure_channel_ && client_secure_channel_->isInitialized()
+            ? client_secure_channel_->sendSecure(tx_fd, pkt.data.data(), pkt.data.size()) == VGREResult::SUCCESS
+            : vgre_send_all(tx_fd, pkt.data.data(), pkt.data.size(), &enabled_);
+        if (!sent) { // part of the packet may be out: the stream cannot be resumed
+          tx_failed = true;
+          return;
+        }
+      }
+    });
+
     // ── Per-connection communication loop ─────────────────────────
     bool disconnected = false;
     while (enabled_) {
@@ -410,44 +451,9 @@ void TCPClusterManager::clientLoop() {
                     client_secure_channel_.get());
       }
 
-      // TSS2 Priority Flush (Client side)
-      {
-        std::lock_guard<std::mutex> tx_lock(client_tx_mutex_);
-        while (enabled_ && !client_high_priority_tx_.empty()) {
-          auto &pkt = client_high_priority_tx_.back();
-          bool success = false;
-          if (client_secure_channel_ && client_secure_channel_->isInitialized()) {
-            success = (client_secure_channel_->sendSecure(cur_fd, pkt.data.data(),
-                           pkt.data.size()) == VGREResult::SUCCESS);
-          } else {
-            success = vgre_send_all(cur_fd, pkt.data.data(), pkt.data.size(), &enabled_);
-          }
-          if (success) { client_high_priority_tx_.pop_back(); }
-          else {
-            std::unique_lock<std::mutex> cv_lock(shutdown_mutex_);
-            shutdown_cv_.wait_for(cv_lock, std::chrono::milliseconds(10),
-                                  [this]() { return !enabled_; });
-            break;
-          }
-        }
-        while (enabled_ && !client_low_priority_tx_.empty() &&
-               client_high_priority_tx_.empty()) {
-          auto &pkt = client_low_priority_tx_.front();
-          bool success = false;
-          if (client_secure_channel_ && client_secure_channel_->isInitialized()) {
-            success = (client_secure_channel_->sendSecure(cur_fd, pkt.data.data(),
-                           pkt.data.size()) == VGREResult::SUCCESS);
-          } else {
-            success = vgre_send_all(cur_fd, pkt.data.data(), pkt.data.size(), &enabled_);
-          }
-          if (success) { client_low_priority_tx_.pop_front(); }
-          else {
-            std::unique_lock<std::mutex> cv_lock(shutdown_mutex_);
-            shutdown_cv_.wait_for(cv_lock, std::chrono::milliseconds(10),
-                                  [this]() { return !enabled_; });
-            break;
-          }
-        }
+      if (tx_failed) {
+        VGRE_LOG_INFO("TCPCluster", "Worker: sending to the master failed");
+        disconnected = true; break;
       }
 
       // 2. Receive incoming commands from Master via poll()
@@ -514,6 +520,19 @@ void TCPClusterManager::clientLoop() {
         }
       }
     } // end per-connection loop
+    tx_stop = true;
+    client_tx_cv_.notify_all();
+    {
+      // A send to a master that is gone ends now, not at its timeout.
+      std::lock_guard<std::mutex> lock(client_mutex_);
+      if (client_fd_ != VGRE_INVALID_SOCKET) ::shutdown(client_fd_,
+#if defined(_WIN32)
+                                                        SD_BOTH);
+#else
+                                                        SHUT_RDWR);
+#endif
+    }
+    tx_thread.join();
 
     // ── Disconnect cleanup ────────────────────────────────────────
     // Close and reset client_fd_ so serverLoop can accept the next master

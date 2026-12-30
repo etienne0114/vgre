@@ -5,6 +5,8 @@
 #include "vgre/advanced/rdma_transport.h"
 #include "vgre/advanced/resource_ledger.h"
 #include "vgre/advanced/tcp_cluster.h"
+#include "vgre/advanced/tcp_cluster/internal/collective_ops_manager.h"
+#include "vgre/advanced/tcp_cluster/internal/memory_sync_manager.h"
 #include "vgre/advanced/tcp_cluster/internal/interfaces.h"
 #include "vgre/advanced/tcp_cluster/internal/dispatch_manager.h"
 #include "vgre/advanced/tcp_cluster/internal/shared_utilities.h"
@@ -61,7 +63,10 @@ void TCPClusterManager::processServerPackets(
           client->rate_window_start_ms = now_ms;
           client->rate_window_count = 0;
         }
-        client->rate_window_count++;
+        // Collectives are paced by their own replies: dropping a part would fail the
+        // collective on every node.
+        if (static_cast<PacketType>(hdr.type) != PacketType::COLLECTIVE_PART)
+          client->rate_window_count++;
         if (client->rate_window_count > kMaxPacketsPerSec) {
           VGRE_LOG_WARN("TCPCluster",
                         "Rate limit exceeded for " + client->ip_address + " (" +
@@ -347,31 +352,7 @@ void TCPClusterManager::processServerPackets(
         if (client->is_local && client->security_established &&
             client->secure_channel && client->secure_channel->isInitialized() &&
             !client->shm_manager) {
-          client->shm_manager = std::make_unique<vgre::core::ShmManager>();
-          std::string shmName = "vgre_shm_" + std::to_string(client->socket_fd);
-          static const size_t shmSize = []() -> size_t {
-            const char *env = vgre_get_config("VGRE_CLUSTER_SHM_SIZE");
-            if (env) {
-              try {
-                long long v = std::stoll(env);
-                if (v > 0) return static_cast<size_t>(v);
-              } catch (...) {
-              }
-            }
-            return 256ULL * 1024 * 1024;
-          }();
-          if (client->shm_manager->open(shmName, shmSize, true) ==
-              VGREResult::SUCCESS) {
-            ShmInitPacket sipkt{};
-            strncpy(sipkt.shm_name, shmName.c_str(),
-                         sizeof(sipkt.shm_name) - 1);
-            sipkt.shm_size = shmSize;
-            (void)send_packet_direct(client->socket_fd, PacketType::SHM_INIT,
-                                     &sipkt, sizeof(ShmInitPacket),
-                                     client->secure_channel.get());
-          } else {
-            client->shm_manager.reset();
-          }
+          (void)memory_sync_manager_->initializeShmForClient(client);   // without it, TCP carries the data
         }
 
         // ── Optional RDMA upgrade after CAPABILITY ─────────────────
@@ -503,21 +484,10 @@ void TCPClusterManager::processServerPackets(
                                 client->rx_buffer.begin() + totalLen);
         if (client->secure_channel)
           client->secure_channel->rotateKey(rpkt.nonce);
-      } else if (type == PacketType::COLLECTIVE_COMPLETE) {
-        // Worker → master ACK for collective result receipt. No master-side
-        // state change needed; just consume the packet.
+      } else if (type == PacketType::COLLECTIVE_PART) {
+        collective_ops_manager_->onPart(client, payload, static_cast<size_t>(hdr.payloadSize));
         client->rx_buffer.erase(client->rx_buffer.begin(),
                                 client->rx_buffer.begin() + totalLen);
-        VGRE_LOG_DEBUG("TCPCluster", "Master: COLLECTIVE_COMPLETE from " +
-                                         client->ip_address);
-      } else if (type == PacketType::COOP_BARRIER_SYNC) {
-        client->rx_buffer.erase(client->rx_buffer.begin(),
-                                client->rx_buffer.begin() + totalLen);
-        {
-          std::lock_guard<std::mutex> lock_b(barrier_mutex_);
-          barrier_count_++;
-        }
-        barrier_cv_.notify_all();
       } else if (type == PacketType::CLOCK_SYNC_REPLY) {
         // MT.6: compute clock offset from NTP-style 3-timestamp exchange.
         if (hdr.payloadSize >= sizeof(ClockSyncReplyPayload)) {

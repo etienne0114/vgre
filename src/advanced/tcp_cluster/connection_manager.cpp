@@ -100,11 +100,19 @@ bool ConnectionManager::addClientIfNotDuplicate(
   
   std::lock_guard<std::recursive_mutex> lock(parent_->clients_mutex_);
   
-  // Check for duplicate: same IP and (active or is_authenticating)
+  // A duplicate is a second connection to the same peer process: one this node dialled (both
+  // ends dialling each other), a mesh peer's, or the very same address and port. Another
+  // process of a connected machine is a worker of its own.
+  bool mesh;
+  {
+    std::lock_guard<std::mutex> mlk(parent_->mesh_topology_mutex_);
+    mesh = parent_->mesh_peer_ips_.count(ip_address) > 0 || parent_->mesh_peers_.count(ip_address) > 0;
+  }
   for (const auto& client : parent_->clients_) {
     if (client && (client->active || client->is_authenticating) &&
         client->socket_fd != VGRE_INVALID_SOCKET &&
-        client->ip_address == ip_address) {
+        client->ip_address == ip_address &&
+        (client->dialled || mesh || client->port == ntohs(address.sin_port))) {
       // Duplicate found - close new socket and return false
       VGRE_LOG_WARN("ConnectionManager",
           "Dropping duplicate inbound connection from " + ip_address +
@@ -170,13 +178,14 @@ VGREResult MemorySyncManager::initializeShmForClient(
   client->shm_manager = std::make_unique<vgre::core::ShmManager>();
   
   static std::atomic<uint64_t> s_shmCounter{0};
-  std::string shmName = "vgre_shm_" + std::to_string(++s_shmCounter) + "_" + std::to_string(client->socket_fd);
+  std::string shmName = "vgre_shm_" + std::to_string(vgre::os::getpid()) + "_" + std::to_string(++s_shmCounter);
   
   const char *env = vgre_get_config("VGRE_CLUSTER_SHM_SIZE");
   size_t shmSize = 256ULL * 1024 * 1024; // 256MB default
   if (env) { 
     try { 
-      shmSize = static_cast<size_t>(std::stoll(env)); 
+      const long long v = std::stoll(env);
+      if (v > 0) shmSize = static_cast<size_t>(v);
     } catch (...) {} 
   }
 
@@ -197,8 +206,8 @@ VGREResult MemorySyncManager::initializeShmForClient(
   sipkt.shm_name[sizeof(sipkt.shm_name) - 1] = '\0';
   sipkt.shm_size = shmSize;
   
-  if (parent_->send_packet(client->socket_fd, PacketType::SHM_INIT, &sipkt, 
-                           sizeof(ShmInitPacket), client->secure_channel.get()) != VGREResult::SUCCESS) {
+  if (parent_->send_packet_direct(client->socket_fd, PacketType::SHM_INIT, &sipkt,
+                                  sizeof(ShmInitPacket), client->secure_channel.get()) != VGREResult::SUCCESS) {
     VGRE_LOG_ERROR("TCPCluster", "Failed to send SHM_INIT packet to " + client->ip_address);
     client->shm_manager.reset();
     return VGREResult::ERR_IO;

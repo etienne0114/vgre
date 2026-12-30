@@ -48,6 +48,7 @@ enum class PacketType : uint32_t {
   SECURE_READY = 30,          // Master→Worker: post-handshake readiness barrier (encrypted)
   CLOCK_SYNC = 31,            // MT.6: master→worker: T1 timestamp for NTP-style calibration
   CLOCK_SYNC_REPLY = 32,      // MT.6: worker→master: T1+T2+T3 for offset computation
+  COLLECTIVE_PART = 33,       // a chunk of one participant's data in a collective (both ways)
 };
 
 // MT.6: clock synchronization payloads (NTP-style 3-timestamp exchange)
@@ -365,6 +366,29 @@ struct CollectiveOpPacket {
   uint64_t sequence;   // sync ID
 };
 #pragma pack(pop)
+
+// COLLECTIVE_PART: this header, then the chunk. A participant's data is sent in order, in one
+// or more chunks (one empty chunk for no data).
+enum CollectivePartFlags : uint32_t {
+  kCollectivePartFail = 1, // the collective failed: `rank` holds the VGREResult
+  kCollectivePartNode = 2, // a node-wide all-reduce/barrier: key[0] the worker's sequence
+                           // number, key[1] the call's signature
+  kCollectivePartSession = 4, // with Fail: every gather of the session `key`, now and later
+};
+#pragma pack(push, 1)
+struct CollectivePartPacket {
+  uint64_t key[2];   // names the collective, the same on every participant
+  uint64_t session[2]; // the gather whose processes this one's participants are in (0: unknown)
+  uint64_t total;    // the participant's data in bytes
+  uint64_t offset;   // of this chunk
+  uint32_t expected; // number of participants
+  uint32_t rank;     // which participant's data this is
+  uint32_t flags;
+  uint32_t reserved;
+};
+#pragma pack(pop)
+static_assert(detail::validate_struct_size<CollectivePartPacket>(64),
+              "CollectivePartPacket must be exactly 64 bytes across all platforms");
 
 // Cross-platform validation for CollectiveOpPacket
 static_assert(detail::validate_struct_size<CollectiveOpPacket>(24),

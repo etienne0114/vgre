@@ -45,6 +45,7 @@ class PacketHandler;
 class SecurityManager;
 class MemorySyncManager;
 class CollectiveOpsManager;
+struct CollectiveGather;
 class DispatchManager;
 class WindowsSocketManager;
 
@@ -146,6 +147,13 @@ public:
   VGREResult allReduce(void *ptr, size_t count, int datatype,
                        ReductionOp op = ReductionOp::Sum);
   VGREResult barrier();
+  // Gathers of keyed data among participants in the cluster's processes (collective_ops_manager.h)
+  std::shared_ptr<CollectiveGather> gatherPost(const std::pair<uint64_t, uint64_t> &key,
+                                               const std::pair<uint64_t, uint64_t> &session, uint32_t expected,
+                                               uint32_t rank, std::vector<uint8_t> data, int timeoutMs);
+  VGREResult gatherWait(const std::shared_ptr<CollectiveGather> &g, bool wait);
+  void gatherCancel(const std::shared_ptr<CollectiveGather> &g, VGREResult why);
+  void gatherSessionCancel(const std::pair<uint64_t, uint64_t> &session);
   struct ClientConnection {
     vgre_socket_t socket_fd;
     vgre_telemetry_t last_telemetry;
@@ -171,6 +179,7 @@ public:
     bool capability_received = false;
     std::string ip_address;
     int port = 0;
+    bool dialled = false; // this node opened the connection (the proactive loop)
     std::unique_ptr<SecureChannel> secure_channel;
     std::atomic<bool> security_established{false};
     bool security_enabled = true;
@@ -401,9 +410,6 @@ private:
   uint32_t pending_struct_arg_index_ = 0;
   uint32_t pending_struct_arg_size_ = 0;
   ReceiveState receive_state_ = ReceiveState::IDLE;
-  uint32_t pending_collective_op_type_ = 0;
-  uint32_t pending_collective_datatype_ = 0;
-  uint64_t pending_collective_count_ = 0;
   bool is_master_ = false;
   bool explicit_master_connect_ = false;  // true when worker dials a configured master (not UDP-learned)
   int port_ = 7777;
@@ -452,6 +458,7 @@ private:
   std::vector<uint8_t> client_rx_buffer_;
   std::mutex client_mutex_;
   std::mutex client_tx_mutex_;
+  std::condition_variable client_tx_cv_;
   std::deque<ClientConnection::OutgoingPacket> client_high_priority_tx_;
   std::deque<ClientConnection::OutgoingPacket> client_low_priority_tx_;
   std::unique_ptr<vgre::core::ShmManager> client_shm_manager_;
@@ -479,21 +486,12 @@ private:
   std::condition_variable remote_results_cv_;
   std::mutex partition_mutex_;
   std::condition_variable partition_cv_;
-  std::mutex reduction_mutex_;
-  std::condition_variable reduction_cv_;
-  std::atomic<int> reduction_count_{0};
-  std::vector<uint8_t> active_reduction_buffer_;
-  bool is_reducing_{false};
-  uint32_t reduction_datatype_{0};
-  size_t reduction_element_count_{0};
+  std::atomic<bool> is_reducing_{false};
   uint64_t reduction_sequence_{0};
   mutable std::atomic<uint64_t> global_packets_sent_{0};
   mutable std::atomic<uint64_t> global_bytes_sent_{0};
   mutable std::atomic<uint64_t> global_packets_received_{0};
   mutable std::atomic<uint64_t> global_bytes_received_{0};
-  std::mutex barrier_mutex_;
-  uint32_t barrier_count_ = 0;
-  std::condition_variable barrier_cv_;
 };
 } // namespace advanced
 } // namespace vgre

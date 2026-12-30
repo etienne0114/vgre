@@ -73,6 +73,7 @@ private:
 
   bool enabled_ = false;
   bool isMaster_ = false;
+  bool ownsCluster_ = false; // this manager started the TCP cluster
   std::atomic<bool> upgrading_{false};
   AuthToken local_auth_; // Local process authentication token
   std::string auth_secret_; // Shared secret for HMAC generation

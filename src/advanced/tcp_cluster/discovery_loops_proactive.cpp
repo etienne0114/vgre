@@ -293,6 +293,7 @@ void DiscoveryManager::proactiveConnectionLoop() {
             conn->socket_fd  = sock;
             conn->ip_address = host;
             conn->port       = port;
+            conn->dialled    = true;
             conn->active     = true;
             conn->is_authenticating = true;
 

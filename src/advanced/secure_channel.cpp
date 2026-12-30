@@ -418,7 +418,8 @@ VGREResult SecureChannel::sendSecure(vgre_socket_t fd, const void *data,
                                      size_t len) {
   // A2: initialized_ check is inside the mutex to prevent a torn-write race
   // where another thread calls initialize() concurrently.
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::mutex> inOrder(sendMutex_);
+  std::unique_lock<std::mutex> lock(mutex_);
 
   if (!initialized_) {
     return VGREResult::ERR_NOT_INITIALIZED;
@@ -476,6 +477,9 @@ VGREResult SecureChannel::sendSecure(vgre_socket_t fd, const void *data,
     memcpy(wire.data() + sizeof(SecurePacketHeader), encrypted.data(),
                 len);
   }
+  // Not under mutex_: the receiving thread needs it, and a peer blocked in a send of its own
+  // reads again only once this side has received.
+  lock.unlock();
   if (!sendAll(fd, wire.data(), wire.size())) {
     VGRE_LOG_ERROR("SecureChannel", "Failed to send secure packet");
     return VGREResult::ERR_IO;

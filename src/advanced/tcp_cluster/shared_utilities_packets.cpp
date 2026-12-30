@@ -98,6 +98,8 @@ std::string PacketUtils::packetTypeToString(PacketType type) {
     return "COLLECTIVE_OP";
   case PacketType::COLLECTIVE_COMPLETE:
     return "COLLECTIVE_COMPLETE";
+  case PacketType::COLLECTIVE_PART:
+    return "COLLECTIVE_PART";
   case PacketType::BANDWIDTH_PROBE:
     return "BANDWIDTH_PROBE";
   case PacketType::BANDWIDTH_ACK:

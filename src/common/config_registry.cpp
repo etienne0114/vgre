@@ -37,6 +37,9 @@ ConfigRegistry::ConfigRegistry() {
     registerInt("VGRE_SHM_RESULT_OFFSET", 0, 1099511627776LL, 0, "Cluster SHM result region offset (bytes).");
     registerEnum("VGRE_BENCHMARK", {"ON", "OFF"}, "ON", "Background hardware benchmarks.");
     registerEnum("VGRE_IPC_MODE", {"ON", "OFF"}, "ON", "Optional IPC service.");
+    registerInt("VGRE_NCCL_INIT_TIMEOUT", 0, 2147483, 600, "Seconds NCCL communicator creation waits for all ranks (0 = no limit).");
+    registerInt("VGRE_REDUCTION_TIMEOUT_MS", 1, 2147483647, 0, "Cluster collective time-out (unset: by data size; NCCL 600 s).");
+    registerString("VGRE_CLUSTER_DISCOVERY", "ON", "LAN discovery of cluster nodes (OFF to disable).");
     registerEnum("VGRE_CLUSTER_STRICT_AUTH", {"0", "1"}, "0", "Require cluster auth (fail-closed).");
     registerString("VGRE_CLUSTER_MASTER_ADDRESS", "", "Explicit cluster master host:port.");
     registerString("VGRE_CLUSTER_ADVERTISED_ADDRESS", "", "Advertised master address for WAN/NAT.");
@@ -81,7 +84,7 @@ int ConfigRegistry::validateAndLog() {
         const Spec *s = find(name);
         if (!s) {
             VGRE_LOG_WARN("Config", "Unknown config var " + name +
-                                        " (typo or deprecated?) — ignored.");
+                                        " (a typo, or a setting not described here).");
             ++problems;
             continue;
         }

@@ -327,6 +327,7 @@ private:
 
   std::atomic<bool> initialized_{false};
   mutable std::mutex mutex_;
+  std::mutex sendMutex_; // keeps packets in sequence order on the wire; taken before mutex_
 
   // ── X25519 ECDH ephemeral state (cleared after key derivation) ──────────
   // ephemeralPrivate_: our 32-byte scalar — zeroized immediately after use.

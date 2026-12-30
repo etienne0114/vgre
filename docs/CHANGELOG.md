@@ -4,6 +4,47 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-30 — Metal tier: launches with locked 64-bit atomics run in several command buffers
+
+- `hot64` (32,768 threads adding, exchanging and compare-and-swapping one word) ran past the CI
+  GPU's command-buffer watchdog in some runs: a compare-and-swap loop succeeds only if no other
+  SIMD-group changed the word since it was read, so its lock acquisitions grow faster than the
+  threads. A kernel that uses the lock buffer now runs blocks of the grid at a time
+  (`mslNextBatch`), 8,192 threads first, then twice as many after a command buffer under 20 ms
+  and half after one over 200 ms; `blockIdx` and `gridDim` are the whole launch's.
+
+## 2026-12-30 — NCCL on NVIDIA's API, across processes; the cluster's collectives rewritten
+
+- `include/nccl.h` is NCCL 2.28's interface, and every function works on it: all data types
+  (FP8 to double, bfloat16 included), sum / product / max / min / average and the user-defined
+  pre-multiplied sum with a host or device scalar, the collectives, all-to-all / gather /
+  scatter, send / receive, groups with simulation, non-blocking communicators with
+  `ncclCommGetAsyncError`, split, shrink, revoke, abort, memory and window registration,
+  `ncclGetLastError(comm)` (it took no argument before), and the `pnccl` profiling names.
+  Ranks that call different operations, counts or types all get `ncclInvalidUsage`; a rank that
+  never joins ends the creation with `ncclSystemError` after `VGRE_NCCL_INIT_TIMEOUT` seconds
+  (default 600, 0 waits for ever).
+- Ranks of one communicator may be in different processes joined by VGRE's TCP cluster: every
+  call above works across them. A process that ends, or an abort, gives the others
+  `ncclRemoteError` at once instead of a hang. The data goes over TCP (encrypted if the cluster
+  is); NCCL does not use RDMA.
+- The cluster's own all-reduce and barrier never worked between real nodes. They are rewritten
+  (`collective_ops_manager.cpp` and `collective_ops_node.cpp`) on a new `COLLECTIVE_PART` packet: eight data types, data of any
+  size in chunks, mismatched calls and time-outs reported on both sides, a node that leaves
+  noticed by the next server turn. A worker sends from its own thread and without Nagle's delay
+  (about 45 ms per small operation before).
+- Several workers on one machine can join one master: a second connection from an address was
+  taken for a duplicate and refused. Only both ends dialling each other is one now.
+- Shared-memory segments of local workers and `cudaIpc*` handles carry the process id (two
+  processes on one machine could get the same segment) and are removed when closed (they stayed
+  in `/dev/shm`). Exporting an allocation twice gives the same handle, as CUDA does.
+- Starting the runtime no longer restarts a cluster the application has already started.
+  `addMeshPeer` took two locks in the opposite order to the server loop.
+- `test_nccl_api` (2298 checks against independent references), `test_nccl_cluster` (two
+  processes of two ranks each, about 3900 checks) and `test_collective_ops_manager` (a master
+  and one or two workers, encrypted and plain). Mutation tests: 43 of 48 mutants of the
+  in-process engine and 42 of 47 of the cross-process code caught; the rest do not change a result.
+
 ## 2026-12-29 — cuSPARSE on NVIDIA's ABI: all 460 functions of cusparse.h
 
 - The shim had 95 functions, several on signatures of its own (generic `SpMV` / `SpVV` / `Axpby` /

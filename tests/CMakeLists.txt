@@ -660,6 +660,16 @@ add_executable(test_cusparse_api api/test_cusparse_api.cpp)
 target_link_libraries(test_cusparse_api PRIVATE vgre_cudart)
 add_test(NAME CuSPARSE COMMAND test_cusparse_api)
 
+add_executable(test_nccl_api api/test_nccl_api.cpp)
+target_link_libraries(test_nccl_api PRIVATE vgre_cudart)
+add_test(NAME NCCL COMMAND test_nccl_api)
+
+# NCCL between processes joined by the TCP cluster (forks; skipped on Windows)
+add_executable(test_nccl_cluster integration/test_nccl_cluster.cpp)
+target_link_libraries(test_nccl_cluster PRIVATE vgre)
+add_test(NAME NCCLCluster COMMAND test_nccl_cluster)
+set_tests_properties(NCCLCluster PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+
 if(VGRE_ENABLE_JIT)  # JIT-only test (uses vgre_jit_* runtime intrinsics)
     add_executable(test_ptx_translate api/test_ptx_translate.cpp)
     target_link_libraries(test_ptx_translate PRIVATE vgre)
@@ -2424,6 +2434,7 @@ add_executable(test_collective_ops_manager
     advanced/tcp_cluster/test_collective_ops_manager.cpp)
 target_link_libraries(test_collective_ops_manager PRIVATE vgre)
 add_test(NAME CollectiveOpsManager COMMAND test_collective_ops_manager)
+set_tests_properties(CollectiveOpsManager PROPERTIES TIMEOUT 180)
 
 add_executable(test_connection_manager
     advanced/tcp_cluster/test_connection_manager.cpp)

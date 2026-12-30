@@ -74,7 +74,8 @@ public:
   /**
    * @brief Add client if not duplicate (atomic check-and-insert)
    * 
-   * This method prevents duplicate connections from the same IP address.
+   * This method prevents a second connection to one peer process (both ends dialling each
+   * other, or the same address and port); other processes of that machine are accepted.
    * It atomically checks for existing connections and adds the new one
    * only if no duplicate exists.
    * 

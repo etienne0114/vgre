@@ -13,9 +13,6 @@ ShmManager::ShmManager() {}
 
 ShmManager::~ShmManager() {
     close();
-    if (!name_.empty()) {
-        unlink(name_);
-    }
 }
 
 VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
@@ -46,7 +43,7 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
         INVALID_HANDLE_VALUE,    // Use paging file
         NULL,                    // Default security
         flProtect,               // Read/write access
-        0,                       // High-order DWORD of size
+        static_cast<DWORD>(static_cast<uint64_t>(size) >> 32), // High-order DWORD of size
         static_cast<DWORD>(size), // Low-order DWORD of size
         fullName.c_str()         // Name of mapping object
     );
@@ -98,10 +95,7 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
     
 #else
     // Linux/macOS implementation using POSIX shared memory
-    int flags = O_RDWR;
-    if (create) {
-        flags |= O_CREAT;
-    }
+    const int flags = create ? O_RDWR | O_CREAT | O_EXCL : O_RDWR;
 
     // Ensure name starts with /
     std::string shmName = name;
@@ -110,6 +104,10 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
     }
 
     fd_ = shm_open(shmName.c_str(), flags, 0600);
+    if (fd_ == -1 && create && errno == EEXIST) {   // left by a process that ended without closing it
+        shm_unlink(shmName.c_str());
+        fd_ = shm_open(shmName.c_str(), flags, 0600);
+    }
     if (fd_ == -1) {
         VGRE_LOG_ERROR("ShmManager", "shm_open failed for " + shmName + ": " + std::strerror(errno));
         return VGREResult::ERR_IO;
@@ -120,6 +118,7 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
             VGRE_LOG_ERROR("ShmManager", "ftruncate failed: " + std::string(std::strerror(errno)));
             ::close(fd_);
             fd_ = -1;
+            shm_unlink(shmName.c_str());
             return VGREResult::ERR_IO;
         }
     }
@@ -130,10 +129,12 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
         ::close(fd_);
         fd_ = -1;
         basePtr_ = nullptr;
+        if (create) shm_unlink(shmName.c_str());
         return VGREResult::ERR_IO;
     }
 
     name_ = shmName;
+    creatorPid_ = create ? vgre::os::getpid() : 0;
     size_ = size;
     VGRE_LOG_DEBUG("ShmManager", "Opened segment " + shmName + " (" + std::to_string(size) + " bytes)");
     return VGREResult::SUCCESS;
@@ -165,6 +166,8 @@ void ShmManager::close() {
         ::close(fd_);
         fd_ = -1;
     }
+    if (creatorPid_ != 0 && creatorPid_ == vgre::os::getpid()) unlink(name_);
+    creatorPid_ = 0;
     name_.clear();
     size_ = 0;
 #endif

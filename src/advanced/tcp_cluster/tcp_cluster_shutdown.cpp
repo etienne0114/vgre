@@ -3,6 +3,7 @@
  */
 
 #include "vgre/advanced/tcp_cluster.h"
+#include "vgre/advanced/tcp_cluster/internal/collective_ops_manager.h"
 #include "vgre/advanced/tcp_cluster/internal/discovery_manager.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/sockets.h"
@@ -68,7 +69,7 @@ void TCPClusterManager::shutdown() {
     shutdown_cv_.notify_all();
     staging_cv_.notify_all();
     remote_results_cv_.notify_all();
-    barrier_cv_.notify_all();
+    client_tx_cv_.notify_all();
     joinWithTimeout(data_processor_thread_, "data_processor_thread_");
     joinWithTimeout(client_loop_thread_,    "client_loop_thread_");
     joinWithTimeout(cluster_thread_,        "cluster_thread_");
@@ -102,7 +103,7 @@ void TCPClusterManager::shutdown() {
   shutdown_cv_.notify_all();
   staging_cv_.notify_all();
   remote_results_cv_.notify_all();
-  barrier_cv_.notify_all();
+  client_tx_cv_.notify_all();
 
   // 4. Join cluster threads with 5-second timeout each.
   //    After socket close + CV notify, threads check enabled_ (now false)
@@ -121,6 +122,7 @@ void TCPClusterManager::shutdown() {
     server_auth_threads_.clear();
   }
 
+  if (collective_ops_manager_) collective_ops_manager_->reset();
   if (is_master_) clients_.clear();
   VGRE_LOG_INFO("TCPCluster", "Shutdown completed.");
 }

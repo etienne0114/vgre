@@ -337,10 +337,11 @@ void HybridComputeManager::doRebalance() {
   for (const auto &cn : clusterNodes) {
     if (!cn.active) continue;
 
-    // Match cluster node to a registered RemoteNode by address.
+    // Match cluster node to a registered RemoteNode by address; a machine with several
+    // workers has one for each (those already matched are marked available again).
     bool matched = false;
     for (auto &rn : resources_.remoteNodes) {
-      if (rn.address == cn.ip_address) {
+      if (rn.address == cn.ip_address && !rn.available) {
         rn.available = true;
         rn.cpuCores = cn.cpu_cores;
         rn.cpuMemoryBytes = static_cast<size_t>(cn.cpu_memory);

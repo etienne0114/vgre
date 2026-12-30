@@ -166,7 +166,8 @@ arrays it refers to; `cublasLtMatmul` starts with `VGRE_LT_OPERANDS(...)`, namin
 descriptor as `vgre_lt::desc(d)` so the bias, scale, amax, epilogue-aux and output-scale pointers it holds are
 synced, and each matrix as `vgre_lt::mat(layout, p)` (a pointer-array batch: the array, then every matrix it lists); NCCL's calls start with `VGRE_NCCL_OPERANDS(...)`, naming their buffers and the
 communicator as `vgre_nccl::comm(c)`, which syncs nothing (the other ranks' buffers it reaches
-were synced by their own calls before being published to it); cuDNN's dropout, RNN and multi-head attention calls start with
+were synced by their own calls before being published to it; ranks in other processes exchange
+their parts through the TCP cluster's `COLLECTIVE_PART` gathers, `collective_ops_manager.cpp`); cuDNN's dropout, RNN and multi-head attention calls start with
 `VGRE_DNN_OPERANDS(...)`, naming the dropout / RNN descriptor as `vgre_dnn::dropout(d)` /
 `vgre_dnn::rnn(d)`, which sync nothing, and the attention descriptor as `vgre_dnn::attn(d)`,
 which syncs the weights it keeps from the forward call for backward-weights; cufftXt calls

@@ -268,7 +268,7 @@ bool IPCManager::initialize(bool isMaster) {
     // IPCManager (e.g. updateTelemetry). Holding mutex_ while waiting for
     // those threads to exit would deadlock on this recursive_mutex.
     lock.unlock();
-    TCPClusterManager::instance().shutdown();
+    if (ownsCluster_) TCPClusterManager::instance().shutdown();
     lock.lock();
 
     if (state_ && local_slot_ != -1) {
@@ -527,6 +527,10 @@ bool IPCManager::initialize(bool isMaster) {
   const bool startAsMaster = isMaster_;
   lock.unlock();
 
+  // A cluster the application has started itself, with its own role, address and port, stays:
+  // initializing it here again would shut it down and dial the default address.
+  if (!ownsCluster_ && TCPClusterManager::instance().isEnabled()) return true;
+  ownsCluster_ = true;
   auto clusterRes = TCPClusterManager::instance().initialize(startAsMaster);
   if (clusterRes != VGREResult::SUCCESS) {
     if (startAsMaster) {
@@ -582,7 +586,8 @@ void IPCManager::shutdown() {
   local_slot_ = -1;
   lock.unlock();
 
-  TCPClusterManager::instance().shutdown();
+  if (ownsCluster_) TCPClusterManager::instance().shutdown();
+  ownsCluster_ = false;
   VGRE_LOG_INFO("IPCManager", "IPC Shutdown complete");
 }
 

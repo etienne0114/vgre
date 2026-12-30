@@ -14,6 +14,7 @@
 
 #include "vgre/core/device_residency.h"
 #include "vgre/core/shm_manager.h"
+#include "vgre/common/os_backend.h"
 #include "vgre/core/memory_manager.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/error_codes.h"
@@ -50,6 +51,7 @@ struct OpenedRegion {
     std::shared_ptr<vgre::core::ShmManager> shm;
     void* mappedPtr = nullptr;   // base of mapped region
     size_t size     = 0;
+    std::string name;            // of the segment this process created, "" if imported
 };
 
 // Use function-local static initialization to prevent blocking during library load
@@ -87,12 +89,26 @@ int cudaIpcGetMemHandle(cudaIpcMemHandle_t* handle, void* devPtr) {
     void* rawPtr = mm.getPointer(devPtr);
     if (!rawPtr) rawPtr = devPtr;
 
-    // Create or reuse a POSIX SHM segment named after the address.
+    // One segment per allocation: asked again, the same handle with the current contents.
+    {
+        std::lock_guard<std::mutex> lk(getIPCMutex());
+        const auto it = getOpenedRegions().find(devPtr);
+        if (it != getOpenedRegions().end() && it->second.size == size) {
+            memcpy(it->second.mappedPtr, rawPtr, size);
+            IPCHandle h{};
+            h.magic  = kIPCMagic;
+            h.devPtr = reinterpret_cast<uint64_t>(devPtr);
+            h.size   = static_cast<uint64_t>(size);
+            strncpy(h.shmName, it->second.name.c_str(), kShmNameMax - 1);
+            memcpy(handle->reserved, &h, sizeof(IPCHandle));
+            return 0;
+        }
+    }
     // Name pattern: /vgre_ipc_<pid>_<counter>
     uint64_t cnt = getIPCCounter().fetch_add(1, std::memory_order_relaxed);
     char shmName[kShmNameMax];
-    std::snprintf(shmName, sizeof(shmName), "/vgre_ipc_%llu",
-                  (unsigned long long)cnt);
+    std::snprintf(shmName, sizeof(shmName), "/vgre_ipc_%d_%llu",
+                  vgre::os::getpid(), (unsigned long long)cnt);
 
     auto shm = std::make_shared<vgre::core::ShmManager>();
     if (shm->open(std::string(shmName), size, /*create=*/true) != vgre::VGREResult::SUCCESS) {
@@ -107,7 +123,7 @@ int cudaIpcGetMemHandle(cudaIpcMemHandle_t* handle, void* devPtr) {
     // Store the opened region so we can sync back on close.
     {
         std::lock_guard<std::mutex> lk(getIPCMutex());
-        getOpenedRegions()[devPtr] = {shm, shm->getBasePtr(), size};
+        getOpenedRegions()[devPtr] = {shm, shm->getBasePtr(), size, shmName};
     }
 
     // Write handle
@@ -148,7 +164,7 @@ int cudaIpcOpenMemHandle(void** devPtr, cudaIpcMemHandle_t handle, unsigned int 
     void* ptr = shm->getBasePtr();
     {
         std::lock_guard<std::mutex> lk(getIPCMutex());
-        getOpenedRegions()[ptr] = {shm, ptr, static_cast<size_t>(h.size)};
+        getOpenedRegions()[ptr] = {shm, ptr, static_cast<size_t>(h.size), {}};
     }
     *devPtr = ptr;
 
@@ -193,8 +209,9 @@ static std::atomic<uint64_t>& getEventIPCCounter() {
     return counter;
 }
 
-static std::unordered_map<uint64_t, std::shared_ptr<vgre::core::ShmManager>>& getEventShm() {
-    static std::unordered_map<uint64_t, std::shared_ptr<vgre::core::ShmManager>> eventShm;
+// by mapped address: ids of different processes may be equal
+static std::unordered_map<void*, std::shared_ptr<vgre::core::ShmManager>>& getEventShm() {
+    static std::unordered_map<void*, std::shared_ptr<vgre::core::ShmManager>> eventShm;
     return eventShm;
 }
 
@@ -204,7 +221,7 @@ int cudaIpcGetEventHandle(EventIPCHandle_st* handle, void* event) {
 
     uint64_t eid = getEventIPCCounter().fetch_add(1, std::memory_order_relaxed);
     char shmName[32];
-    std::snprintf(shmName, sizeof(shmName), "/vgre_ev_%llu", (unsigned long long)eid);
+    std::snprintf(shmName, sizeof(shmName), "/vgre_ev_%d_%llu", vgre::os::getpid(), (unsigned long long)eid);
 
     // Allocate a 4-byte SHM segment that mirrors the event's signalled state.
     auto shm = std::make_shared<vgre::core::ShmManager>();
@@ -218,7 +235,7 @@ int cudaIpcGetEventHandle(EventIPCHandle_st* handle, void* event) {
 
     {
         std::lock_guard<std::mutex> lk(getIPCMutex());
-        getEventShm()[eid] = shm;
+        getEventShm()[shm->getBasePtr()] = shm;
     }
 
     EventIPCHandle h{};
@@ -246,7 +263,7 @@ int cudaIpcOpenEventHandle(void** event, EventIPCHandle_st handle) {
     *event = shm->getBasePtr();
     {
         std::lock_guard<std::mutex> lk(getIPCMutex());
-        getEventShm()[h.eventId] = shm; // keep alive
+        getEventShm()[*event] = shm; // keep alive
     }
     return 0;
 }

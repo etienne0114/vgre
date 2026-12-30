@@ -49,6 +49,8 @@ TCPClusterManager::MeshTopologyStatus TCPClusterManager::getMeshTopologyStatus()
 }
 
 VGREResult TCPClusterManager::addMeshPeer(const std::string& ip_address, int port) {
+  // both, in the order every other place takes them
+  std::lock_guard<std::recursive_mutex> clients_lock(clients_mutex_);
   std::lock_guard<std::mutex> lock(mesh_topology_mutex_);
   
   if (mesh_peers_.count(ip_address)) {
@@ -67,7 +69,6 @@ VGREResult TCPClusterManager::addMeshPeer(const std::string& ip_address, int por
   mesh_peers_[ip_address] = info;
   
   // Also add to proactive list if it's not already there
-  std::lock_guard<std::recursive_mutex> clients_lock(clients_mutex_);
   std::string addr = ip_address + ":" + std::to_string(port);
   bool found = false;
   for (const auto& a : proactive_worker_addresses_) {

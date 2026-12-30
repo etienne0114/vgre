@@ -310,136 +310,19 @@ void TCPClusterManager::processClientStagingBuffer() {
               send_packet(client_fd_, PacketType::BANDWIDTH_ACK, &ack,
                           sizeof(ack), client_secure_channel_.get());
           }
+        } else if (type == PacketType::COLLECTIVE_PART) {
+          collective_ops_manager_->onPart(nullptr,
+                                          client_rx_buffer_.data() + sizeof(VSBPHeader),
+                                          static_cast<size_t>(header.payloadSize));
+          client_rx_buffer_.erase(client_rx_buffer_.begin(),
+                                  client_rx_buffer_.begin() +
+                                      sizeof(VSBPHeader) + header.payloadSize);
         } else if (type == PacketType::RAW_DATA ||
                    type == PacketType::DATA_BODY) {
-          // Handle RAW_DATA for collective operations
-          if (is_master_ && is_reducing_ && pending_collective_count_ > 0) {
-            // Master receiving worker data for reduction
-            size_t element_size = ::vgre::vgre_get_type_size(
-                static_cast<int>(pending_collective_datatype_));
-            size_t expected_bytes = pending_collective_count_ * element_size;
-
-            if (header.payloadSize == expected_bytes) {
-              std::lock_guard<std::mutex> lock(reduction_mutex_);
-              ReductionOp redOp = decodeReductionOp(pending_collective_op_type_);
-              if (pending_collective_datatype_ ==
-                  static_cast<uint32_t>(ArgType::FLOAT32)) {
-                collective_ops_manager_->applyReduce(
-                    reinterpret_cast<float *>(active_reduction_buffer_.data()),
-                    reinterpret_cast<const float *>(client_rx_buffer_.data() +
-                                                    sizeof(VSBPHeader)),
-                    pending_collective_count_, redOp);
-              } else if (pending_collective_datatype_ ==
-                         static_cast<uint32_t>(ArgType::FLOAT64)) {
-                collective_ops_manager_->applyReduce(
-                    reinterpret_cast<double *>(active_reduction_buffer_.data()),
-                    reinterpret_cast<const double *>(client_rx_buffer_.data() +
-                                                     sizeof(VSBPHeader)),
-                    pending_collective_count_, redOp);
-              } else if (pending_collective_datatype_ ==
-                         static_cast<uint32_t>(ArgType::INT32)) {
-                collective_ops_manager_->applyReduce(
-                    reinterpret_cast<int32_t *>(
-                        active_reduction_buffer_.data()),
-                    reinterpret_cast<const int32_t *>(client_rx_buffer_.data() +
-                                                      sizeof(VSBPHeader)),
-                    pending_collective_count_, redOp);
-              } else if (pending_collective_datatype_ ==
-                         static_cast<uint32_t>(ArgType::INT64)) {
-                collective_ops_manager_->applyReduce(
-                    reinterpret_cast<int64_t *>(
-                        active_reduction_buffer_.data()),
-                    reinterpret_cast<const int64_t *>(client_rx_buffer_.data() +
-                                                      sizeof(VSBPHeader)),
-                    pending_collective_count_, redOp);
-              } else if (pending_collective_datatype_ ==
-                         static_cast<uint32_t>(ArgType::FLOAT16) ||
-                         pending_collective_datatype_ ==
-                         static_cast<uint32_t>(ArgType::BFLOAT16)) {
-                collective_ops_manager_->applyReduceFp16(
-                    active_reduction_buffer_.data(),
-                    client_rx_buffer_.data() + sizeof(VSBPHeader),
-                    pending_collective_count_, redOp,
-                    static_cast<int>(pending_collective_datatype_));
-              }
-              reduction_count_++;
-              reduction_cv_.notify_all();
-              pending_collective_count_ = 0;
-            }
-          } else if (!is_master_ && header.payloadSize > 0) {
-            // Worker receiving result from master
-            std::lock_guard<std::mutex> lock(reduction_mutex_);
-            active_reduction_buffer_.assign(
-                client_rx_buffer_.begin() + sizeof(VSBPHeader),
-                client_rx_buffer_.begin() + sizeof(VSBPHeader) +
-                    header.payloadSize);
-            reduction_cv_.notify_all();
-          }
+          // Outside the states that expect it (a peer's restart notice): no action.
           client_rx_buffer_.erase(client_rx_buffer_.begin(),
                                   client_rx_buffer_.begin() +
                                       sizeof(VSBPHeader) + header.payloadSize);
-        } else if (type == PacketType::COLLECTIVE_OP) {
-          // Master receives collective operation request from worker
-          if (is_master_) {
-            CollectiveOpPacket op_packet;
-            memcpy(&op_packet,
-                        client_rx_buffer_.data() + sizeof(VSBPHeader),
-                        sizeof(CollectiveOpPacket));
-            client_rx_buffer_.erase(client_rx_buffer_.begin(),
-                                    client_rx_buffer_.begin() +
-                                        sizeof(VSBPHeader) +
-                                        sizeof(CollectiveOpPacket));
-            pending_collective_op_type_ = op_packet.op_type;
-            pending_collective_datatype_ = op_packet.datatype;
-            pending_collective_count_ = op_packet.count;
-          }
-        } else if (type == PacketType::COLLECTIVE_COMPLETE) {
-          // Master → worker: the all-reduce result RAW_DATA packet that
-          // immediately preceded this packet is now ready. Wake any
-          // workerAllReduce() call that is waiting on reduction_cv_.
-          client_rx_buffer_.erase(client_rx_buffer_.begin(),
-                                  client_rx_buffer_.begin() +
-                                      sizeof(VSBPHeader) + header.payloadSize);
-          {
-            std::lock_guard<std::mutex> lock(reduction_mutex_);
-            reduction_cv_.notify_all();
-          }
-          VGRE_LOG_DEBUG("TCPCluster", "Worker: COLLECTIVE_COMPLETE received — "
-                                       "reduction result acknowledged");
-        } else if (type == PacketType::COOP_BARRIER_SYNC) {
-          client_rx_buffer_.erase(client_rx_buffer_.begin(),
-                                  client_rx_buffer_.begin() +
-                                      sizeof(VSBPHeader));
-          if (is_master_) {
-            std::lock_guard<std::mutex> lock_barrier(barrier_mutex_);
-            barrier_count_++;
-            size_t activeCount = 0;
-            {
-              std::lock_guard<std::recursive_mutex> lock_clients(
-                  clients_mutex_);
-              for (auto &c : clients_)
-                if (c && c->active)
-                  activeCount++;
-            }
-            VGRE_LOG_INFO("TCPCluster",
-                          "Cooperative Barrier: Worker arrived (" +
-                              std::to_string(barrier_count_) + "/" +
-                              std::to_string(activeCount) + ")");
-            if (barrier_count_ >= activeCount && activeCount > 0) {
-              VGRE_LOG_INFO("TCPCluster", "Cooperative Barrier: All workers "
-                                          "synced. Broadcasting RESUME.");
-              barrier_count_ = 0;
-              broadcastPacket(PacketType::COOP_BARRIER_RESUME, nullptr, 0);
-            }
-          }
-        } else if (type == PacketType::COOP_BARRIER_RESUME) {
-          client_rx_buffer_.erase(client_rx_buffer_.begin(),
-                                  client_rx_buffer_.begin() +
-                                      sizeof(VSBPHeader));
-          VGRE_LOG_INFO(
-              "TCPCluster",
-              "Cooperative Barrier: RESUME received. Resuming local workers.");
-          barrier_cv_.notify_all();
         } else if (type == PacketType::SECURE_HANDSHAKE ||
                    type == PacketType::SECURE_HANDSHAKE_ACK) {
           // A security handshake packet arrived in the staging buffer.

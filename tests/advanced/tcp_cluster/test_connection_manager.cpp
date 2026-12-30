@@ -84,8 +84,21 @@ void test_add_duplicate_client_rejected() {
     // Second insertion with real fd from same IP — must be rejected and fd closed
     bool second = cm.addClientIfNotDuplicate("192.168.99.50", sv[1], addr);
     assert(!second);
+    // Another process of that machine: its own port, a worker of its own
+    int other[2] = {-1, -1};
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, other) == 0);
+    auto addr2 = addr;
+    addr2.sin_port = htons(static_cast<uint16_t>(ntohs(addr.sin_port) + 1));
+    assert(cm.addClientIfNotDuplicate("192.168.99.50", other[0], addr2));
+    // but not when this node has dialled that machine
+    auto clients = cm.getActiveClients();
+    for (auto& c : clients) if (c->ip_address == "192.168.99.50") c->dialled = true;
+    auto addr3 = addr;
+    addr3.sin_port = htons(static_cast<uint16_t>(ntohs(addr.sin_port) + 2));
+    assert(!cm.addClientIfNotDuplicate("192.168.99.50", other[1], addr3));
     // sv[0] still open (belongs to the accepted client)
     close(sv[0]);
+    close(other[0]);
     pass("add_duplicate_client_rejected");
 #endif
 }

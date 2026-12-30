@@ -3,6 +3,7 @@
  */
 
 #include "vgre/advanced/tcp_cluster.h"
+#include "vgre/advanced/tcp_cluster/internal/collective_ops_manager.h"
 #include <algorithm>  // std::find/sort/... (don't rely on transitive includes)
 #include "vgre/advanced/tcp_cluster/internal/connection_manager.h"
 #include "vgre/advanced/tcp_cluster/internal/network_utilities.h"  // NetworkUtils::configureSocket
@@ -82,6 +83,7 @@ static int kIdleEvictSec_get() {
 
 void TCPClusterManager::performServerMaintenance() {
     auto now = std::chrono::steady_clock::now();
+    collective_ops_manager_->sweep();
     std::lock_guard<std::recursive_mutex> lock(clients_mutex_);
 
     for (auto &client : clients_) {

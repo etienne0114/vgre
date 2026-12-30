@@ -98,6 +98,8 @@ int cudnnBackendExecute(cudnnHandle_t h, void* plan, void* variantPack);
 typedef void* ncclComm_t;
 int ncclCommInitAll(ncclComm_t* comms, int ndev, const int* devList);
 int ncclCommDestroy(ncclComm_t comm);
+int ncclRedOpCreatePreMulSum(int* op, void* scalar, int datatype, int residence, ncclComm_t comm);
+int ncclRedOpDestroy(int op, ncclComm_t comm);
 int ncclAllReduce(const void* sendbuff, void* recvbuff, size_t count, int datatype, int op, ncclComm_t comm,
                   void* stream);
 }
@@ -733,6 +735,30 @@ int main() {
         }
         CHECK(same(d2h(r0), w0, "rank 0's all-reduce then a launch"), "rank 0's all-reduce then a launch");
         CHECK(same(d2h(r1), w1, "rank 1's all-reduce"), "rank 1's all-reduce");
+        // a PreMulSum scalar in device memory that the GPU writes after the operator is made: the collective
+        // brings it back although it is none of the call's buffers
+        {
+            void* sc = nullptr;
+            CHECK(vgre_malloc(&sc, kBytes) == VGRE_SUCCESS, "malloc the PreMulSum scalar");
+            h2d(sc, std::vector<float>(N, 0.0f));
+            const float k = 3.0f * hx[5];
+            CHECK(k != 0.0f, "the scalar is not zero");
+            int ops[2] = {-1, -1};
+            for (int r = 0; r < 2; ++r)
+                CHECK(ncclRedOpCreatePreMulSum(&ops[r], static_cast<float*>(sc) + 5, 7, 0 /* ncclScalarDevice */, comms[r]) == 0,
+                      "ncclRedOpCreatePreMulSum");
+            CHECK(saxpy(3.0f, dx, sc), "launch on the scalar");   // after the operator exists: read when the call runs
+            std::vector<float> a0(N, 1.0f), a1(N, 2.0f), o0(N, 0.0f), o1(N, 0.0f);   // host buffers: only the scalar is resident
+            std::thread other([&] { rc[1] = ncclAllReduce(a1.data(), o1.data(), N, 7, ops[1], comms[1], nullptr); });
+            rc[0] = ncclAllReduce(a0.data(), o0.data(), N, 7, ops[0], comms[0], nullptr);
+            other.join();
+            CHECK(rc[0] == 0 && rc[1] == 0, "PreMulSum all-reduce");
+            const std::vector<float> want(N, 1.0f * k + 2.0f * k);
+            CHECK(same(o0, want, "PreMulSum with a GPU-written scalar") && same(o1, want, "PreMulSum on rank 1"),
+                  "PreMulSum with a GPU-written scalar");
+            for (int r = 0; r < 2; ++r) ncclRedOpDestroy(ops[r], comms[r]);
+            vgre_free(sc);
+        }
         ncclCommDestroy(comms[0]);
         ncclCommDestroy(comms[1]);
         for (void* p : {s0, s1, r0, r1}) vgre_free(p);
