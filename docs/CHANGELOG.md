@@ -4,6 +4,47 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-31 — Arrays, textures, surfaces and shared memory on NVIDIA's structs
+
+Checked with a program compiled by clang against NVIDIA's headers (every texture and surface
+kind) and by `TextureViewAdvanced`, `test_texture_driver_api`, `MallocArray` and `Memcpy3D`.
+
+- **Structs.** `cudaResourceDesc`, `cudaTextureDesc`, the channel format kinds, `CUDA_RESOURCE_DESC`,
+  `CUDA_TEXTURE_DESC` and the `CU_AD_FORMAT_*` values had layouts and numbers of VGRE's own: a
+  compiled program's texture object read the wrong memory. They are NVIDIA's now.
+- **Arrays** are created with their flags and report their format, extent and flags as created. A
+  mip level is an array over its mipmapped array's bytes, and a texture object keeps its array's
+  bytes and its own sampling state. New: `cudaMemcpyArrayToArray`, `cudaMemcpy2DArrayToArray`,
+  `cudaMemcpy3DPeer(Async)`, `cudaGetChannelDesc`, `cudaCreateChannelDesc`, `cudaArrayGetPlane`,
+  and in the driver API `cuArray*`, `cuMipmappedArray*`, the `HtoA`, `AtoH`, `DtoA`, `AtoD` and
+  `AtoA` copies, `cuMemcpy3DPeer(Async)`, `cuMemcpy2DUnaligned` and the queries of objects.
+- **Copies.** Every 2-D, 3-D and array copy of both APIs is one bounds-checked operation
+  (`core::PitchedCopy`). `cudaMemcpy3D` ignored the positions in an array and assumed slices as
+  tall as the copy; the driver's copies ignored arrays. Asynchronous ones keep their place in the
+  stream, and on a capturing stream they become graph nodes; 3-D and array copies ran at once.
+  `cudaMemcpyDefault` is accepted.
+- **Sampling.** Reads as normalized floats, an address mode per dimension, a border colour per
+  channel, pitch-linear memory, the mip filter, bias and clamp, views of layers and levels,
+  `tex2Dgather` of layered textures and cubemaps, surfaces over layered and 3-D arrays, and
+  filtering of 1-D layered textures (on every tier). The GPU tiers leave textures with mixed
+  modes to the CPU tiers.
+- **Texture and surface references.** `cuModuleGetTexRef` and `cuModuleGetSurfRef` return the
+  reference a module declares (they made one up for any name), and its kernels sample what is
+  bound to it.
+- **External memory.** An import maps the shared file descriptor or Win32 handle; it ignored it and
+  allocated fresh memory, so nothing was shared. Buffers and mipmapped arrays are the shared
+  bytes, in both APIs. An offset near 2^64 passed the bounds check.
+- **Page-locked host memory** is a device address in every copy and fill, as `cudaHostRegister` and
+  `cudaHostAlloc` promise; copies refused it. Registering a range twice, unregistering one that is
+  not registered and freeing a pointer `cudaHostAlloc` did not return are errors, and unregistering
+  unlocks the pages. `cuMemHostGetFlags` is new.
+- **`cudaPointerGetAttributes`** wrote 4 bytes past CUDA 12's struct, over the caller's stack. It
+  finds memory of every device and pointers inside registered ranges, and reports ordinary host
+  memory as unregistered, as CUDA 11 and later do; programs took all host memory for pinned.
+- `cudaMemset` checked its length against the whole allocation, not what follows the pointer.
+- `CrossPlatformNetworking` binds free ports; it failed when a runner used port 7778.
+- `test_driver_api_enhanced` was not part of the build; it is now.
+
 ## 2026-12-30 — Programs built by CUDA compilers: fat binaries, launches, PTX
 
 Checked with programs compiled by clang's CUDA front-end against VGRE's `libcudart`, among them

@@ -1,92 +1,49 @@
-/**
- * VGRE CUDART Shim
- *
- * This file is compiled into libvgre_cudart.so, an LD_PRELOAD library
- * designed to intercept standard CUDA Runtime API calls from frameworks
- * like PyTorch/TensorFlow, routing them to the VGRE Engine.
- */
+// CUDA runtime API: mipmapped arrays. A handle is a TextureManager id; a level is an array of
+// its own over the same memory.
 
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cuda_interceptor.h"
-#include "vgre/common/logger.h"
-#include "vgre/common/elf_reader.h"
-#include "vgre/core/memory_manager.h"
-#include "vgre/core/runtime_engine.h"
-#include "vgre/compiler/kernel_parser.h"
-#include <cstdio>
-#include <cstring>
-#include <mutex>
-#include <regex>
-#include <algorithm>
-#include <string>
-#include <thread>
-#include <unordered_map>
-#include <vector>
-
-// To avoid name conflicts, we define exactly the symbols frameworks need.
+#include "vgre/core/texture_manager.h"
 
 using namespace vgre::api;
+using vgre::core::TextureManager;
+using ArrayInfo = TextureManager::ArrayInfo;
+using cudaMipmappedArray_t = cudaArray_t;
+using cudaMipmappedArray_const_t = cudaArray_t;
+
+static bool mipmapped(cudaMipmappedArray_t array, ArrayInfo &info) {
+    return TextureManager::instance().getCudaArrayInfo(array, info) && info.mipmapped;
+}
 
 extern "C" {
 
-// ── Mipmapped Array API ────────────────────────────────────────────────────
-// cudaMipmappedArray_t is an opaque handle; we use TextureId cast to void*.
-
-#include "vgre/core/texture_manager.h"
-
-cudaError_t cudaMallocMipmappedArray(void **mipmappedArrayPtr,
-                                     const cudaChannelFormatDesc *desc,
-                                     size_t width, size_t height,
-                                     unsigned int numLevels,
-                                     unsigned int flags) {
-  (void)flags;
-  if (!mipmappedArrayPtr || !desc || width == 0)
-    return cudaErrorInvalidValue;
-
-  // Determine element size from channel descriptor (x+y+z+w bits → bytes)
-  size_t bits = static_cast<size_t>(desc->x + desc->y + desc->z + desc->w);
-  size_t elementSize = (bits == 0) ? 4 : (bits + 7) / 8;
-
-  vgre::core::TextureDescriptor td;
-  td.filterMode = vgre::core::TextureFilterMode::LINEAR;
-  td.addressMode = vgre::core::TextureAddressMode::CLAMP;
-
-  vgre::core::TextureId id = 0;
-  auto r = vgre::core::TextureManager::instance().createMipmappedArray(
-      id, width, height, elementSize, numLevels, td);
-  if (r != vgre::VGREResult::SUCCESS) return cudaErrorMemoryAllocation;
-
-  *mipmappedArrayPtr = reinterpret_cast<void *>(static_cast<uintptr_t>(id));
-  return cudaSuccess;
+cudaError_t cudaMallocMipmappedArray(cudaMipmappedArray_t *mipmappedArray, const cudaChannelFormatDesc *desc,
+                                     cudaExtent extent, unsigned int numLevels, unsigned int flags) {
+    return CUDAInterceptor::instance().mallocMipmappedArray(mipmappedArray, desc, extent, numLevels, flags);
 }
 
-cudaError_t cudaFreeMipmappedArray(void *mipmappedArray) {
-  auto id = static_cast<vgre::core::TextureId>(
-      reinterpret_cast<uintptr_t>(mipmappedArray));
-  vgre::core::TextureManager::instance().destroyCudaArray(id);
-  return cudaSuccess;
+cudaError_t cudaFreeMipmappedArray(cudaMipmappedArray_t mipmappedArray) {
+    ArrayInfo info;
+    if (mipmappedArray && !mipmapped(mipmappedArray, info)) return cudaErrorInvalidResourceHandle;
+    return CUDAInterceptor::instance().freeArray(mipmappedArray);
 }
 
-// Returns a pointer to a specific mip level (as a cudaArray_t = void*).
-cudaError_t cudaGetMipmappedArrayLevel(void **levelArrayPtr,
-                                       void *mipmappedArray,
+// The array of one level: the same memory; it is not freed.
+cudaError_t cudaGetMipmappedArrayLevel(cudaArray_t *levelArray, cudaMipmappedArray_const_t mipmappedArray,
                                        unsigned int level) {
-  if (!levelArrayPtr || !mipmappedArray) return cudaErrorInvalidValue;
-  auto id = static_cast<vgre::core::TextureId>(
-      reinterpret_cast<uintptr_t>(mipmappedArray));
-  void *ptr = vgre::core::TextureManager::instance().getMipmapLevelData(id, level);
-  if (!ptr) return cudaErrorInvalidValue;
-  *levelArrayPtr = ptr;
-  return cudaSuccess;
+    ArrayInfo info;
+    if (!levelArray) return cudaErrorInvalidValue;
+    if (!mipmapped(mipmappedArray, info)) return cudaErrorInvalidResourceHandle;
+    vgre::core::TextureId id = 0;
+    if (TextureManager::instance().arrayLevel(mipmappedArray, level, id) != vgre::VGREResult::SUCCESS) return cudaErrorInvalidValue;
+    *levelArray = id;
+    return cudaSuccess;
 }
 
-// Generate mip levels from the base (level 0) data using box filtering.
-cudaError_t cudaGenerateMipmaps(void *mipmappedArray) {
-  VGRE_HOST_ACCESS();
-  auto id = static_cast<vgre::core::TextureId>(
-      reinterpret_cast<uintptr_t>(mipmappedArray));
-  auto r = vgre::core::TextureManager::instance().generateMipmaps(id);
-  return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue;
+// VGRE extension: levels 1 on, each averaged from the one before.
+cudaError_t cudaGenerateMipmaps(cudaMipmappedArray_t mipmappedArray) {
+    VGRE_HOST_ACCESS();
+    return TextureManager::instance().generateMipmaps(mipmappedArray) == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
 }
 
 } // extern "C"

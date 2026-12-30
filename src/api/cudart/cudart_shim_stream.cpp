@@ -247,7 +247,6 @@ cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t count,
 cudaError_t cudaMemcpy2D(void *dst, size_t dpitch, const void *src,
                          size_t spitch, size_t width, size_t height,
                          cudaMemcpyKind_t kind) {
-  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpy2D(
       dst, dpitch, src, spitch, width, height, kind);
 }
@@ -255,7 +254,6 @@ cudaError_t cudaMemcpy2D(void *dst, size_t dpitch, const void *src,
 cudaError_t cudaMemcpy2DAsync(void *dst, size_t dpitch, const void *src,
                               size_t spitch, size_t width, size_t height,
                               cudaMemcpyKind_t kind, cudaStream_t stream) {
-  VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpy2DAsync(
       dst, dpitch, src, spitch, width, height, kind, stream);
 }
@@ -283,156 +281,6 @@ cudaError_t cudaMemcpyPeerAsync(void *dst, int dstDevice, const void *src,
   VGRE_HOST_ACCESS();
   return vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
       dst, dstDevice, src, srcDevice, count, stream);
-}
-
-cudaError_t cudaMallocArray(void **array,
-                              const struct cudaChannelFormatDesc *desc,
-                              size_t width, size_t height) {
-  if (!array)
-    return cudaErrorInvalidValue;
-  vgre::api::cudaArray_t arrId = 0;
-  cudaError_t err = vgre::api::CUDAInterceptor::instance().mallocArray(
-      &arrId, desc, width, height, 0);
-  *array = reinterpret_cast<void *>(static_cast<uintptr_t>(arrId));
-  return err;
-}
-
-cudaError_t cudaMalloc3DArray(void **array,
-                                const struct cudaChannelFormatDesc *desc,
-                                struct cudaExtent extent) {
-  if (!array)
-    return cudaErrorInvalidValue;
-  vgre::api::cudaArray_t arrId = 0;
-  cudaError_t err = vgre::api::CUDAInterceptor::instance().malloc3DArray(
-      &arrId, desc, extent, 0);
-  *array = reinterpret_cast<void *>(static_cast<uintptr_t>(arrId));
-  return err;
-}
-
-cudaError_t cudaFreeArray(void *array) {
-  vgre::api::cudaArray_t arrId =
-      static_cast<vgre::api::cudaArray_t>(
-          reinterpret_cast<uintptr_t>(array));
-  return vgre::api::CUDAInterceptor::instance().freeArray(arrId);
-}
-
-// cudaArrayDestroy is the legacy CUDA 1.x alias for cudaFreeArray.
-cudaError_t cudaArrayDestroy(void *array) {
-  VGRE_HOST_ACCESS();
-  return cudaFreeArray(array);
-}
-
-// ── cudaArrayGetMemoryRequirements (CUDA 11.6+) ──────────────────────────────
-// Returns the memory allocation requirements for a cudaArray.
-// VGRE arrays are flat malloc'd host buffers; return synthetic requirements
-// that match the minimum GPU page alignment so callers can proceed.
-struct cudaArrayMemoryRequirements {
-    size_t       size;
-    size_t       alignment;
-    unsigned int reserved[4];
-};
-
-// Forward-declare the opaque CUDA array handle types to avoid pulling in
-// the real CUDA runtime headers (which conflict with VGRE's own definitions).
-struct _vgre_cudaArray { char dummy; };
-struct _vgre_cudaMipmappedArray { char dummy; };
-using _cudaArray_t          = struct _vgre_cudaArray*;
-using _cudaMipmappedArray_t = struct _vgre_cudaMipmappedArray*;
-
-cudaError_t cudaArrayGetMemoryRequirements(
-    struct cudaArrayMemoryRequirements* memRequirements,
-    _cudaArray_t  array,
-    int           device)
-{
-  VGRE_HOST_ACCESS();
-    if (!memRequirements) return cudaErrorInvalidValue;
-    (void)device;
-    // cudaArray_t is stored as a TextureId cast to pointer.
-    auto texId = static_cast<vgre::core::TextureId>(reinterpret_cast<uintptr_t>(array));
-    vgre::core::TextureManager::ArrayInfo info{};
-    size_t byteSize = 4096;  // minimum if lookup fails
-    if (array && vgre::core::TextureManager::instance().getCudaArrayInfo(texId, info)) {
-        size_t elems = (info.width  > 0 ? info.width  : 1) *
-                       (info.height > 0 ? info.height : 1) *
-                       (info.depth  > 0 ? info.depth  : 1);
-        byteSize = elems * (info.elementSize > 0 ? info.elementSize : 4);
-        if (byteSize < 512) byteSize = 512;
-    }
-    memRequirements->size      = byteSize;
-    memRequirements->alignment = 512;
-    memset(memRequirements->reserved, 0, sizeof(memRequirements->reserved));
-    return cudaSuccess;
-}
-
-cudaError_t cudaMipmappedArrayGetMemoryRequirements(
-    struct cudaArrayMemoryRequirements* memRequirements,
-    _cudaMipmappedArray_t mipArray,
-    int                   device)
-{
-  VGRE_HOST_ACCESS();
-    if (!memRequirements) return cudaErrorInvalidValue;
-    (void)device;
-    auto texId = static_cast<vgre::core::TextureId>(reinterpret_cast<uintptr_t>(mipArray));
-    vgre::core::TextureManager::ArrayInfo info{};
-    size_t byteSize = 4096;
-    if (mipArray && vgre::core::TextureManager::instance().getCudaArrayInfo(texId, info)) {
-        // Mip chain total: level 0 + halved levels; approximate as 2× level 0 (geometric series ≤ 2×).
-        size_t level0 = (info.width  > 0 ? info.width  : 1) *
-                        (info.height > 0 ? info.height : 1) *
-                        (info.depth  > 0 ? info.depth  : 1) *
-                        (info.elementSize > 0 ? info.elementSize : 4);
-        byteSize = level0 * 2;
-        if (byteSize < 512) byteSize = 512;
-    }
-    memRequirements->size      = byteSize;
-    memRequirements->alignment = 512;
-    memset(memRequirements->reserved, 0, sizeof(memRequirements->reserved));
-    return cudaSuccess;
-}
-
-// ── cudaArrayGetSparseProperties / cudaMipmappedArrayGetSparseProperties ─────
-// CUDA 11.1+ sparse-texture tile query.  VGRE does not implement sparse
-// residency; return a synthetic 64 KiB tile layout so callers can proceed.
-struct cudaArraySparseProperties {
-    struct { unsigned int width; unsigned int height; unsigned int depth; } tileExtent;
-    unsigned int       miptailFirstLevel;
-    unsigned long long miptailSize;
-    unsigned int       flags;
-    unsigned int       reserved[4];
-};
-
-cudaError_t cudaArrayGetSparseProperties(
-    struct cudaArraySparseProperties* sparseProperties,
-    _cudaArray_t array)
-{
-  VGRE_HOST_ACCESS();
-    if (!sparseProperties) return cudaErrorInvalidValue;
-    (void)array;
-    memset(sparseProperties, 0, sizeof(*sparseProperties));
-    sparseProperties->tileExtent.width  = 128;
-    sparseProperties->tileExtent.height = 128;
-    sparseProperties->tileExtent.depth  = 1;
-    sparseProperties->miptailFirstLevel = 0;
-    sparseProperties->miptailSize       = 65536;
-    sparseProperties->flags             = 0;
-    return cudaSuccess;
-}
-
-cudaError_t cudaMipmappedArrayGetSparseProperties(
-    struct cudaArraySparseProperties* sparseProperties,
-    _cudaMipmappedArray_t mipArray)
-{
-  VGRE_HOST_ACCESS();
-    if (!sparseProperties) return cudaErrorInvalidValue;
-    (void)mipArray;
-    memset(sparseProperties, 0, sizeof(*sparseProperties));
-    sparseProperties->tileExtent.width  = 128;
-    sparseProperties->tileExtent.height = 128;
-    sparseProperties->tileExtent.depth  = 1;
-    sparseProperties->miptailFirstLevel = 1;
-    sparseProperties->miptailSize       = 65536;
-    sparseProperties->flags             = 0;
-    return cudaSuccess;
 }
 
 cudaError_t cudaPointerGetAttributes(
@@ -468,33 +316,12 @@ cudaError_t cudaFreeHost(void *pHost) {
   return vgre::api::CUDAInterceptor::instance().freeHost(pHost);
 }
 
-} // extern "C" — variables of C++ type must have C++ linkage, not C linkage
-
-// Per-registration flags — shared with cudaHostGetFlags in cudart_shim_array_memcpy.cpp
-std::mutex g_hostFlagsMutex;
-std::unordered_map<const void*, unsigned int> g_hostFlags;
-
-extern "C" {
-
 cudaError_t cudaHostRegister(void *pHost, size_t size, unsigned int flags) {
-  VGRE_HOST_ACCESS();
-  cudaError_t err = vgre::api::CUDAInterceptor::instance().hostRegister(
-      pHost, size, flags);
-  if (err == cudaSuccess) {
-    std::lock_guard<std::mutex> lock(g_hostFlagsMutex);
-    g_hostFlags[pHost] = flags;
-  }
-  return err;
+  return vgre::api::CUDAInterceptor::instance().hostRegister(pHost, size, flags);
 }
 
 cudaError_t cudaHostUnregister(void *pHost) {
-  VGRE_HOST_ACCESS();
-  cudaError_t err = vgre::api::CUDAInterceptor::instance().hostUnregister(pHost);
-  {
-    std::lock_guard<std::mutex> lock(g_hostFlagsMutex);
-    g_hostFlags.erase(pHost);
-  }
-  return err;
+  return vgre::api::CUDAInterceptor::instance().hostUnregister(pHost);
 }
 
 // ── Stream Management ──────────────────────────────────────────────────────

@@ -1003,6 +1003,25 @@ VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
   return VGREResult::SUCCESS;
 }
 
+VGREResult MemoryManager::adopt(std::shared_ptr<void> imported, size_t size, DeviceId deviceId) {
+  if (!imported || size == 0) return VGREResult::ERR_INVALID_VALUE;
+  Allocation alloc;
+  alloc.ptr = imported.get();
+  alloc.size = size;
+  alloc.alignment = 1;
+  alloc.inUse = true;
+  alloc.deviceId = deviceId;
+  alloc.imported = std::move(imported);
+  void *ptr = alloc.ptr;
+  {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    allocations_[ptr] = std::move(alloc);
+    allocRange_[static_cast<uint8_t *>(ptr)] = size;
+  }
+  ::vgre::core::residency::release(ptr, size);   // no GPU copy of earlier memory here survives
+  return VGREResult::SUCCESS;
+}
+
 VGREResult MemoryManager::free(MemoryHandle handle) {
   // UVM oversubscription (P3-20): drop this region from the evictor before it is
   // unmapped, so a future allocation reusing the address never restores stale
@@ -1031,12 +1050,19 @@ VGREResult MemoryManager::free(MemoryHandle handle) {
 #ifdef VGRE_HAS_RDMA
   // Track 3: deregister from RDMA context before freeing (ibv_dereg_mr).
   // Must happen BEFORE alignedFree/munmap to avoid use-after-free in the NIC.
-  if (rdmaCtx_ && freed >= 64 * 1024) {
+  if (rdmaCtx_ && freed >= 64 * 1024 && !it->second.imported) {
     rdmaCtx_->deregisterAllocation(ptr);
   }
 #endif
 
   allocRange_.erase(static_cast<uint8_t*>(ptr));
+  if (it->second.imported) {
+    // Others still see this memory: what a GPU wrote to it has to be there.
+    ::vgre::core::residency::hostRange(ptr, freed, false);
+    ::vgre::core::residency::release(ptr, freed);
+    allocations_.erase(it);
+    return VGREResult::SUCCESS;
+  }
   ::vgre::core::residency::release(ptr, freed);   // its GPU-resident copy goes, unread
   if (it->second.isManaged) {
     unregisterManagedRegion(ptr);

@@ -9,9 +9,11 @@
 #include "vgre/core/texture_manager.h"
 #include "vgre/core/virtual_gpu_device.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 
 #include "vgre/common/os_backend.h"
@@ -126,6 +128,19 @@ cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
   auto &eng = core::RuntimeEngine::instance();
   VGREResult r;
 
+  if (kind == cudaMemcpyDefault) {
+    const bool toDevice = eng.memoryManagerForHandle(dst).isValidHandle(dst);
+    const bool fromDevice = eng.memoryManagerForHandle(const_cast<void *>(src)).isValidHandle(const_cast<void *>(src));
+    kind = toDevice ? (fromDevice ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice)
+                    : (fromDevice ? cudaMemcpyDeviceToHost : cudaMemcpyHostToHost);
+  }
+  // Page-locked host memory is a device address too, but the copy is the host's.
+  PinnedMemory pinned;
+  const bool toDevice = (kind == cudaMemcpyHostToDevice || kind == cudaMemcpyDeviceToDevice) && !pinnedMemory(dst, pinned, count);
+  const bool fromDevice = (kind == cudaMemcpyDeviceToHost || kind == cudaMemcpyDeviceToDevice) && !pinnedMemory(src, pinned, count);
+  if (kind >= cudaMemcpyHostToHost && kind <= cudaMemcpyDeviceToDevice)
+    kind = toDevice ? (fromDevice ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice)
+                    : (fromDevice ? cudaMemcpyDeviceToHost : cudaMemcpyHostToHost);
   switch (kind) {
   case cudaMemcpyHostToDevice:
     r = eng.memoryManagerForHandle(dst).copyHostToDevice(
@@ -173,6 +188,9 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
 
   // Check if this stream is currently capturing a graph
   if (core::RuntimeEngine::instance().isStreamCapturing(stream)) {
+    PinnedMemory pinned;
+    if (kind == cudaMemcpyHostToHost || kind == cudaMemcpyDefault || pinnedMemory(dst, pinned) || pinnedMemory(src, pinned))
+      return memcpy2DAsync(dst, count, src, count, count, 1, kind, stream);
     auto r = core::RuntimeEngine::instance().recordMemcpyToGraph(
         stream, dst, src, count, static_cast<int>(kind));
     cudaError_t err = convertResult(r);
@@ -206,17 +224,9 @@ cudaError_t CUDAInterceptor::memcpy2D(void *dst, size_t dpitch,
                                       const void *src, size_t spitch,
                                       size_t width, size_t height,
                                       cudaMemcpyKind_t kind) {
-  if (!dst || !src || width == 0 || height == 0)
-    return cudaErrorInvalidValue;
-  const auto *srcBytes = static_cast<const unsigned char *>(src);
-  auto *dstBytes = static_cast<unsigned char *>(dst);
-  for (size_t row = 0; row < height; ++row) {
-    auto r = memcpy(dstBytes + row * dpitch, srcBytes + row * spitch, width,
-                    kind);
-    if (r != cudaSuccess)
-      return r;
-  }
-  return cudaSuccess;
+  core::PitchedCopy c;
+  if (auto err = resolveCopy2D(dst, dpitch, src, spitch, width, height, kind, c)) return err;
+  return copy(c);
 }
 
 cudaError_t CUDAInterceptor::memcpy2DAsync(void *dst, size_t dpitch,
@@ -224,141 +234,171 @@ cudaError_t CUDAInterceptor::memcpy2DAsync(void *dst, size_t dpitch,
                                            size_t width, size_t height,
                                            cudaMemcpyKind_t kind,
                                            cudaStream_t stream) {
-  if (!dst || !src || width == 0 || height == 0)
+  core::PitchedCopy c;
+  if (auto err = resolveCopy2D(dst, dpitch, src, spitch, width, height, kind, c)) return err;
+  cudaMemcpy3DParms p{};
+  p.srcPtr = {const_cast<void *>(src), spitch, width, height};
+  p.dstPtr = {dst, dpitch, width, height};
+  p.extent = {width, height, 1};
+  p.kind = kind;
+  return copyAsync(c, stream, &p);
+}
+
+// ── Pitched copies ──────────────────────────────────────────────────────────
+cudaError_t CUDAInterceptor::ensureInitialized() {
+  return initialized_ && core::RuntimeEngine::instance().isInitialized() ? cudaSuccess : init();
+}
+
+cudaError_t CUDAInterceptor::resolveCopy(const CopySide &dst, const CopySide &src, size_t width, size_t height,
+                                         size_t depth, core::PitchedCopy &out) {
+  out = core::PitchedCopy{};
+  out.width = width;
+  out.height = height;
+  out.depth = depth;
+  // Nothing to copy is not an error, whatever the pointers are.
+  if (width == 0 || height == 0 || depth == 0) return cudaSuccess;
+
+  auto side = [&](const CopySide &s, uint8_t *&data, size_t &pitch, size_t &slice,
+                  std::shared_ptr<const core::ArrayStorage> &storage) -> cudaError_t {
+    if (s.array) {
+      bool known = false;
+      if (s.run) {   // height and depth are 1
+        core::TextureManager::ArrayInfo info;
+        auto &tm = core::TextureManager::instance();
+        if (!tm.getCudaArrayInfo(s.array, info) || info.mipmapped) return cudaErrorInvalidResourceHandle;
+        const size_t row = info.width * info.elementSize, rows = std::max<size_t>(info.height, 1);
+        const bool inside = tm.arrayRegion(s.array, s.x, s.y, s.z, 1, 1, 1, data, pitch, slice, storage, known);
+        return inside && width <= (rows - s.y) * row - s.x ? cudaSuccess : cudaErrorInvalidValue;
+      }
+      if (core::TextureManager::instance().arrayRegion(s.array, s.x, s.y, s.z, width, height, depth, data, pitch,
+                                                       slice, storage, known))
+        return cudaSuccess;
+      return known ? cudaErrorInvalidValue : cudaErrorInvalidResourceHandle;
+    }
+    if (!s.ptr) return cudaErrorInvalidValue;
+    pitch = s.pitch ? s.pitch : s.x + width;
+    if ((height > 1 || depth > 1) && pitch < s.x + width) return cudaErrorInvalidPitchValue;
+    const size_t rows = s.rows ? s.rows : s.y + height;
+    if (depth > 1 && rows < s.y + height) return cudaErrorInvalidValue;
+    slice = pitch * rows;
+    data = static_cast<uint8_t *>(s.ptr) + s.z * slice + s.y * pitch + s.x;
+    // the allocation has to hold it all
+    void *base = nullptr;
+    size_t bytes = 0;
+    if (core::RuntimeEngine::instance().memoryManagerForHandle(data).findAllocationRange(data, base, bytes)) {
+      const size_t at = static_cast<size_t>(data - static_cast<uint8_t *>(base));
+      const size_t span = (depth - 1) * slice + (height - 1) * pitch + width;
+      if (span > bytes - at) return cudaErrorInvalidValue;
+    } else if (s.device) {
+      PinnedMemory pinned;      // page-locked host memory is a device address too
+      if (!pinnedMemory(data, pinned, (depth - 1) * slice + (height - 1) * pitch + width)) return cudaErrorInvalidValue;
+    }
+    return cudaSuccess;
+  };
+  uint8_t *from = nullptr;
+  if (auto err = side(src, from, out.srcPitch, out.srcSlice, out.srcStorage)) return err;
+  out.src = from;
+  return side(dst, out.dst, out.dstPitch, out.dstSlice, out.dstStorage);
+}
+
+cudaError_t CUDAInterceptor::resolveCopy2D(void *dst, size_t dpitch, const void *src, size_t spitch, size_t width,
+                                           size_t height, cudaMemcpyKind_t kind, core::PitchedCopy &out) {
+  if (auto err = ensureInitialized()) return err;
+  if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault) return cudaErrorInvalidMemcpyDirection;
+  CopySide from, to;
+  from.ptr = const_cast<void *>(src);
+  from.pitch = spitch;
+  from.device = kind == cudaMemcpyDeviceToHost || kind == cudaMemcpyDeviceToDevice;
+  to.ptr = dst;
+  to.pitch = dpitch;
+  to.device = kind == cudaMemcpyHostToDevice || kind == cudaMemcpyDeviceToDevice;
+  return resolveCopy(to, from, width, height, 1, out);
+}
+
+cudaError_t CUDAInterceptor::resolveCopy(const cudaMemcpy3DParms *p, core::PitchedCopy &out) {
+  if (!p) return cudaErrorInvalidValue;
+  if (auto err = ensureInitialized()) return err;
+  if (p->kind < cudaMemcpyHostToHost || p->kind > cudaMemcpyDefault) return cudaErrorInvalidMemcpyDirection;
+  // each side is an array or a pointer
+  if ((p->srcArray != 0) == (p->srcPtr.ptr != nullptr) || (p->dstArray != 0) == (p->dstPtr.ptr != nullptr))
     return cudaErrorInvalidValue;
 
-  int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                      priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [=]() {
-        auto err = this->memcpy2D(dst, dpitch, src, spitch, width, height, kind);
-        if (err != cudaSuccess) {
-          throw std::runtime_error("async memcpy2D failed");
-        }
-      },
-      priority);
-  if (fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    auto r = fut.get();
-    cudaError_t err = convertResult(r);
-    return err;
+  // The extent and an array's position count the array's elements; without an array, bytes.
+  size_t element = 0;
+  for (cudaArray_t a : {p->srcArray, p->dstArray}) {
+    core::TextureManager::ArrayInfo info;
+    if (!a) continue;
+    if (!core::TextureManager::instance().getCudaArrayInfo(a, info)) return cudaErrorInvalidResourceHandle;
+    if (element && element != info.elementSize) return cudaErrorInvalidValue;
+    element = info.elementSize;
   }
+  if (!element) element = 1;
+  auto side = [&](cudaArray_t array, const cudaPitchedPtr &ptr, const cudaPos &pos, bool device) {
+    CopySide s;
+    s.array = array;
+    s.ptr = ptr.ptr;
+    s.pitch = ptr.pitch;
+    s.rows = ptr.ysize;
+    s.x = array ? pos.x * element : pos.x;
+    s.y = pos.y;
+    s.z = pos.z;
+    s.device = device;
+    return s;
+  };
+  const bool toDevice = p->kind == cudaMemcpyHostToDevice || p->kind == cudaMemcpyDeviceToDevice;
+  const bool fromDevice = p->kind == cudaMemcpyDeviceToHost || p->kind == cudaMemcpyDeviceToDevice;
+  return resolveCopy(side(p->dstArray, p->dstPtr, p->dstPos, toDevice),
+                     side(p->srcArray, p->srcPtr, p->srcPos, fromDevice), p->extent.width * element, p->extent.height,
+                     p->extent.depth, out);
+}
+
+cudaError_t CUDAInterceptor::copySides(CopySide dst, CopySide src, size_t width, size_t height, cudaMemcpyKind_t kind,
+                                       const cudaStream_t *stream) {
+  if (auto err = ensureInitialized()) return err;
+  if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault) return cudaErrorInvalidMemcpyDirection;
+  src.device = !src.array && (kind == cudaMemcpyDeviceToHost || kind == cudaMemcpyDeviceToDevice);
+  dst.device = !dst.array && (kind == cudaMemcpyHostToDevice || kind == cudaMemcpyDeviceToDevice);
+  core::PitchedCopy c;
+  if (auto err = resolveCopy(dst, src, width, height, 1, c)) return err;
+  return stream ? copyAsync(c, *stream) : copy(c);
+}
+
+cudaError_t CUDAInterceptor::copy(const core::PitchedCopy &c) {
+  const auto start = std::chrono::steady_clock::now();
+  c.run();
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  if (ms > 0.0 && c.bytes()) core::RuntimeEngine::instance().getMemoryManager().recordMemoryBandwidth(c.bytes(), ms);
   return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::copyAsync(const core::PitchedCopy &c, cudaStream_t stream, const cudaMemcpy3DParms *params) {
+  if (auto err = ensureInitialized()) return err;
+  if (c.bytes() == 0) return cudaSuccess;
+  auto &engine = core::RuntimeEngine::instance();
+  if (engine.isStreamCapturing(stream)) {
+    core::GraphCopy node;
+    node.copy = std::make_shared<core::PitchedCopy>(c);
+    if (params) node.params.assign(reinterpret_cast<const uint8_t *>(params), reinterpret_cast<const uint8_t *>(params + 1));
+    return convertResult(engine.recordMemcpyToGraph(stream, c.dst, c.src, c.bytes(), cudaMemcpyDefault, node));
+  }
+  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
+  if (core::Scheduler::onWorkerThread()) return copy(c);
+  int priority = 0;
+  (void)engine.getDevice().getStreamPriority(stream, priority);
+  // The caller may reuse pageable host memory as soon as the call returns, so it waits.
+  return convertResult(engine.getScheduler().submitStreamTask(stream, [this, c]() { copy(c); }, priority).get());
 }
 
 cudaError_t CUDAInterceptor::memcpy3D(const cudaMemcpy3DParms *p) {
-  // Invariant: for a 3-D pitched buffer, the byte offset of element (x,y,z) is
-  //   z * slicePitch + y * rowPitch + x,   where slicePitch = rowPitch * height.
-  // Total bytes transferred = extent.width * extent.height * extent.depth.
-  if (!p) return cudaErrorInvalidValue;
-  if (p->extent.width == 0 || p->extent.height == 0 || p->extent.depth == 0)
-    return cudaErrorInvalidValue;
-
-  // Resolve source base pointer and pitches.
-  const uint8_t *srcBase = nullptr;
-  size_t srcPitch = 0, srcSlicePitch = 0;
-  if (p->srcArray) {
-    // cudaArray source: rows are contiguous (no padding).
-    srcBase = static_cast<const uint8_t *>(
-        vgre::core::TextureManager::instance().getCudaArrayData(p->srcArray));
-    srcPitch = p->extent.width;  // contiguous row
-  } else {
-    srcBase = static_cast<const uint8_t *>(p->srcPtr.ptr)
-              + p->srcPos.z * (p->srcPtr.pitch * p->srcPtr.ysize)
-              + p->srcPos.y * p->srcPtr.pitch
-              + p->srcPos.x;
-    srcPitch = p->srcPtr.pitch ? p->srcPtr.pitch : p->extent.width;
-  }
-  // slicePitch = rowPitch * height (CUDA 3-D memory layout invariant)
-  srcSlicePitch = srcPitch * p->extent.height;
-
-  // Resolve destination base pointer and pitches.
-  uint8_t *dstBase = nullptr;
-  size_t dstPitch = 0, dstSlicePitch = 0;
-  if (p->dstArray) {
-    dstBase = static_cast<uint8_t *>(
-        vgre::core::TextureManager::instance().getCudaArrayData(p->dstArray));
-    dstPitch = p->extent.width;
-  } else {
-    dstBase = static_cast<uint8_t *>(p->dstPtr.ptr)
-              + p->dstPos.z * (p->dstPtr.pitch * p->dstPtr.ysize)
-              + p->dstPos.y * p->dstPtr.pitch
-              + p->dstPos.x;
-    dstPitch = p->dstPtr.pitch ? p->dstPtr.pitch : p->extent.width;
-  }
-  // slicePitch = rowPitch * height (CUDA 3-D memory layout invariant)
-  dstSlicePitch = dstPitch * p->extent.height;
-
-  if (!srcBase || !dstBase) return cudaErrorInvalidValue;
-
-  auto &mm = core::RuntimeEngine::instance().getMemoryManager();
-  const size_t rowBytes = p->extent.width;
-
-  // Loop: z in [0,depth), y in [0,height); dispatch on transfer direction.
-  // Offset formula: base + z*slicePitch + y*rowPitch  (as derived above).
-  for (size_t z = 0; z < p->extent.depth; ++z) {
-    for (size_t y = 0; y < p->extent.height; ++y) {
-      const uint8_t *srcRow = srcBase + z * srcSlicePitch + y * srcPitch;
-      uint8_t *dstRow       = dstBase + z * dstSlicePitch + y * dstPitch;
-
-      switch (p->kind) {
-      case cudaMemcpyHostToHost:
-        ::memcpy(dstRow, srcRow, rowBytes);
-        break;
-      case cudaMemcpyHostToDevice: {
-        auto r = mm.copyHostToDevice(dstRow, srcRow, rowBytes);
-        if (r != VGREResult::SUCCESS) return convertResult(r);
-        break;
-      }
-      case cudaMemcpyDeviceToHost: {
-        auto r = mm.copyDeviceToHost(dstRow,
-            const_cast<MemoryHandle>(static_cast<const void *>(srcRow)),
-            rowBytes);
-        if (r != VGREResult::SUCCESS) return convertResult(r);
-        break;
-      }
-      case cudaMemcpyDeviceToDevice: {
-        auto r = mm.copyDeviceToDevice(dstRow,
-            const_cast<MemoryHandle>(static_cast<const void *>(srcRow)),
-            rowBytes);
-        if (r != VGREResult::SUCCESS) return convertResult(r);
-        break;
-      }
-      default:
-        return cudaErrorInvalidMemcpyDirection;
-      }
-    }
-  }
-  return cudaSuccess;
+  core::PitchedCopy c;
+  if (auto err = resolveCopy(p, c)) return err;
+  return copy(c);
 }
 
-cudaError_t CUDAInterceptor::memcpy3DAsync(const cudaMemcpy3DParms *p,
-                                            cudaStream_t stream) {
-  if (!p) return cudaErrorInvalidValue;
-
-  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
-  if (core::Scheduler::onWorkerThread())
-    return this->memcpy3D(p);
-
-  // Capture the params by value so the lambda owns a copy and the caller's
-  // stack frame can be freed before the task executes.
-  cudaMemcpy3DParms pCopy = *p;
-
-  int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                      priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [this, pCopy]() {
-        auto err = this->memcpy3D(&pCopy);
-        if (err != cudaSuccess) {
-          throw std::runtime_error("async memcpy3D failed");
-        }
-      },
-      priority);
-  auto r = fut.get();
-  return convertResult(r);
+cudaError_t CUDAInterceptor::memcpy3DAsync(const cudaMemcpy3DParms *p, cudaStream_t stream) {
+  core::PitchedCopy c;
+  if (auto err = resolveCopy(p, c)) return err;
+  return copyAsync(c, stream, p);
 }
 
 cudaError_t CUDAInterceptor::memcpyBatchAsync(void **dstPtr, const void **srcPtr,
@@ -455,14 +495,17 @@ cudaError_t CUDAInterceptor::memset(void *devPtr, int value, size_t count) {
 
   // Resolve the owning device so memset works regardless of current device.
   auto &mm = core::RuntimeEngine::instance().memoryManagerForHandle(devPtr);
-  if (!mm.isValidHandle(devPtr))
+  void *base = nullptr;
+  size_t size = 0;
+  PinnedMemory pinned;
+  if (mm.findAllocationRange(devPtr, base, size)) {
+    if (count > size - static_cast<size_t>(static_cast<uint8_t *>(devPtr) - static_cast<uint8_t *>(base)))
+      return cudaErrorInvalidValue;
+  } else if (!pinnedMemory(devPtr, pinned, count)) {
     return cudaErrorInvalidValue;
+  }
 
-  size_t allocSize = mm.getAllocationSize(devPtr);
-  if (count > allocSize)
-    return cudaErrorInvalidValue;
-
-  void *raw = mm.getPointer(devPtr);
+  void *raw = base ? mm.getPointer(devPtr) : devPtr;
   if (!raw)
     return cudaErrorInvalidValue;
 
@@ -529,7 +572,6 @@ cudaError_t CUDAInterceptor::mallocPitch(void **devPtr, size_t *pitch,
 
 cudaError_t CUDAInterceptor::hostAlloc(void **pHost, size_t size,
                                        unsigned int flags) {
-  (void)flags;
   if (!pHost || size == 0)
     return cudaErrorInvalidValue;
 #if defined(_WIN32)
@@ -541,21 +583,21 @@ cudaError_t CUDAInterceptor::hostAlloc(void **pHost, size_t size,
     return cudaErrorMemoryAllocation;
   ::memset(ptr, 0, size);
   *pHost = ptr;
-  // Track this pointer so pointerGetAttributes returns cudaMemoryTypeHost (1).
-  {
-    std::lock_guard<std::mutex> lk(hostAllocMutex_);
-    hostAllocSet_.insert(ptr);
-  }
+  int device = 0;
+  (void)getDevice(&device);
+  std::lock_guard<std::mutex> lk(pinnedMutex_);
+  pinned_[reinterpret_cast<uintptr_t>(ptr)] = {ptr, size, flags, device, false};
   return cudaSuccess;
 }
 
 cudaError_t CUDAInterceptor::freeHost(void *pHost) {
   if (!pHost)
     return cudaSuccess;
-  // Remove from host-pinned tracking set before freeing.
   {
-    std::lock_guard<std::mutex> lk(hostAllocMutex_);
-    hostAllocSet_.erase(pHost);
+    std::lock_guard<std::mutex> lk(pinnedMutex_);
+    const auto it = pinned_.find(reinterpret_cast<uintptr_t>(pHost));
+    if (it == pinned_.end() || it->second.registered) return cudaErrorInvalidValue;   // not hostAlloc's
+    pinned_.erase(it);
   }
 #if defined(_WIN32)
   _aligned_free(pHost);
@@ -568,11 +610,18 @@ cudaError_t CUDAInterceptor::freeHost(void *pHost) {
 cudaError_t CUDAInterceptor::hostRegister(void *pHost, size_t size,
                                           unsigned int flags) {
   if (!pHost || size == 0) return cudaErrorInvalidValue;
-  (void)flags;
-  // Track registered host pointer so pointerGetAttributes returns type=1.
+  int device = 0;
+  (void)getDevice(&device);
   {
-    std::lock_guard<std::mutex> lk(hostAllocMutex_);
-    hostAllocSet_.insert(pHost);
+    std::lock_guard<std::mutex> lk(pinnedMutex_);
+    const uintptr_t at = reinterpret_cast<uintptr_t>(pHost);
+    if (size > UINTPTR_MAX - at) return cudaErrorInvalidValue;
+    const auto next = pinned_.lower_bound(at + size);      // the first range that starts after it
+    if (next != pinned_.begin()) {
+      const auto &before = *std::prev(next);
+      if (before.first + before.second.size > at) return cudaErrorHostMemoryAlreadyRegistered;
+    }
+    pinned_[at] = {pHost, size, flags, device, true};
   }
 #if defined(_WIN32)
   // Windows: VirtualLock pins pages (requires SeLockMemoryPrivilege or small sizes)
@@ -595,192 +644,305 @@ cudaError_t CUDAInterceptor::hostRegister(void *pHost, size_t size,
 
 cudaError_t CUDAInterceptor::hostUnregister(void *pHost) {
   if (!pHost) return cudaErrorInvalidValue;
-  // Remove from host-pinned tracking set.
+  size_t size = 0;
   {
-    std::lock_guard<std::mutex> lk(hostAllocMutex_);
-    hostAllocSet_.erase(pHost);
+    std::lock_guard<std::mutex> lk(pinnedMutex_);
+    const auto it = pinned_.find(reinterpret_cast<uintptr_t>(pHost));
+    if (it == pinned_.end() || !it->second.registered) return cudaErrorHostMemoryNotRegistered;
+    size = it->second.size;
+    pinned_.erase(it);
   }
+  // Fails, harmlessly, if the pages could not be locked.
 #if defined(_WIN32)
-  // VirtualUnlock — ignore failure if not actually locked
-  VirtualUnlock(pHost, 0);
+  VirtualUnlock(pHost, size);
 #elif defined(__linux__) || defined(__APPLE__)
-  // munlock: size=0 means "unpin whatever is pinned at this address" per Linux
-  // semantics. We don't store the size, so use SIZE_MAX — the kernel will
-  // unpin any locked pages in the containing VMA.
-  munlock(pHost, SIZE_MAX);
+  (void)munlock(pHost, size);
+#else
+  (void)size;
 #endif
   return cudaSuccess;
 }
 
-cudaError_t CUDAInterceptor::mallocArray(cudaArray_t *array, const cudaChannelFormatDesc *desc,
-                                          size_t width, size_t height,
-                                          unsigned int flags) {
-  (void)flags;
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess) return err;
-  }
-  if (!array || !desc || width == 0)
+bool CUDAInterceptor::pinnedMemory(const void *p, PinnedMemory &out, size_t bytes) const {
+  const uintptr_t at = reinterpret_cast<uintptr_t>(p);
+  std::lock_guard<std::mutex> lk(pinnedMutex_);
+  auto it = pinned_.upper_bound(at);
+  if (it == pinned_.begin()) return false;
+  --it;
+  const size_t offset = at - it->first;
+  if (offset >= it->second.size || bytes > it->second.size - offset) return false;
+  out = it->second;
+  return true;
+}
+
+cudaError_t CUDAInterceptor::hostGetDevicePointer(void **pDevice, void *pHost) {
+  if (!pDevice || !pHost) return cudaErrorInvalidValue;
+  if (auto err = ensureInitialized()) return err;
+  PinnedMemory pinned;
+  // managed memory has one address as well
+  if (!pinnedMemory(pHost, pinned) && !core::RuntimeEngine::instance().memoryManagerForHandle(pHost).isValidHandle(pHost))
     return cudaErrorInvalidValue;
-
-  vgre::core::TextureDescriptor tdesc;
-  tdesc.elementType = mapChannelDesc(*desc);
-  size_t elementSize = (desc->x + desc->y + desc->z + desc->w) / 8;
-  if (elementSize == 0) {
-    VGRE_LOG_ERROR("CUDAInterceptor", "mallocArray: Invalid channel descriptor (zero bits).");
-    return cudaErrorInvalidValue;
-  }
-
-  vgre::core::TextureId arrID;
-  auto r = core::TextureManager::instance().createCudaArray(
-      arrID, width, height, elementSize, tdesc);
-
-  if (r != VGREResult::SUCCESS) {
-    cudaError_t err = convertResult(r);
-    return err;
-  }
-
-  *array = arrID;
+  *pDevice = pHost;
   return cudaSuccess;
 }
 
-cudaError_t CUDAInterceptor::malloc3DArray(cudaArray_t *array,
-                                             const cudaChannelFormatDesc *desc,
-                                             cudaExtent extent,
-                                             unsigned int flags) {
-  (void)flags;
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess) return err;
-  }
-  if (!array || !desc || extent.width == 0 || extent.height == 0 ||
-      extent.depth == 0)
-    return cudaErrorInvalidValue;
-
-  vgre::core::TextureDescriptor tdesc;
-  tdesc.elementType = mapChannelDesc(*desc);
-  size_t elementSize = (desc->x + desc->y + desc->z + desc->w) / 8;
-  if (elementSize == 0) {
-    VGRE_LOG_ERROR("CUDAInterceptor",
-                   "malloc3DArray: Invalid channel descriptor (zero bits).");
-    return cudaErrorInvalidValue;
-  }
-
-  vgre::core::TextureId arrID;
-  auto r = core::TextureManager::instance().createCudaArray3D(
-      arrID, extent.width, extent.height, extent.depth, elementSize, tdesc);
-
-  if (r != VGREResult::SUCCESS) {
-    cudaError_t err = convertResult(r);
-    return err;
-  }
-
-  *array = arrID;
+cudaError_t CUDAInterceptor::hostGetFlags(unsigned int *pFlags, void *pHost) {
+  PinnedMemory pinned;
+  if (!pFlags || !pinnedMemory(pHost, pinned)) return cudaErrorInvalidValue;
+  *pFlags = pinned.flags;
   return cudaSuccess;
+}
+
+// ── Arrays ──────────────────────────────────────────────────────────────────
+cudaError_t CUDAInterceptor::channelFormat(const cudaChannelFormatDesc &cd, core::TextureElementType &type,
+                                           size_t &elementSize, bool &normalized) {
+  using ET = core::TextureElementType;
+  const int bits = cd.x;
+  int channels = 0;
+  if (cd.w) channels = cd.y == bits && cd.z == bits && cd.w == bits ? 4 : 0;
+  else if (cd.z) channels = 0;
+  else channels = cd.y ? (cd.y == bits ? 2 : 0) : 1;
+  if (channels == 0 || (bits != 8 && bits != 16 && bits != 32)) return cudaErrorInvalidChannelDescriptor;
+  elementSize = static_cast<size_t>(channels) * static_cast<size_t>(bits) / 8;
+  normalized = false;
+  switch (cd.f) {
+  case cudaChannelFormatKindSigned:
+    type = bits == 8 ? ET::INT8 : bits == 16 ? ET::INT16 : ET::INT32;
+    return cudaSuccess;
+  case cudaChannelFormatKindUnsigned:
+    type = bits == 8 ? ET::UINT8 : bits == 16 ? ET::UINT16 : ET::UINT32;
+    return cudaSuccess;
+  case cudaChannelFormatKindFloat:
+    type = bits == 16 ? ET::FP16 : ET::FLOAT32;
+    return bits == 8 ? cudaErrorInvalidChannelDescriptor : cudaSuccess;
+  default: break;
+  }
+  // the normalized-integer kinds name their size and channel count
+  if (cd.f < cudaChannelFormatKindUnsignedNormalized8X1 || cd.f > cudaChannelFormatKindSignedNormalized16X1 + 2)
+    return cudaErrorInvalidChannelDescriptor;
+  const int which = cd.f - cudaChannelFormatKindUnsignedNormalized8X1;
+  const bool wide = (which / 3) % 2 == 1, isSigned = which / 6 == 1;
+  if (bits != (wide ? 16 : 8) || channels != 1 << (which % 3)) return cudaErrorInvalidChannelDescriptor;
+  type = isSigned ? (wide ? ET::INT16 : ET::INT8) : (wide ? ET::UINT16 : ET::UINT8);
+  normalized = true;
+  return cudaSuccess;
+}
+
+cudaChannelFormatDesc CUDAInterceptor::channelDesc(const core::TextureManager::ArrayInfo &array) {
+  using ET = core::TextureElementType;
+  const int bits = static_cast<int>(core::elementTypeBytes(array.elementType)) * 8;
+  const int channels = static_cast<int>(array.elementSize) * 8 / bits;
+  cudaChannelFormatDesc d = {bits, channels > 1 ? bits : 0, channels > 2 ? bits : 0, channels > 3 ? bits : 0, 0};
+  const ET t = array.elementType;
+  const bool isFloat = t == ET::FP16 || t == ET::FLOAT32 || t == ET::FLOAT64;
+  const bool isSigned = t == ET::INT8 || t == ET::INT16 || t == ET::INT32;
+  d.f = isFloat ? cudaChannelFormatKindFloat : isSigned ? cudaChannelFormatKindSigned : cudaChannelFormatKindUnsigned;
+  if (array.normalized)
+    d.f = (isSigned ? (bits == 16 ? cudaChannelFormatKindSignedNormalized16X1 : cudaChannelFormatKindSignedNormalized8X1)
+                    : (bits == 16 ? cudaChannelFormatKindUnsignedNormalized16X1 : cudaChannelFormatKindUnsignedNormalized8X1)) +
+          (channels == 4 ? 2 : channels - 1);
+  return d;
+}
+
+cudaError_t CUDAInterceptor::createArray(cudaArray_t *array, const cudaChannelFormatDesc &desc, cudaExtent extent,
+                                         unsigned int numLevels, bool mipmapped, unsigned int flags, void *memory,
+                                         size_t memoryBytes, std::shared_ptr<void> keep) {
+  if (auto err = ensureInitialized()) return err;
+  if (!array || extent.width == 0) return cudaErrorInvalidValue;
+  constexpr unsigned known = cudaArrayLayered | cudaArraySurfaceLoadStore | cudaArrayCubemap | cudaArrayTextureGather |
+                             cudaArrayColorAttachment | cudaArraySparse | cudaArrayDeferredMapping;
+  if (flags & ~known) return cudaErrorInvalidValue;
+  // Their memory would be mapped tile by tile, or later, with cuMemMapArrayAsync.
+  if (flags & (cudaArraySparse | cudaArrayDeferredMapping)) return cudaErrorNotSupported;
+
+  core::TextureManager::ArrayInfo info;
+  if (auto err = channelFormat(desc, info.elementType, info.elementSize, info.normalized)) return err;
+  const bool layered = (flags & cudaArrayLayered) != 0, cube = (flags & cudaArrayCubemap) != 0;
+  if (cube) {
+    // six square faces; a layered one is whole cubes
+    if (extent.width != extent.height || (layered ? extent.depth == 0 || extent.depth % 6 != 0 : extent.depth != 6))
+      return cudaErrorInvalidValue;
+  } else if (layered ? extent.depth == 0 : extent.depth != 0 && extent.height == 0) {
+    return cudaErrorInvalidValue;
+  }
+  if ((flags & cudaArrayTextureGather) && (extent.height == 0 || (extent.depth != 0 && !layered && !cube)))
+    return cudaErrorInvalidValue;   // 2-D only
+  info.width = extent.width;
+  info.height = extent.height;
+  if (layered || cube) {
+    if (extent.depth > 0xffffffffu) return cudaErrorInvalidValue;
+    info.layers = static_cast<unsigned>(extent.depth);
+  } else {
+    info.depth = extent.depth;
+  }
+  info.levels = mipmapped ? std::max(numLevels, 1u) : 1;
+  info.mipmapped = mipmapped;
+  info.flags = flags;
+  core::TextureDescriptor td;
+  td.elementType = info.elementType;
+  core::TextureId id = 0;
+  const auto r = core::TextureManager::instance().createArray(id, info, td, memory, memoryBytes, std::move(keep));
+  if (r == VGREResult::SUCCESS) *array = id;
+  return convertResult(r);
+}
+
+cudaError_t CUDAInterceptor::mallocArray(cudaArray_t *array, const cudaChannelFormatDesc *desc, size_t width,
+                                         size_t height, unsigned int flags) {
+  if (!desc || (flags & (cudaArrayLayered | cudaArrayCubemap))) return cudaErrorInvalidValue;
+  return createArray(array, *desc, {width, height, 0}, 1, false, flags);
+}
+
+cudaError_t CUDAInterceptor::malloc3DArray(cudaArray_t *array, const cudaChannelFormatDesc *desc, cudaExtent extent,
+                                           unsigned int flags) {
+  if (!desc) return cudaErrorInvalidValue;
+  return createArray(array, *desc, extent, 1, false, flags);
+}
+
+cudaError_t CUDAInterceptor::mallocMipmappedArray(cudaArray_t *array, const cudaChannelFormatDesc *desc,
+                                                  cudaExtent extent, unsigned int numLevels, unsigned int flags) {
+  if (!desc) return cudaErrorInvalidValue;
+  return createArray(array, *desc, extent, numLevels, true, flags);
 }
 
 // ── Texture/Surface Memory API ──────────────────────────────────────────
-vgre::core::TextureElementType CUDAInterceptor::mapViewFormat(CUresourceViewFormat format) {
-    switch (format) {
-        case CU_RES_VIEW_FORMAT_UINT_8X1:
-        case CU_RES_VIEW_FORMAT_UINT_8X2:
-        case CU_RES_VIEW_FORMAT_UINT_8X4: return vgre::core::TextureElementType::UINT8;
-        case CU_RES_VIEW_FORMAT_SINT_8X1:
-        case CU_RES_VIEW_FORMAT_SINT_8X2:
-        case CU_RES_VIEW_FORMAT_SINT_8X4: return vgre::core::TextureElementType::INT8;
-        case CU_RES_VIEW_FORMAT_UINT_16X1:
-        case CU_RES_VIEW_FORMAT_UINT_16X2:
-        case CU_RES_VIEW_FORMAT_UINT_16X4: return vgre::core::TextureElementType::UINT16;
-        case CU_RES_VIEW_FORMAT_SINT_16X1:
-        case CU_RES_VIEW_FORMAT_SINT_16X2:
-        case CU_RES_VIEW_FORMAT_SINT_16X4: return vgre::core::TextureElementType::INT16;
-        case CU_RES_VIEW_FORMAT_UINT_32X1:
-        case CU_RES_VIEW_FORMAT_UINT_32X2:
-        case CU_RES_VIEW_FORMAT_UINT_32X4: return vgre::core::TextureElementType::UINT32;
-        case CU_RES_VIEW_FORMAT_SINT_32X1:
-        case CU_RES_VIEW_FORMAT_SINT_32X2:
-        case CU_RES_VIEW_FORMAT_SINT_32X4: return vgre::core::TextureElementType::INT32;
-        case CU_RES_VIEW_FORMAT_FLOAT_16X1:
-        case CU_RES_VIEW_FORMAT_FLOAT_16X2:
-        case CU_RES_VIEW_FORMAT_FLOAT_16X4: return vgre::core::TextureElementType::FLOAT32; // VGRE handles FP16 as FP32 internally for sampling
-        case CU_RES_VIEW_FORMAT_FLOAT_32X1:
-        case CU_RES_VIEW_FORMAT_FLOAT_32X2:
-        case CU_RES_VIEW_FORMAT_FLOAT_32X4: return vgre::core::TextureElementType::FLOAT32;
-        default: return vgre::core::TextureElementType::FLOAT32;
-    }
+bool CUDAInterceptor::viewFormat(CUresourceViewFormat format, core::TextureElementType &type, unsigned &channels) {
+  using ET = core::TextureElementType;
+  static const ET types[] = {ET::UINT8, ET::INT8, ET::UINT16, ET::INT16, ET::UINT32, ET::INT32, ET::FP16, ET::FLOAT32};
+  if (format < CU_RES_VIEW_FORMAT_UINT_8X1 || format > CU_RES_VIEW_FORMAT_FLOAT_32X4) return false;
+  const int which = format - CU_RES_VIEW_FORMAT_UINT_8X1;
+  type = types[which / 3];
+  channels = 1u << (which % 3);
+  return true;
 }
 
-cudaError_t CUDAInterceptor::createTextureObject(
+cudaError_t CUDAInterceptor::newTextureObject(
     cudaTextureObject_t *pTexObject, const cudaResourceDesc *pResDesc,
     const cudaTextureDesc *pTexDesc, const void *pResViewDesc) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess) return err;
-  }
+  if (auto err = ensureInitialized()) return err;
   if (!pTexObject || !pResDesc || !pTexDesc) return cudaErrorInvalidValue;
+  auto &tm = core::TextureManager::instance();
+  using ET = core::TextureElementType;
+  using AM = core::TextureAddressMode;
 
-  vgre::core::TextureDescriptor desc;
-  // Interpret CUDA address mode (0=wrap, 1=clamp, 2=mirror, 3=border)
-  desc.addressMode = (pTexDesc->addressMode[0] == 0) ? vgre::core::TextureAddressMode::WRAP :
-                     (pTexDesc->addressMode[0] == 1) ? vgre::core::TextureAddressMode::CLAMP :
-                     (pTexDesc->addressMode[0] == 2) ? vgre::core::TextureAddressMode::MIRROR :
-                                                    vgre::core::TextureAddressMode::BORDER;
-
-  desc.filterMode = (pTexDesc->filterMode == 0) ? vgre::core::TextureFilterMode::POINT :
-                                               vgre::core::TextureFilterMode::LINEAR;
-  desc.normalizedCoords = pTexDesc->normalizedCoords;
-  desc.borderColor = pTexDesc->borderColor[0];
-
-  vgre::core::TextureId baseID = 0;
-  vgre::core::TextureId texID = 0;
-  VGREResult r = VGREResult::SUCCESS;
-
-  // ── Step 1: Resolve or Create Base Texture ─────────────────────────────
-  if (pResDesc->resType == 0x01) { // CU_RESOURCETYPE_ARRAY
-      // In our interceptor, cudaArray_t is stored in devPtr field and is a TextureId (uint64_t)
-      baseID = reinterpret_cast<uint64_t>(pResDesc->res.devPtr);
-  } else if (pResDesc->resType == 0x02) { // CU_RESOURCETYPE_MIPMAPPED_ARRAY
-      baseID = reinterpret_cast<uint64_t>(pResDesc->res.devPtr);
-  } else {
-      // Linear (0x03) or Pitch2D (0x04)
-      size_t width = pResDesc->res.width;
-      size_t height = (pResDesc->res.height == 0) ? 1 : pResDesc->res.height;
-      size_t elementSize = (pResDesc->res.desc.x + pResDesc->res.desc.y +
-                            pResDesc->res.desc.z + pResDesc->res.desc.w) / 8;
-      unsigned int layers = (pResDesc->res.layers == 0) ? 1 : pResDesc->res.layers;
-
-      desc.elementType = mapChannelDesc(pResDesc->res.desc);
-      r = core::TextureManager::instance().createTexture(
-          baseID, pResDesc->res.devPtr, width, height, elementSize, desc, layers);
-      if (r != VGREResult::SUCCESS) return convertResult(r);
+  // ── The elements ───────────────────────────────────────────────────────
+  const int resType = pResDesc->resType;
+  const bool overArray = resType == cudaResourceTypeArray || resType == cudaResourceTypeMipmappedArray;
+  if (resType < cudaResourceTypeArray || resType > cudaResourceTypePitch2D) return cudaErrorInvalidValue;
+  if (pResViewDesc && !overArray) return cudaErrorInvalidValue;   // a view is of an array
+  const auto &res = pResDesc->res;
+  core::TextureManager::ArrayInfo info;
+  if (overArray) {
+    const cudaArray_t array = resType == cudaResourceTypeArray ? res.array.array : res.mipmap.mipmap;
+    if (!array) return cudaErrorInvalidValue;
+    if (!tm.getCudaArrayInfo(array, info) || info.mipmapped != (resType == cudaResourceTypeMipmappedArray))
+      return cudaErrorInvalidResourceHandle;
+  } else if (auto err = channelFormat(resType == cudaResourceTypeLinear ? res.linear.desc : res.pitch2D.desc,
+                                      info.elementType, info.elementSize, info.normalized)) {
+    return err;
   }
 
-  // ── Step 2: Apply View Descriptor ──────────────────────────────────────
+  core::ResourceViewDescriptor view;
   if (pResViewDesc) {
-      const auto *viewDesc = reinterpret_cast<const CUDA_RESOURCE_VIEW_DESC*>(pResViewDesc);
-      vgre::core::ResourceViewDescriptor vdesc;
-      vdesc.format = mapViewFormat(viewDesc->format);
-      vdesc.width = (viewDesc->width == 0) ? pResDesc->res.width : viewDesc->width;
-      vdesc.height = (viewDesc->height == 0) ? ((pResDesc->res.height == 0) ? 1 : pResDesc->res.height) : viewDesc->height;
-      vdesc.depth = (viewDesc->depth == 0) ? ((pResDesc->res.depth == 0) ? 1 : pResDesc->res.depth) : viewDesc->depth;
-      vdesc.firstMipmapLevel = viewDesc->firstMipmapLevel;
-      vdesc.lastMipmapLevel = viewDesc->lastMipmapLevel;
-      vdesc.firstLayer = viewDesc->firstLayer;
-      vdesc.lastLayer = (viewDesc->lastLayer == 0 && viewDesc->firstLayer == 0) ? (pResDesc->res.layers > 0 ? pResDesc->res.layers - 1 : 0) : viewDesc->lastLayer;
-      vdesc.offsetInBytes = 0;
-
-      r = core::TextureManager::instance().createTextureView(texID, baseID, vdesc, desc);
-  } else {
-      texID = baseID;
+    const auto &v = *static_cast<const CUDA_RESOURCE_VIEW_DESC *>(pResViewDesc);
+    if (v.format == CU_RES_VIEW_FORMAT_NONE) {
+      view.format = info.elementType;
+      view.channels = static_cast<unsigned>(info.elementSize / core::elementTypeBytes(info.elementType));
+    } else if (!viewFormat(v.format, view.format, view.channels)) {
+      return v.format <= CU_RES_VIEW_FORMAT_UNSIGNED_BC7 ? cudaErrorNotSupported : cudaErrorInvalidValue;
+    }
+    view.width = v.width;
+    view.height = v.height;
+    view.depth = v.depth;
+    view.firstMipmapLevel = v.firstMipmapLevel;
+    view.lastMipmapLevel = v.lastMipmapLevel;
+    view.firstLayer = v.firstLayer;
+    view.lastLayer = v.lastLayer;
+    info.elementType = view.format;
   }
 
-  if (r != VGREResult::SUCCESS) {
-      cudaError_t err = convertResult(r);
-      return err;
-  }
+  // ── How they are sampled ───────────────────────────────────────────────
+  core::TextureDescriptor desc;
+  desc.elementType = info.elementType;
+  const ET t = info.elementType;
+  const bool smallInteger = t == ET::UINT8 || t == ET::INT8 || t == ET::UINT16 || t == ET::INT16;
+  desc.normalizedRead = smallInteger && (pTexDesc->readMode == 1 || info.normalized);
+  desc.srgbDecode = pTexDesc->sRGB != 0 && t == ET::UINT8 && desc.normalizedRead;
+  desc.normalizedCoords = pTexDesc->normalizedCoords != 0;
+  desc.maxAnisotropy = std::min(std::max(pTexDesc->maxAnisotropy, 1u), 16u);
+  desc.borderColor = pTexDesc->borderColor[0];
+  desc.perChannelBorder = true;
+  for (int c = 0; c < 3; ++c) desc.borderRest[c] = pTexDesc->borderColor[c + 1];
+  desc.mipLinear = pTexDesc->mipmapFilterMode == 1;
+  desc.mipBias = pTexDesc->mipmapLevelBias;
+  desc.mipMin = pTexDesc->minMipmapLevelClamp;
+  desc.mipMax = pTexDesc->maxMipmapLevelClamp;
 
-  *pTexObject = texID;
+  if (resType == cudaResourceTypeLinear) {
+    // fetched by element index, never filtered: 0 outside
+    desc.addressMode = AM::BORDER;
+    desc.borderColor = 0.0f;
+    desc.perChannelBorder = false;
+    desc.normalizedCoords = false;
+    if (!res.linear.devPtr || res.linear.sizeInBytes < info.elementSize) return cudaErrorInvalidValue;
+    return convertResult(tm.createTexture(*pTexObject, res.linear.devPtr, res.linear.sizeInBytes / info.elementSize, 1,
+                                          info.elementSize, desc));
+  }
+  if (pTexDesc->filterMode == 1) {
+    // only numbers can be blended
+    if (t != ET::FLOAT32 && t != ET::FP16 && !desc.normalizedRead) return cudaErrorInvalidFilterSetting;
+    desc.filterMode = core::TextureFilterMode::LINEAR;
+  }
+  AM modes[3];
+  for (int d = 0; d < 3; ++d) {
+    static const AM kModes[4] = {AM::WRAP, AM::CLAMP, AM::MIRROR, AM::BORDER};
+    if (pTexDesc->addressMode[d] < 0 || pTexDesc->addressMode[d] > 3) return cudaErrorInvalidValue;
+    modes[d] = kModes[pTexDesc->addressMode[d]];
+    // repeating patterns need coordinates in [0, 1)
+    if (!desc.normalizedCoords && (modes[d] == AM::WRAP || modes[d] == AM::MIRROR)) modes[d] = AM::CLAMP;
+  }
+  const int dims = resType == cudaResourceTypePitch2D || info.height ? (info.depth ? 3 : 2) : 1;
+  desc.addressMode = modes[0];
+  desc.perDimension = true;
+  for (int d = 1; d < 3; ++d) desc.addressYZ[d - 1] = d < dims ? modes[d] : modes[0];
+
+  if (resType == cudaResourceTypePitch2D) {
+    const auto &p = res.pitch2D;
+    if (!p.devPtr || p.width == 0 || p.height == 0) return cudaErrorInvalidValue;
+    if (p.pitchInBytes < p.width * info.elementSize) return cudaErrorInvalidPitchValue;
+    return convertResult(tm.createTexture(*pTexObject, p.devPtr, p.width, p.height, info.elementSize, desc, 1, p.pitchInBytes));
+  }
+  return convertResult(tm.createArrayTexture(*pTexObject,
+                                             resType == cudaResourceTypeArray ? res.array.array : res.mipmap.mipmap, desc,
+                                             pResViewDesc ? &view : nullptr));
+}
+
+cudaError_t CUDAInterceptor::createTextureObject(cudaTextureObject_t *pTexObject, const cudaResourceDesc *pResDesc,
+                                                 const cudaTextureDesc *pTexDesc, const void *pResViewDesc) {
+  if (auto err = newTextureObject(pTexObject, pResDesc, pTexDesc, pResViewDesc)) return err;
+  ObjectDescs d;
+  d.res = *pResDesc;
+  d.tex = *pTexDesc;
+  d.hasView = pResViewDesc != nullptr;
+  if (d.hasView) std::memcpy(&d.view, pResViewDesc, offsetof(CUDA_RESOURCE_VIEW_DESC, reserved));
+  std::lock_guard<std::mutex> lock(objectDescsMutex_);
+  textureDescs_[*pTexObject] = d;
   return cudaSuccess;
+}
+
+bool CUDAInterceptor::textureObjectDescs(cudaTextureObject_t object, ObjectDescs &out) {
+  std::lock_guard<std::mutex> lock(objectDescsMutex_);
+  auto it = textureDescs_.find(object);
+  if (it == textureDescs_.end()) return false;
+  out = it->second;
+  return true;
+}
+
+bool CUDAInterceptor::surfaceObjectDescs(cudaSurfaceObject_t object, ObjectDescs &out) {
+  std::lock_guard<std::mutex> lock(objectDescsMutex_);
+  auto it = surfaceDescs_.find(object);
+  if (it == surfaceDescs_.end()) return false;
+  out = it->second;
+  return true;
 }
 
 cudaError_t
@@ -791,9 +953,11 @@ CUDAInterceptor::destroyTextureObject(cudaTextureObject_t texObject) {
       return err;
   }
 
-  auto r = core::TextureManager::instance().destroyTexture(texObject);
-  cudaError_t err = convertResult(r);
-  return err;
+  if (texObject == 0) return cudaSuccess;
+  std::lock_guard<std::mutex> lock(objectDescsMutex_);
+  // (an array has an id of the same kind, which is not a texture object's)
+  if (!textureDescs_.erase(texObject)) return cudaErrorInvalidResourceHandle;
+  return convertResult(core::TextureManager::instance().destroyTexture(texObject));
 }
 
 cudaError_t CUDAInterceptor::createSurfaceObject(cudaSurfaceObject_t *pSurfObject,
@@ -806,22 +970,18 @@ cudaError_t CUDAInterceptor::createSurfaceObject(cudaSurfaceObject_t *pSurfObjec
   if (!pSurfObject || !pResDesc)
     return cudaErrorInvalidValue;
 
-  vgre::core::SurfaceId surfID;
-  size_t elementSize = (pResDesc->res.desc.x + pResDesc->res.desc.y +
-                        pResDesc->res.desc.z + pResDesc->res.desc.w) / 8;
-  auto elementType = mapChannelDesc(pResDesc->res.desc);
-
-  auto r = core::TextureManager::instance().createSurface(
-      surfID, pResDesc->res.devPtr, pResDesc->res.width, pResDesc->res.height,
-      elementSize, elementType);
-
-  if (r != VGREResult::SUCCESS) {
-    cudaError_t err = convertResult(r);
-    return err;
+  // a surface is over an array that was made for it
+  if (pResDesc->resType != cudaResourceTypeArray || !pResDesc->res.array.array) return cudaErrorInvalidValue;
+  core::TextureManager::ArrayInfo info;
+  if (!core::TextureManager::instance().getCudaArrayInfo(pResDesc->res.array.array, info))
+    return cudaErrorInvalidResourceHandle;
+  if (!(info.flags & cudaArraySurfaceLoadStore)) return cudaErrorInvalidValue;
+  const auto r = core::TextureManager::instance().createArraySurface(*pSurfObject, pResDesc->res.array.array);
+  if (r == VGREResult::SUCCESS) {
+    std::lock_guard<std::mutex> lock(objectDescsMutex_);
+    surfaceDescs_[*pSurfObject].res = *pResDesc;
   }
-
-  *pSurfObject = surfID;
-  return cudaSuccess;
+  return convertResult(r);
 }
 
 cudaError_t CUDAInterceptor::destroySurfaceObject(cudaSurfaceObject_t surfObject) {
@@ -831,36 +991,15 @@ cudaError_t CUDAInterceptor::destroySurfaceObject(cudaSurfaceObject_t surfObject
       return err;
   }
 
-  auto r = core::TextureManager::instance().destroySurface(surfObject);
-  cudaError_t err = convertResult(r);
-  return err;
+  if (surfObject == 0) return cudaSuccess;
+  std::lock_guard<std::mutex> lock(objectDescsMutex_);
+  if (!surfaceDescs_.erase(surfObject)) return cudaErrorInvalidResourceHandle;
+  return convertResult(core::TextureManager::instance().destroySurface(surfObject));
 }
-
-vgre::core::TextureElementType
-CUDAInterceptor::mapChannelDesc(const cudaChannelFormatDesc &cd) {
-  if (cd.f == 0) { // float
-    return (cd.x == 64) ? vgre::core::TextureElementType::FLOAT64
-                        : vgre::core::TextureElementType::FLOAT32;
-  } else if (cd.f == 1) { // signed
-    if (cd.x == 8) return vgre::core::TextureElementType::INT8;
-    if (cd.x == 16) return vgre::core::TextureElementType::INT16;
-    return vgre::core::TextureElementType::INT32;
-  } else { // unsigned
-    if (cd.x == 8) return vgre::core::TextureElementType::UINT8;
-    if (cd.x == 16) return vgre::core::TextureElementType::UINT16;
-    return vgre::core::TextureElementType::UINT32;
-  }
-}
-
-// ── cudaArray Lifecycle (backed by TextureManager) ──────────────────────────
 
 cudaError_t CUDAInterceptor::freeArray(cudaArray_t array) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized())
-    return cudaErrorNotInitialized;
-
-  auto r = core::TextureManager::instance().destroyCudaArray(array);
-  cudaError_t err = convertResult(r);
-  return err;
+  if (!array) return cudaSuccess;
+  return convertResult(core::TextureManager::instance().destroyCudaArray(array));
 }
 
 cudaError_t CUDAInterceptor::pointerGetAttributes(
@@ -872,112 +1011,107 @@ cudaError_t CUDAInterceptor::pointerGetAttributes(
   if (!attributes)
     return cudaErrorInvalidValue;
 
-  // ── Step 1: Check MemoryManager — handles cudaMalloc and cudaMallocManaged ──
-  // getPointerAttributes returns true for any allocation tracked by VGRE,
-  // including managed (UVM) and device-local allocations.
-  auto &mm = core::RuntimeEngine::instance().getMemoryManager();
+  auto *p = const_cast<void *>(ptr);
   size_t size = 0;
   bool isManaged = false;
   vgre::DeviceId device = 0;
   unsigned int attachmentFlags = 0;
-  if (mm.getPointerAttributes(const_cast<void *>(ptr), size, isManaged,
-                              device, attachmentFlags)) {
-    if (isManaged) {
-      // cudaMallocManaged: accessible from both host and device.
-      // type=3 (cudaMemoryTypeManaged), devicePointer == hostPointer == ptr.
-      attributes->memoryType = 3; // cudaMemoryTypeManaged
-      attributes->isManaged = 1;
-    } else {
-      // cudaMalloc: device-only allocation.
-      // type=2 (cudaMemoryTypeDevice), hostPointer mirrors devicePointer since
-      // VGRE backs device memory with host RAM in the virtual-GPU model.
-      attributes->memoryType = 2; // cudaMemoryTypeDevice
-      attributes->isManaged = 0;
-    }
-    attributes->device = static_cast<int>(device);
-    attributes->devicePointer = const_cast<void *>(ptr);
-    attributes->hostPointer = const_cast<void *>(ptr);
-    return cudaSuccess;
-  }
-
-  // ── Step 2: Check host-pinned allocation set ──────────────────────────────
-  // Pointers registered via cudaHostAlloc or cudaHostRegister are tracked in
-  // hostAllocSet_ and classified as cudaMemoryTypeHost (1).
-  {
-    std::lock_guard<std::mutex> lk(hostAllocMutex_);
-    if (hostAllocSet_.count(const_cast<void *>(ptr))) {
-      attributes->memoryType = 1; // cudaMemoryTypeHost
-      attributes->device = -1;
-      attributes->devicePointer = nullptr;
-      attributes->hostPointer = const_cast<void *>(ptr);
-      attributes->isManaged = 0;
-      return cudaSuccess;
-    }
-  }
-
-  // ── Step 3: Unrecognised pointer ──────────────────────────────────────────
-  // Any pointer not tracked by VGRE is treated as a plain host (CPU) pointer.
-  // This covers stack variables, heap allocations from malloc/new, and other
-  // non-CUDA memory.  We report cudaMemoryTypeHost (1) for compatibility with
-  // CUDA 10 behaviour; CUDA 11+ would return cudaMemoryTypeUnregistered (0)
-  // but the test suite relies on the CUDA 10 convention.
-  attributes->memoryType = 1; // cudaMemoryTypeHost
-  attributes->device = -1;
-  attributes->devicePointer = nullptr;
-  attributes->hostPointer = const_cast<void *>(ptr);
-  attributes->isManaged = 0;
+  PinnedMemory pinned;
+  if (core::RuntimeEngine::instance().memoryManagerForHandle(p).getPointerAttributes(p, size, isManaged, device,
+                                                                                     attachmentFlags))
+    // a program must not touch cudaMalloc's memory on the host: a GPU may hold the current bytes
+    *attributes = {isManaged ? 3 : 2, static_cast<int>(device), p, isManaged ? p : nullptr};
+  else if (pinnedMemory(p, pinned))
+    *attributes = {1, pinned.device, p, p};
+  else
+    *attributes = {0, -2 /* cudaInvalidDeviceId */, nullptr, p};   // unregistered host memory
   return cudaSuccess;
 }
 
-cudaError_t CUDAInterceptor::memcpyToArray(cudaArray_t dst, size_t wOffset,
-                                            size_t hOffset, const void *src,
-                                            size_t count,
-                                            cudaMemcpyKind_t kind) {
-  (void)kind; // All copies go through the same host memory path
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized())
-    return cudaErrorNotInitialized;
-  if (!src || count == 0)
-    return cudaErrorInvalidValue;
+cudaError_t CUDAInterceptor::memcpyToArray(cudaArray_t dst, size_t wOffset, size_t hOffset, const void *src,
+                                           size_t count, cudaMemcpyKind_t kind) {
+  CopySide from, to;
+  from.ptr = const_cast<void *>(src);
+  to.array = dst;
+  to.x = wOffset;
+  to.y = hOffset;
+  to.run = true;
+  return copySides(to, from, count, 1, kind);
+}
 
-  void *arrayData = core::TextureManager::instance().getCudaArrayData(dst);
-  if (!arrayData) {
-    VGRE_LOG_ERROR("CUDAInterceptor",
-                   "memcpyToArray: invalid cudaArray " + std::to_string(dst));
-    return cudaErrorInvalidValue;
-  }
+cudaError_t CUDAInterceptor::memcpyFromArray(void *dst, cudaArray_t src, size_t wOffset, size_t hOffset, size_t count,
+                                             cudaMemcpyKind_t kind) {
+  CopySide from, to;
+  from.array = src;
+  from.x = wOffset;
+  from.y = hOffset;
+  from.run = true;
+  to.ptr = dst;
+  return copySides(to, from, count, 1, kind);
+}
 
-  // Compute byte offset into the backing buffer
-  uint8_t *base = static_cast<uint8_t *>(arrayData);
-  // wOffset and hOffset are in element coordinates; for simplicity we treat
-  // them as byte offsets since element sizes are tracked by TextureManager.
-  // The caller is responsible for converting element offsets to byte offsets
-  // which is what the CUDA runtime spec requires for cudaMemcpyToArray.
-  ::memcpy(base + hOffset + wOffset, src, count);
-
+// ── Memory shared by another API or process ─────────────────────────────────
+cudaError_t CUDAInterceptor::importExternalMemory(uint64_t *id, int handleType, int fd, void *win32Handle,
+                                                  const void *win32Name, unsigned long long size, unsigned int flags) {
+  if (auto err = ensureInitialized()) return err;
+  constexpr int kOpaqueFd = 1, kOpaqueWin32 = 2, kDmaBufFd = 9;   // cudaExternalMemoryHandleType
+  if (!id || size == 0 || (flags & ~1u) || handleType < kOpaqueFd || handleType > kDmaBufFd) return cudaErrorInvalidValue;
+  auto memory = std::make_shared<os::SharedMemory>();
+#if defined(_WIN32)
+  (void)fd;
+  if (handleType != kOpaqueWin32) return cudaErrorNotSupported;
+  if ((win32Handle != nullptr) == (win32Name != nullptr)) return cudaErrorInvalidValue;
+  if (!memory->open(win32Handle, static_cast<const wchar_t *>(win32Name))) return cudaErrorInvalidValue;
+#else
+  (void)win32Handle;
+  (void)win32Name;
+  (void)kOpaqueWin32;
+  if (handleType != kOpaqueFd && handleType != kDmaBufFd) return cudaErrorNotSupported;
+  if (!memory->open(fd, size)) return cudaErrorInvalidValue;
+#endif
+  std::lock_guard<std::mutex> lock(externalMemoryMutex_);
+  *id = nextExternalMemory_++;
+  externalMemory_[*id] = {std::move(memory), size};
   return cudaSuccess;
 }
 
-cudaError_t CUDAInterceptor::memcpyFromArray(void *dst, cudaArray_t src,
-                                              size_t wOffset, size_t hOffset,
-                                              size_t count,
-                                              cudaMemcpyKind_t kind) {
-  (void)kind;
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized())
-    return cudaErrorNotInitialized;
-  if (!dst || count == 0)
-    return cudaErrorInvalidValue;
+cudaError_t CUDAInterceptor::destroyExternalMemory(uint64_t id) {
+  std::lock_guard<std::mutex> lock(externalMemoryMutex_);
+  return externalMemory_.erase(id) ? cudaSuccess : cudaErrorInvalidResourceHandle;
+}
 
-  const void *arrayData = core::TextureManager::instance().getCudaArrayData(src);
-  if (!arrayData) {
-    VGRE_LOG_ERROR("CUDAInterceptor",
-                   "memcpyFromArray: invalid cudaArray " + std::to_string(src));
-    return cudaErrorInvalidValue;
-  }
+bool CUDAInterceptor::externalMemory(uint64_t id, unsigned long long offset, unsigned long long size,
+                                     ExternalMemory &out) {
+  std::lock_guard<std::mutex> lock(externalMemoryMutex_);
+  auto it = externalMemory_.find(id);
+  if (it == externalMemory_.end() || offset > it->second.size || size > it->second.size - offset) return false;
+  out = it->second;
+  return true;
+}
 
-  const uint8_t *base = static_cast<const uint8_t *>(arrayData);
-  ::memcpy(dst, base + hOffset + wOffset, count);
+cudaError_t CUDAInterceptor::externalMemoryBuffer(void **devPtr, uint64_t id, unsigned long long offset,
+                                                  unsigned long long size) {
+  ExternalMemory from;
+  if (!devPtr || size == 0 || !externalMemory(id, offset, size, from)) return cudaErrorInvalidValue;
+  auto view = from.memory->map(offset, static_cast<size_t>(size));
+  if (!view) return cudaErrorOperatingSystem;
+  auto &engine = core::RuntimeEngine::instance();
+  void *ptr = view.get();
+  const auto r = engine.getMemoryManager().adopt(std::move(view), static_cast<size_t>(size), engine.getDeviceId());
+  if (r == VGREResult::SUCCESS) *devPtr = ptr;
+  return convertResult(r);
+}
 
-  return cudaSuccess;
+cudaError_t CUDAInterceptor::externalMemoryArray(cudaArray_t *array, uint64_t id, unsigned long long offset,
+                                                 const cudaChannelFormatDesc &desc, cudaExtent extent,
+                                                 unsigned int numLevels, unsigned int flags) {
+  ExternalMemory from;
+  if (!array || !externalMemory(id, offset, 0, from) || offset == from.size) return cudaErrorInvalidValue;
+  const size_t bytes = static_cast<size_t>(from.size - offset);
+  auto view = from.memory->map(offset, bytes);
+  if (!view) return cudaErrorOperatingSystem;
+  void *memory = view.get();
+  return createArray(array, desc, extent, numLevels, true, flags, memory, bytes, std::move(view));
 }
 
 } // namespace api

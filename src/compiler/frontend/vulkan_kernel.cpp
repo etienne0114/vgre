@@ -1176,6 +1176,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
             texels.emplace_back();
             if (!core::TextureManager::instance().snapshotTexture(handle, tex, texels.back()))
                 return decline("texture argument " + std::to_string(i) + " is not a known texture");
+            if (!tex.plain())
+                return decline("a texture with per-dimension address modes, per-channel borders or biased mip levels runs on the CPU tiers");
             using core::TextureElementType;
             using core::TextureFilterMode;
             if (sk.exactMath && (tex.desc.filterMode != core::TextureFilterMode::POINT || tex.desc.srgbDecode))
@@ -1202,6 +1204,8 @@ bool VulkanKernel::launch(const Extent& grid, const Extent& block, void* const* 
                     tex.desc.elementType != TextureElementType::FLOAT32 || tex.elementSize != 4 || offs.empty() ||
                     offs[0] != 0 || tex.offsetInBytes != 0 || chain.size() % 4)
                     return decline("this mipmapped texture runs on the CPU tiers");
+                if (stride && sp.texLayered)
+                    return decline("a layered mipmapped texture sampled with and without a LOD runs on the CPU tiers");
                 mipHeader = (uint32_t)(chain.size() / 4);
                 layeredChain = stride != 0;
                 std::vector<uint32_t> hdr;

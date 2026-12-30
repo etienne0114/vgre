@@ -45,6 +45,9 @@ struct Allocation {
   // Plain uint64_t; updated only while holding the shard mutex (non-atomic is
   // safe here because all writers are serialised by the mutex_).
   uint64_t nodeAccessBitmap{0};
+
+  // Memory that came from elsewhere and goes back when this does.
+  std::shared_ptr<void> imported;
 };
 
 // ── Memory pool handle ─────────────────────────────────────────────────────
@@ -244,6 +247,10 @@ public:
                                DeviceId deviceId = 0, unsigned int flags = 0);
 
   VGREResult free(MemoryHandle handle);
+
+  // Makes memory that came from elsewhere (`imported`, `size` bytes) device memory, until it
+  // is freed. It is not counted against the device's own.
+  VGREResult adopt(std::shared_ptr<void> imported, size_t size, DeviceId deviceId);
 
   // UVM Migration Hints
   VGREResult memAdvise(const void *ptr, size_t count, int advice, DeviceId deviceId);

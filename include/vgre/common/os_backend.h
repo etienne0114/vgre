@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -120,6 +121,69 @@ inline void mmap_free(void* ptr, std::size_t size) noexcept {
     if (ptr) ::munmap(ptr, size);
 #endif
 }
+
+/// Memory another process or API shares by a file descriptor (POSIX) or a file mapping
+/// handle (Windows). The object keeps a handle of its own; every view it maps lives until
+/// the shared_ptr it is returned as goes, whether the object still exists or not.
+class SharedMemory {
+public:
+  SharedMemory() = default;
+  SharedMemory(const SharedMemory&) = delete;
+  SharedMemory& operator=(const SharedMemory&) = delete;
+  ~SharedMemory() {
+#if defined(_WIN32)
+    if (handle_) CloseHandle(handle_);
+#else
+    if (fd_ >= 0) ::close(fd_);
+#endif
+  }
+
+#if defined(_WIN32)
+  /// By handle (duplicated: the caller keeps its own) or, without one, by name.
+  bool open(void* handle, const wchar_t* name) noexcept {
+    if (!handle) return (handle_ = name ? OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name) : nullptr) != nullptr;
+    return DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &handle_, 0, FALSE, DUPLICATE_SAME_ACCESS) != 0;
+  }
+#else
+  /// Takes the descriptor over if it is one of memory with at least `size` bytes.
+  bool open(int fd, std::uint64_t size) noexcept {
+    const off_t end = fd >= 0 ? ::lseek(fd, 0, SEEK_END) : -1;
+    struct stat st{};
+    if (fd < 0 || ::fstat(fd, &st) != 0) return false;
+    // macOS has no lseek on shared memory objects, only their size
+    const std::uint64_t bytes = end >= 0 ? static_cast<std::uint64_t>(end) : static_cast<std::uint64_t>(st.st_size);
+    if (bytes < size) return false;
+    fd_ = fd;
+    return true;
+  }
+#endif
+
+  /// `size` bytes from byte `offset` on, readable and writable; null if the system refuses.
+  std::shared_ptr<void> map(std::uint64_t offset, std::size_t size) const {
+#if defined(_WIN32)
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const std::size_t lead = static_cast<std::size_t>(offset % si.dwAllocationGranularity);
+    const std::uint64_t from = offset - lead;
+    void* base = MapViewOfFile(handle_, FILE_MAP_ALL_ACCESS, static_cast<DWORD>(from >> 32),
+                               static_cast<DWORD>(from & 0xffffffffu), size + lead);
+    if (!base) return nullptr;
+    return {static_cast<char*>(base) + lead, [base](void*) { UnmapViewOfFile(base); }};
+#else
+    const std::size_t lead = static_cast<std::size_t>(offset % static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE)));
+    void* base = ::mmap(nullptr, size + lead, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, static_cast<off_t>(offset - lead));
+    if (base == MAP_FAILED) return nullptr;
+    return {static_cast<char*>(base) + lead, [base, size, lead](void*) { ::munmap(base, size + lead); }};
+#endif
+  }
+
+private:
+#if defined(_WIN32)
+  HANDLE handle_ = nullptr;
+#else
+  int fd_ = -1;
+#endif
+};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // vgre::os::mprotect_none — remove all access permissions from a page range

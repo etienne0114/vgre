@@ -48,7 +48,8 @@ using CUmodule = vgre::api::CUmodule;
 using CUfunction = vgre::api::CUfunction;
 using CUdeviceptr = void*;
 using CUresult = int;
-using CUarray = void*;
+using CUarray = vgre::api::cudaArray_t;           // an opaque handle: a TextureManager id
+using CUmipmappedArray = vgre::api::cudaArray_t;
 using CUlinkState = void*;  // opaque handle to CUlinkStateImpl
 
 // CUDA memory types
@@ -71,79 +72,52 @@ enum CUmemorytype {
     return CUDA_ERROR_INVALID_HANDLE;
   case vgre::api::cudaErrorInvalidSymbol:
     return CUDA_ERROR_NOT_FOUND;
+  case vgre::api::cudaErrorInvalidPitchValue:
+  case vgre::api::cudaErrorInvalidChannelDescriptor:
+  case vgre::api::cudaErrorInvalidMemcpyDirection:
+  case vgre::api::cudaErrorInvalidFilterSetting:
+    return CUDA_ERROR_INVALID_VALUE;
   default:
     return CUDA_ERROR_UNKNOWN;
   }
 }
 
-// ── Extern module helpers (shared across module and texture files) ───────────
+// ── Arrays, as cuda.h describes them ─────────────────────────────────────────
 
-extern "C" void *vgre_lookup_texture_ref(void *handle, const char *name);
-
-// ── Texture/Surface types (shared across module and texture files) ───────────
-
-#include "vgre/core/texture_manager.h"
-
-struct CUtexref_st {
-  vgre::core::TextureDescriptor desc;
-  void *devPtr = nullptr;
-  size_t size = 0;
-  vgre::core::TextureId texId = 0;
-  unsigned int numChannels = 1;
-  // Per-dimension address modes (dim 0, 1, 2). Default CLAMP.
-  vgre::core::TextureAddressMode addressMode[3] = {
-    vgre::core::TextureAddressMode::CLAMP,
-    vgre::core::TextureAddressMode::CLAMP,
-    vgre::core::TextureAddressMode::CLAMP
-  };
+enum CUarray_format : int {
+    CU_AD_FORMAT_UNSIGNED_INT8  = 0x01,
+    CU_AD_FORMAT_UNSIGNED_INT16 = 0x02,
+    CU_AD_FORMAT_UNSIGNED_INT32 = 0x03,
+    CU_AD_FORMAT_SIGNED_INT8    = 0x08,
+    CU_AD_FORMAT_SIGNED_INT16   = 0x09,
+    CU_AD_FORMAT_SIGNED_INT32   = 0x0a,
+    CU_AD_FORMAT_HALF           = 0x10,
+    CU_AD_FORMAT_FLOAT          = 0x20,
+    CU_AD_FORMAT_UNORM_INT8X1   = 0xc0,   // X2, X4 follow; then 16-bit, then both SNORM
+    CU_AD_FORMAT_SNORM_INT16X4  = 0xcb,
 };
 
-using CUtexref = CUtexref_st*;
-using CUsurfref = void*;
-
-// CUDA array formats
-static constexpr int CU_AD_FORMAT_UNSIGNED_INT8  = 0x01;
-static constexpr int CU_AD_FORMAT_UNSIGNED_INT16 = 0x02;
-static constexpr int CU_AD_FORMAT_UNSIGNED_INT32 = 0x03;
-static constexpr int CU_AD_FORMAT_SIGNED_INT8    = 0x08;
-static constexpr int CU_AD_FORMAT_SIGNED_INT16   = 0x09;
-static constexpr int CU_AD_FORMAT_SIGNED_INT32   = 0x0a;
-static constexpr int CU_AD_FORMAT_FLOAT          = 0x20;
-static constexpr int CU_AD_FORMAT_HALF           = 0x10;
-static constexpr int CU_AD_FORMAT_UNORM_INT8     = 0x04;
-static constexpr int CU_AD_FORMAT_UNORM_INT16    = 0x05;
-static constexpr int CU_AD_FORMAT_SNORM_INT8     = 0x0b;
-static constexpr int CU_AD_FORMAT_SNORM_INT16    = 0x0c;
-// Packed X1/X2/X4 variants
-static constexpr int CU_AD_FORMAT_UNORM_INT8X1  = 0x0d;
-static constexpr int CU_AD_FORMAT_UNORM_INT8X2  = 0x0e;
-static constexpr int CU_AD_FORMAT_UNORM_INT8X4  = 0x0f;
-static constexpr int CU_AD_FORMAT_UNORM_INT16X1 = 0x11;
-static constexpr int CU_AD_FORMAT_UNORM_INT16X2 = 0x12;
-static constexpr int CU_AD_FORMAT_UNORM_INT16X4 = 0x13;
-static constexpr int CU_AD_FORMAT_SNORM_INT8X1  = 0x14;
-static constexpr int CU_AD_FORMAT_SNORM_INT8X2  = 0x15;
-static constexpr int CU_AD_FORMAT_SNORM_INT8X4  = 0x16;
-static constexpr int CU_AD_FORMAT_SNORM_INT16X1 = 0x17;
-static constexpr int CU_AD_FORMAT_SNORM_INT16X2 = 0x18;
-static constexpr int CU_AD_FORMAT_SNORM_INT16X4 = 0x19;
-
-// CUDA array descriptor (used by cuTexRefSetAddress2D)
 struct CUDA_ARRAY_DESCRIPTOR {
     size_t Width;
     size_t Height;
-    int Format;
+    CUarray_format Format;
     unsigned int NumChannels;
 };
-
-// ── External memory mipmapped array descriptor ──────────────────────────────
-struct CUDA_EXTERNAL_MEMORY_MIPMAPPED_ARRAY_DESC {
-    unsigned long long offset;
-    CUDA_ARRAY_DESCRIPTOR arrayDesc;
-    unsigned int numLevels;
-    unsigned int flags;
-    unsigned int reserved[16];
+struct CUDA_ARRAY3D_DESCRIPTOR {
+    size_t Width;
+    size_t Height;
+    size_t Depth;
+    CUarray_format Format;
+    unsigned int NumChannels;
+    unsigned int Flags;
 };
+
+// The runtime API's channel description of a driver format. CUDA_ERROR_NOT_SUPPORTED for
+// the block-compressed, video and 10-bit formats, CUDA_ERROR_INVALID_VALUE for no format.
+CUresult vgreChannelDesc(CUarray_format format, unsigned int channels, vgre::api::cudaChannelFormatDesc &desc);
+
+// Frees the texture and surface references cuModuleGetTexRef / cuModuleGetSurfRef made.
+void vgreReleaseModuleReferences(CUmodule module);
 
 // ── Graph node parameter structs (driver API) ────────────────────────────────
 

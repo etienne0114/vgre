@@ -43,6 +43,7 @@ struct NativeGraphOperation {
   void *src = nullptr;
   size_t count = 0;
   int kind = 0;
+  std::shared_ptr<const PitchedCopy> pitched;
   // Conditional node data (CONDITIONAL type only)
   int (*condFn)(void *) = nullptr;
   void *condCtx = nullptr;
@@ -169,7 +170,9 @@ static void executeOpsInline(const std::vector<NativeGraphOperation> &ops,
             op.kernelArgs.name, op.blockDim.total(), 8, ms,
             op.kernelArgs.memBytes, op.kernelArgs.flops);
     } else if (op.type == GraphNodeType::MEMCPY) {
-      if (op.kind == VGRE_MEMCPY_HOST_TO_DEVICE)
+      if (op.pitched)
+        op.pitched->run();
+      else if (op.kind == VGRE_MEMCPY_HOST_TO_DEVICE)
         mm->copyHostToDevice(op.dst, op.src, op.count);
       else if (op.kind == VGRE_MEMCPY_DEVICE_TO_HOST)
         mm->copyDeviceToHost(op.dst, op.src, op.count);
@@ -496,6 +499,7 @@ VGREResult RuntimeEngine::dispatchGraphNodes(const std::vector<GraphNode> &nodes
           op.src = node.src;
           op.count = node.count;
           op.kind = node.kind;
+          op.pitched = node.pitched.copy;
 
         } else if (node.type == GraphNodeType::CONDITIONAL) {
           op.condFn = node.condFn;

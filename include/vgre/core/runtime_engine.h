@@ -251,7 +251,7 @@ public:
   VGREResult graphAddMemcpyNode(GraphId graph, void *dst, void *src,
                                 size_t count, int kind,
                                 const std::vector<uint64_t> &deps,
-                                uint64_t &outNodeId);
+                                uint64_t &outNodeId, const GraphCopy &pitched = {});
   VGREResult graphAddConditionalNode(GraphId graph, int (*condFn)(void *),
                                      void *condCtx, GraphId bodyGraph,
                                      GraphCondType condType,
@@ -313,7 +313,8 @@ public:
                                       std::vector<std::vector<uint8_t>> &outArgs) const;
   VGREResult graphMemcpyNodeGetParams(GraphId graph, uint64_t nodeId,
                                       void *&outDst, void *&outSrc,
-                                      size_t &outCount, int &outKind) const;
+                                      size_t &outCount, int &outKind,
+                                      std::vector<uint8_t> *outParams = nullptr) const;
   VGREResult graphMemsetNodeGetParams(GraphId graph, uint64_t nodeId,
                                       void *&outDst, int &outValue,
                                       size_t &outPitch, size_t &outWidth,
@@ -338,7 +339,8 @@ public:
                                           const std::vector<ArgType> &argTypes);
   VGREResult graphExecMemcpyNodeSetParams(GraphExecId execId, uint64_t nodeId,
                                           void *dst, void *src,
-                                          size_t count, int kind);
+                                          size_t count, int kind,
+                                          const GraphCopy &pitched = {});
   VGREResult graphExecMemsetNodeSetParams(GraphExecId execId, uint64_t nodeId,
                                           void *dst, int value,
                                           size_t pitch, size_t width,
@@ -392,7 +394,8 @@ public:
                                              bool replace);
   VGREResult streamCopyAttributes(StreamId dst, StreamId src);
 
-  VGREResult recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind);
+  VGREResult recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind,
+                                 const GraphCopy &pitched = {});
   VGREResult recordMemsetToGraph(StreamId stream, void *dst, int value, size_t count);
 
   // Access sub-systems

@@ -207,12 +207,12 @@ fuse_graph_nodes(const std::vector<GraphNode>& nodes) {
 
         // ── Pattern 1: MEMCPY H2D + MEMCPY H2D ─────────────────────────────
         if (a.type == GraphNodeType::MEMCPY &&
-            a.kind == VGRE_MEMCPY_HOST_TO_DEVICE &&
+            a.kind == VGRE_MEMCPY_HOST_TO_DEVICE && !a.pitched.copy &&
             i + 1 < nodes.size()) {
             const GraphNode& b = nodes[i + 1];
             if (!fused[i + 1] &&
                 b.type == GraphNodeType::MEMCPY &&
-                b.kind == VGRE_MEMCPY_HOST_TO_DEVICE &&
+                b.kind == VGRE_MEMCPY_HOST_TO_DEVICE && !b.pitched.copy &&
                 // b must be independent of a (no direct dep)
                 std::find(b.deps.begin(), b.deps.end(), a.nodeId) == b.deps.end()) {
                 // a and b both H2D, consecutive — check that the only

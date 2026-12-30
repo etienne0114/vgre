@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -51,6 +52,8 @@ int main() {
         ".address_size 64\n"
         ".global .align 4 .b32 my_global_var[1];\n"
         ".global .align 8 .b64 my_large_array[10];\n"
+        ".global .texref some_tex;\n"
+        ".global .surfref some_surf;\n"
         ".visible .entry dummy_kernel() { ret; }\n";
 
     CUmodule mod;
@@ -75,22 +78,23 @@ int main() {
     assert(size2 == 80);
     std::cout << "[PASS] cuModuleGetGlobal for 'my_large_array' (size 80)\n";
 
-    // 3. Test Texture/Surface Reference APIs (Stubs)
-    CUtexref tex;
+    // 3. Texture and surface references: a module has the ones it declares, always the same
+    // (what they do is in test_texture_driver_api)
+    CUtexref tex = nullptr, tex2 = nullptr, tex3 = nullptr;
     r = cuTexRefCreate(&tex);
-    assert(r == CUDA_SUCCESS);
-    assert(tex != nullptr);
-
-    CUtexref tex2;
+    assert(r == CUDA_SUCCESS && tex != nullptr);
     r = cuModuleGetTexRef(&tex2, mod, "some_tex");
-    assert(r == CUDA_SUCCESS);
-    assert(tex2 != nullptr);
-
-    CUsurfref surf;
+    assert(r == CUDA_SUCCESS && tex2 != nullptr);
+    r = cuModuleGetTexRef(&tex3, mod, "some_tex");
+    assert(r == CUDA_SUCCESS && tex3 == tex2);
+    r = cuModuleGetTexRef(&tex3, mod, "another_tex");
+    assert(r == 500);   // CUDA_ERROR_NOT_FOUND
+    CUsurfref surf = nullptr;
     r = cuModuleGetSurfRef(&surf, mod, "some_surf");
-    assert(r == CUDA_SUCCESS);
-    assert(surf != nullptr);
-    std::cout << "[PASS] Texture/Surface Reference API stubs\n";
+    assert(r == CUDA_SUCCESS && surf != nullptr);
+    r = cuModuleGetSurfRef(&surf, mod, "another_surf");
+    assert(r == 500);
+    std::cout << "[PASS] texture and surface references of a module\n";
 
     cuModuleUnload(mod);
     cuCtxDestroy(ctx);

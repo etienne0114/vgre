@@ -86,10 +86,10 @@ public:
             all_passed = false;
         }
         
-        // Test binding to discovery port
+        // Any free port: another process may have the discovery port
         struct sockaddr_in bind_addr{};
         bind_addr.sin_family = AF_INET;
-        bind_addr.sin_port = htons(7778); // Discovery port
+        bind_addr.sin_port = 0;
         bind_addr.sin_addr.s_addr = INADDR_ANY;
         
         if (bind(udp_sock, (struct sockaddr*)&bind_addr, sizeof(bind_addr)) != 0) {
@@ -146,7 +146,7 @@ public:
         // Bind server socket
         struct sockaddr_in server_addr{};
         server_addr.sin_family = AF_INET;
-        server_addr.sin_port = htons(19997);
+        server_addr.sin_port = 0;   // any free port
         server_addr.sin_addr.s_addr = inet_addr("127.0.0.1");
         
         if (bind(server_sock, (struct sockaddr*)&server_addr, sizeof(server_addr)) != 0) {
@@ -155,7 +155,9 @@ public:
             return false;
         }
         
-        if (listen(server_sock, 1) != 0) {
+        socklen_t bound_len = sizeof(server_addr);   // the one it got, for the client
+        if (getsockname(server_sock, (struct sockaddr*)&server_addr, &bound_len) != 0 ||
+            listen(server_sock, 1) != 0) {
             std::cout << "FAIL: Server socket listening failed" << std::endl;
             vgre_close_socket(server_sock);
             return false;

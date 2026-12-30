@@ -90,7 +90,8 @@ VGREResult GraphManager::execKernelNodeSetParams(
 VGREResult GraphManager::execMemcpyNodeSetParams(GraphExecId execId,
                                                   uint64_t nodeId,
                                                   void *dst, void *src,
-                                                  size_t count, int kind) {
+                                                  size_t count, int kind,
+                                                  const GraphCopy &pitched) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     GraphNode *n = findExecNode(execId, nodeId);
     if (!n || n->type != GraphNodeType::MEMCPY)
@@ -102,6 +103,7 @@ VGREResult GraphManager::execMemcpyNodeSetParams(GraphExecId execId,
     n->src   = src;
     n->count = count;
     n->kind  = kind;
+    n->pitched = pitched;
     return VGREResult::SUCCESS;
 }
 

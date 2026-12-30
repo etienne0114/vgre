@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <mutex>
 #include <string>
+#include <map>
 #include <unordered_set>
 
 namespace vgre {
+namespace os { class SharedMemory; }
 namespace api {
 
 // ── CUDA-compatible error type ─────────────────────────────────────────────
@@ -28,7 +30,8 @@ enum cudaMemcpyKind_t {
   cudaMemcpyHostToHost = 0,
   cudaMemcpyHostToDevice = 1,
   cudaMemcpyDeviceToHost = 2,
-  cudaMemcpyDeviceToDevice = 3
+  cudaMemcpyDeviceToDevice = 3,
+  cudaMemcpyDefault = 4   // the direction follows from the pointers
 };
 
 // ── CUDA-compatible device properties ──────────────────────────────────────
@@ -56,9 +59,27 @@ using cudaEvent_t = vgre::core::Event *;
 
 // ── CUDA channel format & array types (used by both interceptor and shims) ──
 struct cudaChannelFormatDesc {
-  int x, y, z, w;
-  int f; // 0=float, 1=signed, 2=unsigned
+  int x, y, z, w;   // bits of each channel
+  int f;            // cudaChannelFormatKind
 };
+// cudaChannelFormatKind
+constexpr int cudaChannelFormatKindSigned = 0;
+constexpr int cudaChannelFormatKindUnsigned = 1;
+constexpr int cudaChannelFormatKindFloat = 2;
+constexpr int cudaChannelFormatKindNone = 3;
+constexpr int cudaChannelFormatKindUnsignedNormalized8X1 = 5;    // 8X2, 8X4: 6, 7
+constexpr int cudaChannelFormatKindUnsignedNormalized16X1 = 8;   // 16X2, 16X4: 9, 10
+constexpr int cudaChannelFormatKindSignedNormalized8X1 = 11;     // 8X2, 8X4: 12, 13
+constexpr int cudaChannelFormatKindSignedNormalized16X1 = 14;    // 16X2, 16X4: 15, 16
+
+// Array creation flags
+constexpr unsigned cudaArrayLayered = 0x01;
+constexpr unsigned cudaArraySurfaceLoadStore = 0x02;
+constexpr unsigned cudaArrayCubemap = 0x04;
+constexpr unsigned cudaArrayTextureGather = 0x08;
+constexpr unsigned cudaArrayColorAttachment = 0x20;
+constexpr unsigned cudaArraySparse = 0x40;
+constexpr unsigned cudaArrayDeferredMapping = 0x80;
 
 struct cudaPitchedPtr {
   void   *ptr;
@@ -121,6 +142,35 @@ public:
                             cudaMemcpyKind_t kind, cudaStream_t stream);
   cudaError_t memcpy3D(const cudaMemcpy3DParms *p);
   cudaError_t memcpy3DAsync(const cudaMemcpy3DParms *p, cudaStream_t stream);
+
+  // Starts the runtime if nothing has yet.
+  cudaError_t ensureInitialized();
+
+  // ── Pitched copies ─────────────────────────────────────────────────────
+  // One side of a copy: an array, or pitched memory whose slices are `rows` rows apart
+  // (`device`: the call says it is device memory). x counts bytes.
+  struct CopySide {
+    cudaArray_t array = 0;
+    void *ptr = nullptr;
+    size_t pitch = 0, rows = 0;
+    size_t x = 0, y = 0, z = 0;
+    bool device = false;
+    bool run = false;   // the array's rows as one run of bytes, from byte x of row y on
+  };
+  // The copy of `width` bytes × `height` rows × `depth` slices, checked against the arrays
+  // and allocations it touches.
+  cudaError_t resolveCopy(const CopySide &dst, const CopySide &src, size_t width, size_t height, size_t depth,
+                          vgre::core::PitchedCopy &out);
+  // Checks and runs (or queues) a copy whose `kind` says which pointers are device memory.
+  cudaError_t copySides(CopySide dst, CopySide src, size_t width, size_t height, cudaMemcpyKind_t kind,
+                        const cudaStream_t *stream = nullptr);
+  cudaError_t resolveCopy2D(void *dst, size_t dpitch, const void *src, size_t spitch, size_t width, size_t height,
+                            cudaMemcpyKind_t kind, vgre::core::PitchedCopy &out);
+  cudaError_t resolveCopy(const cudaMemcpy3DParms *p, vgre::core::PitchedCopy &out);
+  // Runs it now, or in a stream's order; on a capturing stream it becomes a graph node
+  // (`params`: the call's own description, for the node's queries).
+  cudaError_t copy(const vgre::core::PitchedCopy &c);
+  cudaError_t copyAsync(const vgre::core::PitchedCopy &c, cudaStream_t stream, const cudaMemcpy3DParms *params = nullptr);
   cudaError_t memcpyBatchAsync(void **dstPtr, const void **srcPtr,
                                size_t *size, size_t count,
                                cudaMemcpyKind_t kind, cudaStream_t stream);
@@ -147,6 +197,17 @@ public:
   cudaError_t hostAlloc(void **pHost, size_t size, unsigned int flags);
   cudaError_t freeHost(void *pHost);
   cudaError_t hostRegister(void *pHost, size_t size, unsigned int flags);
+  struct PinnedMemory {
+    void *base = nullptr;
+    size_t size = 0;
+    unsigned int flags = 0;
+    int device = 0;              // current when it was made
+    bool registered = false;     // the program's own memory, by hostRegister
+  };
+  // The page-locked memory `p` is in; `bytes` of it from there on have to be in it too.
+  bool pinnedMemory(const void *p, PinnedMemory &out, size_t bytes = 1) const;
+  cudaError_t hostGetDevicePointer(void **pDevice, void *pHost);
+  cudaError_t hostGetFlags(unsigned int *pFlags, void *pHost);
   cudaError_t hostUnregister(void *pHost);
 
   // ── UVM Migration Hints ────────────────────────────────────────────────
@@ -262,24 +323,38 @@ public:
     unsigned int reserved[16];
   };
 
+  // cudaResourceType
+  static constexpr int cudaResourceTypeArray = 0;
+  static constexpr int cudaResourceTypeMipmappedArray = 1;
+  static constexpr int cudaResourceTypeLinear = 2;
+  static constexpr int cudaResourceTypePitch2D = 3;
+
   struct cudaResourceDesc {
     int resType;
-    struct {
-      void *devPtr;
-      cudaChannelFormatDesc desc;
-      size_t sizeInBytes;
-      size_t width;
-      size_t height;
-      size_t depth;
-      size_t pitchInBytes;
-      unsigned int layers;
+    union {
+      struct { cudaArray_t array; } array;
+      struct { cudaArray_t mipmap; } mipmap;
+      struct {
+        void *devPtr;
+        cudaChannelFormatDesc desc;
+        size_t sizeInBytes;
+      } linear;
+      struct {
+        void *devPtr;
+        cudaChannelFormatDesc desc;
+        size_t width;
+        size_t height;
+        size_t pitchInBytes;
+      } pitch2D;
+      struct { int reserved[32]; } reserved;
     } res;
+    unsigned int flags;
   };
 
   struct cudaTextureDesc {
-    int addressMode[3];
-    int filterMode;
-    int readMode;
+    int addressMode[3];         // 0 wrap, 1 clamp, 2 mirror, 3 border
+    int filterMode;             // 0 point, 1 linear
+    int readMode;               // 0 the element, 1 a normalized float
     int sRGB;
     float borderColor[4];
     int normalizedCoords;
@@ -288,8 +363,19 @@ public:
     float mipmapLevelBias;
     float minMipmapLevelClamp;
     float maxMipmapLevelClamp;
+    int disableTrilinearOptimization;
+    int seamlessCubemap;
   };
 
+  // What an object was created with, as given.
+  struct ObjectDescs {
+    cudaResourceDesc res{};
+    cudaTextureDesc tex{};
+    bool hasView = false;
+    CUDA_RESOURCE_VIEW_DESC view{};   // without its reserved words
+  };
+  bool textureObjectDescs(cudaTextureObject_t object, ObjectDescs &out);
+  bool surfaceObjectDescs(cudaSurfaceObject_t object, ObjectDescs &out);
   cudaError_t createTextureObject(cudaTextureObject_t *pTexObject,
                                   const cudaResourceDesc *pResDesc,
                                   const cudaTextureDesc *pTexDesc,
@@ -322,15 +408,36 @@ public:
                             const cudaChannelFormatDesc *desc,
                             cudaExtent extent, unsigned int flags);
   cudaError_t freeArray(cudaArray_t array);
+  cudaError_t mallocMipmappedArray(cudaArray_t *array, const cudaChannelFormatDesc *desc, cudaExtent extent,
+                                   unsigned int numLevels, unsigned int flags);
+  // Any array: over `memory` (which `keep` keeps valid) instead of memory of its own, if given.
+  cudaError_t createArray(cudaArray_t *array, const cudaChannelFormatDesc &desc, cudaExtent extent, unsigned int numLevels,
+                          bool mipmapped, unsigned int flags, void *memory = nullptr, size_t memoryBytes = 0,
+                          std::shared_ptr<void> keep = nullptr);
+  // The element type and size a channel description stands for: 1, 2 or 4 channels of one
+  // size. cudaErrorInvalidChannelDescriptor for anything else.
+  static cudaError_t channelFormat(const cudaChannelFormatDesc &cd, vgre::core::TextureElementType &type,
+                                   size_t &elementSize, bool &normalized);
+  // ── Memory shared by another API or process ────────────────────────────
+  // handleType: cudaExternalMemoryHandleType. Buffers and arrays mapped from it are the
+  // shared bytes; they are freed with free() and freeArray(), before or after the object.
+  cudaError_t importExternalMemory(uint64_t *id, int handleType, int fd, void *win32Handle, const void *win32Name,
+                                   unsigned long long size, unsigned int flags);
+  cudaError_t destroyExternalMemory(uint64_t id);
+  cudaError_t externalMemoryBuffer(void **devPtr, uint64_t id, unsigned long long offset, unsigned long long size);
+  cudaError_t externalMemoryArray(cudaArray_t *array, uint64_t id, unsigned long long offset,
+                                  const cudaChannelFormatDesc &desc, cudaExtent extent, unsigned int numLevels,
+                                  unsigned int flags);
+
+  static cudaChannelFormatDesc channelDesc(const vgre::core::TextureManager::ArrayInfo &array);
 
   // ── Pointer Attributes ─────────────────────────────────────────────────
+  // CUDA 12's 24 bytes (13 adds a reserved tail): nothing may be written past them.
   struct cudaPointerAttributes {
-    int memoryType;      // 1=cudaMemoryTypeHost, 2=cudaMemoryTypeDevice,
-                         // 3=cudaMemoryTypeManaged
+    int memoryType;      // cudaMemoryType: 0 unregistered, 1 host, 2 device, 3 managed
     int device;
     void *devicePointer;
     void *hostPointer;
-    int isManaged;
   };
   cudaError_t pointerGetAttributes(cudaPointerAttributes *attributes,
                                     const void *ptr);
@@ -358,6 +465,7 @@ public:
   cudaError_t graphAddMemcpyNode(cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
                                  const cudaGraphNode_t *pDependencies, size_t numDependencies,
                                  const cudaMemcpy3DParms *pCopyParams);
+  cudaError_t graphExecMemcpyNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaMemcpy3DParms *p);
   
   cudaError_t graphAddMemcpyNode1D(cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
                                    const cudaGraphNode_t *pDependencies, size_t numDependencies,
@@ -378,20 +486,28 @@ public:
 
 private:
   int convertMemcpyKind(cudaMemcpyKind_t kind);
-
-  vgre::core::TextureElementType mapViewFormat(CUresourceViewFormat format);
-  vgre::core::TextureElementType mapChannelDesc(const cudaChannelFormatDesc &cd);
+  static bool viewFormat(CUresourceViewFormat format, vgre::core::TextureElementType &type, unsigned &channels);
 
   bool initialized_ = false;
   unsigned int deviceFlags_ = 0;
 
-  // ── Host-pinned allocation tracking (for cudaPointerGetAttributes) ────────
-  // Pointers registered via cudaHostAlloc or cudaHostRegister are tracked here
-  // so pointerGetAttributes can classify them as cudaMemoryTypeHost (1).
-  // Unregistered pointers (not in this set and not in MemoryManager) are also
-  // reported as cudaMemoryTypeHost (1) for CUDA 10 backward compatibility.
-  mutable std::mutex hostAllocMutex_;
-  std::unordered_set<void*> hostAllocSet_;
+  cudaError_t newTextureObject(cudaTextureObject_t *pTexObject, const cudaResourceDesc *pResDesc,
+                               const cudaTextureDesc *pTexDesc, const void *pResViewDesc);
+  std::mutex objectDescsMutex_;
+  std::unordered_map<uint64_t, ObjectDescs> textureDescs_, surfaceDescs_;
+
+  struct ExternalMemory {
+    std::shared_ptr<vgre::os::SharedMemory> memory;
+    unsigned long long size = 0;
+  };
+  bool externalMemory(uint64_t id, unsigned long long offset, unsigned long long size, ExternalMemory &out);
+  std::mutex externalMemoryMutex_;
+  std::unordered_map<uint64_t, ExternalMemory> externalMemory_;
+  uint64_t nextExternalMemory_ = 1;
+
+  // Page-locked host memory: of cudaHostAlloc, or registered by the program. Keyed by address.
+  mutable std::mutex pinnedMutex_;
+  std::map<uintptr_t, PinnedMemory> pinned_;
 };
 
 } // namespace api

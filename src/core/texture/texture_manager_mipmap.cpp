@@ -14,61 +14,23 @@ namespace core {
 
 // ── Mipmapped array pipeline ──────────────────────────────────────────────
 
-VGREResult TextureManager::createMipmappedArray(TextureId &outId,
-                                                 size_t width, size_t height,
-                                                 size_t elementSize,
-                                                 unsigned int mipLevels,
-                                                 const TextureDescriptor &desc) {
-    if (width == 0 || elementSize == 0)
-        return VGREResult::ERR_INVALID_VALUE;
+VGREResult TextureManager::createMipmappedArray(TextureId &outId, size_t width, size_t height, size_t elementSize,
+                                                 unsigned int mipLevels, const TextureDescriptor &desc) {
+    return createMipmappedLayeredArray(outId, width, height, elementSize, mipLevels, 0, desc);
+}
 
-    size_t h = (height == 0) ? 1 : height;
-
-    // Auto-determine level count if not specified
-    if (mipLevels == 0) {
-        size_t maxDim = std::max(width, h);
-        mipLevels = 1;
-        while ((maxDim >> mipLevels) > 0) ++mipLevels;
-    }
-
-    // Compute total storage and per-level offsets
-    std::vector<size_t> offsets;
-    offsets.reserve(mipLevels);
-    size_t totalBytes = 0;
-    size_t lw = width, lh = h;
-    for (unsigned int m = 0; m < mipLevels; ++m) {
-        offsets.push_back(totalBytes);
-        totalBytes += lw * lh * elementSize;
-        lw = std::max<size_t>(1, lw >> 1);
-        lh = std::max<size_t>(1, lh >> 1);
-    }
-
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-
-    TextureObject tex;
-    tex.id = nextTextureId_++;
-    tex.offsetInBytes = 0;
-    tex.width = width;
-    tex.height = h;
-    tex.depth = 1;
-    tex.elementSize = elementSize;
-    tex.mips = mipLevels;
-    tex.desc = desc;
-
-    ownedArrays_[tex.id] = std::vector<uint8_t>(totalBytes, 0);
-    tex.data = ownedArrays_[tex.id].data();
-    mipmapLevelOffsets_[tex.id] = std::move(offsets);
-
-    textures_[tex.id] = tex;
-    outId = tex.id;
-
-    VGRE_LOG_INFO("TextureManager",
-                  "Created mipmapped array " + std::to_string(tex.id) +
-                  " (" + std::to_string(width) + "x" + std::to_string(h) +
-                  ", " + std::to_string(mipLevels) + " levels, " +
-                  std::to_string(totalBytes) + " bytes)");
-
-    return VGREResult::SUCCESS;
+VGREResult TextureManager::createMipmappedLayeredArray(TextureId &outId, size_t width, size_t height,
+                                                       size_t elementSize, unsigned int mipLevels,
+                                                       unsigned int layers, const TextureDescriptor &desc) {
+    ArrayInfo info;
+    info.width = width;
+    info.height = height;
+    info.layers = layers;
+    info.levels = mipLevels;
+    info.mipmapped = true;
+    info.elementSize = elementSize;
+    info.elementType = desc.elementType;
+    return createArray(outId, info, desc);
 }
 
 // Box-filter 2×2 downscale of float32 data.
@@ -238,134 +200,68 @@ static void floatToChannel(const float* src, uint8_t* dst, size_t dstStride,
 VGREResult TextureManager::generateMipmaps(TextureId id) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
 
-    auto texIt = textures_.find(id);
-    auto arrIt = ownedArrays_.find(id);
-    auto offIt = mipmapLevelOffsets_.find(id);
-
-    if (texIt == textures_.end() || arrIt == ownedArrays_.end() ||
-        offIt == mipmapLevelOffsets_.end()) {
+    auto it = arrays_.find(id);
+    if (it == arrays_.end() || !it->second.info.mipmapped) {
         VGRE_LOG_ERROR("TextureManager",
                        "generateMipmaps: id " + std::to_string(id) +
                        " is not a mipmapped array");
         return VGREResult::ERR_INVALID_VALUE;
     }
-
-    const TextureObject &tex = texIt->second;
-    size_t bSize = baseTypeSize(tex.desc.elementType);
-    if (bSize == 0 || tex.elementSize % bSize != 0) {
+    const ArrayRecord &array = it->second;
+    const TextureElementType type = array.info.elementType;
+    const size_t element = array.info.elementSize, bSize = baseTypeSize(type);
+    if (bSize == 0 || element % bSize != 0) {
         VGRE_LOG_WARN("TextureManager",
                       "generateMipmaps: unsupported element size/type combo");
         return VGREResult::ERR_NOT_SUPPORTED;
     }
 
-    uint8_t *base = arrIt->second.data();
-    const std::vector<size_t> &offs = offIt->second;
-    unsigned int levels = tex.mips;
-    size_t channelCount = tex.elementSize / bSize;
-
-    size_t lw = tex.width, lh = tex.height;
-    for (unsigned int m = 1; m < levels; ++m) {
-        size_t dw = std::max<size_t>(1, lw >> 1);
-        size_t dh = std::max<size_t>(1, lh >> 1);
-
-        uint8_t *srcBase = base + offs[m - 1];
-        uint8_t *dstBase = base + offs[m];
-        size_t srcPixels = lw * lh;
-        size_t dstPixels = dw * dh;
-
-        std::vector<float> srcF(srcPixels), dstF(dstPixels);
-        for (size_t ch = 0; ch < channelCount; ++ch) {
-            channelToFloat(srcBase + ch * bSize, tex.elementSize, srcPixels,
-                           tex.desc.elementType, srcF.data());
-            boxFilter2D(srcF.data(), lw, lh, dstF.data(), dw, dh);
-            floatToChannel(dstF.data(), dstBase + ch * bSize, tex.elementSize,
-                           dstPixels, tex.desc.elementType);
+    for (unsigned layer = 0; layer < std::max(array.info.layers, 1u); ++layer) {
+        uint8_t *base = array.storage->data + array.offset + layer * array.layerStride;
+        for (unsigned m = 1; m < array.info.levels; ++m) {
+            const MipLevel &from = array.chain->levels[m - 1], &to = array.chain->levels[m];
+            const size_t srcPixels = from.width * from.height, dstPixels = to.width * to.height;
+            std::vector<float> srcF(srcPixels), dstF(dstPixels), nextF;
+            for (size_t z = 0; z < to.depth; ++z) {
+                // the one or two slices of the level above that this one stands for
+                const size_t z0 = std::min(2 * z, from.depth - 1), z1 = std::min(2 * z + 1, from.depth - 1);
+                for (size_t ch = 0; ch < element / bSize; ++ch) {
+                    const uint8_t *src = base + from.offset + ch * bSize;
+                    channelToFloat(src + z0 * srcPixels * element, element, srcPixels, type, srcF.data());
+                    boxFilter2D(srcF.data(), from.width, from.height, dstF.data(), to.width, to.height);
+                    if (z1 != z0) {
+                        nextF.resize(dstPixels);
+                        channelToFloat(src + z1 * srcPixels * element, element, srcPixels, type, srcF.data());
+                        boxFilter2D(srcF.data(), from.width, from.height, nextF.data(), to.width, to.height);
+                        for (size_t i = 0; i < dstPixels; ++i) dstF[i] = (dstF[i] + nextF[i]) * 0.5f;
+                    }
+                    floatToChannel(dstF.data(), base + to.offset + z * dstPixels * element + ch * bSize, element,
+                                   dstPixels, type);
+                }
+            }
         }
-
-        lw = dw;
-        lh = dh;
     }
-
-    VGRE_LOG_INFO("TextureManager",
-                  "Generated " + std::to_string(levels - 1) +
-                  " mip levels for texture " + std::to_string(id));
     return VGREResult::SUCCESS;
-}
-
-void *TextureManager::getMipmapLevelData(TextureId id, unsigned int level) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto arrIt = ownedArrays_.find(id);
-    auto offIt = mipmapLevelOffsets_.find(id);
-    if (arrIt == ownedArrays_.end() || offIt == mipmapLevelOffsets_.end())
-        return nullptr;
-    if (level >= offIt->second.size()) return nullptr;
-    return arrIt->second.data() + offIt->second[level];
 }
 
 const void *TextureManager::getMipmapLevelData(TextureId id, unsigned int level) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto arrIt = ownedArrays_.find(id);
-    auto offIt = mipmapLevelOffsets_.find(id);
-    if (arrIt == ownedArrays_.end() || offIt == mipmapLevelOffsets_.end())
-        return nullptr;
-    if (level >= offIt->second.size()) return nullptr;
-    return arrIt->second.data() + offIt->second[level];
+    auto it = arrays_.find(id);
+    if (it == arrays_.end() || !it->second.info.mipmapped || level >= it->second.info.levels) return nullptr;
+    return it->second.storage->data + it->second.offset + it->second.chain->levels[level].offset;
 }
 
-VGREResult TextureManager::createMipmappedLayeredArray(TextureId &outId,
-                                                       size_t width, size_t height,
-                                                       size_t elementSize,
-                                                       unsigned int mipLevels,
-                                                       unsigned int layers,
-                                                       const TextureDescriptor &desc) {
-    if (width == 0 || elementSize == 0 || layers == 0) return VGREResult::ERR_INVALID_VALUE;
-    size_t h = (height == 0) ? 1 : height;
-    if (mipLevels == 0) {
-        size_t maxDim = std::max(width, h);
-        mipLevels = 1;
-        while ((maxDim >> mipLevels) > 0) ++mipLevels;
-    }
-    // Per-layer mip chain: level offsets are shared across layers; layers are stacked.
-    std::vector<size_t> offsets; offsets.reserve(mipLevels);
-    size_t layerBytes = 0, lw = width, lh = h;
-    for (unsigned int m = 0; m < mipLevels; ++m) {
-        offsets.push_back(layerBytes);
-        layerBytes += lw * lh * elementSize;
-        lw = std::max<size_t>(1, lw >> 1);
-        lh = std::max<size_t>(1, lh >> 1);
-    }
+void *TextureManager::getMipmapLevelData(TextureId id, unsigned int level) {
+    return const_cast<void *>(static_cast<const TextureManager *>(this)->getMipmapLevelData(id, level));
+}
 
+void *TextureManager::getMipmappedLayeredLevelData(TextureId id, unsigned int layer, unsigned int level) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    TextureObject tex;
-    tex.id = nextTextureId_++;
-    tex.offsetInBytes = 0;
-    tex.width = width; tex.height = h; tex.depth = 1;
-    tex.elementSize = elementSize;
-    tex.mips = mipLevels;
-    tex.layers = layers;
-    tex.desc = desc;
-    ownedArrays_[tex.id] = std::vector<uint8_t>(layerBytes * layers, 0);
-    tex.data = ownedArrays_[tex.id].data();
-    mipmapLevelOffsets_[tex.id] = std::move(offsets);
-    mipmapLayerStride_[tex.id] = layerBytes;
-    textures_[tex.id] = tex;
-    outId = tex.id;
-    return VGREResult::SUCCESS;
+    auto it = arrays_.find(id);
+    if (it == arrays_.end() || layer >= it->second.info.layers) return nullptr;
+    auto *first = static_cast<uint8_t *>(getMipmapLevelData(id, level));
+    return first ? first + layer * it->second.layerStride : nullptr;
 }
-
-void *TextureManager::getMipmappedLayeredLevelData(TextureId id, unsigned int layer,
-                                                   unsigned int level) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto arrIt = ownedArrays_.find(id);
-    auto offIt = mipmapLevelOffsets_.find(id);
-    auto strIt = mipmapLayerStride_.find(id);
-    auto texIt = textures_.find(id);
-    if (arrIt == ownedArrays_.end() || offIt == mipmapLevelOffsets_.end() ||
-        strIt == mipmapLayerStride_.end() || texIt == textures_.end()) return nullptr;
-    if (level >= offIt->second.size() || layer >= texIt->second.layers) return nullptr;
-    return arrIt->second.data() + (size_t)layer * strIt->second + offIt->second[level];
-}
-
 
 } // namespace core
 } // namespace vgre

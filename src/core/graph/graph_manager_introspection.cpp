@@ -269,7 +269,8 @@ VGREResult GraphManager::getKernelNodeParams(
 VGREResult GraphManager::getMemcpyNodeParams(GraphId id, uint64_t nodeId,
                                               void *&outDst, void *&outSrc,
                                               size_t &outCount,
-                                              int &outKind) const {
+                                              int &outKind,
+                                              std::vector<uint8_t> *outParams) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto git = graphs_.find(id);
     if (git == graphs_.end()) return VGREResult::ERR_INVALID_VALUE;
@@ -282,6 +283,7 @@ VGREResult GraphManager::getMemcpyNodeParams(GraphId id, uint64_t nodeId,
     outSrc   = n.src;
     outCount = n.count;
     outKind  = n.kind;
+    if (outParams) *outParams = n.pitched.params;
     return VGREResult::SUCCESS;
 }
 

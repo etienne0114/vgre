@@ -10,7 +10,9 @@
 // allocation, module loading) and those that handle it precisely themselves (the
 // 1-D memcpy / memset family, which reaches MemoryManager's hooked copies, kernel
 // launches, which go through the engine, and graph launches, whose nodes sync what each
-// touches when it runs on the stream). The list below is the whole policy.
+// touches when it runs on the stream; the 2-D, 3-D and array copies, all of which are a
+// core::PitchedCopy that syncs its two sides when it runs; arrays, texture and surface
+// objects and references, which hold no device data of the caller's, and imported memory). The list below is the whole policy.
 #undef NDEBUG
 #include <algorithm>
 #include <cctype>
@@ -42,6 +44,13 @@ static const std::regex kExempt(
     R"(^(?:)"
     R"(cuda(?:Malloc|Free|LaunchKernel|LaunchCooperativeKernel|DeviceSynchronize|ThreadSynchronize|StreamSynchronize|Stream|Event|Get|Peek|SetDevice|DeviceGet|DeviceSet|DriverGetVersion|RuntimeGetVersion|FuncGet|FuncSet|Occupancy|PointerGetAttributes|MemGetInfo|ChooseDevice|Profiler|ConfigureCall|SetupArgument|PushCallConfiguration|PopCallConfiguration|Register|Unregister|InitDevice|SetValidDevices|SetDeviceFlags)\w*)"
     R"(|cuda(?:Memcpy|MemcpyAsync|Memset|MemsetAsync|GraphLaunch))"
+    R"(|cudaMemcpy(?:2D|3D|3DPeer|ToArray|FromArray|ArrayToArray|2DToArray|2DFromArray|2DArrayToArray)(?:Async)?)"
+    R"(|cuMemcpy(?:2D|2DUnaligned|3D|3DPeer|HtoA|AtoH|DtoA|AtoD|AtoA)(?:Async)?(?:_v2)?)"
+    R"(|cuda(?:Array(?:Destroy|Get\w+)|MipmappedArrayGet\w+|CreateChannelDesc))"
+    R"(|cu(?:Array|Array3D|MipmappedArray|TexRef|SurfRef|TexObject|SurfObject)[A-Z]\w*)"
+    R"(|cu(?:ImportExternalMemory|DestroyExternalMemory|ExternalMemoryGet\w+))"
+    R"(|cudaHost(?:Register|Unregister|GetFlags|GetDevicePointer))"
+    R"(|cuMemHost(?:Register|Unregister|GetFlags|GetDevicePointer)(?:_v2)?)"
     R"(|cuGraphLaunch|vgre_graphLaunch)"
     R"(|cudnn(?:Get(?:|MaxDevice|Cudart)Version|(?:Graph|Ops|Cnn|Adv)VersionCheck|GetErrorString))"
     R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"

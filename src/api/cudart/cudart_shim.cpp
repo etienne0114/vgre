@@ -156,7 +156,6 @@ public:
     nameToHost_.clear();
     hostVariables_.clear();
     moduleNamedVariables_.clear();
-    moduleTextureRefs_.clear();
     launchBoundsMap_.clear();
   }
 
@@ -359,26 +358,6 @@ public:
     return nullptr;
   }
 
-  void registerTextureRef(void *handlePtr, const char *name, void *texRef) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto *handle = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
-    moduleTextureRefs_[handle][name] = texRef;
-    VGRE_LOG_INFO("CUDART", "Registered texture reference '" + std::string(name) + "' for module " + std::to_string(handle->id));
-  }
-
-  void *lookupTextureRef(void *handlePtr, const char *name) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    auto *handle = reinterpret_cast<ModuleHandleWrapper *>(handlePtr);
-    auto it = moduleTextureRefs_.find(handle);
-    if (it != moduleTextureRefs_.end()) {
-      auto tit = it->second.find(name);
-      if (tit != it->second.end()) {
-        return tit->second;
-      }
-    }
-    return nullptr;
-  }
-
 private:
   struct ModuleHandleWrapper {
     uint64_t id;
@@ -448,7 +427,6 @@ private:
   std::unordered_map<const void *, HostVariable> hostVariables_;
   std::unordered_map<ModuleHandleWrapper *, std::shared_ptr<vgre::debug::PtxModule>> modulePtx_;   // its variables' addresses
   std::unordered_map<ModuleHandleWrapper *, std::unordered_map<std::string, VariableMetadata>> moduleNamedVariables_;
-  std::unordered_map<ModuleHandleWrapper *, std::unordered_map<std::string, void *>> moduleTextureRefs_;
 
   struct LaunchBoundsMeta {
     int maxThreadsPerBlock;
@@ -488,14 +466,6 @@ extern "C" bool vgre_unregister_module_data(void *handle) {
 
 extern "C" void *vgre_register_module_data(const void *data, size_t size) {
   return CUDAModuleRegistry::instance().registerModuleData(data, size);
-}
-
-extern "C" void vgre_register_texture_ref(void *handle, const char *name, void *texRef) {
-  CUDAModuleRegistry::instance().registerTextureRef(handle, name, texRef);
-}
-
-extern "C" void *vgre_lookup_texture_ref(void *handle, const char *name) {
-  return CUDAModuleRegistry::instance().lookupTextureRef(handle, name);
 }
 
 extern "C" const std::vector<uint8_t> *vgre_get_module_bitcode(void *handle) {

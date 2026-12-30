@@ -64,7 +64,7 @@ CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, int dstContext,
   return toCU(err);
 }
 
-// ── 2D copies ────────────────────────────────────────────────────────────────
+// ── 2D and 3D copies ─────────────────────────────────────────────────────────
 
 struct CUDA_MEMCPY2D {
   size_t srcXInBytes, srcY;
@@ -83,67 +83,6 @@ struct CUDA_MEMCPY2D {
   size_t Height;
 };
 
-CUresult cuMemcpy2D(const CUDA_MEMCPY2D *pCopy) {
-  VGRE_HOST_ACCESS();
-  if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
-  // Validate that we have valid source/destination pointers based on memory type
-  if (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST && !pCopy->dstHost)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->dstMemoryType == CU_MEMORYTYPE_DEVICE && !pCopy->dstDevice)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST && !pCopy->srcHost)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->srcMemoryType == CU_MEMORYTYPE_DEVICE && !pCopy->srcDevice)
-    return CUDA_ERROR_INVALID_VALUE;
-
-  const void *src = (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST)
-                        ? static_cast<const char*>(pCopy->srcHost) + pCopy->srcXInBytes + pCopy->srcY * pCopy->srcPitch
-                        : static_cast<const char*>(pCopy->srcDevice) + pCopy->srcXInBytes + pCopy->srcY * pCopy->srcPitch;
-  void *dst = (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST)
-                  ? static_cast<char*>(pCopy->dstHost) + pCopy->dstXInBytes + pCopy->dstY * pCopy->dstPitch
-                  : static_cast<char*>(pCopy->dstDevice) + pCopy->dstXInBytes + pCopy->dstY * pCopy->dstPitch;
-
-  auto kind = (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST && pCopy->dstMemoryType == CU_MEMORYTYPE_DEVICE) ? vgre::api::cudaMemcpyHostToDevice
-            : (pCopy->srcMemoryType == CU_MEMORYTYPE_DEVICE && pCopy->dstMemoryType == CU_MEMORYTYPE_HOST) ? vgre::api::cudaMemcpyDeviceToHost
-            : vgre::api::cudaMemcpyDeviceToDevice;
-
-  auto err = vgre::api::CUDAInterceptor::instance().memcpy2D(
-      dst, pCopy->dstPitch, src, pCopy->srcPitch,
-      pCopy->WidthInBytes, pCopy->Height, kind);
-  return toCU(err);
-}
-
-CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D *pCopy, CUstream hStream) {
-  VGRE_HOST_ACCESS();
-  if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST && !pCopy->dstHost)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->dstMemoryType == CU_MEMORYTYPE_DEVICE && !pCopy->dstDevice)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST && !pCopy->srcHost)
-    return CUDA_ERROR_INVALID_VALUE;
-  if (pCopy->srcMemoryType == CU_MEMORYTYPE_DEVICE && !pCopy->srcDevice)
-    return CUDA_ERROR_INVALID_VALUE;
-
-  const void *src = (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST)
-                        ? static_cast<const char*>(pCopy->srcHost) + pCopy->srcXInBytes + pCopy->srcY * pCopy->srcPitch
-                        : static_cast<const char*>(pCopy->srcDevice) + pCopy->srcXInBytes + pCopy->srcY * pCopy->srcPitch;
-  void *dst = (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST)
-                  ? static_cast<char*>(pCopy->dstHost) + pCopy->dstXInBytes + pCopy->dstY * pCopy->dstPitch
-                  : static_cast<char*>(pCopy->dstDevice) + pCopy->dstXInBytes + pCopy->dstY * pCopy->dstPitch;
-
-  auto kind = (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST && pCopy->dstMemoryType == CU_MEMORYTYPE_DEVICE) ? vgre::api::cudaMemcpyHostToDevice
-            : (pCopy->srcMemoryType == CU_MEMORYTYPE_DEVICE && pCopy->dstMemoryType == CU_MEMORYTYPE_HOST) ? vgre::api::cudaMemcpyDeviceToHost
-            : vgre::api::cudaMemcpyDeviceToDevice;
-
-  auto err = vgre::api::CUDAInterceptor::instance().memcpy2DAsync(
-      dst, pCopy->dstPitch, src, pCopy->srcPitch,
-      pCopy->WidthInBytes, pCopy->Height, kind, hStream);
-  return toCU(err);
-}
-
-// ── 3D copies ────────────────────────────────────────────────────────────────
-
 struct CUDA_MEMCPY3D {
   size_t srcXInBytes, srcY, srcZ;
   size_t srcLOD;
@@ -151,7 +90,7 @@ struct CUDA_MEMCPY3D {
   const void *srcHost;
   CUdeviceptr srcDevice;
   CUarray srcArray;
-  void *reserved0;
+  void *srcContext;         // CUDA_MEMCPY3D: reserved0; CUDA_MEMCPY3D_PEER: a CUcontext
   size_t srcPitch;
   size_t srcHeight;
   size_t dstXInBytes, dstY, dstZ;
@@ -160,61 +99,116 @@ struct CUDA_MEMCPY3D {
   void *dstHost;
   CUdeviceptr dstDevice;
   CUarray dstArray;
-  void *reserved1;
+  void *dstContext;
   size_t dstPitch;
   size_t dstHeight;
   size_t WidthInBytes;
   size_t Height;
   size_t Depth;
 };
+using CUDA_MEMCPY3D_PEER = CUDA_MEMCPY3D;   // every context's memory is in one address space
 
-CUresult cuMemcpy3D(const CUDA_MEMCPY3D *pCopy) {
-  VGRE_HOST_ACCESS();
-  if (!pCopy) return CUDA_ERROR_INVALID_VALUE;
-  // 3D copy decomposed into per-depth-slice 2D copies for CPU emulation
-  size_t srcSlicePitch = pCopy->srcPitch * pCopy->srcHeight;
-  size_t dstSlicePitch = pCopy->dstPitch * pCopy->dstHeight;
+using CopySide = vgre::api::CUDAInterceptor::CopySide;
 
-  for (size_t z = 0; z < pCopy->Depth; ++z) {
-    const char *srcBase = nullptr;
-    char *dstBase = nullptr;
-
-    if (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST) {
-      srcBase = static_cast<const char*>(pCopy->srcHost) + pCopy->srcXInBytes
-                + pCopy->srcY * pCopy->srcPitch + (pCopy->srcZ + z) * srcSlicePitch;
-    } else {
-      srcBase = static_cast<const char*>(reinterpret_cast<void*>(pCopy->srcDevice))
-                + pCopy->srcXInBytes + pCopy->srcY * pCopy->srcPitch + (pCopy->srcZ + z) * srcSlicePitch;
-    }
-
-    if (pCopy->dstMemoryType == CU_MEMORYTYPE_HOST) {
-      dstBase = static_cast<char*>(pCopy->dstHost) + pCopy->dstXInBytes
-                + pCopy->dstY * pCopy->dstPitch + (pCopy->dstZ + z) * dstSlicePitch;
-    } else {
-      dstBase = static_cast<char*>(reinterpret_cast<void*>(pCopy->dstDevice))
-                + pCopy->dstXInBytes + pCopy->dstY * pCopy->dstPitch + (pCopy->dstZ + z) * dstSlicePitch;
-    }
-
-    auto kind = (pCopy->srcMemoryType == CU_MEMORYTYPE_HOST && pCopy->dstMemoryType == CU_MEMORYTYPE_DEVICE)
-                    ? vgre::api::cudaMemcpyHostToDevice
-                : (pCopy->srcMemoryType == CU_MEMORYTYPE_DEVICE && pCopy->dstMemoryType == CU_MEMORYTYPE_HOST)
-                    ? vgre::api::cudaMemcpyDeviceToHost
-                    : vgre::api::cudaMemcpyDeviceToDevice;
-
-    for (size_t y = 0; y < pCopy->Height; ++y) {
-      auto err = vgre::api::CUDAInterceptor::instance().memcpy(
-          dstBase + y * pCopy->dstPitch, srcBase + y * pCopy->srcPitch,
-          pCopy->WidthInBytes, kind);
-      if (err != vgre::api::cudaSuccess) return toCU(err);
-    }
+static bool copySide(CUmemorytype type, const void *host, CUdeviceptr device, CUarray array, size_t lod, CopySide &out) {
+  switch (type) {
+  case CU_MEMORYTYPE_HOST: out.ptr = const_cast<void *>(host); break;
+  case CU_MEMORYTYPE_DEVICE: out.device = true; out.ptr = device; break;
+  case CU_MEMORYTYPE_UNIFIED: out.ptr = device; break;    // the pointer says which
+  case CU_MEMORYTYPE_ARRAY: out.array = array; break;
+  default: return false;
   }
-  return CUDA_SUCCESS;
+  return lod == 0 && (out.array || out.ptr);
 }
 
-CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D *pCopy, CUstream /*hStream*/) {
-  VGRE_HOST_ACCESS();
-  // CPU emulation is host-synchronous; delegate to the synchronous path.
-  return cuMemcpy3D(pCopy);
+static CUresult copy3D(const CUDA_MEMCPY3D *p, const CUstream *stream) {
+  if (!p) return CUDA_ERROR_INVALID_VALUE;
+  auto &api = vgre::api::CUDAInterceptor::instance();
+  if (auto err = api.ensureInitialized()) return toCU(err);
+  if (p->WidthInBytes == 0 || p->Height == 0 || p->Depth == 0) return CUDA_SUCCESS;
+  CopySide src, dst;
+  if (!copySide(p->srcMemoryType, p->srcHost, p->srcDevice, p->srcArray, p->srcLOD, src) ||
+      !copySide(p->dstMemoryType, p->dstHost, p->dstDevice, p->dstArray, p->dstLOD, dst))
+    return CUDA_ERROR_INVALID_VALUE;
+  src.x = p->srcXInBytes; src.y = p->srcY; src.z = p->srcZ; src.pitch = p->srcPitch; src.rows = p->srcHeight;
+  dst.x = p->dstXInBytes; dst.y = p->dstY; dst.z = p->dstZ; dst.pitch = p->dstPitch; dst.rows = p->dstHeight;
+  vgre::core::PitchedCopy c;
+  if (auto err = api.resolveCopy(dst, src, p->WidthInBytes, p->Height, p->Depth, c)) return toCU(err);
+  return toCU(stream ? api.copyAsync(c, *stream) : api.copy(c));
 }
+
+static CUresult copy2D(const CUDA_MEMCPY2D *p, const CUstream *stream) {
+  if (!p) return CUDA_ERROR_INVALID_VALUE;
+  CUDA_MEMCPY3D q{};
+  q.srcXInBytes = p->srcXInBytes; q.srcY = p->srcY; q.srcMemoryType = p->srcMemoryType;
+  q.srcHost = p->srcHost; q.srcDevice = p->srcDevice; q.srcArray = p->srcArray; q.srcPitch = p->srcPitch;
+  q.dstXInBytes = p->dstXInBytes; q.dstY = p->dstY; q.dstMemoryType = p->dstMemoryType;
+  q.dstHost = p->dstHost; q.dstDevice = p->dstDevice; q.dstArray = p->dstArray; q.dstPitch = p->dstPitch;
+  q.WidthInBytes = p->WidthInBytes; q.Height = p->Height; q.Depth = 1;
+  return copy3D(&q, stream);
+}
+
+CUresult cuMemcpy2D(const CUDA_MEMCPY2D *pCopy) { return copy2D(pCopy, nullptr); }
+CUresult cuMemcpy2DUnaligned(const CUDA_MEMCPY2D *pCopy) { return copy2D(pCopy, nullptr); }
+CUresult cuMemcpy2DAsync(const CUDA_MEMCPY2D *pCopy, CUstream hStream) { return copy2D(pCopy, &hStream); }
+CUresult cuMemcpy3D(const CUDA_MEMCPY3D *pCopy) { return copy3D(pCopy, nullptr); }
+CUresult cuMemcpy3DAsync(const CUDA_MEMCPY3D *pCopy, CUstream hStream) { return copy3D(pCopy, &hStream); }
+CUresult cuMemcpy3DPeer(const CUDA_MEMCPY3D_PEER *pCopy) { return copy3D(pCopy, nullptr); }
+CUresult cuMemcpy3DPeerAsync(const CUDA_MEMCPY3D_PEER *pCopy, CUstream hStream) { return copy3D(pCopy, &hStream); }
+
+// ── Copies of a run of bytes to and from an array ────────────────────────────
+
+static CopySide arrayRun(CUarray array, size_t offset) {
+  CopySide s;
+  s.array = array;
+  s.x = offset;
+  s.run = true;
+  return s;
+}
+static CopySide memory(const void *p) {
+  CopySide s;
+  s.ptr = const_cast<void *>(p);
+  return s;
+}
+static CUresult copyRun(const CopySide &dst, const CopySide &src, size_t bytes, vgre::api::cudaMemcpyKind_t kind,
+                        const CUstream *stream = nullptr) {
+  return toCU(vgre::api::CUDAInterceptor::instance().copySides(dst, src, bytes, 1, kind, stream));
+}
+
+CUresult cuMemcpyHtoA(CUarray dstArray, size_t dstOffset, const void *srcHost, size_t ByteCount) {
+  return copyRun(arrayRun(dstArray, dstOffset), memory(srcHost), ByteCount, vgre::api::cudaMemcpyHostToDevice);
+}
+CUresult cuMemcpyHtoAAsync(CUarray dstArray, size_t dstOffset, const void *srcHost, size_t ByteCount, CUstream hStream) {
+  return copyRun(arrayRun(dstArray, dstOffset), memory(srcHost), ByteCount, vgre::api::cudaMemcpyHostToDevice, &hStream);
+}
+CUresult cuMemcpyAtoH(void *dstHost, CUarray srcArray, size_t srcOffset, size_t ByteCount) {
+  return copyRun(memory(dstHost), arrayRun(srcArray, srcOffset), ByteCount, vgre::api::cudaMemcpyDeviceToHost);
+}
+CUresult cuMemcpyAtoHAsync(void *dstHost, CUarray srcArray, size_t srcOffset, size_t ByteCount, CUstream hStream) {
+  return copyRun(memory(dstHost), arrayRun(srcArray, srcOffset), ByteCount, vgre::api::cudaMemcpyDeviceToHost, &hStream);
+}
+CUresult cuMemcpyDtoA(CUarray dstArray, size_t dstOffset, CUdeviceptr srcDevice, size_t ByteCount) {
+  return copyRun(arrayRun(dstArray, dstOffset), memory(srcDevice), ByteCount, vgre::api::cudaMemcpyDeviceToDevice);
+}
+CUresult cuMemcpyAtoD(CUdeviceptr dstDevice, CUarray srcArray, size_t srcOffset, size_t ByteCount) {
+  return copyRun(memory(dstDevice), arrayRun(srcArray, srcOffset), ByteCount, vgre::api::cudaMemcpyDeviceToDevice);
+}
+CUresult cuMemcpyAtoA(CUarray dstArray, size_t dstOffset, CUarray srcArray, size_t srcOffset, size_t ByteCount) {
+  return copyRun(arrayRun(dstArray, dstOffset), arrayRun(srcArray, srcOffset), ByteCount, vgre::api::cudaMemcpyDeviceToDevice);
+}
+
+// The names cuda.h gives them.
+CUresult cuMemcpy2D_v2(const CUDA_MEMCPY2D *pCopy) { return cuMemcpy2D(pCopy); }
+CUresult cuMemcpy2DUnaligned_v2(const CUDA_MEMCPY2D *pCopy) { return cuMemcpy2D(pCopy); }
+CUresult cuMemcpy2DAsync_v2(const CUDA_MEMCPY2D *pCopy, CUstream hStream) { return cuMemcpy2DAsync(pCopy, hStream); }
+CUresult cuMemcpy3D_v2(const CUDA_MEMCPY3D *pCopy) { return cuMemcpy3D(pCopy); }
+CUresult cuMemcpy3DAsync_v2(const CUDA_MEMCPY3D *pCopy, CUstream hStream) { return cuMemcpy3DAsync(pCopy, hStream); }
+CUresult cuMemcpyHtoA_v2(CUarray a, size_t offset, const void *p, size_t bytes) { return cuMemcpyHtoA(a, offset, p, bytes); }
+CUresult cuMemcpyHtoAAsync_v2(CUarray a, size_t offset, const void *p, size_t bytes, CUstream s) { return cuMemcpyHtoAAsync(a, offset, p, bytes, s); }
+CUresult cuMemcpyAtoH_v2(void *p, CUarray a, size_t offset, size_t bytes) { return cuMemcpyAtoH(p, a, offset, bytes); }
+CUresult cuMemcpyAtoHAsync_v2(void *p, CUarray a, size_t offset, size_t bytes, CUstream s) { return cuMemcpyAtoHAsync(p, a, offset, bytes, s); }
+CUresult cuMemcpyDtoA_v2(CUarray a, size_t offset, CUdeviceptr p, size_t bytes) { return cuMemcpyDtoA(a, offset, p, bytes); }
+CUresult cuMemcpyAtoD_v2(CUdeviceptr p, CUarray a, size_t offset, size_t bytes) { return cuMemcpyAtoD(p, a, offset, bytes); }
+CUresult cuMemcpyAtoA_v2(CUarray d, size_t dOffset, CUarray a, size_t offset, size_t bytes) { return cuMemcpyAtoA(d, dOffset, a, offset, bytes); }
 
 } // extern "C"

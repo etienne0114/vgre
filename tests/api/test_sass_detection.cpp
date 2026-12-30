@@ -240,13 +240,12 @@ int main() {
     {
         using Api = vgre::api::CUDAInterceptor;
         Api::cudaResourceDesc resource{};
-        int backing = 42;
-        resource.resType = 3;
-        resource.res.devPtr = &backing;
-        resource.res.desc.x = 32;
-        resource.res.desc.f = 0;
-        resource.res.width = 1;
-        resource.res.height = 1;
+        vgre::api::cudaArray_t backing = 0;
+        const vgre::api::cudaChannelFormatDesc kFloat{32, 0, 0, 0, vgre::api::cudaChannelFormatKindFloat};
+        CHECK(Api::instance().mallocArray(&backing, &kFloat, 1, 1, vgre::api::cudaArraySurfaceLoadStore) ==
+                  vgre::api::cudaSuccess, "an array for surfaces");
+        resource.resType = Api::cudaResourceTypeArray;
+        resource.res.array.array = backing;
         Api::cudaSurfaceObject_t surface = 0;
         const auto created = cudaCreateSurfaceObject(&surface, &resource);
         CHECK(created == vgre::api::cudaSuccess && surface != 0,
@@ -254,25 +253,22 @@ int main() {
         Api::cudaResourceDesc queried{};
         const auto queriedStatus = cudaGetSurfaceObjectResourceDesc(&queried, surface);
         CHECK(queriedStatus == vgre::api::cudaSuccess &&
-              queried.res.devPtr == resource.res.devPtr && queried.res.width == 1 &&
-              queried.res.desc.x == 32,
+              std::memcmp(&queried, &resource, sizeof resource) == 0,
               "surface introspection returns the original resource descriptor");
         const auto destroyed = cudaDestroySurfaceObject(surface);
         CHECK(destroyed == vgre::api::cudaSuccess &&
               cudaGetSurfaceObjectResourceDesc(&queried, surface) == vgre::api::cudaErrorInvalidValue,
               "destroyed surface handles are rejected by introspection");
+        Api::instance().freeArray(backing);
     }
     {
         using Api = vgre::api::CUDAInterceptor;
         Api::cudaResourceDesc resource{};
         Api::cudaTextureDesc texture{};
         int backing = 24;
-        resource.resType = 3;
-        resource.res.devPtr = &backing;
-        resource.res.desc.x = 32;
-        resource.res.desc.f = 0;
-        resource.res.width = 1;
-        resource.res.sizeInBytes = sizeof(backing);
+        const vgre::api::cudaChannelFormatDesc kFloat{32, 0, 0, 0, vgre::api::cudaChannelFormatKindFloat};
+        resource.resType = Api::cudaResourceTypeLinear;
+        resource.res.linear = {&backing, kFloat, sizeof(backing)};
         Api::cudaTextureObject_t object = 0;
         const auto created = cudaCreateTextureObject(&object, &resource, &texture, nullptr);
         CHECK(created == vgre::api::cudaSuccess && object != 0,
@@ -298,6 +294,11 @@ int main() {
         view.width = 1;
         view.lastMipmapLevel = 0;
         Api::cudaTextureObject_t viewed = 0;
+        vgre::api::cudaArray_t array = 0;   // only arrays have views
+        CHECK(Api::instance().mallocArray(&array, &kFloat, 1, 1, 0) == vgre::api::cudaSuccess, "an array to view");
+        resource = {};
+        resource.resType = Api::cudaResourceTypeArray;
+        resource.res.array.array = array;
         CHECK(cudaCreateTextureObject(&viewed, &resource, &texture, &view) == vgre::api::cudaSuccess,
               "texture object with a resource view");
         Api::CUDA_RESOURCE_VIEW_DESC back{};
@@ -309,6 +310,7 @@ int main() {
                   queriedTexture.addressMode[0] == 1,
               "each object keeps its own texture descriptor");
         cudaDestroyTextureObject(viewed);
+        Api::instance().freeArray(array);
     }
 
     {

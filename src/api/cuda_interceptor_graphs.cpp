@@ -183,25 +183,33 @@ cudaError_t CUDAInterceptor::graphAddMemcpyNode(cudaGraphNode_t *pGraphNode, cud
     deps.assign(pDependencies, pDependencies + numDependencies);
   }
 
-  // Resolve destination: prefer pitched pointer, fall back to cudaArray handle
-  void *dst = pCopyParams->dstPtr.ptr;
-  if (!dst && pCopyParams->dstArray != 0) {
-    dst = core::TextureManager::instance().getCudaArrayData(pCopyParams->dstArray);
-  }
-  // Resolve source: prefer pitched pointer, fall back to cudaArray handle
-  const void *src = pCopyParams->srcPtr.ptr;
-  if (!src && pCopyParams->srcArray != 0) {
-    src = core::TextureManager::instance().getCudaArrayData(pCopyParams->srcArray);
-  }
-  size_t count = pCopyParams->extent.width * (pCopyParams->extent.height > 0 ? pCopyParams->extent.height : 1) * (pCopyParams->extent.depth > 0 ? pCopyParams->extent.depth : 1);
+  core::GraphCopy node;
+  core::PitchedCopy c;
+  if (auto err = resolveCopy(pCopyParams, c)) return err;
+  if (c.bytes() == 0) return cudaErrorInvalidValue;
+  node.copy = std::make_shared<core::PitchedCopy>(c);
+  node.params.assign(reinterpret_cast<const uint8_t *>(pCopyParams), reinterpret_cast<const uint8_t *>(pCopyParams + 1));
 
   uint64_t outNodeId = 0;
-  int internalKind = convertMemcpyKind(pCopyParams->kind);
-  auto r = core::RuntimeEngine::instance().graphAddMemcpyNode(graph, dst, const_cast<void*>(src), count, internalKind, deps, outNodeId);
+  auto r = core::RuntimeEngine::instance().graphAddMemcpyNode(graph, c.dst, const_cast<uint8_t *>(c.src), c.bytes(),
+                                                              VGRE_MEMCPY_DEVICE_TO_DEVICE, deps, outNodeId, node);
   if (r == VGREResult::SUCCESS) {
     *pGraphNode = outNodeId;
   }
   return convertResult(r);
+}
+
+cudaError_t CUDAInterceptor::graphExecMemcpyNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node,
+                                                          const cudaMemcpy3DParms *p) {
+  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) return cudaErrorNotInitialized;
+  core::PitchedCopy c;
+  if (auto err = resolveCopy(p, c)) return err;
+  if (c.bytes() == 0) return cudaErrorInvalidValue;
+  core::GraphCopy pitched;
+  pitched.copy = std::make_shared<core::PitchedCopy>(c);
+  pitched.params.assign(reinterpret_cast<const uint8_t *>(p), reinterpret_cast<const uint8_t *>(p + 1));
+  return convertResult(core::RuntimeEngine::instance().graphExecMemcpyNodeSetParams(
+      exec, node, c.dst, const_cast<uint8_t *>(c.src), c.bytes(), VGRE_MEMCPY_DEVICE_TO_DEVICE, pitched));
 }
 
 cudaError_t CUDAInterceptor::graphAddMemcpyNode1D(cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
@@ -209,6 +217,15 @@ cudaError_t CUDAInterceptor::graphAddMemcpyNode1D(cudaGraphNode_t *pGraphNode, c
                                                   void *dst, const void *src, size_t count, cudaMemcpyKind_t kind) {
   if (!pGraphNode || !dst || !src) return cudaErrorInvalidValue;
   if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) return cudaErrorNotInitialized;
+  if (kind == cudaMemcpyHostToHost || kind == cudaMemcpyDefault) {
+    // the engine's own copies are between a host and a device
+    cudaMemcpy3DParms p{};
+    p.srcPtr = {const_cast<void *>(src), count, count, 1};
+    p.dstPtr = {dst, count, count, 1};
+    p.extent = {count, 1, 1};
+    p.kind = kind;
+    return graphAddMemcpyNode(pGraphNode, graph, pDependencies, numDependencies, &p);
+  }
 
   std::vector<uint64_t> deps;
   if (pDependencies && numDependencies > 0) {

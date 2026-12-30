@@ -24,7 +24,6 @@ extern "C" bool vgre_unregister_module_data(void *handle);
 extern "C" const char *vgre_get_module_source(void *handle);
 extern "C" const std::vector<uint8_t> *vgre_get_module_bitcode(void *handle);
 extern "C" void *vgre_lookup_symbol(void *handle, const char *name, size_t *size);
-extern "C" void *vgre_lookup_texture_ref(void *handle, const char *name);
 
 } // extern "C"
 
@@ -285,6 +284,7 @@ CUresult cuModuleGetFunction(CUfunction *hfunc, CUmodule hmod, const char *name)
 
 CUresult cuModuleUnload(CUmodule hmod) {
   if (!hmod) return CUDA_ERROR_INVALID_VALUE;
+  vgreReleaseModuleReferences(hmod);
   if (vgre_unregister_module_data(hmod)) {
     return CUDA_SUCCESS;
   }

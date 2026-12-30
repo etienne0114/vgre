@@ -62,24 +62,29 @@ CUresult cuMemFreeHost(void *p) {
 }
 
 CUresult cuMemHostGetDevicePointer(CUdeviceptr *pdptr, void *p, unsigned int flags) {
-  VGRE_HOST_ACCESS();
-  (void)flags;
-  if (!pdptr) return CUDA_ERROR_INVALID_VALUE;
-  // In VGRE's unified memory model, host-allocated pinned memory is directly accessible
-  // as a device pointer (it's allocated as regular host memory that the emulator maps).
-  *pdptr = p;
-  return CUDA_SUCCESS;
+  if (flags) return CUDA_ERROR_INVALID_VALUE;
+  return toCU(vgre::api::CUDAInterceptor::instance().hostGetDevicePointer(pdptr, p));
+}
+
+CUresult cuMemHostGetDevicePointer_v2(CUdeviceptr *pdptr, void *p, unsigned int flags) {
+  return cuMemHostGetDevicePointer(pdptr, p, flags);
+}
+
+CUresult cuMemHostGetFlags(unsigned int *pFlags, void *p) {
+  return toCU(vgre::api::CUDAInterceptor::instance().hostGetFlags(pFlags, p));
 }
 
 CUresult cuMemHostRegister(void *p, size_t bytesize, unsigned int flags) {
-  VGRE_HOST_ACCESS();
   if (!p || bytesize == 0) return CUDA_ERROR_INVALID_VALUE;
   auto err = vgre::api::CUDAInterceptor::instance().hostRegister(p, bytesize, flags);
   return toCU(err);
 }
 
+CUresult cuMemHostRegister_v2(void *p, size_t bytesize, unsigned int flags) {
+  return cuMemHostRegister(p, bytesize, flags);
+}
+
 CUresult cuMemHostUnregister(void *p) {
-  VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().hostUnregister(p);
   return toCU(err);
 }

@@ -12,6 +12,14 @@ namespace core {
 // Forward declaration (defined in texture_manager_lifecycle.cpp)
 float cubicWeight(float x);
 
+// The level a fetch at `lod` reads (between two: blend them), after the texture's bias,
+// clamp and mip filter.
+static float mipLevel(const TextureObject &tex, float lod) {
+  lod = std::max(tex.desc.mipMin, std::min(lod + tex.desc.mipBias, tex.desc.mipMax));
+  if (!tex.desc.mipLinear) lod = std::floor(lod + 0.5f);
+  return std::max(0.0f, std::min(lod, static_cast<float>(tex.mips - 1)));
+}
+
 
 // ── 1D texture fetch (integer coordinate) ──────────────────────────────────
 float TextureManager::tex1Dfetch(TextureId id, int x) const {
@@ -34,6 +42,7 @@ float TextureManager::tex2D(TextureId id, float x, float y) const {
     return 0.0f;
 
   const auto &tex = it->second;
+  if (tex.mips > 1 && !tex.desc.plainMips()) return tex2DChan(id, x, y, 0);
   int w = static_cast<int>(tex.width);
   int h = static_cast<int>(tex.height);
 
@@ -135,13 +144,9 @@ float TextureManager::tex2DLod(TextureId id, float x, float y, float lod) const 
   if (texIt == textures_.end()) return 0.0f;
   const auto &tex = texIt->second;
 
-  auto arrIt = ownedArrays_.find(id);
-  auto offIt = mipmapLevelOffsets_.find(id);
-
   // Not a mipmapped texture — bilinear sample from base level (no unlock needed,
   // mutex_ is recursive).
-  if (arrIt == ownedArrays_.end() || offIt == mipmapLevelOffsets_.end() ||
-      tex.mips <= 1) {
+  if (!tex.chain || tex.mips <= 1) {
     // Delegate to the regular tex2D logic inline (avoids re-locking the recursive mutex).
     int w = static_cast<int>(tex.width);
     int h = static_cast<int>(tex.height);
@@ -162,13 +167,10 @@ float TextureManager::tex2DLod(TextureId id, float x, float y, float lod) const 
   }
 
   // Clamp LOD to valid mip range.
-  float clampedLod = std::max(0.0f, std::min(lod, static_cast<float>(tex.mips - 1)));
+  float clampedLod = mipLevel(tex, lod);
   int   level0     = static_cast<int>(std::floor(clampedLod));
   int   level1     = std::min(level0 + 1, static_cast<int>(tex.mips - 1));
   float blend      = clampedLod - static_cast<float>(level0);
-
-  const std::vector<uint8_t> &arr  = arrIt->second;
-  const std::vector<size_t>  &offs = offIt->second;
 
   // Bilinear sample from a specific mip level.
   // Pixel coordinates (px, py) are in texel space of the BASE texture; they
@@ -183,17 +185,17 @@ float TextureManager::tex2DLod(TextureId id, float x, float y, float lod) const 
     float  frX = fx - static_cast<float>(x0l);
     float  frY = fy - static_cast<float>(y0l);
 
-    const float *data =
-        reinterpret_cast<const float *>(arr.data() + offs[static_cast<size_t>(lvl)]);
+    const uint8_t *data = static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes +
+                          tex.chain->levels[static_cast<size_t>(lvl)].offset;
 
     auto readPx = [&](int px, int py) -> double {
-      px = applyAddressMode(px, static_cast<int>(lw), tex.desc.addressMode);
-      py = applyAddressMode(py, static_cast<int>(lh), tex.desc.addressMode);
+      px = applyAddressMode(px, static_cast<int>(lw), tex.desc.address(0));
+      py = applyAddressMode(py, static_cast<int>(lh), tex.desc.address(1));
       if (px < 0 || py < 0 ||
           static_cast<size_t>(px) >= lw || static_cast<size_t>(py) >= lh)
         return static_cast<double>(tex.desc.borderColor);
-      return static_cast<double>(
-          data[static_cast<size_t>(py) * lw + static_cast<size_t>(px)]);
+      return static_cast<float>(
+          readChannel(tex, data + (static_cast<size_t>(py) * lw + static_cast<size_t>(px)) * tex.elementSize, 0));
     };
 
     double v00 = readPx(x0l,     y0l);
@@ -241,6 +243,7 @@ float TextureManager::tex1D(TextureId id, float x) const {
     return 0.0f;
 
   const auto &tex = it->second;
+  if (tex.mips > 1 && !tex.desc.plainMips()) return tex1DChan(id, x, 0);
   int w = static_cast<int>(tex.width);
 
   if (tex.desc.normalizedCoords) {
@@ -304,43 +307,32 @@ static double srgbToLinear(double v) {
 // and 31 as if they were normal, e.g. +0 to 2^-15).
 static float halfToFloat(uint16_t h) { return vgre::xla::f16_to_f32(h); }
 
-double TextureManager::readElementValue(const TextureObject &tex, size_t linearIndex) const {
-  const uint8_t *base = static_cast<const uint8_t *>(tex.data);
-  const uint8_t *elem = base + tex.offsetInBytes + linearIndex * tex.elementSize;
-
-  double raw = 0.0;
+double TextureManager::readChannel(const TextureObject &tex, const uint8_t *elem, unsigned channel) {
+  const size_t bytes = elementTypeBytes(tex.desc.elementType);
+  if (channel && (channel + 1) * bytes > tex.elementSize) return 0.0;
+  elem += channel * bytes;
+  const bool srgb = tex.desc.srgbDecode && channel != 3;   // alpha is linear
+  // an integer of largest value `most`: itself, or the number it stands for
+  auto number = [&](double v, double most, bool isSigned) {
+    if (srgb && !isSigned) v = srgbToLinear(v / most) * most;
+    return tex.desc.normalizedRead ? std::max(v / most, -1.0) : v;
+  };
   switch (tex.desc.elementType) {
-  case TextureElementType::FLOAT32:
-    raw = static_cast<double>(*reinterpret_cast<const float *>(elem));
-    break;
-  case TextureElementType::FLOAT64:
-    raw = *reinterpret_cast<const double *>(elem);
-    break;
-  case TextureElementType::FP16:
-    raw = static_cast<double>(halfToFloat(*reinterpret_cast<const uint16_t *>(elem)));
-    break;
-  case TextureElementType::INT8:
-    raw = static_cast<double>(*reinterpret_cast<const int8_t *>(elem));
-    break;
-  case TextureElementType::INT16:
-    raw = static_cast<double>(*reinterpret_cast<const int16_t *>(elem));
-    break;
-  case TextureElementType::INT32:
-    raw = static_cast<double>(*reinterpret_cast<const int32_t *>(elem));
-    break;
-  case TextureElementType::UINT8:
-    raw = static_cast<double>(*reinterpret_cast<const uint8_t *>(elem));
-    if (tex.desc.srgbDecode) raw = srgbToLinear(raw / 255.0) * 255.0;
-    break;
-  case TextureElementType::UINT16:
-    raw = static_cast<double>(*reinterpret_cast<const uint16_t *>(elem));
-    if (tex.desc.srgbDecode) raw = srgbToLinear(raw / 65535.0) * 65535.0;
-    break;
-  case TextureElementType::UINT32:
-    raw = static_cast<double>(*reinterpret_cast<const uint32_t *>(elem));
-    break;
+  case TextureElementType::FLOAT32: { float v; std::memcpy(&v, elem, 4); return v; }
+  case TextureElementType::FLOAT64: { double v; std::memcpy(&v, elem, 8); return v; }
+  case TextureElementType::FP16:    { uint16_t v; std::memcpy(&v, elem, 2); return halfToFloat(v); }
+  case TextureElementType::INT8:    { int8_t v; std::memcpy(&v, elem, 1); return number(v, 127.0, true); }
+  case TextureElementType::INT16:   { int16_t v; std::memcpy(&v, elem, 2); return number(v, 32767.0, true); }
+  case TextureElementType::INT32:   { int32_t v; std::memcpy(&v, elem, 4); return v; }
+  case TextureElementType::UINT8:   return number(*elem, 255.0, false);
+  case TextureElementType::UINT16:  { uint16_t v; std::memcpy(&v, elem, 2); return number(v, 65535.0, false); }
+  case TextureElementType::UINT32:  { uint32_t v; std::memcpy(&v, elem, 4); return v; }
   }
-  return raw;
+  return 0.0;
+}
+
+double TextureManager::readElementValue(const TextureObject &tex, size_t linearIndex) const {
+  return readChannel(tex, static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes + linearIndex * tex.elementSize, 0);
 }
 
 double TextureManager::readElementAsDouble(TextureId id, int linearIndex) const {
@@ -392,44 +384,22 @@ float TextureManager::readElementAsFloat(const TextureObject &tex, size_t linear
   return 0.0f;
 }
 
-double TextureManager::sampleTexel(const TextureObject &tex, int x, int y, int z) const {
+double TextureManager::sampleTexel(const TextureObject &tex, int x, int y, int z, int layer) const {
   if (tex.width == 0 || tex.height == 0 || tex.depth == 0)
     return tex.desc.borderColor;
 
-  int rx = applyAddressMode(x, static_cast<int>(tex.width), tex.desc.addressMode);
-  int ry = applyAddressMode(y, static_cast<int>(tex.height), tex.desc.addressMode);
-  int rz = applyAddressMode(z, static_cast<int>(tex.depth), tex.desc.addressMode);
+  int rx = applyAddressMode(x, static_cast<int>(tex.width), tex.desc.address(0));
+  int ry = applyAddressMode(y, static_cast<int>(tex.height), tex.desc.address(1));
+  int rz = applyAddressMode(z, static_cast<int>(tex.depth), tex.desc.address(2));
 
   if (rx < 0 || ry < 0 || rz < 0)
     return tex.desc.borderColor;
 
-  size_t linear = static_cast<size_t>(rz) * tex.width * tex.height +
-                  static_cast<size_t>(ry) * tex.width +
-                  static_cast<size_t>(rx);
-
-  return readElementValue(tex, linear);
-}
-
-// ── Per-channel element read ──────────────────────────────────────────────────
-// An element packs elementSize / size-of-its-type channels.
-static size_t channelBytes(TextureElementType t) {
-  switch (t) {
-  case TextureElementType::FLOAT64: return 8;
-  case TextureElementType::FP16: case TextureElementType::INT16: case TextureElementType::UINT16: return 2;
-  case TextureElementType::INT8: case TextureElementType::UINT8: return 1;
-  default: return 4;
-  }
-}
-
-double TextureManager::readChannel(const TextureObject &tex, size_t linearIndex, unsigned channel) const {
-  if (!tex.data) return 0.0;
-  const size_t bytes = channelBytes(tex.desc.elementType);
-  if (channel && (channel + 1) * bytes > tex.elementSize) return 0.0;
-  if (!channel) return readElementValue(tex, linearIndex);
-  TextureObject view = tex;
-  view.offsetInBytes += channel * bytes;
-  if (channel == 3) view.desc.srgbDecode = false;   // alpha is linear
-  return readElementValue(view, linearIndex);
+  const size_t row = tex.rowBytes();
+  return readChannel(tex, static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes +
+                              (layer > 0 ? static_cast<size_t>(layer) * tex.layerBytes() : 0) +
+                              (static_cast<size_t>(rz) * tex.height + static_cast<size_t>(ry)) * row +
+                              static_cast<size_t>(rx) * tex.elementSize, 0);
 }
 
 // ── getTextureInfo ────────────────────────────────────────────────────────────
@@ -437,24 +407,51 @@ bool TextureManager::snapshotTexture(TextureId id, TextureObject &obj, std::vect
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = textures_.find(id);
   if (it == textures_.end() || !it->second.data) return false;
-  obj = it->second;
+  const TextureObject tex = obj = it->second;
   // every layer (layered and cubemap textures keep them layer-major after the first)
-  const size_t n = obj.width * obj.height * obj.depth * obj.elementSize * std::max(1u, obj.layers);
-  const uint8_t *src = static_cast<const uint8_t *>(obj.data) + obj.offsetInBytes;
-  bytes.assign(src, src + n);
+  const size_t layers = std::max(1u, tex.layers), row = tex.width * tex.elementSize, rows = tex.height * tex.depth;
+  const uint8_t *src = static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes;
+  if (tex.rowBytes() == row && tex.layerBytes() == row * rows) {
+    bytes.assign(src, src + row * rows * layers);
+  } else {
+    bytes.resize(row * rows * layers);
+    for (size_t l = 0; l < layers; ++l)
+      for (size_t y = 0; y < rows; ++y)
+        std::memcpy(bytes.data() + (l * rows + y) * row, src + l * tex.layerBytes() + y * tex.rowBytes(), row);
+  }
+  obj.rowPitch = obj.layerStride = 0;
+  const TextureElementType type = tex.desc.elementType;
+  if (tex.desc.normalizedRead && (type == TextureElementType::UINT8 || type == TextureElementType::INT8 ||
+                                  type == TextureElementType::UINT16 || type == TextureElementType::INT16)) {
+    const size_t channels = tex.elementSize / elementTypeBytes(type), n = bytes.size() / tex.elementSize;
+    std::vector<uint8_t> numbers(n * channels * sizeof(float));
+    for (size_t i = 0; i < n; ++i)
+      for (size_t c = 0; c < channels; ++c) {
+        const float v = static_cast<float>(readChannel(tex, bytes.data() + i * tex.elementSize, static_cast<unsigned>(c)));
+        std::memcpy(numbers.data() + (i * channels + c) * sizeof(float), &v, sizeof v);
+      }
+    bytes = std::move(numbers);
+    obj.elementSize = channels * sizeof(float);
+    obj.desc.elementType = TextureElementType::FLOAT32;
+    obj.desc.srgbDecode = false;
+  }
+  obj.desc.normalizedRead = false;
   return true;
 }
 
 bool TextureManager::snapshotMipChain(TextureId id, std::vector<uint8_t> &bytes,
                                       std::vector<size_t> &levelOffsets, size_t &layerStride) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto arr = ownedArrays_.find(id);
-  auto off = mipmapLevelOffsets_.find(id);
-  if (arr == ownedArrays_.end() || off == mipmapLevelOffsets_.end()) return false;
-  bytes = arr->second;
-  levelOffsets = off->second;
-  auto st = mipmapLayerStride_.find(id);
-  layerStride = st == mipmapLayerStride_.end() ? 0 : st->second;
+  auto it = textures_.find(id);
+  if (it == textures_.end() || !it->second.chain || !it->second.desc.plainMips()) return false;
+  const TextureObject &tex = it->second;
+  const uint8_t *src = static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes;
+  const MipLevel &last = tex.chain->levels.back();
+  const size_t layer = last.offset + last.width * last.height * last.depth * tex.elementSize;
+  bytes.assign(src, src + (std::max(tex.layers, 1u) - 1) * tex.layerBytes() + layer);
+  levelOffsets.clear();
+  for (const MipLevel &l : tex.chain->levels) levelOffsets.push_back(l.offset);
+  layerStride = tex.layers > 1 ? tex.layerBytes() : 0;
   return true;
 }
 
@@ -474,8 +471,11 @@ bool TextureManager::getTextureInfo(TextureId id, TextureInfo &out) const {
   out.width  = tex.width;
   out.height = (tex.height == 0) ? 1 : tex.height;
   out.depth  = (tex.depth  == 0) ? 1 : tex.depth;
-  out.channels = std::max(1u, static_cast<unsigned>(tex.elementSize / channelBytes(tex.desc.elementType)));
+  out.channels = std::max(1u, static_cast<unsigned>(tex.elementSize / elementTypeBytes(tex.desc.elementType)));
   out.normalized = tex.desc.normalizedCoords;
+  out.layers = std::max(1u, tex.layers);
+  out.levels = std::max(1u, tex.mips);
+  out.maxAnisotropy = std::max(1u, tex.desc.maxAnisotropy);
   return true;
 }
 
@@ -506,16 +506,9 @@ float TextureManager::tex3DChan(TextureId id, float x, float y, float z,
 // Sample layer `layer` at pixel-space (sx,sy) with the texture's filter/address
 // modes. Shared by tex2DLayered and texCubemap.
 float TextureManager::sampleLayer2D(const TextureObject &tex, float sx, float sy, int layer) const {
-  const int w = static_cast<int>(tex.width), h = static_cast<int>(tex.height);
   const int L = tex.layers > 0 ? static_cast<int>(tex.layers) : 1;
   if (layer < 0) layer = 0; else if (layer >= L) layer = L - 1;
-  const size_t layerBase = static_cast<size_t>(layer) * w * h;
-  auto texel = [&](int ix, int iy) -> float {
-    int rx = applyAddressMode(ix, w, tex.desc.addressMode);
-    int ry = applyAddressMode(iy, h, tex.desc.addressMode);
-    if (rx < 0 || ry < 0) return tex.desc.borderColor;
-    return static_cast<float>(readElementValue(tex, layerBase + static_cast<size_t>(ry) * w + rx));
-  };
+  auto texel = [&](int ix, int iy) -> float { return static_cast<float>(sampleTexel(tex, ix, iy, 0, layer)); };
   if (tex.desc.filterMode == TextureFilterMode::POINT)
     return texel(static_cast<int>(std::floor(sx)), static_cast<int>(std::floor(sy)));
   float fx = sx - 0.5f, fy = sy - 0.5f;
@@ -531,6 +524,11 @@ float TextureManager::tex2DLayered(TextureId id, float x, float y, int layer) co
   auto it = textures_.find(id);
   if (it == textures_.end()) return 0.0f;
   const auto &tex = it->second;
+  if (tex.mips > 1 && !tex.desc.plainMips()) {
+    const float at[3] = {x, y, 0};
+    double out[4];
+    return sample(id, 2, false, at, std::max(layer, 0), 0.0f, false, out) ? static_cast<float>(out[0]) : 0.0f;
+  }
   float sx = tex.desc.normalizedCoords ? x * static_cast<float>(tex.width)  : x;
   float sy = tex.desc.normalizedCoords ? y * static_cast<float>(tex.height) : y;
   return sampleLayer2D(tex, sx, sy, layer);
@@ -590,24 +588,18 @@ float TextureManager::tex2DLayeredLod(TextureId id, float x, float y, int layer,
   const int W = static_cast<int>(tex.width), H = static_cast<int>(tex.height);
   const float nx = tex.desc.normalizedCoords ? x : x / static_cast<float>(W);   // → [0,1]
   const float ny = tex.desc.normalizedCoords ? y : y / static_cast<float>(H);
-  auto strIt = mipmapLayerStride_.find(id);
-  auto offIt = mipmapLevelOffsets_.find(id);
-  auto arrIt = ownedArrays_.find(id);
-  if (strIt == mipmapLayerStride_.end() || offIt == mipmapLevelOffsets_.end() ||
-      arrIt == ownedArrays_.end() || tex.mips <= 1) {                            // base level only
+  if (!tex.chain || tex.mips <= 1) {                                            // base level only
     return sampleLayer2D(tex, nx * static_cast<float>(W), ny * static_cast<float>(H), layer);
   }
   const int nL = static_cast<int>(tex.mips);
-  const float clod = std::max(0.0f, std::min(lod, static_cast<float>(nL - 1)));
+  const float clod = mipLevel(tex, lod);
   const int l0 = static_cast<int>(std::floor(clod)), l1 = std::min(l0 + 1, nL - 1);
   const float blend = clod - static_cast<float>(l0);
   int lay = layer; if (lay < 0) lay = 0; else if (lay >= static_cast<int>(tex.layers)) lay = static_cast<int>(tex.layers) - 1;
-  const size_t stride = strIt->second;
-  const std::vector<size_t> &offs = offIt->second;
   auto sampleLvl = [&](int L) -> float {
     TextureObject v = tex;                              // inherit desc / dtype / addressing
-    v.data = arrIt->second.data();
-    v.offsetInBytes = static_cast<size_t>(lay) * stride + offs[L];
+    v.offsetInBytes += static_cast<size_t>(lay) * tex.layerBytes() + tex.chain->levels[static_cast<size_t>(L)].offset;
+    v.layerStride = 0;
     v.width = std::max(1, W >> L); v.height = std::max(1, H >> L);
     v.layers = 1; v.depth = 1; v.mips = 1;
     return sampleLayer2D(v, nx * static_cast<float>(v.width), ny * static_cast<float>(v.height), 0);
@@ -620,13 +612,16 @@ float TextureManager::tex1DLayered(TextureId id, float x, int layer) const {
   auto it = textures_.find(id);
   if (it == textures_.end()) return 0.0f;
   const auto &tex = it->second;
-  const int w = static_cast<int>(tex.width);
+  const float sx = tex.desc.normalizedCoords ? x * static_cast<float>(tex.width) : x;
   const int L = tex.layers > 0 ? static_cast<int>(tex.layers) : 1;
-  if (layer < 0) layer = 0; else if (layer >= L) layer = L - 1;
-  float sx = tex.desc.normalizedCoords ? x * static_cast<float>(w) : x;
-  int rx = applyAddressMode(static_cast<int>(std::floor(sx)), w, tex.desc.addressMode);
-  if (rx < 0) return tex.desc.borderColor;
-  return static_cast<float>(readElementValue(tex, static_cast<size_t>(layer) * w + rx));
+  layer = std::min(std::max(layer, 0), L - 1);
+  auto texel = [&](int ix) { return static_cast<float>(sampleTexel(tex, ix, 0, 0, layer)); };
+  if (tex.desc.filterMode == TextureFilterMode::POINT) return texel(static_cast<int>(std::floor(sx)));
+  // along x only: a row blended in with weight 0 would turn an infinite texel into a NaN
+  const float fx = sx - 0.5f;
+  const int x0 = static_cast<int>(std::floor(fx));
+  const float frX = fx - static_cast<float>(x0);
+  return texel(x0) * (1.0f - frX) + texel(x0 + 1) * frX;
 }
 
 bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz, int layer, float lod,
@@ -636,13 +631,13 @@ bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz,
   const auto it = textures_.find(id);
   if (it == textures_.end()) return false;
   const TextureObject &tex = it->second;
-  const unsigned channels = std::min(4u, std::max(1u, static_cast<unsigned>(tex.elementSize / channelBytes(tex.desc.elementType))));
+  const unsigned channels = std::min(4u, std::max(1u, static_cast<unsigned>(tex.elementSize / elementTypeBytes(tex.desc.elementType))));
   float at[3] = {0, 0, 0};
   bool unit = tex.desc.normalizedCoords;                       // coordinates in [0, 1)
   if (cube) {
     int face = 0;
     if (!cubeFaceCoords(xyz[0], xyz[1], xyz[2], face, at[0], at[1])) {
-      for (unsigned c = 0; c < channels; ++c) out[c] = tex.desc.borderColor;
+      for (unsigned c = 0; c < channels; ++c) out[c] = tex.desc.border(c);
       return true;
     }
     layer = std::max(layer, 0) * 6 + face;
@@ -650,24 +645,15 @@ bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz,
     dims = 2;
   } else for (int i = 0; i < dims; ++i) at[i] = xyz[i];
   const size_t base[3] = {std::max<size_t>(tex.width, 1), std::max<size_t>(tex.height, 1), std::max<size_t>(tex.depth, 1)};
-  const size_t oneLayer = base[0] * base[1] * base[2];
   if (layer >= 0) layer = std::min(layer, static_cast<int>(std::max(1u, tex.layers)) - 1);
 
   // One level: where its texels are, and the filter over its dimensions.
   auto level = [&](unsigned l, double *to) {
-    TextureObject view = tex;
-    size_t size[3] = {base[0], base[1], base[2]}, first = layer > 0 ? static_cast<size_t>(layer) * oneLayer : 0;
-    if (l > 0) {
-      const auto &offsets = mipmapLevelOffsets_.at(id);
-      const auto stride = mipmapLayerStride_.find(id);
-      view.data = ownedArrays_.at(id).data();
-      view.offsetInBytes = offsets[l] + (layer > 0 && stride != mipmapLayerStride_.end() ? static_cast<size_t>(layer) * stride->second : 0);
-      first = 0;
-    } else if (layer > 0 && mipmapLayerStride_.count(id)) {
-      view.offsetInBytes += static_cast<size_t>(layer) * mipmapLayerStride_.at(id);
-      first = 0;
-    }
+    size_t size[3] = {base[0], base[1], base[2]};
+    const uint8_t *data = static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes +
+                          (layer > 0 ? static_cast<size_t>(layer) * tex.layerBytes() : 0) + (l ? tex.chain->levels[l].offset : 0);
     for (int d = 0; d < 3; ++d) size[d] = std::max<size_t>(size[d] >> l, 1);
+    const size_t row = l ? size[0] * tex.elementSize : tex.rowBytes();
     int lo[3] = {0, 0, 0};
     float part[3] = {0, 0, 0};
     const bool linear = !integerCoords && tex.desc.filterMode != TextureFilterMode::POINT;
@@ -679,11 +665,11 @@ bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz,
       if (linear) part[d] = p - static_cast<float>(lo[d]);
     }
     auto texel = [&](int dx, int dy, int dz, unsigned c) -> double {
-      const int x = applyAddressMode(lo[0] + dx, static_cast<int>(size[0]), tex.desc.addressMode);
-      const int y = dims > 1 ? applyAddressMode(lo[1] + dy, static_cast<int>(size[1]), tex.desc.addressMode) : 0;
-      const int z = dims > 2 ? applyAddressMode(lo[2] + dz, static_cast<int>(size[2]), tex.desc.addressMode) : 0;
-      if (x < 0 || y < 0 || z < 0) return tex.desc.borderColor;
-      return readChannel(view, first + (static_cast<size_t>(z) * size[1] + static_cast<size_t>(y)) * size[0] + static_cast<size_t>(x), c);
+      const int x = applyAddressMode(lo[0] + dx, static_cast<int>(size[0]), tex.desc.address(0));
+      const int y = dims > 1 ? applyAddressMode(lo[1] + dy, static_cast<int>(size[1]), tex.desc.address(1)) : 0;
+      const int z = dims > 2 ? applyAddressMode(lo[2] + dz, static_cast<int>(size[2]), tex.desc.address(2)) : 0;
+      if (x < 0 || y < 0 || z < 0) return tex.desc.border(c);
+      return readChannel(tex, data + (static_cast<size_t>(z) * size[1] + static_cast<size_t>(y)) * row + static_cast<size_t>(x) * tex.elementSize, c);
     };
     for (unsigned c = 0; c < channels; ++c) {
       if (!linear) { to[c] = texel(0, 0, 0, c); continue; }
@@ -694,8 +680,7 @@ bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz,
       to[c] = dims > 2 ? plane(0) * (1.0f - part[2]) + plane(1) * part[2] : plane(0);
     }
   };
-  const bool chain = tex.mips > 1 && mipmapLevelOffsets_.count(id) && ownedArrays_.count(id);
-  lod = chain ? std::max(0.0f, std::min(lod, static_cast<float>(tex.mips - 1))) : 0.0f;
+  lod = tex.mips > 1 && tex.chain ? mipLevel(tex, lod) : 0.0f;
   const unsigned l0 = static_cast<unsigned>(lod);
   const float blend = lod - static_cast<float>(l0);
   level(l0, out);
@@ -707,19 +692,32 @@ bool TextureManager::sample(TextureId id, int dims, bool cube, const float *xyz,
   return true;
 }
 
-bool TextureManager::gather(TextureId id, float x, float y, unsigned channel, double out[4]) const {
+bool TextureManager::gather(TextureId id, bool cube, const float *xyz, int layer, unsigned channel, double out[4]) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   const auto it = textures_.find(id);
   if (it == textures_.end()) return false;
   const TextureObject &tex = it->second;
-  const float sx = (tex.desc.normalizedCoords ? x * static_cast<float>(tex.width) : x) - 0.5f;
-  const float sy = (tex.desc.normalizedCoords ? y * static_cast<float>(tex.height) : y) - 0.5f;
+  float x = xyz[0], y = xyz[1];
+  if (cube) {
+    int face = 0;
+    if (!cubeFaceCoords(xyz[0], xyz[1], xyz[2], face, x, y)) {
+      for (int i = 0; i < 4; ++i) out[i] = tex.desc.border(channel);
+      return true;
+    }
+    layer = std::max(layer, 0) * 6 + face;
+  }
+  layer = std::max(0, std::min(layer, static_cast<int>(std::max(1u, tex.layers)) - 1));
+  const bool unit = cube || tex.desc.normalizedCoords;
+  const int w = static_cast<int>(tex.width), h = static_cast<int>(std::max<size_t>(tex.height, 1));
+  const float sx = (unit ? x * static_cast<float>(w) : x) - 0.5f, sy = (unit ? y * static_cast<float>(h) : y) - 0.5f;
   const int x0 = static_cast<int>(std::floor(sx)), y0 = static_cast<int>(std::floor(sy));
+  const uint8_t *data = static_cast<const uint8_t *>(tex.data) + tex.offsetInBytes + static_cast<size_t>(layer) * tex.layerBytes();
   static const int kOrder[4][2] = {{0, 1}, {1, 1}, {1, 0}, {0, 0}};
   for (int i = 0; i < 4; ++i) {
-    const int px = applyAddressMode(x0 + kOrder[i][0], static_cast<int>(tex.width), tex.desc.addressMode);
-    const int py = applyAddressMode(y0 + kOrder[i][1], static_cast<int>(std::max<size_t>(tex.height, 1)), tex.desc.addressMode);
-    out[i] = px < 0 || py < 0 ? tex.desc.borderColor : readChannel(tex, static_cast<size_t>(py) * tex.width + static_cast<size_t>(px), channel);
+    const int px = applyAddressMode(x0 + kOrder[i][0], w, tex.desc.address(0));
+    const int py = applyAddressMode(y0 + kOrder[i][1], h, tex.desc.address(1));
+    out[i] = px < 0 || py < 0 ? tex.desc.border(channel)
+                              : readChannel(tex, data + static_cast<size_t>(py) * tex.rowBytes() + static_cast<size_t>(px) * tex.elementSize, channel);
   }
   return true;
 }

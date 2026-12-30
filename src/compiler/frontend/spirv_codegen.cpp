@@ -2782,18 +2782,18 @@ private:
     }
     // TextureManager::sampleLayer2D: (sx, sy) in texel space of layer `layer` (clamped to
     // the texture's layers), nearest or a float bilinear blend.
+    // No `sy` (Val{}): a layer is one row, interpolated along x only (blending in a second row with
+    // weight 0 would turn an infinite texel into a NaN).
     Val sampleLayer2D(const TexParam& t, Val sx, Val sy, Val layer) {
         auto pw = [&](uint32_t i) { return texWord(t, i); };
         const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
         layer = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
         auto ifloor = [&](Val f) { return conv(ext(G_Floor, VK::F32, {f.id}), VK::I32); };
         const Val zero{constU(0), VK::I32};
-        const Val point = texel(t, ifloor(sx), ifloor(sy), zero, -1, layer);
-        const Val fx = bin(OpFSub, VK::F32, sx.id, constF(0.5f)), fy = bin(OpFSub, VK::F32, sy.id, constF(0.5f));
-        const Val x0 = ifloor(fx), y0 = ifloor(fy);
+        const Val point = texel(t, ifloor(sx), sy.id ? ifloor(sy) : zero, zero, -1, layer);
+        const Val fx = bin(OpFSub, VK::F32, sx.id, constF(0.5f));
+        const Val x0 = ifloor(fx), x1 = bin(OpIAdd, VK::I32, x0.id, constU(1));
         const Val frX = bin(OpFSub, VK::F32, fx.id, un(OpConvertSToF, VK::F32, x0.id).id);
-        const Val frY = bin(OpFSub, VK::F32, fy.id, un(OpConvertSToF, VK::F32, y0.id).id);
-        const Val x1 = bin(OpIAdd, VK::I32, x0.id, constU(1)), y1 = bin(OpIAdd, VK::I32, y0.id, constU(1));
         auto lerp = [&](Val a, Val b, Val f) {
             const Val l = bin(OpFMul, VK::F32, a.id, bin(OpFSub, VK::F32, constF(1.0f), f.id).id);
             const Val rr = bin(OpFMul, VK::F32, b.id, f.id);
@@ -2801,8 +2801,17 @@ private:
             noContract(l); noContract(rr); noContract(sum);
             return sum;
         };
-        const Val bl = lerp(lerp(texel(t, x0, y0, zero, -1, layer), texel(t, x1, y0, zero, -1, layer), frX),
-                            lerp(texel(t, x0, y1, zero, -1, layer), texel(t, x1, y1, zero, -1, layer), frX), frY);
+        auto row = [&](Val y) { return lerp(texel(t, x0, y, zero, -1, layer), texel(t, x1, y, zero, -1, layer), frX); };
+        Val bl;
+        if (sy.id) {
+            const Val fy = bin(OpFSub, VK::F32, sy.id, constF(0.5f));
+            const Val y0 = ifloor(fy), y1 = bin(OpIAdd, VK::I32, y0.id, constU(1));
+            const Val frY = bin(OpFSub, VK::F32, fy.id, un(OpConvertSToF, VK::F32, y0.id).id);
+            const Val top = row(y0), bottom = row(y1);
+            bl = lerp(top, bottom, frY);
+        } else {
+            bl = row(zero);
+        }
         return select(bin(OpIEqual, VK::Bool, pw(6).id, constU(0)), point, bl);
     }
     // Word `i` of a texture's descriptor, which the launch appends to its texel buffer at
@@ -2954,15 +2963,9 @@ private:
         const Val wf = un(OpConvertSToF, VK::F32, pw(0).id), hf = un(OpConvertSToF, VK::F32, pw(1).id);
         const Val norm = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(1)).id, constU(0));
         auto scaled = [&](Val c, Val size) { return select(norm, bin(OpFMul, VK::F32, c.id, size.id), c); };
-        if (n == "tex1DLayered") {   // nearest texel of the clamped layer's row
-            Val layer = ii(2);
-            const Val L = ext(G_SMax, VK::I32, {pw(9).id, constU(1)});
-            layer = ext(G_SMax, VK::I32, {ext(G_SMin, VK::I32, {layer.id, bin(OpISub, VK::I32, L.id, constU(1)).id}).id, constU(0)});
-            const Val x = conv(ext(G_Floor, VK::F32, {scaled(f(1), wf).id}), VK::I32);
-            // element layer·w + rx (a 1D layered texture has height 1)
-            const Val zero{constU(0), VK::I32};
-            return texel(t, x, zero, zero, -1, layer);
-        }
+        // these read the layers as if they followed one another: not a layered mip chain's
+        if (t.param >= 0 && n != "tex2DLod" && n != "tex2DLayeredLod") out_->params[(size_t)t.param].texLayered = true;
+        if (n == "tex1DLayered") return sampleLayer2D(t, scaled(f(1), wf), Val{}, ii(2));
         if (n == "tex2DLayered") return sampleLayer2D(t, scaled(f(1), wf), scaled(f(2), hf), ii(3));
         const Val mipped = bin(OpINotEqual, VK::Bool, bin(OpBitwiseAnd, VK::U32, pw(7).id, constU(4)).id, constU(0));
         if (n == "tex2DLayeredLod") {   // base level: x / W · W for texel coordinates (as written)

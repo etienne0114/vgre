@@ -152,11 +152,11 @@ VGREResult RuntimeEngine::graphKernelNodeGetParams(
 VGREResult RuntimeEngine::graphMemcpyNodeGetParams(
         GraphId graph, uint64_t nodeId,
         void *&outDst, void *&outSrc,
-        size_t &outCount, int &outKind) const {
+        size_t &outCount, int &outKind, std::vector<uint8_t> *outParams) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!initialized_ || !graphManager_) return VGREResult::ERR_NOT_INITIALIZED;
     return graphManager_->getMemcpyNodeParams(
-        graph, nodeId, outDst, outSrc, outCount, outKind);
+        graph, nodeId, outDst, outSrc, outCount, outKind, outParams);
 }
 
 VGREResult RuntimeEngine::graphMemsetNodeGetParams(
@@ -213,10 +213,10 @@ VGREResult RuntimeEngine::graphExecKernelNodeSetParams(
 
 VGREResult RuntimeEngine::graphExecMemcpyNodeSetParams(
         GraphExecId execId, uint64_t nodeId,
-        void *dst, void *src, size_t count, int kind) {
+        void *dst, void *src, size_t count, int kind, const GraphCopy &pitched) {
     GRAPH_GUARD();
     return graphManager_->execMemcpyNodeSetParams(
-        execId, nodeId, dst, src, count, kind);
+        execId, nodeId, dst, src, count, kind, pitched);
 }
 
 VGREResult RuntimeEngine::graphExecMemsetNodeSetParams(

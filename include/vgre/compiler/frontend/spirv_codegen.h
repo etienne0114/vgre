@@ -87,6 +87,7 @@ struct SpirvParam {
     // words at `texPcOffset`: width, height, depth, element size, element type, address
     // mode, filter, flags (bit 0 normalized coordinates), the border colour's bits, layers.
     bool texture = false;
+    bool texLayered = false; // texture: a layer of its base level is sampled
     bool texLod = false;     // texture: sampled with an explicit LOD (mipmapped ones run on the CPU)
     // A surface object (cudaSurfaceObject_t) the kernel reads or writes: its elements are
     // bound at `texBinding` (copied back when `written`) and its descriptor fills 4 push

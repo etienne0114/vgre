@@ -211,17 +211,26 @@ cudaError_t cudaGraphMemcpyNodeGetParams(
 
     void *dst = nullptr, *src = nullptr;
     size_t count = 0; int kind = 0;
+    std::vector<uint8_t> given;
     auto r = RE().graphMemcpyNodeGetParams(
-        static_cast<vgre::GraphId>(graph), node, dst, src, count, kind);
+        static_cast<vgre::GraphId>(graph), node, dst, src, count, kind, &given);
     if (r != vgre::VGREResult::SUCCESS) return cudaErrorInvalidValue;
 
     memset(pNodeParams, 0, sizeof(*pNodeParams));
+    if (given.size() == sizeof(*pNodeParams)) {
+        memcpy(pNodeParams, given.data(), given.size());
+        return cudaSuccess;
+    }
     pNodeParams->dstPtr.ptr   = dst;
     pNodeParams->srcPtr.ptr   = src;
     pNodeParams->extent.width = count;
     pNodeParams->extent.height = 1;
     pNodeParams->extent.depth  = 1;
-    pNodeParams->kind          = static_cast<cudaMemcpyKind_t>(kind);
+    pNodeParams->dstPtr.pitch = pNodeParams->dstPtr.xsize = count;
+    pNodeParams->srcPtr.pitch = pNodeParams->srcPtr.xsize = count;
+    pNodeParams->dstPtr.ysize = pNodeParams->srcPtr.ysize = 1;
+    pNodeParams->kind = kind == VGRE_MEMCPY_HOST_TO_DEVICE ? cudaMemcpyHostToDevice
+                      : kind == VGRE_MEMCPY_DEVICE_TO_HOST ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice;
     return cudaSuccess;
 }
 

@@ -1,124 +1,109 @@
-#include <iostream>
+// cudaPointerGetAttributes on CUDA's struct, and page-locked host memory: registration, its
+// flags, and its use where a device address is asked for.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
 
-// Standard CUDART API — resolved via LD_PRELOAD when libvgre_cudart.so is loaded
 extern "C" {
 typedef int cudaError_t;
-#define cudaSuccess 0
-#define cudaErrorInvalidValue 1
-#define cudaMemoryTypeHost 1
-#define cudaMemoryTypeDevice 2
-#define cudaMemoryTypeManaged 3
+struct cudaPointerAttributes { int type, device; void *devicePointer, *hostPointer; };   // CUDA 12's: 24 bytes
 
-struct cudaPointerAttributes {
-  int memoryType;
-  int device;
-  void *devicePointer;
-  void *hostPointer;
-  int isManaged;
-};
+cudaError_t cudaPointerGetAttributes(cudaPointerAttributes *, const void *);
+cudaError_t cudaMalloc(void **, size_t);
+cudaError_t cudaFree(void *);
+cudaError_t cudaMallocManaged(void **, size_t, unsigned);
+cudaError_t cudaHostAlloc(void **, size_t, unsigned);
+cudaError_t cudaFreeHost(void *);
+cudaError_t cudaHostRegister(void *, size_t, unsigned);
+cudaError_t cudaHostUnregister(void *);
+cudaError_t cudaHostGetFlags(unsigned *, void *);
+cudaError_t cudaHostGetDevicePointer(void **, void *, unsigned);
+cudaError_t cudaMemcpy(void *, const void *, size_t, int);
+cudaError_t cudaMemcpy2D(void *, size_t, const void *, size_t, size_t, size_t, int);
+cudaError_t cudaMemset(void *, int, size_t);
+}
+enum { Success = 0, InvalidValue = 1, AlreadyRegistered = 712, NotRegistered = 713 };
+enum { Unregistered = 0, Host = 1, Device = 2, Managed = 3 };
+enum { ToDevice = 1, ToHost = 2, OnDevice = 3 };
 
-cudaError_t cudaPointerGetAttributes(struct cudaPointerAttributes *attributes,
-                                      const void *ptr);
-cudaError_t cudaMalloc(void **devPtr, size_t size);
-cudaError_t cudaFree(void *devPtr);
-cudaError_t cudaMallocManaged(void **devPtr, size_t size, unsigned int flags);
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { ++failures; printf("FAIL %s:%d: %s\n", __func__, __LINE__, #cond); } } while (0)
+
+static cudaPointerAttributes of(const void *p) {
+    struct { cudaPointerAttributes a; uint64_t after; } s;
+    memset(&s, 0x5c, sizeof s);
+    CHECK(cudaPointerGetAttributes(&s.a, p) == Success);
+    CHECK(s.after == 0x5c5c5c5c5c5c5c5cull);         // nothing past the struct is written
+    return s.a;
+}
+
+static void attributes() {
+    static_assert(sizeof(cudaPointerAttributes) == 8 + 2 * sizeof(void *), "the struct of driver_types.h");
+    int local = 42;
+    CHECK(cudaPointerGetAttributes(nullptr, &local) == InvalidValue);
+    void *p = nullptr;
+    CHECK(cudaMalloc(&p, 64) == Success);
+    char *inside = static_cast<char *>(p) + 40;
+    auto a = of(inside);
+    CHECK(a.type == Device && a.device == 0 && a.devicePointer == inside && a.hostPointer == nullptr);
+    cudaFree(p);
+    CHECK(cudaMallocManaged(&p, 64, 1) == Success);
+    a = of(p);
+    CHECK(a.type == Managed && a.device == 0 && a.devicePointer == p && a.hostPointer == p);
+    cudaFree(p);
+    a = of(&local);
+    CHECK(a.type == Unregistered && a.devicePointer == nullptr);
+    CHECK(cudaHostAlloc(&p, 100, 4) == Success);
+    inside = static_cast<char *>(p) + 99;
+    a = of(inside);
+    CHECK(a.type == Host && a.device == 0 && a.devicePointer == inside && a.hostPointer == inside);
+    CHECK(cudaFreeHost(p) == Success && of(p).type == Unregistered);
+}
+
+static void pageLocked() {
+    std::vector<unsigned char> v(10000);
+    unsigned char *p = v.data() + 100;
+    unsigned flags = 99;
+    void *d = nullptr;
+    CHECK(cudaHostGetFlags(&flags, p) == InvalidValue && cudaHostGetDevicePointer(&d, p, 0) == InvalidValue);
+    CHECK(cudaHostUnregister(p) == NotRegistered);
+    CHECK(cudaHostRegister(p, 5000, 2) == Success);
+    CHECK(cudaHostGetFlags(&flags, p + 4999) == Success && flags == 2);
+    CHECK(cudaHostGetFlags(&flags, p + 5000) == InvalidValue);
+    CHECK(cudaHostGetDevicePointer(&d, p + 10, 0) == Success && d == p + 10 && cudaHostGetDevicePointer(&d, p, 1) == InvalidValue);
+    // a range registered in part is refused; its neighbours are not
+    CHECK(cudaHostRegister(p, 5000, 0) == AlreadyRegistered && cudaHostRegister(p - 50, 51, 0) == AlreadyRegistered);
+    CHECK(cudaHostRegister(p + 4999, 10, 0) == AlreadyRegistered && cudaHostRegister(p - 100, 9000, 0) == AlreadyRegistered);
+    CHECK(cudaHostRegister(p - 50, 50, 0) == Success && cudaHostRegister(p + 5000, 10, 0) == Success);
+    CHECK(cudaHostUnregister(p - 50) == Success && cudaHostUnregister(p + 5000) == Success);
+    CHECK(cudaHostUnregister(p + 1) == NotRegistered && cudaFreeHost(p) == InvalidValue);
+
+    // Every call that takes a device address takes it
+    void *dev = nullptr;
+    CHECK(cudaMalloc(&dev, 256) == Success && cudaMemset(dev, 7, 256) == Success);
+    CHECK(cudaMemset(p + 4990, 3, 10) == Success && p[4990] == 3 && p[4999] == 3 && p[5000] == 0);
+    CHECK(cudaMemset(p + 4990, 3, 11) == InvalidValue);
+    CHECK(cudaMemcpy(p, dev, 256, OnDevice) == Success && p[0] == 7 && p[255] == 7 && p[256] == 0);
+    p[1] = 9;
+    CHECK(cudaMemcpy(dev, p, 256, OnDevice) == Success);
+    unsigned char back[256] = {};
+    CHECK(cudaMemcpy(back, dev, 256, ToHost) == Success && back[0] == 7 && back[1] == 9);
+    CHECK(cudaMemcpy(back, p + 1, 1, ToHost) == Success && back[0] == 9 && cudaMemcpy(p + 2, back, 1, ToDevice) == Success && p[2] == 9);
+    CHECK(cudaMemcpy(p + 4999, dev, 2, OnDevice) == InvalidValue);
+    CHECK(cudaMemcpy2D(p + 1000, 64, dev, 16, 16, 4, OnDevice) == Success && p[1000] == 7 && p[1001] == 9 && p[1016] == 0 && p[1064] == 7);
+    CHECK(cudaMemcpy2D(p + 4000, 500, dev, 16, 16, 4, OnDevice) == InvalidValue);    // past its end
+    CHECK(cudaMemcpy(v.data() + 6000, dev, 8, OnDevice) == InvalidValue);            // never registered
+
+    // a run of cudaMalloc's memory ends with it, wherever it starts
+    CHECK(cudaMemset(static_cast<char *>(dev) + 200, 1, 56) == Success && cudaMemset(static_cast<char *>(dev) + 200, 1, 57) == InvalidValue);
+    cudaFree(dev);
+    CHECK(cudaHostUnregister(p) == Success && cudaHostUnregister(p) == NotRegistered && of(p).type == Unregistered);
 }
 
 int main() {
-  std::cout << "--- Testing cudaPointerGetAttributes ---\n";
-
-  // 1. Null attributes rejected
-  std::cout << "Testing null attributes rejection...\n";
-  int dummy = 0;
-  cudaError_t err = cudaPointerGetAttributes(nullptr, &dummy);
-  if (err != cudaErrorInvalidValue) {
-    std::cerr << "FAIL: Expected cudaErrorInvalidValue for null attributes\n";
-    return 1;
-  }
-  std::cout << "  -> null attributes correctly rejected\n";
-
-  // 2. Device allocation (cudaMalloc)
-  std::cout << "Testing device pointer (cudaMalloc)...\n";
-  void *dptr = nullptr;
-  err = cudaMalloc(&dptr, 64);
-  if (err != cudaSuccess || !dptr) {
-    std::cerr << "FAIL: cudaMalloc failed\n";
-    return 1;
-  }
-  cudaPointerAttributes attr;
-  err = cudaPointerGetAttributes(&attr, dptr);
-  if (err != cudaSuccess) {
-    std::cerr << "FAIL: cudaPointerGetAttributes failed (err=" << err << ")\n";
-    return 1;
-  }
-  if (attr.memoryType != cudaMemoryTypeDevice) {
-    std::cerr << "FAIL: Expected cudaMemoryTypeDevice (" << cudaMemoryTypeDevice
-              << "), got " << attr.memoryType << "\n";
-    return 1;
-  }
-  if (attr.isManaged != 0) {
-    std::cerr << "FAIL: Expected isManaged=0, got " << attr.isManaged << "\n";
-    return 1;
-  }
-  if (attr.devicePointer != dptr) {
-    std::cerr << "FAIL: devicePointer mismatch\n";
-    return 1;
-  }
-  if (attr.hostPointer != dptr) {
-    std::cerr << "FAIL: hostPointer mismatch\n";
-    return 1;
-  }
-  std::cout << "  -> device type, isManaged=0, device=" << attr.device << "\n";
-  cudaFree(dptr);
-
-  // 3. Managed allocation (cudaMallocManaged)
-  std::cout << "Testing managed pointer (cudaMallocManaged)...\n";
-  void *mptr = nullptr;
-  err = cudaMallocManaged(&mptr, 64, 0);
-  if (err != cudaSuccess || !mptr) {
-    std::cerr << "FAIL: cudaMallocManaged failed\n";
-    return 1;
-  }
-  err = cudaPointerGetAttributes(&attr, mptr);
-  if (err != cudaSuccess) {
-    std::cerr << "FAIL: cudaPointerGetAttributes failed (err=" << err << ")\n";
-    return 1;
-  }
-  if (attr.memoryType != cudaMemoryTypeManaged) {
-    std::cerr << "FAIL: Expected cudaMemoryTypeManaged (" << cudaMemoryTypeManaged
-              << "), got " << attr.memoryType << "\n";
-    return 1;
-  }
-  if (attr.isManaged != 1) {
-    std::cerr << "FAIL: Expected isManaged=1, got " << attr.isManaged << "\n";
-    return 1;
-  }
-  std::cout << "  -> managed type, isManaged=1, device=" << attr.device << "\n";
-  cudaFree(mptr);
-
-  // 4. Unregistered host pointer
-  std::cout << "Testing unregistered host pointer...\n";
-  int hostVal = 42;
-  err = cudaPointerGetAttributes(&attr, &hostVal);
-  if (err != cudaSuccess) {
-    std::cerr << "FAIL: cudaPointerGetAttributes failed for host ptr (err=" << err << ")\n";
-    return 1;
-  }
-  if (attr.memoryType != cudaMemoryTypeHost) {
-    std::cerr << "FAIL: Expected cudaMemoryTypeHost (" << cudaMemoryTypeHost
-              << "), got " << attr.memoryType << "\n";
-    return 1;
-  }
-  if (attr.devicePointer != nullptr) {
-    std::cerr << "FAIL: Expected devicePointer=nullptr for host ptr\n";
-    return 1;
-  }
-  if (attr.hostPointer != &hostVal) {
-    std::cerr << "FAIL: hostPointer mismatch\n";
-    return 1;
-  }
-  std::cout << "  -> host type, devicePointer=nullptr\n";
-
-  std::cout << "[PASS] cudaPointerGetAttributes works correctly!\n";
-  return 0;
+    attributes();
+    pageLocked();
+    printf("%s: pointer attributes and page-locked memory\n", failures ? "FAILED" : "[PASS]");
+    return failures != 0;
 }

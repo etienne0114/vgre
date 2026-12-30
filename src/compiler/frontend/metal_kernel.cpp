@@ -450,6 +450,8 @@ bool MetalKernel::launch(const Extent& grid, const Extent& block, void* const* a
             std::vector<uint8_t> bytes;
             if (!core::TextureManager::instance().snapshotTexture(handle, tex, bytes))
                 return decline("texture argument " + which + " is not a known texture");
+            if (!tex.plain())
+                return decline("a texture with per-dimension address modes, per-channel borders or biased mip levels runs on the CPU tiers");
             if (tex.desc.elementType == TextureElementType::FLOAT64)
                 return decline("a double texture runs on the CPU tiers (Metal has no double)");
             if (bytes.empty() || tex.width == 0) return decline("an empty texture runs on the CPU tiers");

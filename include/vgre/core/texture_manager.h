@@ -33,6 +33,15 @@ enum class TextureElementType : uint8_t {
   UINT32
 };
 
+inline size_t elementTypeBytes(TextureElementType t) {
+  switch (t) {
+  case TextureElementType::FLOAT64: return 8;
+  case TextureElementType::FP16: case TextureElementType::INT16: case TextureElementType::UINT16: return 2;
+  case TextureElementType::INT8: case TextureElementType::UINT8: return 1;
+  default: return 4;
+  }
+}
+
 // ── Texture descriptor ─────────────────────────────────────────────────────
 struct TextureDescriptor {
   TextureAddressMode addressMode = TextureAddressMode::CLAMP;
@@ -46,6 +55,35 @@ struct TextureDescriptor {
   // SRGB gamma decoding: when true, UINT8/UINT16 texels are decoded from
   // sRGB (gamma ≈ 2.2) to linear light before filtering (CU_TRSF_SRGB).
   bool srgbDecode = false;
+  // 8- and 16-bit integers read as numbers in [0, 1] or [-1, 1] (cudaReadModeNormalizedFloat).
+  bool normalizedRead = false;
+
+  // addressMode and borderColor hold for every dimension and channel, unless these say
+  // otherwise: the modes of y and z, the border of channels 1 to 3.
+  bool perDimension = false;
+  TextureAddressMode addressYZ[2] = {TextureAddressMode::CLAMP, TextureAddressMode::CLAMP};
+  bool perChannelBorder = false;
+  float borderRest[3] = {0.0f, 0.0f, 0.0f};
+
+  // Mipmapped textures: the level read is the one asked for plus the bias, within the
+  // clamp; between two levels it blends them (LINEAR) or takes the nearer one (POINT).
+  bool mipLinear = true;
+  float mipBias = 0.0f;
+  float mipMin = 0.0f;
+  float mipMax = 1.0e30f;
+
+  TextureAddressMode address(int dim) const {
+    return dim > 0 && perDimension ? addressYZ[dim - 1] : addressMode;
+  }
+  float border(unsigned channel) const {
+    return channel > 0 && channel < 4 && perChannelBorder ? borderRest[channel - 1] : borderColor;
+  }
+  // One address mode for all dimensions and one border for all channels.
+  bool uniform() const {
+    return (!perDimension || (addressYZ[0] == addressMode && addressYZ[1] == addressMode)) &&
+           (!perChannelBorder || (borderRest[0] == borderColor && borderRest[1] == borderColor && borderRest[2] == borderColor));
+  }
+  bool plainMips() const { return mipLinear && mipBias == 0.0f && mipMin <= 0.0f && mipMax >= 1.0e6f; }
 };
 
 // ── Resource view descriptor ───────────────────────────────────────────────
@@ -59,6 +97,25 @@ struct ResourceViewDescriptor {
   unsigned int lastMipmapLevel = 0;
   unsigned int firstLayer = 0;
   unsigned int lastLayer = 0;
+  unsigned int channels = 1;
+};
+
+// ── Arrays (cudaArray_t, cudaMipmappedArray_t) ─────────────────────────────
+// The bytes behind an array: its own, or part of memory imported from elsewhere. Mip
+// levels, texture objects and copies in flight share them.
+struct ArrayStorage {
+  std::vector<uint8_t> owned;
+  uint8_t *data = nullptr;
+  size_t bytes = 0;
+  std::shared_ptr<void> external;   // keeps imported memory mapped
+};
+
+struct MipLevel {
+  size_t offset = 0;                // from the first byte of the layer
+  size_t width = 0, height = 0, depth = 0;
+};
+struct MipChain {
+  std::vector<MipLevel> levels;     // levels[0].offset is 0
 };
 
 // ── Texture object ─────────────────────────────────────────────────────────
@@ -75,6 +132,16 @@ struct TextureObject {
   unsigned int layers = 1;    // Number of layers for array textures
   unsigned int mips = 1;      // Number of mipmap levels
   TextureDescriptor desc;
+  size_t rowPitch = 0;        // Bytes from row to row (0: rows are adjacent)
+  size_t layerStride = 0;     // Bytes from layer to layer (0: layers are adjacent)
+  std::shared_ptr<const MipChain> chain;        // where the levels are, if there are several
+  std::shared_ptr<const ArrayStorage> storage;  // a texture over an array keeps its bytes
+
+  size_t rowBytes() const { return rowPitch ? rowPitch : width * elementSize; }
+  size_t layerBytes() const { return layerStride ? layerStride : rowBytes() * height * depth; }
+  // Sampled as the GPU code generators do: one address mode, one border, and mip levels (if
+  // it has several) with neither bias nor clamp.
+  bool plain() const { return desc.uniform() && (mips <= 1 || desc.plainMips()); }
 };
 
 // ── Surface object ─────────────────────────────────────────────────────────
@@ -87,6 +154,25 @@ struct SurfaceObject {
   size_t height = 0;
   size_t elementSize = 0;
   TextureElementType elementType = TextureElementType::FLOAT32;
+  size_t depth = 1;           // 3-D surfaces
+  unsigned int layers = 1;    // layered surfaces
+  size_t layerStride = 0;     // Bytes from layer to layer (0: layers are adjacent)
+  std::shared_ptr<const ArrayStorage> storage;
+};
+
+// ── A pitched copy, in bytes ───────────────────────────────────────────────
+// What every 2-D, 3-D and array copy of the runtime and driver APIs comes down to: `depth`
+// slices of `height` rows of `width` bytes. It owns what it needs to run later, on a
+// stream or in a graph.
+struct PitchedCopy {
+  const uint8_t *src = nullptr;
+  uint8_t *dst = nullptr;
+  size_t srcPitch = 0, srcSlice = 0, dstPitch = 0, dstSlice = 0;
+  size_t width = 0, height = 0, depth = 0;
+  std::shared_ptr<const ArrayStorage> srcStorage, dstStorage;
+
+  size_t bytes() const { return width * height * depth; }
+  void run() const;           // brings back what a GPU holds of the source, then copies
 };
 
 // ── Texture Manager ────────────────────────────────────────────────────────
@@ -101,7 +187,7 @@ public:
   VGREResult createTexture(TextureId &outId, const void *data, size_t width,
                            size_t height, size_t elementSize,
                            const TextureDescriptor &desc,
-                           unsigned int layers = 1);
+                           unsigned int layers = 1, size_t rowPitch = 0);
 
   // Create a view of an existing texture with a different format/size/offset
   VGREResult createTextureView(TextureId &outId, TextureId baseTextureId,
@@ -114,6 +200,8 @@ public:
   VGREResult createSurface(SurfaceId &outId, void *data, size_t width,
                            size_t height, size_t elementSize,
                            TextureElementType elementType = TextureElementType::FLOAT32);
+  // A surface over an array (every slice or layer of it).
+  VGREResult createArraySurface(SurfaceId &outId, TextureId array);
   VGREResult destroySurface(SurfaceId id);
 
   // ── Texture fetch operations ─────────────────────────────────────────────
@@ -130,7 +218,6 @@ public:
   // lod=0.0 samples the base level; lod=1.0 samples level 1; fractional
   // values blend between adjacent levels (trilinear filtering).
   // Falls back to bilinear on level 0 when the texture is not mipmapped.
-  // Only float32 mip data is supported (matches generateMipmaps()).
   float tex2DLod(TextureId id, float x, float y, float lod) const;
 
   // 3D floating-point fetch with optional trilinear interpolation (like tex3D)
@@ -159,6 +246,9 @@ public:
     size_t   depth    = 0;
     unsigned channels = 1; // 1 for scalar; 2/3/4 for packed float2/float3/float4
     bool     normalized = false; // coordinates in [0, 1)
+    unsigned layers = 1;
+    unsigned levels = 1;
+    unsigned maxAnisotropy = 1;
   };
   bool getTextureInfo(TextureId id, TextureInfo &out) const;
 
@@ -170,8 +260,9 @@ public:
   bool sample(TextureId id, int dims, bool cube, const float *xyz, int layer, float lod,
               bool integerCoords, double out[4]) const;
   // `tld4`: channel `channel` of the four texels a bilinear fetch at (x, y) would blend,
-  // in the hardware's order: (0,1), (1,1), (1,0), (0,0).
-  bool gather(TextureId id, float x, float y, unsigned channel, double out[4]) const;
+  // in the hardware's order: (0,1), (1,1), (1,0), (0,0). Of a layer (>= 0) of a layered
+  // texture, or of the cubemap face the direction xyz points at.
+  bool gather(TextureId id, bool cube, const float *xyz, int layer, unsigned channel, double out[4]) const;
 
   // Per-channel 2D/1D/3D fetch for PTX tex.*.v2/v4 instructions.
   // channel is zero-based; one the texture does not have reads 0.
@@ -211,23 +302,45 @@ public:
   void *getCudaArrayData(TextureId id);
   const void *getCudaArrayData(TextureId id) const;
 
-  // ── cudaArrayGetInfo support ─────────────────────────────────────────────
+  // ── Arrays, as the CUDA API describes them ───────────────────────────────
   struct ArrayInfo {
-    size_t width       = 0;
-    size_t height      = 0;
-    size_t depth       = 0;
+    size_t width = 0;                // in elements
+    size_t height = 0;               // 0: 1-D
+    size_t depth = 0;                // slices of a 3-D array; 0 otherwise
+    unsigned layers = 0;             // 0: not layered (a cubemap has 6)
+    unsigned levels = 1;             // mip levels
     size_t elementSize = 0;
     TextureElementType elementType = TextureElementType::FLOAT32;
+    bool normalized = false;         // a normalized-integer format: always read as float
+    bool mipmapped = false;          // the handle is a mipmapped array's
+    unsigned flags = 0;              // the creation flags
+    size_t bytes = 0;                // all layers and levels
   };
+  // Creates an array (or a mipmapped one: info.mipmapped, info.levels). Its storage is its
+  // own unless `memory` is given: then it is the `memoryBytes` at `memory`, which `keep`
+  // keeps valid. An array can also be sampled by its own id, with `desc`.
+  VGREResult createArray(TextureId &outId, const ArrayInfo &info, const TextureDescriptor &desc,
+                         void *memory = nullptr, size_t memoryBytes = 0,
+                         std::shared_ptr<void> keep = nullptr);
+  // The array of one level of a mipmapped array: the same bytes; it lives as long.
+  VGREResult arrayLevel(TextureId mipmapped, unsigned int level, TextureId &outId);
   // Returns false if id is not a valid cudaArray.
   bool getCudaArrayInfo(TextureId id, ArrayInfo &out) const;
+  // A texture object over an array: its own object, with its own sampling state. A view
+  // reinterprets the elements or takes some of the layers and levels.
+  VGREResult createArrayTexture(TextureId &outId, TextureId array, const TextureDescriptor &desc,
+                                const ResourceViewDescriptor *view = nullptr);
+  // Where a copy of `width` bytes × `height` rows × `depth` slices (or layers) at byte x,
+  // row y and slice z of an array goes. False if the array is unknown (`known`) or too small.
+  bool arrayRegion(TextureId id, size_t x, size_t y, size_t z, size_t width, size_t height, size_t depth,
+                   uint8_t *&data, size_t &pitch, size_t &slice, std::shared_ptr<const ArrayStorage> &storage,
+                   bool &known) const;
 
   // ── Mipmapped array (cudaMipmappedArray) ────────────────────────────────
   // Allocates a full mip chain for a 2D float32 texture.
   // mipLevels == 0 means auto-generate: floor(log2(max(width, height))) + 1.
   // Level 0 is the full-resolution base; each subsequent level is halved.
-  // The mip chain is stored contiguously in ownedArrays_; level offsets are
-  // stored in mipmapLevelOffsets_ for fast access.
+  // The mip chain is stored contiguously.
   // Sampling via tex2D() uses mip level 0 (CUDA default when no LOD is given).
   // Use tex2DLod() to sample a specific mip level with trilinear blending.
   VGREResult createMipmappedArray(TextureId &outId, size_t width, size_t height,
@@ -257,10 +370,12 @@ public:
 
   // A consistent copy of a texture's descriptor and its texels (width·height·depth
   // elements of elementSize bytes from data + offsetInBytes), for a backend that
-  // samples it elsewhere (the Vulkan tier uploads the bytes). False if unknown or empty.
+  // samples it elsewhere (the Vulkan tier uploads the bytes): rows and layers adjacent, and
+  // integers a normalized read turns into numbers already floats. False if unknown or empty.
   bool snapshotTexture(TextureId id, TextureObject &obj, std::vector<uint8_t> &bytes) const;
   // A mipmapped texture's whole mip chain (every layer's), its level byte offsets and
-  // (layered) per-layer byte stride; false if `id` has no mip chain.
+  // (layered) per-layer byte stride; false if `id` has no mip chain, or its levels are not
+  // blended in the plain way (a bias, a clamp, the nearest level).
   bool snapshotMipChain(TextureId id, std::vector<uint8_t> &bytes, std::vector<size_t> &levelOffsets,
                         size_t &layerStride) const;
   // A surface's descriptor (its data pointer is the writable memory); false if unknown.
@@ -275,22 +390,27 @@ private:
 
   std::unordered_map<TextureId, TextureObject> textures_;
   std::unordered_map<SurfaceId, SurfaceObject> surfaces_;
-  // Backing memory owned by cudaArray / mipmapped-array lifecycle
-  std::unordered_map<TextureId, std::vector<uint8_t>> ownedArrays_;
-  // Per-texture mip-level byte offsets within ownedArrays_ (index 0 = base).
-  std::unordered_map<TextureId, std::vector<size_t>> mipmapLevelOffsets_;
-  // Per-texture byte stride between layers of a mipmapped LAYERED array.
-  std::unordered_map<TextureId, size_t> mipmapLayerStride_;
+  struct ArrayRecord {
+    ArrayInfo info;
+    std::shared_ptr<ArrayStorage> storage;
+    size_t offset = 0;                      // of the first byte in the storage
+    size_t layerStride = 0;
+    std::shared_ptr<const MipChain> chain;  // one entry per level
+    std::vector<TextureId> levelArrays;     // of a mipmapped array, created on demand
+    TextureId parent = 0;                   // of a level's array: the mipmapped array
+  };
+  std::unordered_map<TextureId, ArrayRecord> arrays_;
+  static TextureObject arrayTexture(const ArrayRecord &array, const TextureDescriptor &desc);
   mutable std::recursive_mutex mutex_;
   TextureId nextTextureId_ = 1;
   SurfaceId nextSurfaceId_ = 1;
 
   // ── Helpers ─────────────────────────────────────────────────────────────
-  double readElementValue(const TextureObject &tex,
-                          size_t linearIndex) const;
-  double sampleTexel(const TextureObject &tex, int x, int y, int z) const;
-  // Channel `channel` of an element, 0 past its last one.
-  double readChannel(const TextureObject &tex, size_t linearIndex, unsigned channel) const;
+  double readElementValue(const TextureObject &tex, size_t linearIndex) const;
+  // Texel (x, y, z) of layer `layer` of the base level, with the address modes applied.
+  double sampleTexel(const TextureObject &tex, int x, int y, int z, int layer = 0) const;
+  // Channel `channel` of the element at `elem`, as the descriptor reads it; 0 past its last.
+  static double readChannel(const TextureObject &tex, const uint8_t *elem, unsigned channel);
   // Bilinear/point sample of layer `layer` at pixel-space (sx,sy). Shared by the
   // layered and cubemap fetches (the backing data is layer-major, layer × H × W).
   float  sampleLayer2D(const TextureObject &tex, float sx, float sy, int layer) const;

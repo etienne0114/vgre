@@ -1160,37 +1160,53 @@ uint64_t texelBits(double v, Ty ty) { return tyFloat(ty) ? fromDouble(v, ty) : t
 
 void PtxInterpreter::texture(Thread& t, int tid, const PtxOp& op) {
     auto& TM = ::vgre::core::TextureManager::instance();
-    const uint64_t handle = value(t, tid, op.base) + (uint64_t)op.off;
+    uint64_t handle = value(t, tid, op.base) + (uint64_t)op.off;
+    if (op.base.kind == Operand::Variable) {   // a .texref or .surfref: what is bound to it
+        std::memcpy(&handle, (const void*)(uintptr_t)handle, sizeof handle);
+        if (!handle) return fault(t, "a texture or surface reference nothing is bound to");
+    }
     auto set = [&](size_t i, uint64_t v) {
         if (i < op.d.size() && op.d[i].kind == Operand::Reg) t.regs[t.regBase + (size_t)op.d[i].slot] = v;
     };
     if (op.op == Op::Txq) {
         ::vgre::core::TextureManager::TextureInfo info;
         if (!TM.getTextureInfo(handle, info)) return fault(t, "query of an unknown texture");
-        if (op.mode > 2) return fault(t, "unsupported texture query");
-        return set(0, op.mode == 0 ? info.width : op.mode == 1 ? info.height : info.depth);
+        switch (op.mode) {
+        case 0: return set(0, info.width);
+        case 1: return set(0, info.height);
+        case 2: return set(0, info.depth);
+        case 5: return set(0, info.normalized);
+        case 6: return set(0, info.layers);
+        case 7: return set(0, info.levels);
+        default: return fault(t, "unsupported texture query");
+        }
     }
     if (op.op == Op::Suq || op.op == Op::Suld || op.op == Op::Sust) {
         ::vgre::core::SurfaceObject s;
         if (!TM.surfaceObject(handle, s) || !s.data) return fault(t, "unknown surface");
         if (op.op == Op::Suq) {
-            if (op.mode > 2) return fault(t, "unsupported surface query");
-            return set(0, op.mode == 0 ? s.width : op.mode == 1 ? std::max<size_t>(s.height, 1) : 1);
+            if (op.mode > 2 && op.mode != 6) return fault(t, "unsupported surface query");
+            return set(0, op.mode == 0 ? s.width : op.mode == 1 ? std::max<size_t>(s.height, 1) : op.mode == 2 ? s.depth : s.layers);
         }
-        if (op.dims == 3 || (op.flags & kArray)) return fault(t, "unsupported surface geometry");
         // x counts bytes
         const size_t bytes = (size_t)tyBytes(op.ty), n = op.op == Op::Suld ? op.d.size() : op.s.size() - op.coords;
-        int64_t x = (int32_t)value(t, tid, op.s[0]), y = op.dims > 1 ? (int32_t)value(t, tid, op.s[1]) : 0;
+        size_t c = 0;
+        int64_t layer = (op.flags & kArray) ? (int32_t)value(t, tid, op.s[c++]) : 0;
+        auto coordinate = [&](int dim) { return op.dims > dim ? (int64_t)(int32_t)value(t, tid, op.s[c + (size_t)dim]) : 0; };
+        int64_t x = coordinate(0), y = coordinate(1), z = coordinate(2);
+        const int64_t slices = (int64_t)std::max<size_t>(s.depth, 1), layers = (int64_t)std::max(s.layers, 1u);
         const int64_t row = (int64_t)(s.width * s.elementSize), rows = (int64_t)std::max<size_t>(s.height, 1), size = (int64_t)(bytes * n);
-        const bool in = x >= 0 && x + size <= row && y >= 0 && y < rows;
+        const bool in = x >= 0 && x + size <= row && y >= 0 && y < rows && z >= 0 && z < slices && layer >= 0 && layer < layers;
         if (!in) {
             if (op.flags & kTrapMode) return fault(t, "surface access out of bounds");
             if (op.flags & kZeroMode) { for (size_t i = 0; i < op.d.size(); ++i) set(i, 0); return; }
             if (size > row) return fault(t, "surface access wider than the surface");
             x = std::max<int64_t>(0, std::min(x, row - size));
             y = std::max<int64_t>(0, std::min(y, rows - 1));
+            z = std::max<int64_t>(0, std::min(z, slices - 1));
+            layer = std::max<int64_t>(0, std::min(layer, layers - 1));
         }
-        uint8_t* p = static_cast<uint8_t*>(s.data) + y * row + x;
+        uint8_t* p = static_cast<uint8_t*>(s.data) + layer * (int64_t)(s.layerStride ? s.layerStride : (size_t)(row * rows * slices)) + (z * rows + y) * row + x;
         for (size_t i = 0; i < n; ++i, p += bytes) {
             uint64_t v = 0;
             if (op.op == Op::Suld) { std::memcpy(&v, p, bytes); set(i, registerValue(v, op.ty)); }
@@ -1211,10 +1227,7 @@ void PtxInterpreter::texture(Thread& t, int tid, const PtxOp& op) {
     const size_t extra = op.coords;                                  // operands after the coordinates
     double out[4] = {0, 0, 0, 0};
     if (op.op == Op::Tld4) {                                         // one channel of the 4 texels linear filtering would read
-        if (op.dims != 2 || (op.flags & kArray)) return fault(t, "unsupported gather geometry");
-        ::vgre::core::TextureManager::TextureInfo info;
-        if (!TM.getTextureInfo(handle, info)) return fault(t, "unknown texture");
-        if (!TM.gather(handle, xyz[0], xyz[1], op.mode, out)) return fault(t, "unknown texture");
+        if (!TM.gather(handle, (op.flags & kCube) != 0, xyz, layer, op.mode, out)) return fault(t, "unknown texture");
         for (size_t i = 0; i < 4; ++i) set(i, texelBits(out[i], op.ty));
         return;
     }
@@ -1224,15 +1237,34 @@ void PtxInterpreter::texture(Thread& t, int tid, const PtxOp& op) {
         ::vgre::core::TextureManager::TextureInfo info;
         if (!TM.getTextureInfo(handle, info)) return fault(t, "unknown texture");
         const double size[3] = {(double)info.width, (double)info.height, (double)info.depth};
-        double longest = 0;
+        double longest = 0, shortest = 0, along[2] = {0, 0};
         const size_t per = (op.s.size() - extra) / 2;
         for (size_t g = 0; g < 2; ++g) {
-            double sum = 0;
+            double sum = 0, texels[3] = {0, 0, 0};
             for (size_t i = 0; i < per && i < (size_t)op.dims; ++i) {
                 const double step = asF32(value(t, tid, op.s[extra + g * per + i])) * (info.normalized ? size[i] : 1.0);
                 sum += step * step;
+                texels[i] = step;
             }
-            longest = std::max(longest, std::sqrt(sum));
+            shortest = g ? std::min(longest, std::sqrt(sum)) : 0;
+            if (std::sqrt(sum) >= longest) { longest = std::sqrt(sum); along[0] = texels[0]; along[1] = texels[1]; }
+        }
+        // anisotropic: the pixel's footprint is longer than wide, so fetches along it, each as
+        // wide as the short side, are averaged
+        if (info.maxAnisotropy > 1 && op.dims == 2 && !(op.flags & kCube) && longest > 1 && longest > shortest) {
+            const double ratio = std::min(longest / std::max(shortest, 1.0), (double)info.maxAnisotropy);
+            const int n = (int)std::ceil(ratio);
+            const float level = (float)std::log2(std::max(longest / ratio, 1.0));
+            double total[4] = {0, 0, 0, 0};
+            for (int i = 0; i < n; ++i) {
+                const double at = (i + 0.5) / n - 0.5;
+                float p[3] = {xyz[0], xyz[1], 0};
+                for (int d = 0; d < 2; ++d) p[d] += (float)(at * along[d] / (info.normalized ? size[d] : 1.0));
+                if (!TM.sample(handle, 2, false, p, layer, level, false, out)) return fault(t, "unknown texture");
+                for (int k = 0; k < 4; ++k) total[k] += out[k];
+            }
+            for (size_t i = 0; i < 4; ++i) set(i, texelBits(total[i] / n, op.ty));
+            return;
         }
         lod = longest > 1 ? (float)std::log2(longest) : 0;
     }

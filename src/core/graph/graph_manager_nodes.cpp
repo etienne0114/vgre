@@ -149,7 +149,7 @@ vgre::VGREResult GraphManager::addMemcpyNodeWithDeps(
 
 vgre::VGREResult GraphManager::addMemcpyNodeWithDepsOut(
     GraphId id, void *dst, void *src, size_t count, int kind,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId) {
+    const std::vector<uint64_t> &deps, uint64_t &outNodeId, const GraphCopy &pitched) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = graphs_.find(id);
   if (it == graphs_.end())
@@ -169,6 +169,7 @@ vgre::VGREResult GraphManager::addMemcpyNodeWithDepsOut(
   node.src = src;
   node.count = count;
   node.kind = kind;
+  node.pitched = pitched;
 
   outNodeId = node.nodeId;
   it->second->nodes.push_back(std::move(node));
@@ -328,7 +329,8 @@ vgre::VGREResult GraphManager::updateKernelNodeArgs(
 
 vgre::VGREResult GraphManager::updateMemcpyNode(GraphId id, uint64_t nodeId,
                                                 void *dst, void *src,
-                                                size_t count, int kind) {
+                                                size_t count, int kind,
+                                                const GraphCopy &pitched) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   auto it = graphs_.find(id);
   if (it == graphs_.end())
@@ -353,6 +355,7 @@ vgre::VGREResult GraphManager::updateMemcpyNode(GraphId id, uint64_t nodeId,
   node->src = src;
   node->count = count;
   node->kind = kind;
+  node->pitched = pitched;
   return vgre::VGREResult::SUCCESS;
 }
 

@@ -339,7 +339,14 @@ kernel.
   optional accelerator. Blocks are distributed across cores; NUMA-aware placement where the OS
   exposes it.
 - **Textures/surfaces:** `TextureManager` implements the CUDA sampling model (filtering,
-  addressing, layered, cubemap, mipmapped LOD) shared by every tier.
+  addressing, layered, cubemap, mipmapped LOD) shared by every tier. An array is a record over
+  shared storage: its own memory or part of an imported mapping. Mip levels, texture and surface
+  objects and copies in flight share that storage, so freeing the array leaves them valid.
+- **Pitched copies:** every 2-D, 3-D and array copy of the runtime and driver APIs is resolved by
+  `CUDAInterceptor::resolveCopy` into a `core::PitchedCopy`, checked against the arrays and
+  allocations it touches, which then runs at once, on a stream or as a graph node.
+- **Imported memory:** `os::SharedMemory` maps a file descriptor or Win32 handle;
+  `MemoryManager::adopt` makes the mapping device memory until it is freed.
 - **Device printf:** `common/device_printf` formats CUDA `printf` calls from any tier with C
   semantics and writes each call atomically (redirectable with `setDevicePrintfSink`).
 

@@ -1075,7 +1075,8 @@ VGREResult RuntimeEngine::streamCopyAttributes(StreamId dst, StreamId src) {
   return VGREResult::SUCCESS;
 }
 
-VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind) {
+VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind,
+                                              const GraphCopy &pitched) {
   stream = resolveStream(stream);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
@@ -1112,7 +1113,7 @@ VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const 
 
   uint64_t nodeId = 0;
   auto r = graphManager_->addMemcpyNodeWithDepsOut(
-      it->second, dst, const_cast<void*>(src), count, vkind, deps, nodeId);
+      it->second, dst, const_cast<void*>(src), count, vkind, deps, nodeId, pitched);
   if (r == VGREResult::SUCCESS) {
     lastCapturedNodeId_[stream] = nodeId;
   }
@@ -1232,12 +1233,12 @@ VGREResult RuntimeEngine::graphAddKernelNode(
 
 VGREResult RuntimeEngine::graphAddMemcpyNode(
     GraphId graph, void *dst, void *src, size_t count, int kind,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId) {
+    const std::vector<uint64_t> &deps, uint64_t &outNodeId, const GraphCopy &pitched) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || !graphManager_)
     return VGREResult::ERR_NOT_INITIALIZED;
   return graphManager_->addMemcpyNodeWithDepsOut(graph, dst, src, count, kind,
-                                                 deps, outNodeId);
+                                                 deps, outNodeId, pitched);
 }
 
 VGREResult RuntimeEngine::graphAddConditionalNode(

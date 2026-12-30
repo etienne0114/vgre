@@ -17,6 +17,7 @@ TextureManager::~TextureManager() {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   textures_.clear();
   surfaces_.clear();
+  arrays_.clear();
 }
 
 // ── Address mode helper ────────────────────────────────────────────────────
@@ -72,8 +73,8 @@ VGREResult TextureManager::createTexture(TextureId &outId, const void *data,
                                          size_t width, size_t height,
                                          size_t elementSize,
                                          const TextureDescriptor &desc,
-                                         unsigned int layers) {
-  if (!data || width == 0 || elementSize == 0)
+                                         unsigned int layers, size_t rowPitch) {
+  if (!data || width == 0 || elementSize == 0 || (rowPitch && rowPitch < width * elementSize))
     return VGREResult::ERR_INVALID_VALUE;
 
   std::lock_guard<std::recursive_mutex> lock(mutex_);
@@ -86,6 +87,7 @@ VGREResult TextureManager::createTexture(TextureId &outId, const void *data,
   tex.depth = 1;  
   tex.elementSize = elementSize;
   tex.layers = layers;
+  tex.rowPitch = rowPitch;
   tex.desc = desc;
 
   textures_[tex.id] = tex;
@@ -111,19 +113,12 @@ VGREResult TextureManager::createTextureView(TextureId &outId,
     return VGREResult::ERR_INVALID_VALUE;
   }
 
+  // an array knows its layers and levels
+  if (arrays_.count(baseTextureId) && viewDesc.offsetInBytes == 0)
+    return createArrayTexture(outId, baseTextureId, texDesc, &viewDesc);
+
   const auto &base = it->second;
-  size_t elementSize = 0;
-  switch (viewDesc.format) {
-    case TextureElementType::FLOAT32:
-    case TextureElementType::INT32:
-    case TextureElementType::UINT32: elementSize = 4; break;
-    case TextureElementType::FLOAT64: elementSize = 8; break;
-    case TextureElementType::FP16:
-    case TextureElementType::INT16:
-    case TextureElementType::UINT16: elementSize = 2; break;
-    case TextureElementType::INT8:
-    case TextureElementType::UINT8: elementSize = 1; break;
-  }
+  const size_t elementSize = elementTypeBytes(viewDesc.format) * viewDesc.channels;
 
   // Calculate layer offset: each layer occupies width×height×depth×elementSize bytes.
   size_t layerStride = base.width * base.height * base.depth * base.elementSize;
@@ -152,6 +147,8 @@ VGREResult TextureManager::createTextureView(TextureId &outId,
   view.height = (viewDesc.height == 0) ? base.height : viewDesc.height;
   view.depth = (viewDesc.depth == 0) ? base.depth : viewDesc.depth;
   view.elementSize = elementSize;
+  view.rowPitch = base.rowPitch;
+  view.storage = base.storage;
   view.layers = (viewDesc.lastLayer >= viewDesc.firstLayer) ? (viewDesc.lastLayer - viewDesc.firstLayer + 1) : 1;
   view.mips = (viewDesc.lastMipmapLevel >= viewDesc.firstMipmapLevel) ? (viewDesc.lastMipmapLevel - viewDesc.firstMipmapLevel + 1) : 1;
   view.desc = texDesc;
@@ -214,6 +211,26 @@ VGREResult TextureManager::createSurface(SurfaceId &outId, void *data,
                                       std::to_string(elementSize) + " bytes/element, type=" +
                                       std::to_string(static_cast<int>(elementType)) + ")");
 
+  return VGREResult::SUCCESS;
+}
+
+VGREResult TextureManager::createArraySurface(SurfaceId &outId, TextureId arrayId) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  auto it = arrays_.find(arrayId);
+  if (it == arrays_.end() || it->second.info.mipmapped) return VGREResult::ERR_INVALID_VALUE;
+  const ArrayRecord &array = it->second;
+  SurfaceObject surf;
+  outId = surf.id = nextSurfaceId_++;
+  surf.data = array.storage->data + array.offset;
+  surf.width = array.info.width;
+  surf.height = std::max<size_t>(array.info.height, 1);
+  surf.depth = std::max<size_t>(array.info.depth, 1);
+  surf.layers = std::max(array.info.layers, 1u);
+  surf.layerStride = array.layerStride;
+  surf.elementSize = array.info.elementSize;
+  surf.elementType = array.info.elementType;
+  surf.storage = array.storage;
+  surfaces_[surf.id] = std::move(surf);
   return VGREResult::SUCCESS;
 }
 

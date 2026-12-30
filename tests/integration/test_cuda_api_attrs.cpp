@@ -171,12 +171,9 @@ void test_cuda_api_attributes() {
   err = cuda.hostAlloc(&hostPtr, 1024, 0);
   (void)err;
   assert(err == cudaSuccess && hostPtr != nullptr);
-  err = cuda.hostRegister(hostPtr, 1024, 0);
-  (void)err;
-  assert(err == cudaSuccess);
-  err = cuda.hostUnregister(hostPtr);
-  (void)err;
-  assert(err == cudaSuccess);
+  // it is page-locked already
+  assert(cuda.hostRegister(hostPtr, 1024, 0) == cudaErrorHostMemoryAlreadyRegistered);
+  assert(cuda.hostUnregister(hostPtr) == cudaErrorHostMemoryNotRegistered);
   err = cuda.freeHost(hostPtr);
   (void)err;
   assert(err == cudaSuccess);

@@ -4,6 +4,7 @@
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/common/error_codes.h"
 #include "vgre/common/types.h"
+#include "vgre/core/texture_manager.h"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -37,6 +38,13 @@ enum class GraphCondType : uint8_t {
     SWITCH = 2,  // Condition returns int [0..N); selects one of N child subgraphs
 };
 
+// A MEMCPY node that is more than one run of bytes (2-D, 3-D, or of an array): the copy to
+// run, and the API's description of it, which the node's parameter queries return.
+struct GraphCopy {
+  std::shared_ptr<const PitchedCopy> copy;
+  std::vector<uint8_t> params;
+};
+
 struct GraphNode {
   GraphNodeType type;
   uint64_t nodeId = 0;
@@ -61,6 +69,7 @@ struct GraphNode {
   void *src = nullptr;
   size_t count = 0;
   int kind = VGRE_MEMCPY_HOST_TO_DEVICE;
+  GraphCopy pitched;        // set: what the node copies (dst, src and count only describe it)
 
   // Conditional node data
   // condFn(condCtx) returns non-zero to execute / continue body, zero to skip/stop.
@@ -187,7 +196,8 @@ public:
   vgre::VGREResult addMemcpyNodeWithDepsOut(GraphId id, void *dst, void *src,
                                            size_t count, int kind,
                                            const std::vector<uint64_t> &deps,
-                                           uint64_t &outNodeId);
+                                           uint64_t &outNodeId,
+                                           const GraphCopy &pitched = {});
 
   vgre::VGREResult addConditionalNode(GraphId id, int (*condFn)(void *),
                                       void *condCtx, GraphId bodyGraphId,
@@ -283,7 +293,8 @@ public:
 
   vgre::VGREResult getMemcpyNodeParams(GraphId id, uint64_t nodeId,
                                        void *&outDst, void *&outSrc,
-                                       size_t &outCount, int &outKind) const;
+                                       size_t &outCount, int &outKind,
+                                       std::vector<uint8_t> *outParams = nullptr) const;
 
   vgre::VGREResult getMemsetNodeParams(GraphId id, uint64_t nodeId,
                                        void *&outDst, int &outValue,
@@ -302,7 +313,8 @@ public:
 
   vgre::VGREResult execMemcpyNodeSetParams(GraphExecId execId, uint64_t nodeId,
                                            void *dst, void *src,
-                                           size_t count, int kind);
+                                           size_t count, int kind,
+                                           const GraphCopy &pitched = {});
 
   vgre::VGREResult execMemsetNodeSetParams(GraphExecId execId, uint64_t nodeId,
                                            void *dst, int value,
@@ -349,7 +361,8 @@ public:
                                         void **args,
                                         const std::vector<ArgType> &argTypes);
   vgre::VGREResult updateMemcpyNode(GraphId id, uint64_t nodeId, void *dst,
-                                    void *src, size_t count, int kind);
+                                    void *src, size_t count, int kind,
+                                    const GraphCopy &pitched = {});
   vgre::VGREResult updateMemsetNodeInGraph(GraphId id, uint64_t nodeId,
                                            void *dst, int value, size_t pitch,
                                            size_t width, size_t height, size_t depth);

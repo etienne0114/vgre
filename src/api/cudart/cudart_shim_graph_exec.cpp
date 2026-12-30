@@ -108,16 +108,7 @@ cudaError_t cudaGraphExecMemcpyNodeSetParams(
     if (!pNodeParams) return cudaErrorInvalidValue;
     if (!RE().isInitialized()) return cudaErrorNotInitialized;
 
-    size_t count = pNodeParams->extent.width
-                   * std::max<size_t>(1, pNodeParams->extent.height)
-                   * std::max<size_t>(1, pNodeParams->extent.depth);
-    return RE().graphExecMemcpyNodeSetParams(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        pNodeParams->dstPtr.ptr,
-        pNodeParams->srcPtr.ptr,
-        count,
-        static_cast<int>(pNodeParams->kind))
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    return CUDAInterceptor::instance().graphExecMemcpyNodeSetParams(graphExec, node, pNodeParams);
 }
 
 cudaError_t cudaGraphExecMemsetNodeSetParams(
