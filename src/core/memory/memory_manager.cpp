@@ -913,7 +913,9 @@ VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
                                    DeviceId deviceId) {
   if (size == 0)
     return VGREResult::ERR_INVALID_VALUE;
-  constexpr size_t ALIGN = 64;
+  // cudaMalloc's documented guarantee: aligned to at least 256 bytes (libraries such as
+  // cuSPARSE reject workspace buffers that are not 128-byte aligned)
+  constexpr size_t ALIGN = 256;
   size_t alignedSize = (size + ALIGN - 1) & ~(ALIGN - 1);
 
   // Memory pressure backoff: for large allocations (> 1 MB) check system free

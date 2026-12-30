@@ -68,7 +68,7 @@ static std::vector<std::string> splitParams(std::string p) {
 //    APIs) keep VGRE_HOST_ACCESS();
 //  - so do calls taking a handle that holds device pointers (cuSPARSE's generic-API
 //    descriptors — not its SpGEMM / SpSV / SpSM algorithm descriptors, whose state VGRE
-//    keeps in host vectors and flags (cusparse_state.h, SpGEMMState), cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
+//    keeps in host vectors (cusparse_generic.cpp), cuDNN dropout / RNN / attention / backend / fused-op descriptors, cublasLt
 //    descriptors, NCCL communicators, cufftXt descriptors — unless an operand macro below
 //    names them);
 //  - and every pointer parameter must point to plain values (numbers, complex, half; void

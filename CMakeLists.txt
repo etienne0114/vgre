@@ -1264,12 +1264,9 @@ set(_VGRE_CUDART_SOURCES
     src/api/cufft/cufft_core.cpp
     src/api/cufft/cufft_plan.cpp
     src/api/cufft/cufft_xt.cpp
-    src/api/cusparse/cusparse_core.cpp
-    src/api/cusparse/cusparse_format.cpp
-    src/api/cusparse/cusparse_triangular.cpp
-    src/api/cusparse/cusparse_factorization.cpp
-    src/api/cusparse/cusparse_spvec.cpp
-    src/api/cusparse/sparse_view.cpp
+    src/api/cusparse/cusparse_descr.cpp
+    src/api/cusparse/cusparse_generic.cpp
+    src/api/cusparse/cusparse_legacy.cpp
     src/api/cusolver/cusolver_dn.cpp
     src/api/cusolver/cusolver_dn_api.cpp
     src/api/cusolver/cusolver_sp.cpp

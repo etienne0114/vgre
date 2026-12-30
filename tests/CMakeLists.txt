@@ -656,15 +656,9 @@ add_executable(test_cusolver_sp_lowlevel api/test_cusolver_sp_lowlevel.cpp)
 target_link_libraries(test_cusolver_sp_lowlevel PRIVATE vgre_cudart)
 add_test(NAME CusolverSparseLowLevel COMMAND test_cusolver_sp_lowlevel)
 
-add_executable(test_cusparse api/test_cusparse.cpp)
-target_link_libraries(test_cusparse PRIVATE vgre_cudart)
-add_test(NAME CuSPARSEFunctional COMMAND test_cusparse)
-
-add_executable(test_sparse_view api/test_sparse_view.cpp)
-target_link_libraries(test_sparse_view PRIVATE vgre)
-target_include_directories(test_sparse_view PRIVATE ${CMAKE_SOURCE_DIR}/src/api/cusparse)
-add_test(NAME SparseViewConversions COMMAND test_sparse_view)
-set_tests_properties(SparseViewConversions PROPERTIES TIMEOUT 30)
+add_executable(test_cusparse_api api/test_cusparse_api.cpp)
+target_link_libraries(test_cusparse_api PRIVATE vgre_cudart)
+add_test(NAME CuSPARSE COMMAND test_cusparse_api)
 
 if(VGRE_ENABLE_JIT)  # JIT-only test (uses vgre_jit_* runtime intrinsics)
     add_executable(test_ptx_translate api/test_ptx_translate.cpp)
@@ -2059,13 +2053,7 @@ add_executable(test_hgemm_batched api/test_hgemm_batched.cpp)
 target_link_libraries(test_hgemm_batched PRIVATE vgre_cudart)
 add_test(NAME HgemmBatched COMMAND test_hgemm_batched)
 
-add_executable(test_cusparse_spsm_sddmm api/test_cusparse_spsm_sddmm.cpp)
-target_link_libraries(test_cusparse_spsm_sddmm PRIVATE vgre_cudart)
-add_test(NAME CuSPARSESpSMSDDMM COMMAND test_cusparse_spsm_sddmm)
 
-add_executable(test_cusparse_spvec api/test_cusparse_spvec.cpp)
-target_link_libraries(test_cusparse_spvec PRIVATE vgre_cudart)
-add_test(NAME CuSPARSESpVec COMMAND test_cusparse_spvec)
 
 add_executable(test_cudnn_spatial_tf api/test_cudnn_spatial_tf.cpp)
 target_link_libraries(test_cudnn_spatial_tf PRIVATE vgre)

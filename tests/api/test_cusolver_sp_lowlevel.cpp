@@ -287,10 +287,10 @@ template <class T> void testLu() {
             CHECK(same, "%s lu extract in each descriptor's base", tn<T>());
             cusparseMatDescr_t bad = nullptr;
             cusparseCreateMatDescr(&bad);
-            cusparseSetMatIndexBase(bad, static_cast<cusparseIndexBase_t>(7));
-            CHECK(luExt(P2.data(), Q2.data(), D0, lv2.data(), lp2.data(), li2.data(), bad, uv2.data(), up2.data(), ui2.data(), info, buf.data()) ==
-                      CUSOLVER_STATUS_INVALID_VALUE,
-                  "%s lu extract with base 7", tn<T>());
+            // cuSPARSE refuses an index base other than 0 / 1, so a descriptor never has one
+            CHECK(cusparseSetMatIndexBase(bad, static_cast<cusparseIndexBase_t>(7)) == CUSPARSE_STATUS_INVALID_VALUE &&
+                      cusparseGetMatIndexBase(bad) == CUSPARSE_INDEX_BASE_ZERO,
+                  "%s base 7 refused", tn<T>());
             cusparseDestroyMatDescr(bad);
         }
         double e = 0, sc = 0;
