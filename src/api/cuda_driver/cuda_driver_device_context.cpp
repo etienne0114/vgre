@@ -105,14 +105,25 @@ CUresult cuDeviceGetAttribute(int *pi, int attrib, CUdevice dev) {
   case 44:    // CAN_TEX2D_GATHER
   case 92: case 93: case 94:      // CAN_USE_STREAM_MEM_OPS, 64_BIT_STREAM_MEM_OPS, STREAM_WAIT_VALUE_NOR of the first version
   case 102:   // VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED
+#if defined(_WIN32)
+  case 104:   // HANDLE_TYPE_WIN32_HANDLE
+#else
+  case 103:   // HANDLE_TYPE_POSIX_FILE_DESCRIPTOR
+#endif
   case 122:   // CAN_USE_64_BIT_STREAM_MEM_OPS
   case 123:   // CAN_USE_STREAM_WAIT_VALUE_NOR
+  case 132:   // MULTICAST
     own = 1;
     break;
-  case 103: case 104: case 105:   // HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, WIN32, WIN32_KMT: exports are for this process
+#if defined(_WIN32)
+  case 103:   // HANDLE_TYPE_POSIX_FILE_DESCRIPTOR
+#else
+  case 104:   // HANDLE_TYPE_WIN32_HANDLE
+#endif
+  case 105:                       // HANDLE_TYPE_WIN32_KMT_HANDLE
   case 107: case 110:             // GENERIC_COMPRESSION, GPU_DIRECT_RDMA_WITH_CUDA_VMM
   case 124: case 127: case 128:   // DMA_BUF, TENSOR_MAP_ACCESS, HANDLE_TYPE_FABRIC
-  case 129: case 132:             // UNIFIED_FUNCTION_POINTERS, MULTICAST
+  case 129:                       // UNIFIED_FUNCTION_POINTERS
   case 136: case 137:             // MEM_DECOMPRESS_ALGORITHM_MASK, _MAXIMUM_LENGTH
     own = 0;
     break;

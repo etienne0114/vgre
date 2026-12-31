@@ -2179,9 +2179,10 @@ add_test(NAME InputValidation COMMAND test_input_validation)
 
 # CUDA Virtual Memory unit tests (QUEUE-13)
 add_executable(test_virtual_memory unit/test_virtual_memory.cpp)
-target_link_libraries(test_virtual_memory PRIVATE vgre)
+target_link_libraries(test_virtual_memory PRIVATE vgre_cudart)
 add_test(NAME VirtualMemory COMMAND test_virtual_memory)
-set_tests_properties(VirtualMemory PROPERTIES TIMEOUT 30)
+set_tests_properties(VirtualMemory PROPERTIES TIMEOUT 60
+    ENVIRONMENT "VGRE_VIRTUAL_DEVICE_COUNT=2")
 
 # TCP reconnect decorrelated jitter backoff (QUEUE-16)
 add_executable(test_reconnect_backoff unit/test_reconnect_backoff.cpp)

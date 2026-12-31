@@ -169,9 +169,9 @@ void RuntimeEngine::runGraph(const GraphOps &ops, MemoryManager &mm) {
       continue;   // records its own profile
     case GraphNodeType::MEMCPY:
       if (node.pitched.copy) node.pitched.copy->run();
-      else if (node.kind == VGRE_MEMCPY_HOST_TO_DEVICE) mm.copyHostToDevice(node.dst, node.src, node.count);
-      else if (node.kind == VGRE_MEMCPY_DEVICE_TO_HOST) mm.copyDeviceToHost(node.dst, node.src, node.count);
-      else mm.copyDeviceToDevice(node.dst, node.src, node.count);
+      else if (node.kind == VGRE_MEMCPY_HOST_TO_DEVICE) memoryManagerForHandle(node.dst).copyHostToDevice(node.dst, node.src, node.count);
+      else if (node.kind == VGRE_MEMCPY_DEVICE_TO_HOST) memoryManagerForHandle(node.src).copyDeviceToHost(node.dst, node.src, node.count);
+      else memoryManagerForHandle(node.dst).copyDeviceToDevice(node.dst, node.src, node.count, &memoryManagerForHandle(node.src));
       continue;   // so do copies
     case GraphNodeType::MEMSET:
       bytes = fill(node);

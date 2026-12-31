@@ -30,6 +30,15 @@ namespace core {
 class ShmManager;
 namespace uvm { class DiskBackedLRU; }  // P3-20 eviction policy (page_evictor.h)
 
+// ── A mapping of virtual memory management (cuMemMap) ──────────────────────
+struct Mapping {
+  unsigned access = 0;      // what its pages allow: 0 nothing, 1 reading, 3 writing too
+  bool host = false;        // the physical memory is the host's
+  bool aliased = false;     // the same memory is, or may be, mapped elsewhere too
+  int handleTypes = 0;      // the physical memory can be exported as
+  uint64_t physical = 0;    // a number for the physical memory
+};
+
 // ── Allocation record ──────────────────────────────────────────────────────
 struct Allocation {
   void *ptr = nullptr;
@@ -50,6 +59,9 @@ struct Allocation {
 
   // Memory that came from elsewhere and goes back when this does.
   std::shared_ptr<void> imported;
+
+  // Set for a mapping: cudaFree does not free it, and copies may run on into the next one.
+  std::shared_ptr<const Mapping> mapping;
 
   // Different for every allocation the process makes.
   uint64_t serial = 0;
@@ -260,6 +272,20 @@ public:
   // is freed. It is not counted against the device's own.
   VGREResult adopt(std::shared_ptr<void> imported, size_t size, DeviceId deviceId);
 
+  // Virtual memory management. `charge` counts physical memory as used, or returns false if there
+  // is not that much; a mapping, new or changed, is device memory until it is removed.
+  bool charge(size_t bytes);
+  void refund(size_t bytes);
+  void setMapping(void *ptr, size_t size, DeviceId deviceId, const Mapping &mapping);
+  void removeMapping(void *ptr);
+
+  // The memory a multicast address stands for, one pointer for each device that bound some there;
+  // false if it is no such address. Null until a program binds memory to a multicast object.
+  using MulticastLookup = bool (*)(const void *address, size_t bytes, std::vector<void *> &targets);
+  static inline std::atomic<MulticastLookup> multicastLookup{nullptr};
+  // Set once there was a mapping: device memory may be there without being accessible.
+  static inline std::atomic<bool> protectsPages{false};
+
   // Makes the allocation `ptr` points into memory that another process can map: its pages become
   // those of a shared segment, at the same address and with the same contents. The device must be
   // idle. ERR_INVALID_VALUE for managed and imported memory, ERR_NOT_SUPPORTED on Windows.
@@ -284,8 +310,9 @@ public:
   // Transfers
   VGREResult copyHostToDevice(MemoryHandle dst, const void *src, size_t bytes);
   VGREResult copyDeviceToHost(void *dst, MemoryHandle src, size_t bytes);
+  // `source`: the manager of the memory `src` points into, if it is another device's.
   VGREResult copyDeviceToDevice(MemoryHandle dst, MemoryHandle src,
-                                size_t bytes);
+                                size_t bytes, MemoryManager *source = nullptr);
 
   // Queries
   size_t getTotalMemory() const;
@@ -306,6 +333,14 @@ public:
   // base address and size. False when no allocation contains `ptr`.
   bool findAllocationRange(const void *ptr, void *&outBase, size_t &outSize) const;
   bool findAllocation(const void *ptr, Allocation &out) const;
+  // How many bytes from `ptr` on may be read (or written): to the end of its allocation, or of the
+  // last of the accessible mappings that follow each other. 0 if there is no such memory.
+  size_t accessibleBytes(const void *ptr, bool write) const;
+  // The memory a GPU has to hold for a kernel that is given `ptr`: its allocation, or all the
+  // mappings next to each other. False if a GPU could not keep them apart from others' views.
+  bool findKernelRange(const void *ptr, void *&outBase, size_t &outSize) const;
+  // Whether a GPU may keep the allocation at `base` between launches.
+  bool mayStayOnDevice(const void *base) const;
 
   // UVM Residency for Dashboard
   void getPageResidency(uint8_t outMap[1024]) const;
@@ -430,6 +465,7 @@ private:
   // Must be called with mutex_ held.
   std::unordered_map<MemoryHandle, Allocation>::iterator
   findAllocationForPtr(void* ptr, size_t& outOffset);
+  size_t accessibleBytesLocked(const void *ptr, bool write) const;
 
   size_t poolSize_;
   std::atomic<size_t> usedMemory_{0};

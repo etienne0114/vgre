@@ -243,6 +243,51 @@ $end:
 }
 )";
 
+// Two 16-bit floats in a register: the first source of cvt is the upper one, the first predicate
+// of setp is of the lower one.
+static const char* kHalves = R"(
+.version 7.8
+.target sm_90
+.address_size 64
+.visible .entry halves(.param .u64 out)
+{
+	.reg .pred %p<3>;
+	.reg .b32 %r<16>;
+	.reg .f32 %f<5>;
+	.reg .b64 %rd<2>;
+	ld.param.u64 %rd1, [out];
+	mov.f32 %f1, 0f3FC00000;
+	mov.f32 %f2, 0fC0000000;
+	mov.f32 %f3, 0f40000000;
+	mov.f32 %f4, 0f40400000;
+	cvt.rn.bf16x2.f32 %r1, %f1, %f2;
+	cvt.rn.bf16x2.f32 %r2, %f3, %f4;
+	mov.b32 %r3, 1065369472;
+	st.global.b32 [%rd1], %r1;
+	add.rn.bf16x2 %r4, %r1, %r2;
+	st.global.b32 [%rd1+4], %r4;
+	mul.rn.bf16x2 %r5, %r1, %r2;
+	st.global.b32 [%rd1+8], %r5;
+	fma.rn.bf16x2 %r6, %r1, %r2, %r1;
+	st.global.b32 [%rd1+12], %r6;
+	setp.gt.bf16x2 %p1|%p2, %r1, %r3;
+	selp.b32 %r7, 1, 0, %p1;
+	selp.b32 %r8, 2, 0, %p2;
+	or.b32 %r9, %r7, %r8;
+	st.global.b32 [%rd1+16], %r9;
+	cvt.rn.relu.f16x2.f32 %r10, %f1, %f2;
+	st.global.b32 [%rd1+20], %r10;
+	cvt.rn.f16x2.f32 %r11, %f1, %f2;
+	add.rn.f16x2 %r12, %r11, %r11;
+	st.global.b32 [%rd1+24], %r12;
+	min.bf16x2 %r13, %r1, %r3;
+	st.global.b32 [%rd1+28], %r13;
+	neg.bf16x2 %r14, %r1;
+	st.global.b32 [%rd1+32], %r14;
+	ret;
+}
+)";
+
 static CUresult launch(CUmodule mod, const char* name, int threads, void** params, void** extra = nullptr, CUstream stream = nullptr) {
     CUfunction fn = nullptr;
     const CUresult r = cuModuleGetFunction(&fn, mod, name);
@@ -334,6 +379,33 @@ static void features() {
     if (b) cuModuleUnload(b);
 }
 
+static void packedHalves() {
+    CUmodule mod = nullptr;
+    check("the packed-half module loads", cuModuleLoadData(&mod, kHalves) == 0);
+    if (!mod) return;
+    uint32_t out[9] = {};
+    uint32_t* p = out;
+    void* args[] = {&p};
+    const bool ran = launch(mod, "halves", 1, args) == 0;
+    check("cvt packs two floats", ran && out[0] == 0x3fc0c000u);
+    check("add, mul and fma of bf16x2", ran && out[1] == 0x40603f80u && out[2] == 0x4040c0c0u && out[3] == 0x4090c100u);
+    check("setp compares each half", ran && out[4] == 2);
+    check("cvt.relu and add of f16x2", ran && out[5] == 0x3e000000u && out[6] == 0x4200c400u);
+    check("min and neg of bf16x2", ran && out[7] == 0x3f80c000u && out[8] == 0xbfc04000u);
+    cuModuleUnload(mod);
+
+    // A type the interpreter does not have must not run as another one.
+    const char* const types[][2] = {{"cvt.rn.bf16x2.f32 %r1", "cvt.rn.satfinite.e4m3x2.f32 %r1"}, {"mov.b32 %r3", "mov.b128 %r3"}};
+    for (const auto& t : types) {
+        std::string unknown = kHalves;
+        unknown.replace(unknown.find(t[0]), std::strlen(t[0]), t[1]);
+        mod = nullptr;
+        const bool loaded = cuModuleLoadData(&mod, unknown.c_str()) == 0;
+        check(t[1], !loaded || launch(mod, "halves", 1, args) != 0);
+        if (loaded) cuModuleUnload(mod);
+    }
+}
+
 int main() {
     assert(cuInit(0) == 0);
     CUmodule mod = nullptr;
@@ -358,5 +430,6 @@ int main() {
     assert(cuModuleGetFunction(&missing, mod, "no_such_kernel") != 0);
     std::printf("PASS: raw PTX module executes on the PTX interpreter\n");
     features();
+    packedHalves();
     return failures ? 1 : 0;
 }

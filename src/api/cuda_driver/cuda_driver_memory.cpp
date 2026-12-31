@@ -3,6 +3,7 @@
 #include "vgre/core/device_residency.h"
 #include "cuda_driver_internal.h"
 #include "vgre/common/platform.h"
+#include "vgre/core/memory_manager.h"
 #include <cstdint>
 #include <cstring>
 
@@ -152,8 +153,10 @@ CUresult pointerAttribute(void *data, int attribute, void *ptr, const PointerInf
     put(data, host ? ptr : nullptr);
     return !info || host ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
   case kP2PTokens:     return CUDA_ERROR_NOT_SUPPORTED;   // for a Linux driver of NVIDIA's
-  case kBufferId:
-  case kMemoryBlockId: put(data, info ? static_cast<unsigned long long>(info->serial) : 0ull); break;
+  case kBufferId:      put(data, info ? static_cast<unsigned long long>(info->serial) : 0ull); break;
+  case kMemoryBlockId:   // of the physical memory
+    put(data, !info ? 0ull : static_cast<unsigned long long>(info->mapping ? info->mapping->physical : info->serial));
+    break;
   case kDeviceOrdinal: put(data, info ? info->device : -2); break;
   case kRangeStart:
   case kMappingBase:   put(data, info ? info->base : nullptr); break;
@@ -161,9 +164,10 @@ CUresult pointerAttribute(void *data, int attribute, void *ptr, const PointerInf
   case kMappingSize:   put(data, info ? info->size : size_t{0}); break;
   case kMempool:       put(data, info ? info->pool : nullptr); break;
   case kAllowedHandleTypes:
-    put(data, info && info->pool ? static_cast<unsigned long long>(info->pool->props.handleTypes) : 0ull);
+    put(data, info && info->pool ? static_cast<unsigned long long>(info->pool->props.handleTypes)
+              : info && info->mapping ? static_cast<unsigned long long>(info->mapping->handleTypes) : 0ull);
     break;
-  case kAccessFlags:   put(data, info ? 3u : 0u); break;  // read and write
+  case kAccessFlags:   put(data, !info ? 0u : info->mapping ? info->mapping->access : 3u); break;  // 1: read, 3: and write
   case kSyncMemops:    return number(true);               // synchronous copies always are
   case kIsManaged:     return number(info && info->managed);
   case kMapped:        return number(true);
@@ -173,7 +177,7 @@ CUresult pointerAttribute(void *data, int attribute, void *ptr, const PointerInf
 #if defined(_WIN32)
     return number(false);
 #else
-    return number(info && !info->host && !info->managed && !info->imported && !info->pool);
+    return number(info && !info->host && !info->managed && !info->imported && !info->pool && !info->mapping);
 #endif
   default: return CUDA_ERROR_INVALID_VALUE;
   }

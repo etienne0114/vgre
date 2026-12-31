@@ -184,10 +184,8 @@ cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
                 count);
     break;
   case cudaMemcpyDeviceToDevice:
-    r = eng.memoryManagerForHandle(const_cast<MemoryHandle>(src))
-            .copyDeviceToDevice(
-                dst, const_cast<MemoryHandle>(static_cast<const void *>(src)),
-                count);
+    r = eng.memoryManagerForHandle(dst).copyDeviceToDevice(dst, const_cast<void *>(src), count,
+                                                           &eng.memoryManagerForHandle(const_cast<void *>(src)));
     break;
   case cudaMemcpyHostToHost:
     core::residency::hostRange(src, count, false);
@@ -247,8 +245,11 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
 
 bool CUDAInterceptor::onDevice(const void *ptr, size_t bytes) {
   PointerInfo info;
-  return pointerInfo(ptr, info) &&
-         bytes <= info.size - static_cast<size_t>(static_cast<const uint8_t *>(ptr) - static_cast<const uint8_t *>(info.base));
+  if (!pointerInfo(ptr, info)) return false;
+  if (info.mapping)   // what cannot be accessed is an error the copy will find
+    return bytes <= std::max(info.size, core::RuntimeEngine::instance().memoryManagerForHandle(const_cast<void *>(ptr))
+                                            .accessibleBytes(ptr, false));
+  return bytes <= info.size - static_cast<size_t>(static_cast<const uint8_t *>(ptr) - static_cast<const uint8_t *>(info.base));
 }
 
 std::shared_ptr<uint8_t> CUDAInterceptor::stagingMemory(size_t bytes) {
@@ -333,12 +334,10 @@ cudaError_t CUDAInterceptor::resolveCopy(const CopySide &dst, const CopySide &sr
     slice = pitch * rows;
     data = static_cast<uint8_t *>(s.ptr) + s.z * slice + s.y * pitch + s.x;
     // the allocation has to hold it all
-    void *base = nullptr;
-    size_t bytes = 0;
-    if (core::RuntimeEngine::instance().memoryManagerForHandle(data).findAllocationRange(data, base, bytes)) {
-      const size_t at = static_cast<size_t>(data - static_cast<uint8_t *>(base));
+    const auto &memory = core::RuntimeEngine::instance().memoryManagerForHandle(data);
+    if (memory.isValidHandle(data)) {
       const size_t span = (depth - 1) * slice + (height - 1) * pitch + width;
-      if (span > bytes - at) return cudaErrorInvalidValue;
+      if (span > memory.accessibleBytes(data, &s == &dst)) return cudaErrorInvalidValue;
     } else if (s.device) {
       PinnedMemory pinned;      // page-locked host memory is a device address too
       if (!pinnedMemory(data, pinned, (depth - 1) * slice + (height - 1) * pitch + width)) return cudaErrorInvalidValue;
@@ -498,9 +497,9 @@ cudaError_t CUDAInterceptor::memcpyPeer(void *dst, int dstDevice,
     return cudaErrorInvalidDevice;
 
   if (auto err = legacyTurn()) return err;
-  auto& mm = engine.getMemoryManager();
+  auto& mm = engine.memoryManagerForHandle(dst);
   // P2P: copy data and then advise the memory manager about the destination device.
-  VGREResult r = mm.copyDeviceToDevice(dst, const_cast<void*>(src), count);
+  VGREResult r = mm.copyDeviceToDevice(dst, const_cast<void*>(src), count, &engine.memoryManagerForHandle(const_cast<void*>(src)));
   if (r != VGREResult::SUCCESS) return convertResult(r);
   // cudaMemAdviseSetPreferredLocation = 3 (matches CUDA enum value).
   if (dstDevice != srcDevice)
@@ -538,12 +537,10 @@ cudaError_t CUDAInterceptor::fill(const Fill &f, bool async, cudaStream_t stream
     return cudaErrorInvalidValue;
 
   // The memory may be of any device, and page-locked host memory is a device address too.
-  void *base = nullptr;
-  size_t size = 0;
   PinnedMemory pinned;
-  if (core::RuntimeEngine::instance().memoryManagerForHandle(f.ptr).findAllocationRange(f.ptr, base, size)) {
-    if (bytes > size - static_cast<size_t>(static_cast<uint8_t *>(f.ptr) - static_cast<uint8_t *>(base)))
-      return cudaErrorInvalidValue;
+  const auto &memory = core::RuntimeEngine::instance().memoryManagerForHandle(f.ptr);
+  if (memory.isValidHandle(f.ptr)) {
+    if (bytes > memory.accessibleBytes(f.ptr, true)) return cudaErrorInvalidValue;
   } else if (!pinnedMemory(f.ptr, pinned, bytes)) {
     return cudaErrorInvalidValue;
   }
@@ -1045,6 +1042,8 @@ bool CUDAInterceptor::pointerInfo(const void *ptr, PointerInfo &out) {
   auto *p = const_cast<void *>(ptr);
   if (core::RuntimeEngine::instance().memoryManagerForHandle(p).findAllocation(p, a)) {
     out = {a.ptr, a.requested ? a.requested : a.size, static_cast<int>(a.deviceId), false, a.isManaged, a.imported != nullptr, a.serial, nullptr, memPoolOf(a.ptr)};
+    out.mapping = a.mapping;
+    if (a.mapping) out.host = a.mapping->host;
     std::lock_guard<std::mutex> lock(contextMutex_);
     const auto owner = contextMemory_.find(a.ptr);
     if (owner != contextMemory_.end()) out.context = owner->second;

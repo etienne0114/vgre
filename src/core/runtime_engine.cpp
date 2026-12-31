@@ -962,6 +962,13 @@ MemoryManager &RuntimeEngine::getMemoryManager() {
   return currentMemoryManager();
 }
 
+MemoryManager &RuntimeEngine::getMemoryManager(DeviceId device) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (!initialized_ || device < 0 || device >= static_cast<DeviceId>(deviceMemManagers_.size()))
+    throw VGREException(VGREResult::ERR_NOT_INITIALIZED, "No such device");
+  return *deviceMemManagers_[static_cast<size_t>(device)];
+}
+
 Scheduler &RuntimeEngine::getScheduler() {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (!initialized_ || deviceSchedulers_.empty()) {

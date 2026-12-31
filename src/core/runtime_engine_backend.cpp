@@ -423,11 +423,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     // launches; managed memory must stay readable by the host after a synchronize, so it never does.
     auto residentOk = [this](const void *base) {
         for (const auto &mm : deviceMemManagers_) {
-            size_t n = 0;
-            bool managed = false;
-            DeviceId dev = 0;
-            unsigned int flags = 0;
-            if (mm && mm->getPointerAttributes(const_cast<void *>(base), n, managed, dev, flags)) return !managed;
+            if (mm && mm->mayStayOnDevice(base)) return true;
         }
         return false;
     };
@@ -438,7 +434,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             for (const auto &mm : deviceMemManagers_) {
                 void *b = nullptr;
                 size_t n = 0;
-                if (mm && mm->findAllocationRange(p, b, n)) { base = b; bytes = n; return true; }
+                if (mm && mm->findKernelRange(p, b, n)) { base = b; bytes = n; return true; }
             }
             return false;
         };
@@ -466,7 +462,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
             for (const auto &mm : deviceMemManagers_) {
                 void *b = nullptr;
                 size_t n = 0;
-                if (mm && mm->findAllocationRange(p, b, n)) { base = b; bytes = n; return true; }
+                if (mm && mm->findKernelRange(p, b, n)) { base = b; bytes = n; return true; }
             }
             return false;
         };

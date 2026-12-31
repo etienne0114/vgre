@@ -4,6 +4,29 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-31 — Virtual memory management, multicast and packed halves
+
+`cuMemMap` gave addresses nothing could use: no copy or fill took them, and two mappings of one
+allocation did not share its bytes. Checked by `VirtualMemory` on two virtual devices and by
+`PtxModuleExec`, whose packed-half kernel follows what NVIDIA's `ptxas` makes of it.
+
+- **Virtual memory.** Physical memory is an object of the operating system that every mapping
+  shows, so aliases share their bytes. The calls take NVIDIA's structs, with 2 MiB granularity.
+  A mapping has no access until `cuMemSetAccess` gives it; copies respect that and run on
+  from one mapping into the next. Memory stays until its last handle and mapping are gone, and
+  counts against the device.
+- **Sharing.** `cuMemExportToShareableHandle` gives a file descriptor (a `HANDLE` on Windows) that
+  another process can import.
+- **Multicast objects** (`cuMulticast*`) and the PTX instructions `multimem.ld_reduce`, `.st` and
+  `.red`.
+- **Copies between devices** failed with an invalid-value error: `cudaMemcpy` device to device, in
+  the default direction, and `cudaMemcpyPeer`. They work, with or without peer access.
+- **PTX.** `f16x2` and `bf16x2` arithmetic ran as 64-bit integer arithmetic, and `setp` compared
+  the pairs as integers. Both work on halves now, as do `cvt` into a pair and `cvt.relu`. A type
+  the interpreter does not know is an error; it was read as another type.
+- Not supported, and reported so: tile pools, RDMA handles, hardware decompression, export of
+  multicast objects, `cuMemGetHandleForAddressRange`.
+
 ## 2026-12-31 — Every call in its place on its stream
 
 Library calls overtook the work queued on their stream, and the null stream synchronized with

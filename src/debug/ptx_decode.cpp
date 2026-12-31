@@ -49,7 +49,7 @@ const std::map<std::string, Op>& opcodes() {
         {"ret", Op::Ret}, {"exit", Op::Exit}, {"trap", Op::Trap}, {"brkpt", Op::Nop}, {"bra", Op::Bra}, {"call", Op::Call},
         {"shfl", Op::Shfl}, {"vote", Op::Vote}, {"redux", Op::Redux}, {"match", Op::Match}, {"activemask", Op::ActiveMask},
         {"membar", Op::Fence}, {"fence", Op::Fence}, {"mov", Op::Mov}, {"isspacep", Op::Isspacep},
-        {"ld", Op::Ld}, {"ldu", Op::Ld}, {"st", Op::St}, {"atom", Op::Atom}, {"red", Op::Atom}, {"alloca", Op::Alloca},
+        {"ld", Op::Ld}, {"ldu", Op::Ld}, {"st", Op::St}, {"atom", Op::Atom}, {"red", Op::Atom}, {"multimem", Op::Multimem}, {"alloca", Op::Alloca},
         {"stacksave", Op::StackSave}, {"stackrestore", Op::StackRestore},
         {"add", Op::Add}, {"addc", Op::Add}, {"sub", Op::Sub}, {"subc", Op::Sub}, {"mul", Op::Mul}, {"mad", Op::Mad},
         {"madc", Op::Mad}, {"fma", Op::Mad}, {"mul24", Op::Mul24}, {"mad24", Op::Mad24}, {"div", Op::Div}, {"rem", Op::Rem},
@@ -576,11 +576,26 @@ struct Decoder {
         return true;
     }
 
+    // b128, u4, f16x4, e4m3x2, …: a type by its form, whether or not it is one we know.
+    static bool typeLike(const std::string& s) {
+        size_t p = 0;
+        const auto digits = [&] { const size_t from = p; while (p < s.size() && std::isdigit((unsigned char)s[p])) ++p; return p > from; };
+        if (s.compare(0, 2, "bf") == 0) p = 2;
+        else if (!s.empty() && std::strchr("busfe", s[0])) p = 1;
+        else return false;
+        if (!digits()) return false;
+        if (s[0] == 'e' && (p >= s.size() || s[p++] != 'm' || !digits())) return false;
+        return p == s.size() || (s[p++] == 'x' && digits() && p == s.size());
+    }
+
     bool instruction(PtxInstr& ins, PtxOp& op) {
         const std::vector<std::string> parts = splitDots(ins.op);
         const std::string& m = parts[0];
         std::vector<Ty> types;
-        for (size_t i = 1; i < parts.size(); ++i) if (ptxType(parts[i]) != Ty::None) types.push_back(ptxType(parts[i]));
+        for (size_t i = 1; i < parts.size(); ++i) {
+            if (ptxType(parts[i]) != Ty::None) types.push_back(ptxType(parts[i]));
+            else if (typeLike(parts[i])) return fail("unsupported type '." + parts[i] + "' (" + ins.text + ")");
+        }
         if (!types.empty()) op.ty = types.back();
         const std::vector<std::string>& a = ins.args;
         auto need = [&](size_t n) { return a.size() >= n || fail("'" + ins.text + "' lacks operands"); };
@@ -687,6 +702,21 @@ struct Decoder {
             for (size_t i = at + 1; i < a.size(); ++i) { Operand o; if (!operand(a[i], op.ty, o)) return false; op.s.push_back(o); }
             return true;
         }
+        case Op::Multimem: {
+            // multimem.(ld_reduce|st|red)[.semantics][.scope][.op][.vec].type
+            const bool load = has(parts, "ld_reduce"), store = has(parts, "st");
+            static const std::pair<const char*, Rmw> k[] = {{"add", Rmw::Add}, {"min", Rmw::Min}, {"max", Rmw::Max},
+                {"and", Rmw::And}, {"or", Rmw::Or}, {"xor", Rmw::Xor}};
+            bool found = store;
+            for (const auto& e : k) if (has(parts, e.first)) { op.rmw = e.second; found = !store; }
+            const int size = tyBytes(op.ty);
+            const bool bitwise = op.rmw == Rmw::And || op.rmw == Rmw::Or || op.rmw == Rmw::Xor;
+            if (!found || !(load || store || has(parts, "red")) || (size != 4 && size != 8 && !(size == 2 && tyFloat(op.ty))) ||
+                ((tyFloat(op.ty) || tyHalf(op.ty) != Ty::None) && bitwise))
+                return fail("unsupported instruction '" + ins.op + "' (" + ins.text + ")");
+            op.mode = load ? 0 : store ? 1 : 2;
+            return need(2) && memory(a[load ? 1 : 0], op) && operands(a[load ? 0 : 1], op.ty, load ? op.d : op.s);
+        }
         case Op::Set: case Op::Setp: {
             // set[p].cmp[.bool][.ftz].[dT.]sT d[|q], a, b [, [!]c]
             if (parts.size() < 3 || !comparison(parts[1], op.cmp)) return fail("bad comparison '" + ins.op + "'");
@@ -697,6 +727,8 @@ struct Decoder {
             else if (types.size() > 1) op.ty = types[types.size() - 2];
             else if (!tyFloat(op.ty)) op.ty = Ty::B32;
             if (!need(op.boolOp == Bool::None ? 3 : 4)) return false;
+            if (tyBytes(op.ty2) == 4 && op.ty2 > Ty::Pred && (op.op == Op::Set || tyHalf(op.ty2) == Ty::None))
+                return fail("unsupported instruction '" + ins.op + "' (" + ins.text + ")");
             return plain(1, op.ty, op.ty2);
         }
         case Op::Slct:                                               // slct.dT.(s32|f32) d, a, b, c
@@ -706,6 +738,8 @@ struct Decoder {
         case Op::Cvt:
             if (types.size() < 2 || !need(2)) return fail("bad '" + ins.text + "'");
             op.ty = types[types.size() - 2]; op.ty2 = types.back();
+            if (tyHalf(op.ty) != Ty::None ? op.ty2 != Ty::F32 || a.size() != 3 : op.ty > Ty::Pred || op.ty2 > Ty::Pred)
+                return fail("unsupported instruction '" + ins.op + "' (" + ins.text + ")");
             return plain(1, op.ty, op.ty2);
         case Op::Isspacep: return need(2) && plain(1, Ty::Pred, Ty::B64);
         case Op::Testp:
@@ -937,7 +971,7 @@ Ty ptxType(const std::string& n) {
     static const auto* m = new std::unordered_map<std::string, Ty>{
         {"b8", Ty::B8}, {"b16", Ty::B16}, {"b32", Ty::B32}, {"b64", Ty::B64}, {"u8", Ty::U8}, {"u16", Ty::U16}, {"u32", Ty::U32}, {"u64", Ty::U64},
         {"s8", Ty::S8}, {"s16", Ty::S16}, {"s32", Ty::S32}, {"s64", Ty::S64}, {"f16", Ty::F16}, {"bf16", Ty::BF16}, {"f32", Ty::F32}, {"f64", Ty::F64},
-        {"pred", Ty::Pred}, {"f16x2", Ty::F16x2}, {"u16x2", Ty::U16x2}, {"s16x2", Ty::S16x2}};
+        {"pred", Ty::Pred}, {"f16x2", Ty::F16x2}, {"bf16x2", Ty::BF16x2}, {"u16x2", Ty::U16x2}, {"s16x2", Ty::S16x2}};
     const auto it = m->find(n);
     return it == m->end() ? Ty::None : it->second;
 }
@@ -945,7 +979,8 @@ int tyBytes(Ty t) {
     switch (t) {
     case Ty::B8: case Ty::U8: case Ty::S8: case Ty::Pred: return 1;
     case Ty::B16: case Ty::U16: case Ty::S16: case Ty::F16: case Ty::BF16: return 2;
-    case Ty::B32: case Ty::U32: case Ty::S32: case Ty::F32: case Ty::F16x2: case Ty::U16x2: case Ty::S16x2: return 4;
+    case Ty::B32: case Ty::U32: case Ty::S32: case Ty::F32: case Ty::F16x2: case Ty::BF16x2: case Ty::U16x2:
+    case Ty::S16x2: return 4;
     default: return 8;
     }
 }

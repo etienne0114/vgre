@@ -1047,6 +1047,113 @@ VGREResult MemoryManager::adopt(std::shared_ptr<void> imported, size_t size, Dev
   return VGREResult::SUCCESS;
 }
 
+// ── Virtual memory management ───────────────────────────────────────────────
+bool MemoryManager::charge(size_t bytes) {
+  size_t used = usedMemory_.load(std::memory_order_relaxed);
+  do {
+    if (bytes > poolSize_ || used > poolSize_ - bytes) return false;
+  } while (!usedMemory_.compare_exchange_weak(used, used + bytes, std::memory_order_acq_rel));
+  return true;
+}
+
+void MemoryManager::refund(size_t bytes) { usedMemory_.fetch_sub(bytes, std::memory_order_acq_rel); }
+
+void MemoryManager::setMapping(void *ptr, size_t size, DeviceId deviceId, const Mapping &mapping) {
+  {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    Allocation &alloc = allocations_[ptr];
+    if (!alloc.ptr) {
+      alloc.ptr = ptr;
+      alloc.size = size;
+      alloc.inUse = true;
+      alloc.deviceId = deviceId;
+      alloc.serial = nextSerial();
+      allocRange_[static_cast<uint8_t *>(ptr)] = size;
+    }
+    alloc.mapping = std::make_shared<const Mapping>(mapping);
+  }
+  protectsPages.store(true, std::memory_order_relaxed);
+  ::vgre::core::residency::release(ptr, size);   // no GPU copy of earlier memory here survives
+}
+
+void MemoryManager::removeMapping(void *ptr) {
+  size_t size = 0;
+  {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    const auto it = allocations_.find(ptr);
+    if (it == allocations_.end() || !it->second.mapping) return;
+    size = it->second.size;
+    allocRange_.erase(static_cast<uint8_t *>(ptr));
+    allocations_.erase(it);
+  }
+  ::vgre::core::residency::release(ptr, size);
+}
+
+size_t MemoryManager::accessibleBytesLocked(const void *ptr, bool write) const {
+  auto *from = const_cast<uint8_t *>(static_cast<const uint8_t *>(ptr));
+  auto range = allocRange_.upper_bound(from);
+  if (range == allocRange_.begin()) return 0;
+  --range;
+  uint8_t *end = range->first + range->second;
+  if (from >= end) return 0;
+  const auto mapping = [&](uint8_t *base) {
+    const auto it = allocations_.find(base);
+    return it == allocations_.end() ? nullptr : it->second.mapping.get();
+  };
+  const unsigned needed = write ? 3 : 1;
+  const Mapping *m = mapping(range->first);
+  if (!m) return static_cast<size_t>(end - from);
+  if ((m->access & needed) != needed) return 0;
+  for (++range; range != allocRange_.end() && range->first == end; ++range) {
+    m = mapping(range->first);
+    if (!m || (m->access & needed) != needed) break;
+    end += range->second;
+  }
+  return static_cast<size_t>(end - from);
+}
+
+size_t MemoryManager::accessibleBytes(const void *ptr, bool write) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  return accessibleBytesLocked(ptr, write);
+}
+
+bool MemoryManager::findKernelRange(const void *ptr, void *&outBase, size_t &outSize) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  auto *target = const_cast<uint8_t *>(static_cast<const uint8_t *>(ptr));
+  auto first = allocRange_.upper_bound(target);
+  if (first == allocRange_.begin()) return false;
+  --first;
+  if (target >= first->first + first->second) return false;
+  const auto mapping = [&](uint8_t *base) {
+    const auto it = allocations_.find(base);
+    return it == allocations_.end() ? nullptr : it->second.mapping.get();
+  };
+  const auto usable = [](const Mapping *m) { return m && m->access == 3 && !m->aliased; };
+  auto last = first;
+  if (const Mapping *m = mapping(first->first)) {
+    if (!usable(m)) return false;
+    while (first != allocRange_.begin()) {
+      const auto before = std::prev(first);
+      if (before->first + before->second != first->first || !mapping(before->first)) break;
+      if (!usable(mapping(before->first))) return false;
+      first = before;
+    }
+    for (auto after = std::next(last); after != allocRange_.end() && last->first + last->second == after->first; ++after) {
+      if (!mapping(after->first)) break;
+      if (!usable(mapping(after->first))) return false;
+      last = after;
+    }
+  }
+  outBase = first->first;
+  outSize = static_cast<size_t>(last->first + last->second - first->first);
+  return true;
+}
+
+bool MemoryManager::mayStayOnDevice(const void *base) const {
+  Allocation a;
+  return findAllocation(base, a) && !a.isManaged && !a.mapping;
+}
+
 VGREResult MemoryManager::exportAllocation(const void *ptr, void *&outBase, size_t &outSize, std::string &outSegment) {
 #if defined(_WIN32)
   (void)ptr; (void)outBase; (void)outSize; (void)outSegment;
@@ -1059,7 +1166,7 @@ VGREResult MemoryManager::exportAllocation(const void *ptr, void *&outBase, size
   --range;
   if (target >= range->first + range->second) return VGREResult::ERR_INVALID_VALUE;
   auto it = allocations_.find(range->first);
-  if (it == allocations_.end() || it->second.isManaged || it->second.imported) return VGREResult::ERR_INVALID_VALUE;
+  if (it == allocations_.end() || it->second.isManaged || it->second.imported || it->second.mapping) return VGREResult::ERR_INVALID_VALUE;
   Allocation &alloc = it->second;
   if (!alloc.exported) {
     static std::atomic<uint64_t> next{1};
@@ -1101,7 +1208,7 @@ VGREResult MemoryManager::free(MemoryHandle handle) {
 
   std::unique_lock<std::shared_mutex> lock(mutex_);
   auto it = allocations_.find(handle);
-  if (it == allocations_.end())
+  if (it == allocations_.end() || it->second.mapping)   // cuMemUnmap's to take away
     return VGREResult::ERR_INVALID_VALUE;
 
   void* ptr = it->second.ptr;

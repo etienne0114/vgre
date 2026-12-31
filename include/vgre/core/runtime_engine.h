@@ -295,6 +295,7 @@ public:
 
   // Access sub-systems
   MemoryManager &getMemoryManager();
+  MemoryManager &getMemoryManager(DeviceId device);
   // Returns the MemoryManager of the device that actually owns `handle`,
   // regardless of the calling thread's current device.  CUDA pointer operations
   // (cudaFree, cudaMemcpy, …) work on a pointer no matter which device is

@@ -307,7 +307,7 @@ int vgre_free(void *ptr) {
     return s;
   auto &engine = vgre::core::RuntimeEngine::instance();
   engine.waitDevices();   // a kernel may still use it
-  auto r = engine.getMemoryManager().free(ptr);
+  auto r = engine.memoryManagerForHandle(ptr).free(ptr);
   return to_status(r);
 }
 
@@ -317,19 +317,20 @@ int vgre_memcpy(void *dst, const void *src, size_t count, int direction) {
   if (int s = require_initialized(); s != VGRE_SUCCESS)
     return s;
 
-  vgre::core::RuntimeEngine::instance().getScheduler().waitTurn(0);
-  auto &mm = vgre::core::RuntimeEngine::instance().getMemoryManager();
+  auto &engine = vgre::core::RuntimeEngine::instance();
+  engine.getScheduler().waitTurn(0);
   vgre::VGREResult r;
 
   switch (direction) {
   case VGRE_MEMCPY_HOST_TO_DEVICE:
-    r = mm.copyHostToDevice(dst, src, count);
+    r = engine.memoryManagerForHandle(dst).copyHostToDevice(dst, src, count);
     break;
   case VGRE_MEMCPY_DEVICE_TO_HOST:
-    r = mm.copyDeviceToHost(dst, const_cast<void *>(src), count);
+    r = engine.memoryManagerForHandle(const_cast<void *>(src)).copyDeviceToHost(dst, const_cast<void *>(src), count);
     break;
   case VGRE_MEMCPY_DEVICE_TO_DEVICE:
-    r = mm.copyDeviceToDevice(dst, const_cast<void *>(src), count);
+    r = engine.memoryManagerForHandle(dst).copyDeviceToDevice(dst, const_cast<void *>(src), count,
+                                                              &engine.memoryManagerForHandle(const_cast<void *>(src)));
     break;
   default:
     return VGRE_ERROR_INVALID_VALUE;

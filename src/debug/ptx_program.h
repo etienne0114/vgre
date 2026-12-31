@@ -17,16 +17,17 @@ namespace vgre {
 namespace debug {
 
 enum class Ty : uint8_t { None, B8, B16, B32, B64, U8, U16, U32, U64, S8, S16, S32, S64,
-                          F16, BF16, F32, F64, Pred, F16x2, U16x2, S16x2 };
+                          F16, BF16, F32, F64, Pred, F16x2, BF16x2, U16x2, S16x2 };
 Ty ptxType(const std::string& name);
 int tyBytes(Ty t);
 inline bool tyFloat(Ty t) { return t == Ty::F16 || t == Ty::BF16 || t == Ty::F32 || t == Ty::F64; }
+inline Ty tyHalf(Ty t) { return t == Ty::F16x2 ? Ty::F16 : t == Ty::BF16x2 ? Ty::BF16 : Ty::None; }   // of a packed pair
 inline bool tySigned(Ty t) { return t == Ty::S8 || t == Ty::S16 || t == Ty::S32 || t == Ty::S64; }
 
 enum class Op : uint8_t {
     Nop, Ret, Exit, Trap, Bra, BrxIdx, Call,
     BarSync, BarWarp, BarRed, Fence, Shfl, Vote, Redux, Match, ActiveMask,
-    Mov, CvtaShared, CvtaLocal, Isspacep, Ld, St, Atom, Alloca, StackSave, StackRestore,
+    Mov, CvtaShared, CvtaLocal, Isspacep, Ld, St, Atom, Multimem, Alloca, StackSave, StackRestore,
     Add, Sub, Mul, Mad, Mul24, Mad24, Div, Rem, Min, Max, Sad, Neg, Abs,
     Popc, Clz, Brev, Bfind, Fns, Bfe, Bfi, Bmsk, Szext, Dp4a, Dp2a, Prmt, Video,
     And, Or, Xor, Not, Cnot, Lop3, Shl, Shr, Shf,

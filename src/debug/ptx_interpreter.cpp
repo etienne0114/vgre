@@ -6,6 +6,7 @@
 #include "vgre/common/atomic_rmw.h"
 #include "vgre/common/device_printf.h"
 #include "vgre/compiler/cpu_cuda_intrinsics.h"   // __mul64hi / __umul64hi
+#include "vgre/core/memory_manager.h"
 #include "vgre/core/texture_manager.h"
 #include "vgre/xla/half.h"                       // f16 / bf16 codecs
 
@@ -191,6 +192,42 @@ uint64_t readModifyWrite(void* p, const PtxOp& op, uint64_t v, uint64_t swap) {
         else now = fromDouble(minMax(toDouble(old, op.ty), toDouble(v, op.ty), op.rmw == Rmw::Max, false), op.ty);
         const uint64_t seen = w8 ? at::atomicCasU64(p, old, now) : at::atomicCasU32(p, (uint32_t)old, (uint32_t)now);
         if (seen == old) return old;
+        old = seen;
+    }
+}
+
+// What multimem.ld_reduce makes of two devices' values, and multimem.red of a device's and the operand.
+uint64_t reduced(uint64_t a, uint64_t b, const PtxOp& op) {
+    const auto floats = [&op](uint64_t u, uint64_t v, Ty ty) {
+        const double x = toDouble(u, ty), y = toDouble(v, ty);
+        return fromDouble(op.rmw == Rmw::Add ? x + y : minMax(x, y, op.rmw == Rmw::Max, false), ty);
+    };
+    if (tyFloat(op.ty)) return floats(a, b, op.ty);
+    if (const Ty half = tyHalf(op.ty); half != Ty::None)
+        return floats((a >> 16) & 0xffff, (b >> 16) & 0xffff, half) << 16 | (floats(a & 0xffff, b & 0xffff, half) & 0xffff);
+    switch (op.rmw) {
+        case Rmw::And: return a & b;
+        case Rmw::Or:  return a | b;
+        case Rmw::Xor: return a ^ b;
+        case Rmw::Add: return a + b;
+        default: break;
+    }
+    const int size = tyBytes(op.ty);
+    const bool less = tySigned(op.ty) ? (int64_t)signExtend(a, size) < (int64_t)signExtend(b, size) : zeroExtend(a, size) < zeroExtend(b, size);
+    return less == (op.rmw == Rmw::Min) ? a : b;
+}
+// A 16-bit value is changed within its aligned word, a pair of them at once.
+void reduceInPlace(void* p, const PtxOp& op, uint64_t v) {
+    if (tyBytes(op.ty) != 2 && tyHalf(op.ty) == Ty::None) { (void)readModifyWrite(p, op, v, 0); return; }
+    const uintptr_t at = (uintptr_t)p;
+    void* const word = (void*)(at & ~(uintptr_t)3);
+    const int shift = (int)(at & 3) * 8;
+    const uint32_t mask = tyBytes(op.ty) == 2 ? 0xffffu : ~0u;
+    uint32_t old = vgre::common::atomicOrU32(word, 0);
+    while (true) {
+        const uint32_t now = (uint32_t)reduced((old >> shift) & mask, v & mask, op) & mask;
+        const uint32_t seen = vgre::common::atomicCasU32(word, old, (old & ~(mask << shift)) | (now << shift));
+        if (seen == old) return;
         old = seen;
     }
 }
@@ -385,9 +422,10 @@ uint64_t convert(uint64_t raw, const PtxOp& op) {
                 volatile double v = d;
                 out = fromDouble(v, to);
             }
-            if (op.flags & (kSat | kFtz)) {
+            if (op.flags & (kSat | kFtz | kRelu)) {
                 double r = toDouble(out, to);
                 if (op.flags & kSat) r = saturated(r);
+                if ((op.flags & kRelu) && r <= 0) r = 0;
                 if (op.flags & kFtz) r = flushed(r, to);
                 out = fromDouble(r, to);
             }
@@ -526,9 +564,9 @@ bool hostRangeOk(uint64_t addr, size_t n, bool write) {
     if (mincore((void*)(first * pg), (size_t)((last - first + 1) * pg), vec.data()) != 0)
         return false;                                          // some page is unmapped
     uint64_t good0 = first * pg, good1 = (last + 1) * pg;
-    if (write) {
-        // mincore says nothing about protection: a store also needs every page
-        // writable, which /proc/self/maps records (consulted once per range).
+    if (write || vgre::core::MemoryManager::protectsPages.load(std::memory_order_relaxed)) {
+        // mincore says nothing about protection: a store also needs every page writable, and
+        // a mapping may be without access, which /proc/self/maps records (consulted once per range).
         std::FILE* maps = std::fopen("/proc/self/maps", "r");
         if (!maps) return false;
         uint64_t cur = first * pg;
@@ -539,7 +577,7 @@ bool hostRangeOk(uint64_t addr, size_t n, bool write) {
             char perms[8] = {0};
             if (std::sscanf(line, "%llx-%llx %7s", &lo, &hi, perms) != 3) continue;
             if (hi <= cur || lo > cur) continue;               // maps is sorted by address
-            if (perms[1] != 'w') break;
+            if (perms[write ? 1 : 0] != (write ? 'w' : 'r')) break;
             good0 = std::min<uint64_t>(good0, lo);             // the whole mapping will do
             good1 = std::max<uint64_t>(good1, hi);
             cur = hi;
@@ -1477,6 +1515,45 @@ void PtxInterpreter::execOne(Thread& t, int tid) {
             if (!op.d.empty()) put(old);
             break;
         }
+        case Op::Multimem: {
+            const bool load = op.mode == 0;
+            const size_t size = (size_t)tyBytes(op.ty), n = load ? op.d.size() : op.s.size();
+            const uint64_t addr = value(t, tid, op.base) + (uint64_t)op.off;
+            thread_local std::vector<void*> memory;                  // one device's each
+            const auto lookup = vgre::core::MemoryManager::multicastLookup.load(std::memory_order_acquire);
+            if (addr % size) return fault(t, "misaligned multimem access");
+            if (!lookup || !lookup((const void*)(uintptr_t)addr, size * n, memory)) {
+                char hex[32];
+                std::snprintf(hex, sizeof(hex), "0x%llx", (unsigned long long)addr);
+                return fault(t, std::string("no memory is bound to multicast address ") + hex);
+            }
+            const auto each = [&](size_t device, size_t i) { return static_cast<uint8_t*>(memory[device]) + i * size; };
+            const auto read = [&](const uint8_t* p) -> uint64_t {
+                return size == 4 ? *reinterpret_cast<const volatile uint32_t*>(p) : size == 8 ? *reinterpret_cast<const volatile uint64_t*>(p)
+                                 : *reinterpret_cast<const volatile uint16_t*>(p);
+            };
+            if (op.flags & kRelease) std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (load) {
+                uint64_t v[8] = {0};
+                for (size_t i = 0; i < n && i < 8; ++i) {
+                    v[i] = read(each(0, i));
+                    for (size_t device = 1; device < memory.size(); ++device) v[i] = reduced(v[i], read(each(device, i)), op);
+                }
+                for (size_t i = 0; i < n && i < 8; ++i) fill(i, v[i]);
+                if (op.flags & kAcquire) std::atomic_thread_fence(std::memory_order_acquire);
+                break;
+            }
+            for (size_t device = 0; device < memory.size(); ++device)
+                for (size_t i = 0; i < n; ++i) {
+                    uint8_t* const p = each(device, i);
+                    const uint64_t v = val(i);
+                    if (op.mode == 2) reduceInPlace(p, op, v);
+                    else if (size == 4) *reinterpret_cast<volatile uint32_t*>(p) = (uint32_t)v;
+                    else if (size == 8) *reinterpret_cast<volatile uint64_t*>(p) = v;
+                    else *reinterpret_cast<volatile uint16_t*>(p) = (uint16_t)v;
+                }
+            break;
+        }
         case Op::Alloca: {
             const size_t align = std::max<size_t>(op.s.size() > 1 ? (size_t)val(1) : 8, 1), size = (size_t)zeroExtend(val(0), tyBytes(op.ty));
             const size_t at = (t.localTop + align - 1) / align * align;
@@ -1494,7 +1571,7 @@ void PtxInterpreter::execOne(Thread& t, int tid) {
         case Op::Asin: case Op::Acos: case Op::Cbrt: case Op::Erf: case Op::Atan2: {
             const uint64_t a = val(0), b = op.s.size() > 1 ? val(1) : 0, c = op.s.size() > 2 ? val(2) : 0;
             if (tyFloat(op.ty)) { put(floatArithmetic(a, b, c, op, op.ty)); break; }
-            if (op.ty == Ty::F16x2) { put(eachHalf(a, b, c, floatArithmetic, op, Ty::F16)); break; }
+            if (tyHalf(op.ty) != Ty::None) { put(eachHalf(a, b, c, floatArithmetic, op, tyHalf(op.ty))); break; }
             if (op.ty == Ty::U16x2 || op.ty == Ty::S16x2) { put(eachHalf(a, b, c, halfInt, op, op.ty == Ty::S16x2 ? Ty::S16 : Ty::U16)); break; }
             const uint64_t r = integerArithmetic(a, b, c, op, t.carry);
             if ((op.flags & kWide) && (op.op == Op::Mul || op.op == Op::Mad))   // twice as wide
@@ -1513,8 +1590,8 @@ void PtxInterpreter::execOne(Thread& t, int tid) {
         case Op::Neg: case Op::Abs: {
             const uint64_t a = val(0);
             // On floating point only the sign bit changes, a NaN's too.
-            if (tyFloat(op.ty) || op.ty == Ty::F16x2) {
-                const uint64_t sign = op.ty == Ty::F16x2 ? 0x80008000ull : (uint64_t)1 << (bits - 1);
+            if (tyFloat(op.ty) || tyHalf(op.ty) != Ty::None) {
+                const uint64_t sign = tyHalf(op.ty) != Ty::None ? 0x80008000ull : (uint64_t)1 << (bits - 1);
                 uint64_t r = op.op == Op::Neg ? a ^ sign : a & ~sign;
                 if ((op.flags & kFtz) && op.ty == Ty::F32) r = fromDouble(flushed(asF32(r), op.ty), op.ty);
                 put(r);
@@ -1618,6 +1695,12 @@ void PtxInterpreter::execOne(Thread& t, int tid) {
         case Op::Set: case Op::Setp: {
             bool r;
             const uint64_t a = val(0), b = val(1);
+            if (const Ty half = tyHalf(op.ty2); half != Ty::None) {   // p: of the lower half, q: of the upper one
+                const bool c = op.boolOp != Bool::None && val(2);
+                for (size_t i = 0; i < op.d.size() && i < 2; ++i)
+                    set(i, combined(op.boolOp, compareFloats(op.cmp, toDouble((a >> (16 * i)) & 0xffff, half), toDouble((b >> (16 * i)) & 0xffff, half)), c), Ty::Pred);
+                break;
+            }
             if (tyFloat(op.ty2)) {
                 double x = toDouble(a, op.ty2), y = toDouble(b, op.ty2);
                 if (op.flags & kFtz) { x = flushed(x, op.ty2); y = flushed(y, op.ty2); }
@@ -1648,7 +1731,13 @@ void PtxInterpreter::execOne(Thread& t, int tid) {
             set(0, r, Ty::Pred);
             break;
         }
-        case Op::Cvt: fill(0, convert(val(0), op)); break;
+        case Op::Cvt:
+            if (const Ty half = tyHalf(op.ty); half != Ty::None) {   // two f32, the first into the upper half
+                PtxOp one = op;
+                one.ty = half;
+                put(convert(val(0), one) << 16 | (convert(val(1), one) & 0xffff));
+            } else fill(0, convert(val(0), op));
+            break;
         case Op::Video: put(videoResult(op, (uint32_t)val(0), (uint32_t)val(1), op.s.size() > 2 ? (uint32_t)val(2) : 0)); break;
         case Op::Getctarank: put(0); break;
 

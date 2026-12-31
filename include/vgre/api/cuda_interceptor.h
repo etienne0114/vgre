@@ -20,6 +20,7 @@
 
 namespace vgre {
 namespace os { class SharedMemory; }
+namespace core { struct Mapping; }
 namespace api {
 
 // ── CUDA-compatible error type ─────────────────────────────────────────────
@@ -381,6 +382,7 @@ public:
     uint64_t serial = 0;
     Context *context = nullptr;
     cudaMemPool_t pool = nullptr;
+    std::shared_ptr<const core::Mapping> mapping{};   // of cuMemMap
   };
   bool pointerInfo(const void *ptr, PointerInfo &out);
   // `bytes` from here on are a device's, managed or page-locked: a copy need not wait for the program.

@@ -96,7 +96,7 @@ VGREResult MemoryManager::copyHostToDevice(MemoryHandle dst, const void *src,
     auto it = findAllocationForPtr(dst, offset);
     if (it == allocations_.end())
       return VGREResult::ERR_INVALID_VALUE;
-    if (offset + bytes > it->second.size) {
+    if (bytes > accessibleBytesLocked(dst, true)) {
       VGRE_LOG_ERROR("MemoryManager",
                      "H2D copy overflow: requested " + std::to_string(bytes) +
                          " bytes at offset " + std::to_string(offset) +
@@ -171,7 +171,7 @@ VGREResult MemoryManager::copyDeviceToHost(void *dst, MemoryHandle src,
     auto it = findAllocationForPtr(src, offset);
     if (it == allocations_.end())
       return VGREResult::ERR_INVALID_VALUE;
-    if (offset + bytes > it->second.size) {
+    if (bytes > accessibleBytesLocked(src, false)) {
       VGRE_LOG_ERROR("MemoryManager",
                      "D2H copy overflow: requested " + std::to_string(bytes) +
                          " bytes at offset " + std::to_string(offset) +
@@ -227,7 +227,7 @@ VGREResult MemoryManager::copyDeviceToHost(void *dst, MemoryHandle src,
 }
 
 VGREResult MemoryManager::copyDeviceToDevice(MemoryHandle dst, MemoryHandle src,
-                                             size_t bytes) {
+                                             size_t bytes, MemoryManager *source) {
   if (!dst || !src || bytes == 0)
     return VGREResult::ERR_INVALID_VALUE;
 
@@ -237,39 +237,30 @@ VGREResult MemoryManager::copyDeviceToDevice(MemoryHandle dst, MemoryHandle src,
   void*    dstRegion  = nullptr, *srcRegion = nullptr;
   size_t   dstRegSz   = 0, srcRegSz = 0;
   DeviceId dstDeviceId_ = 0, srcDeviceId_ = 0;
-  {
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-    size_t offsetDst = 0, offsetSrc = 0;
-    auto itDst = findAllocationForPtr(dst, offsetDst);
-    auto itSrc = findAllocationForPtr(src, offsetSrc);
-    if (itDst == allocations_.end() || itSrc == allocations_.end())
-      return VGREResult::ERR_INVALID_VALUE;
-    if (offsetDst + bytes > itDst->second.size || offsetSrc + bytes > itSrc->second.size) {
-      VGRE_LOG_ERROR("MemoryManager",
-                     "D2D copy overflow: requested " + std::to_string(bytes) +
-                         " bytes but dst=" + std::to_string(itDst->second.size) +
-                         " src=" + std::to_string(itSrc->second.size) + " bytes");
-      return VGREResult::ERR_INVALID_VALUE;
+  // Peer access is about kernels: a copy between devices needs none. The two managers are locked
+  // one after the other, never together.
+  const auto side = [bytes](MemoryManager &mm, void *p, bool write, void *&ptr, bool &managed, void *&region,
+                            size_t &regionSize, DeviceId &device) {
+    std::shared_lock<std::shared_mutex> lock(mm.mutex_);
+    size_t offset = 0;
+    const auto it = mm.findAllocationForPtr(p, offset);
+    if (it == mm.allocations_.end()) return false;
+    if (bytes > mm.accessibleBytesLocked(p, write)) {
+      VGRE_LOG_ERROR("MemoryManager", "D2D copy overflow: requested " + std::to_string(bytes) + " bytes at offset " +
+                                          std::to_string(offset) + " of an allocation of " +
+                                          std::to_string(it->second.size) + " bytes");
+      return false;
     }
-    if (itDst->second.deviceId != itSrc->second.deviceId) {
-      if (!peerAccessMap_[itDst->second.deviceId][itSrc->second.deviceId] &&
-          !peerAccessMap_[itSrc->second.deviceId][itDst->second.deviceId]) {
-        VGRE_LOG_ERROR("MemoryManager",
-                       "P2P access denied between device " +
-                           std::to_string(itSrc->second.deviceId) + " and " +
-                           std::to_string(itDst->second.deviceId));
-        return VGREResult::ERR_INVALID_VALUE;
-      }
-    }
-    dstPtr    = static_cast<uint8_t*>(itDst->second.ptr) + offsetDst;
-    srcPtr    = static_cast<uint8_t*>(itSrc->second.ptr) + offsetSrc;
-    dstManaged = itDst->second.isManaged;
-    srcManaged = itSrc->second.isManaged;
-    dstRegion  = itDst->second.ptr; dstRegSz = itDst->second.size;
-    srcRegion  = itSrc->second.ptr; srcRegSz = itSrc->second.size;
-    dstDeviceId_ = itDst->second.deviceId;
-    srcDeviceId_ = itSrc->second.deviceId;
-  }
+    ptr = static_cast<uint8_t *>(it->second.ptr) + offset;
+    managed = it->second.isManaged;
+    region = it->second.ptr;
+    regionSize = it->second.size;
+    device = it->second.deviceId;
+    return true;
+  };
+  if (!side(*this, dst, true, dstPtr, dstManaged, dstRegion, dstRegSz, dstDeviceId_) ||
+      !side(source ? *source : *this, src, false, srcPtr, srcManaged, srcRegion, srcRegSz, srcDeviceId_))
+    return VGREResult::ERR_INVALID_VALUE;
 
   if (dstManaged) {
 #if defined(_WIN32)

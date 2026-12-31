@@ -138,7 +138,41 @@ public:
 #endif
   }
 
+  /// New, empty memory of `size` bytes. `security`: a SECURITY_ATTRIBUTES for its handles, or null.
+  bool create(std::uint64_t size, void* security) noexcept {
 #if defined(_WIN32)
+    handle_ = CreateFileMappingW(INVALID_HANDLE_VALUE, static_cast<SECURITY_ATTRIBUTES*>(security), PAGE_READWRITE,
+                                 static_cast<DWORD>(size >> 32), static_cast<DWORD>(size & 0xffffffffu), nullptr);
+    return handle_ != nullptr;
+#else
+    (void)security;
+    fd_ = create();
+    return fd_ >= 0 && grow(size);
+#endif
+  }
+  /// A handle of the caller's own for the memory: an int or a HANDLE is written to `out`.
+  bool share(void* out) const noexcept {
+#if defined(_WIN32)
+    return DuplicateHandle(GetCurrentProcess(), handle_, GetCurrentProcess(), static_cast<HANDLE*>(out), 0, FALSE,
+                           DUPLICATE_SAME_ACCESS) != 0;
+#else
+    const int fd = ::fcntl(fd_, F_DUPFD_CLOEXEC, 0);
+    if (fd >= 0) *static_cast<int*>(out) = fd;
+    return fd >= 0;
+#endif
+  }
+
+#if defined(_WIN32)
+  void* handle() const noexcept { return handle_; }
+  /// Whole pages, as Windows does not tell the size itself; 0 if it cannot be read.
+  std::uint64_t size() const noexcept {
+    void* view = MapViewOfFile(handle_, FILE_MAP_READ, 0, 0, 0);
+    if (!view) return 0;
+    MEMORY_BASIC_INFORMATION info{};
+    const bool known = VirtualQuery(view, &info, sizeof(info)) != 0;
+    UnmapViewOfFile(view);
+    return known ? static_cast<std::uint64_t>(info.RegionSize) : 0;
+  }
   /// By handle (duplicated: the caller keeps its own) or, without one, by name.
   bool open(void* handle, const wchar_t* name) noexcept {
     if (!handle) return (handle_ = name ? OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name) : nullptr) != nullptr;

@@ -341,6 +341,10 @@ is refused with CUDA's "no kernel image" error.
 - **Library calls on streams:** the libraries compute on the calling thread. The first statement of
   each function (`include/vgre/api/library_call.h`) waits for the stream's earlier work or, while
   the stream captures, records a host node that calls the function again with kept arguments.
+- **Virtual memory management** (`src/api/cuda_virtual_memory.cpp`): physical memory is shared
+  memory of the operating system, and a mapping shows it at a reserved address with the page
+  protection `cuMemSetAccess` asks for. The memory manager knows each mapping
+  (`core::Mapping`), so copies and kernels treat neighbouring mappings as one range.
 - **Threading:** an in-tree work-stealing thread pool (`src/xla/thread_pool.cpp`); OpenMP is an
   optional accelerator. Blocks are distributed across cores; NUMA-aware placement where the OS
   exposes it.
