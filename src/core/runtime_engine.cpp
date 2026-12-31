@@ -247,11 +247,13 @@ VGREResult RuntimeEngine::initialize() {
   // a test constructs and explicitly shuts down) was the one to first touch
   // it, since s_atexitRegistered below is shared process-wide and only the
   // very first initialize() call actually registers the handler. Touching
-  // both here guarantees they are constructed before this atexit
+  // them here guarantees they are constructed before this atexit
   // registration, so they are destroyed after vgreAtExitShutdown runs,
-  // matching scheduler_/IPCManager.
+  // matching scheduler_. The same goes for IPCManager when VGRE_IPC_MODE=OFF
+  // skipped it above: locking its destroyed mutex aborts on macOS.
   advanced::RuntimeProfiler::instance();
   advanced::TCPClusterManager::instance();
+  advanced::IPCManager::instance();
 
   // Registered last (see vgreAtExitShutdown's comment on ordering): every
   // singleton this shutdown() path tears down is already constructed above.

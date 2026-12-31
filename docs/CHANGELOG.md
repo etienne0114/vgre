@@ -24,6 +24,8 @@ allocation did not share its bytes. Checked by `VirtualMemory` on two virtual de
 - **PTX.** `f16x2` and `bf16x2` arithmetic ran as 64-bit integer arithmetic, and `setp` compared
   the pairs as integers. Both work on halves now, as do `cvt` into a pair and `cvt.relu`. A type
   the interpreter does not know is an error; it was read as another type.
+- **Exit.** With `VGRE_IPC_MODE=OFF` a program could abort when it ended on macOS: the engine's exit
+  handler shut down an `IPCManager` that was already destroyed.
 - Not supported, and reported so: tile pools, RDMA handles, hardware decompression, export of
   multicast objects, `cuMemGetHandleForAddressRange`.
 
