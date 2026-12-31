@@ -17,6 +17,7 @@
 // compatible combinations are enforced. A call on a handle not yet in the state it needs
 // (setup / analyzed / refactored, or batched vs single) returns CUSOLVER_STATUS_NOT_INITIALIZED.
 
+#include "vgre/api/library_call.h"
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cuda_interceptor.h"
@@ -503,6 +504,7 @@ cusolverStatus_t cusolverRfSetupHost(int n, int nnzA, int* h_csrRowPtrA, int* h_
 cusolverStatus_t cusolverRfSetupDevice(int n, int nnzA, int* csrRowPtrA, int* csrColIndA, double* csrValA, int nnzL,
                                        int* csrRowPtrL, int* csrColIndL, double* csrValL, int nnzU, int* csrRowPtrU,
                                        int* csrColIndU, double* csrValU, int* P, int* Q, cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA, csrValA, csrRowPtrL, csrColIndL, csrValL, csrRowPtrU, csrColIndU, csrValU, P,
                    Q);
     if (handle) { freeDevice(*handle); handle->stage = kEmpty; handle->batched = false; }
@@ -512,6 +514,7 @@ cusolverStatus_t cusolverRfSetupDevice(int n, int nnzA, int* csrRowPtrA, int* cs
 }
 
 cusolverStatus_t cusolverRfAnalyze(cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS();
     if (!handle || handle->stage < kSetup || handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     analyze(*handle);
@@ -521,6 +524,7 @@ cusolverStatus_t cusolverRfAnalyze(cusolverRfHandle_t handle) {
 
 cusolverStatus_t cusolverRfResetValues(int n, int nnzA, int* csrRowPtrA, int* csrColIndA, double* csrValA, int* P, int* Q,
                                        cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA, csrValA, P, Q);
     if (handle && handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     const double* vals[1] = {csrValA};
@@ -528,6 +532,7 @@ cusolverStatus_t cusolverRfResetValues(int n, int nnzA, int* csrRowPtrA, int* cs
 }
 
 cusolverStatus_t cusolverRfRefactor(cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS();
     if (!handle || handle->stage < kAnalyzed || handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!compatibleAlgs(handle->factAlg, handle->solveAlg)) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -541,6 +546,7 @@ cusolverStatus_t cusolverRfRefactor(cusolverRfHandle_t handle) {
 
 cusolverStatus_t cusolverRfSolve(cusolverRfHandle_t handle, int* P, int* Q, int nrhs, double* Temp, int ldt, double* XF,
                                  int ldxf) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(P, Q, Temp, XF);
     if (!handle || handle->stage < kFactored || handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!compatibleAlgs(handle->factAlg, handle->solveAlg)) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -596,6 +602,7 @@ cusolverStatus_t cusolverRfExtractSplitFactorsHost(cusolverRfHandle_t handle, in
 // valid until the next setup or Destroy, and later refactorizations update their values.
 cusolverStatus_t cusolverRfAccessBundledFactorsDevice(cusolverRfHandle_t handle, int* nnzM, int** Mp, int** Mi,
                                                       double** Mx) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ACCESS();
     if (!handle || handle->stage < kSetup || handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!nnzM || !Mp || !Mi || !Mx) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -642,6 +649,7 @@ cusolverStatus_t cusolverRfBatchSetupHost(int batchSize, int n, int nnzA, int* h
 }
 
 cusolverStatus_t cusolverRfBatchAnalyze(cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS();
     if (!handle || handle->stage < kSetup || !handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     analyze(*handle);
@@ -651,6 +659,7 @@ cusolverStatus_t cusolverRfBatchAnalyze(cusolverRfHandle_t handle) {
 
 cusolverStatus_t cusolverRfBatchResetValues(int batchSize, int n, int nnzA, int* csrRowPtrA, int* csrColIndA,
                                             double** csrValA_array, int* P, int* Q, cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA, VGRE_PTR_ARRAY(csrValA_array, batchSize), P, Q);
     if (handle && !handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     return resetValues(handle, batchSize, n, nnzA, csrRowPtrA, csrColIndA, csrValA_array, P, Q);
@@ -658,6 +667,7 @@ cusolverStatus_t cusolverRfBatchResetValues(int batchSize, int n, int nnzA, int*
 
 // failures are not reported here (BatchZeroPivot does)
 cusolverStatus_t cusolverRfBatchRefactor(cusolverRfHandle_t handle) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS();
     if (!handle || handle->stage < kAnalyzed || !handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!compatibleAlgs(handle->factAlg, handle->solveAlg)) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -669,6 +679,7 @@ cusolverStatus_t cusolverRfBatchRefactor(cusolverRfHandle_t handle) {
 
 cusolverStatus_t cusolverRfBatchSolve(cusolverRfHandle_t handle, int* P, int* Q, int nrhs, double* Temp, int ldt,
                                       double** XF_array, int ldxf) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(P, Q, Temp, VGRE_PTR_ARRAY(XF_array, batchOf(handle)));
     if (!handle || handle->stage < kFactored || !handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!compatibleAlgs(handle->factAlg, handle->solveAlg)) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -682,6 +693,7 @@ cusolverStatus_t cusolverRfBatchSolve(cusolverRfHandle_t handle, int* P, int* Q,
 }
 
 cusolverStatus_t cusolverRfBatchZeroPivot(cusolverRfHandle_t handle, int* position) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(position);
     if (!handle || handle->stage < kFactored || !handle->batched) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (!position) return CUSOLVER_STATUS_INVALID_VALUE;

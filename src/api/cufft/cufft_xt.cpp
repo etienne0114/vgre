@@ -230,6 +230,7 @@ cufftResult_t cufftXtSetGPUs(cufftHandle handle, int nGPUs, int *whichGPUs) {
 // it, and on a GPU tier it stays resident like any other allocation. The descriptors
 // themselves are host memory.
 cufftResult_t cufftXtMalloc(cufftHandle plan, cudaLibXtDesc **descriptor, cufftXtSubFormat_t format) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftXtMalloc, plan, descriptor, format);
   VGRE_HOST_ACCESS();
     if (!descriptor) return CUFFT_INVALID_VALUE;
     CufftPlan p;
@@ -290,6 +291,7 @@ cufftResult_t cufftXtFree(cudaLibXtDesc *descriptor) {
 }
 
 cufftResult_t cufftXtMemcpy(cufftHandle plan, void *dstPointer, void *srcPointer, cufftXtCopyType_t type) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::copyDst(type, dstPointer), vgre_xt::copySrc(type, srcPointer));
     if (!dstPointer || !srcPointer) return CUFFT_INVALID_VALUE;
     CufftPlan p;
@@ -370,6 +372,7 @@ cufftResult_t cufftXtSetWorkAreaPolicy(cufftHandle plan, cufftXtWorkAreaPolicy p
 }
 
 cufftResult_t cufftXtExecDescriptor(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output, int direction) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     CufftPlan p;
     if (lookupMade(plan, p) != CUFFT_SUCCESS) return CUFFT_INVALID_PLAN;
@@ -377,31 +380,37 @@ cufftResult_t cufftXtExecDescriptor(cufftHandle plan, cudaLibXtDesc *input, cuda
 }
 
 cufftResult_t cufftXtExecDescriptorC2C(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output, int direction) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, direction, CUFFT_C2C);
 }
 
 cufftResult_t cufftXtExecDescriptorZ2Z(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output, int direction) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, direction, CUFFT_Z2Z);
 }
 
 cufftResult_t cufftXtExecDescriptorR2C(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, CUFFT_FORWARD, CUFFT_R2C);
 }
 
 cufftResult_t cufftXtExecDescriptorC2R(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, CUFFT_INVERSE, CUFFT_C2R);
 }
 
 cufftResult_t cufftXtExecDescriptorD2Z(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, CUFFT_FORWARD, CUFFT_D2Z);
 }
 
 cufftResult_t cufftXtExecDescriptorZ2D(cufftHandle plan, cudaLibXtDesc *input, cudaLibXtDesc *output) {
+  VGRE_LIBRARY_TURN(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR);
   VGRE_XT_OPERANDS(vgre_xt::desc(input), vgre_xt::desc(output));
     return execDescriptorTyped(plan, input, output, CUFFT_INVERSE, CUFFT_Z2D);
 }

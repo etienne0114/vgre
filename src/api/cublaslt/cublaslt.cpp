@@ -1550,11 +1550,14 @@ cublasStatus_t cublasLtMatmul(cublasLtHandle_t lightHandle, cublasLtMatmulDesc_t
                               const void* beta, const void* C, cublasLtMatrixLayout_t Cdesc, void* D,
                               cublasLtMatrixLayout_t Ddesc, const cublasLtMatmulAlgo_t* algo, void* workspace,
                               size_t workspaceSizeInBytes, cudaStream_t stream) {
+    VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasLtMatmul, lightHandle, computeDesc,
+                      vgre::api::scalar(alpha, vgre_lt::scalarBytes(computeDesc)), A, Adesc, B, Bdesc,
+                      vgre::api::scalar(beta, vgre_lt::scalarBytes(computeDesc)), C, Cdesc, D, Ddesc, algo, workspace,
+                      workspaceSizeInBytes, stream);
     VGRE_LT_OPERANDS(alpha, vgre_lt::mat(Adesc, A), vgre_lt::mat(Bdesc, B), beta, vgre_lt::mat(Cdesc, C),
                      vgre_lt::mat(Ddesc, D), vgre_lt::desc(computeDesc), algo, workspace);
     static const char* fn = "cublasLtMatmul";
     (void)workspaceSizeInBytes;
-    (void)stream;
     if (!lightHandle || lightHandle->magic != kHandleMagic) return fail(fn, CUBLAS_STATUS_NOT_INITIALIZED, "lightHandle");
     if (algo && (!view<Algo>(algo, kAlgoMagic) || view<Algo>(algo, kAlgoMagic)->id != 0))
         return fail(fn, CUBLAS_STATUS_INVALID_VALUE, "algo not initialized");
@@ -1580,9 +1583,11 @@ cublasStatus_t cublasLtMatrixTransform(cublasLtHandle_t lightHandle, cublasLtMat
                                        const void* alpha, const void* A, cublasLtMatrixLayout_t Adesc, const void* beta,
                                        const void* B, cublasLtMatrixLayout_t Bdesc, void* C,
                                        cublasLtMatrixLayout_t Cdesc, cudaStream_t stream) {
+    VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasLtMatrixTransform, lightHandle, transformDesc,
+                      vgre::api::scalar(alpha, vgre_lt::scalarBytes(transformDesc)), A, Adesc,
+                      vgre::api::scalar(beta, vgre_lt::scalarBytes(transformDesc)), B, Bdesc, C, Cdesc, stream);
     VGRE_LT_OPERANDS(alpha, vgre_lt::mat(Adesc, A), beta, vgre_lt::mat(Bdesc, B), vgre_lt::mat(Cdesc, C));
     static const char* fn = "cublasLtMatrixTransform";
-    (void)stream;
     if (!lightHandle || lightHandle->magic != kHandleMagic) return fail(fn, CUBLAS_STATUS_NOT_INITIALIZED, "lightHandle");
     const TransformDesc* t = view<TransformDesc>(transformDesc, kTransformMagic);
     const Layout* lc = layout(Cdesc);

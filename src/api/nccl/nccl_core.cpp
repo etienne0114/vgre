@@ -7,6 +7,7 @@
 #include "vgre/advanced/tcp_cluster/internal/collective_ops_manager.h"
 #include "vgre/common/os_backend.h"
 #include "vgre/core/math/fp_quant_gemm.h"
+#include "vgre/core/scheduler.h"
 #include "vgre/xla/half.h"
 
 #include <algorithm>
@@ -647,7 +648,9 @@ ncclResult_t run(Clique& cl, Op& op, bool wait) {
         if (op.done) return op.result;
         const auto more = [&] { return op.done || (op.ready.load() && op.next.load() < op.nChunks); };
         if (op.deadline != std::chrono::steady_clock::time_point::max() && !op.ready.load()) {
-            if (wait ? cl.cv.wait_until(lk, op.deadline, more) : std::chrono::steady_clock::now() < op.deadline) {
+            bool came = false;   // another rank's node may need this worker thread
+            if (wait) vgre::core::Scheduler::blockOn([&] { came = cl.cv.wait_until(lk, op.deadline, more); });
+            if (wait ? came : std::chrono::steady_clock::now() < op.deadline) {
                 if (!wait) return ncclInProgress;
                 continue;
             }
@@ -659,7 +662,7 @@ ncclResult_t run(Clique& cl, Op& op, bool wait) {
             return op.result;
         }
         if (!wait) return ncclInProgress;
-        cl.cv.wait(lk, more);
+        vgre::core::Scheduler::blockOn([&] { cl.cv.wait(lk, more); });
     }
 }
 

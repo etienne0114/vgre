@@ -1,5 +1,6 @@
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/api/cufft_shim.h"
 
 #include <algorithm>
@@ -67,7 +68,7 @@ struct CufftPlan {
     int64_t istride = 1, ostride = 1, idist = 0, odist = 0;
     int64_t inembed[3] = {0, 0, 0};
     int64_t onembed[3] = {0, 0, 0};
-    // Stream association: stored; the CPU runtime runs every transform synchronously.
+    // cufftSetStream: a transform follows the work queued on it, or becomes a node of its capture.
     void *stream = nullptr;
     // cufftXtSetGPUs: the devices a multi-GPU plan spreads its data over (2 or more);
     // empty for a plan on the current device.
@@ -86,6 +87,13 @@ extern uint64_t g_nextPlanId;
 // A free plan id in [1, INT_MAX] (cufftHandle is an int), 0 when every one is taken;
 // call with g_planMutex held.
 uint64_t allocPlanId();
+namespace vgre_fft {   // the place of a call on its plan's stream (vgre/api/library_call.h)
+inline void *streamOf(int plan) {
+    std::lock_guard<std::mutex> lk(g_planMutex);
+    const auto it = g_plans.find(static_cast<uint64_t>(plan));
+    return it == g_plans.end() ? nullptr : it->second.stream;
+}
+}  // namespace vgre_fft
 
 inline int64_t logicalElementCount(const CufftPlan &p) {
     int64_t total = std::max(1, p.nx);

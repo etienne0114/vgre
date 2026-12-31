@@ -264,9 +264,11 @@ cudnnStatus_t cudnnGetConvolutionBackwardFilterWorkspaceSize(cudnnHandle_t handl
 // y = alpha * conv(x, w) + beta * y. Int8 x and w: y int32, int8 (rounded, saturated) or float.
 cudnnStatus_t cudnnConvolutionForward(cudnnHandle_t handle, const void* alpha, const cudnnTensorDescriptor_t xDesc,
     const void* x, const cudnnFilterDescriptor_t wDesc, const void* w, const cudnnConvolutionDescriptor_t convDesc,
-    cudnnConvolutionFwdAlgo_t algo, void* workSpace, size_t /*workSpaceSizeInBytes*/, const void* beta,
+    cudnnConvolutionFwdAlgo_t algo, void* workSpace, size_t workSpaceSizeInBytes, const void* beta,
     const cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_DNN_CALL(cudnnConvolutionForward, handle, vgre::api::scalar(alpha, sizeof(float)), xDesc, x, wDesc, w,
+      convDesc, algo, workSpace, workSpaceSizeInBytes, vgre::api::scalar(beta, sizeof(float)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, w, workSpace, beta, y);
     if (!handle || !alpha || !beta || !x || !w || !y) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = checkShapes(xDesc, wDesc, convDesc, yDesc)) return vgre_dnn::done(__func__, e);
@@ -293,10 +295,13 @@ cudnnStatus_t cudnnConvolutionForward(cudnnHandle_t handle, const void* alpha, c
 // Int8 x and w: float bias, z in y's type, y int8 or float.
 cudnnStatus_t cudnnConvolutionBiasActivationForward(cudnnHandle_t handle, const void* alpha1, const cudnnTensorDescriptor_t xDesc,
     const void* x, const cudnnFilterDescriptor_t wDesc, const void* w, const cudnnConvolutionDescriptor_t convDesc,
-    cudnnConvolutionFwdAlgo_t algo, void* workSpace, size_t /*workSpaceSizeInBytes*/, const void* alpha2,
+    cudnnConvolutionFwdAlgo_t algo, void* workSpace, size_t workSpaceSizeInBytes, const void* alpha2,
     const cudnnTensorDescriptor_t zDesc, const void* z, const cudnnTensorDescriptor_t biasDesc, const void* bias,
     const cudnnActivationDescriptor_t activationDesc, const cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_DNN_CALL(cudnnConvolutionBiasActivationForward, handle, vgre::api::scalar(alpha1, sizeof(float)), xDesc, x,
+      wDesc, w, convDesc, algo, workSpace, workSpaceSizeInBytes, vgre::api::scalar(alpha2, sizeof(float)), zDesc, z,
+      biasDesc, bias, activationDesc, yDesc, y);
   VGRE_HOST_ARGS(alpha1, x, w, workSpace, alpha2, z, bias, y);
     if (!handle || !alpha1 || !x || !w || !y || (z && (!alpha2 || !zDesc)) || (bias && !biasDesc) ||
         (activationDesc && !isValidActivationDescriptor(*activationDesc)))
@@ -362,9 +367,11 @@ cudnnStatus_t cudnnConvolutionBiasActivationForward(cudnnHandle_t handle, const 
 // ── Backward ─────────────────────────────────────────────────────────────────
 cudnnStatus_t cudnnConvolutionBackwardData(cudnnHandle_t handle, const void* alpha, const cudnnFilterDescriptor_t wDesc,
     const void* w, const cudnnTensorDescriptor_t dyDesc, const void* dy, const cudnnConvolutionDescriptor_t convDesc,
-    cudnnConvolutionBwdDataAlgo_t /*algo*/, void* workSpace, size_t /*workSpaceSizeInBytes*/, const void* beta,
+    cudnnConvolutionBwdDataAlgo_t algo, void* workSpace, size_t workSpaceSizeInBytes, const void* beta,
     const cudnnTensorDescriptor_t dxDesc, void* dx)
 {
+  VGRE_DNN_CALL(cudnnConvolutionBackwardData, handle, vgre::api::scalar(alpha, sizeof(float)), wDesc, w, dyDesc, dy,
+      convDesc, algo, workSpace, workSpaceSizeInBytes, vgre::api::scalar(beta, sizeof(float)), dxDesc, dx);
   VGRE_HOST_ARGS(alpha, w, dy, workSpace, beta, dx);
     if (!handle || !alpha || !beta || !w || !dy || !dx) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = checkShapes(dxDesc, wDesc, convDesc, dyDesc)) return vgre_dnn::done(__func__, e);
@@ -385,9 +392,11 @@ cudnnStatus_t cudnnConvolutionBackwardData(cudnnHandle_t handle, const void* alp
 }
 cudnnStatus_t cudnnConvolutionBackwardFilter(cudnnHandle_t handle, const void* alpha, const cudnnTensorDescriptor_t xDesc,
     const void* x, const cudnnTensorDescriptor_t dyDesc, const void* dy, const cudnnConvolutionDescriptor_t convDesc,
-    cudnnConvolutionBwdFilterAlgo_t /*algo*/, void* workSpace, size_t /*workSpaceSizeInBytes*/, const void* beta,
+    cudnnConvolutionBwdFilterAlgo_t algo, void* workSpace, size_t workSpaceSizeInBytes, const void* beta,
     const cudnnFilterDescriptor_t dwDesc, void* dw)
 {
+  VGRE_DNN_CALL(cudnnConvolutionBackwardFilter, handle, vgre::api::scalar(alpha, sizeof(float)), xDesc, x, dyDesc,
+      dy, convDesc, algo, workSpace, workSpaceSizeInBytes, vgre::api::scalar(beta, sizeof(float)), dwDesc, dw);
   VGRE_HOST_ARGS(alpha, x, dy, workSpace, beta, dw);
     if (!handle || !alpha || !beta || !x || !dy || !dw) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = checkShapes(xDesc, dwDesc, convDesc, dyDesc)) return vgre_dnn::done(__func__, e);
@@ -410,6 +419,8 @@ cudnnStatus_t cudnnConvolutionBackwardFilter(cudnnHandle_t handle, const void* a
 cudnnStatus_t cudnnConvolutionBackwardBias(cudnnHandle_t handle, const void* alpha, const cudnnTensorDescriptor_t dyDesc,
     const void* dy, const void* beta, const cudnnTensorDescriptor_t dbDesc, void* db)
 {
+  VGRE_DNN_CALL(cudnnConvolutionBackwardBias, handle, vgre::api::scalar(alpha, sizeof(float)), dyDesc, dy,
+      vgre::api::scalar(beta, sizeof(float)), dbDesc, db);
   VGRE_HOST_ARGS(alpha, dy, beta, db);
     if (!handle || !alpha || !beta || !dyDesc || !dy || !dbDesc || !db || elements(dbDesc) != static_cast<size_t>(dyDesc->c))
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
@@ -469,6 +480,7 @@ cudnnStatus_t cudnnFindConvolutionForwardAlgorithmEx(cudnnHandle_t handle, const
     const cudnnTensorDescriptor_t yDesc, void* y, const int requestedAlgoCount, int* returnedAlgoCount,
     cudnnConvolutionFwdAlgoPerf_t* perfResults, void* workSpace, size_t workSpaceSizeInBytes)
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (!x || !w || !y) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = cudnnGetConvolutionForwardAlgorithm_v7(handle, xDesc, wDesc, convDesc, yDesc, requestedAlgoCount, returnedAlgoCount, perfResults))
@@ -483,6 +495,7 @@ cudnnStatus_t cudnnFindConvolutionForwardAlgorithm(cudnnHandle_t handle, const c
     const cudnnFilterDescriptor_t wDesc, const cudnnConvolutionDescriptor_t convDesc, const cudnnTensorDescriptor_t yDesc,
     const int requestedAlgoCount, int* returnedAlgoCount, cudnnConvolutionFwdAlgoPerf_t perfResults[])
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (cudnnStatus_t e = checkShapes(xDesc, wDesc, convDesc, yDesc)) return vgre_dnn::done(__func__, e);
     std::vector<char> x(bytesOf(xDesc)), w(bytesOf(wDesc)), y(bytesOf(yDesc));
@@ -506,6 +519,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardDataAlgorithmEx(cudnnHandle_t handle, 
     const cudnnTensorDescriptor_t dxDesc, void* dx, const int requestedAlgoCount, int* returnedAlgoCount,
     cudnnConvolutionBwdDataAlgoPerf_t* perfResults, void* workSpace, size_t workSpaceSizeInBytes)
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (!w || !dy || !dx) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = cudnnGetConvolutionBackwardDataAlgorithm_v7(handle, wDesc, dyDesc, convDesc, dxDesc, requestedAlgoCount, returnedAlgoCount, perfResults))
@@ -520,6 +534,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardDataAlgorithm(cudnnHandle_t handle, co
     const cudnnTensorDescriptor_t dyDesc, const cudnnConvolutionDescriptor_t convDesc, const cudnnTensorDescriptor_t dxDesc,
     const int requestedAlgoCount, int* returnedAlgoCount, cudnnConvolutionBwdDataAlgoPerf_t perfResults[])
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (cudnnStatus_t e = checkShapes(dxDesc, wDesc, convDesc, dyDesc)) return vgre_dnn::done(__func__, e);
     std::vector<char> w(bytesOf(wDesc)), dy(bytesOf(dyDesc)), dx(bytesOf(dxDesc));
@@ -543,6 +558,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardFilterAlgorithmEx(cudnnHandle_t handle
     const cudnnFilterDescriptor_t dwDesc, void* dw, const int requestedAlgoCount, int* returnedAlgoCount,
     cudnnConvolutionBwdFilterAlgoPerf_t* perfResults, void* workSpace, size_t workSpaceSizeInBytes)
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (!x || !dy || !dw) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     if (cudnnStatus_t e = cudnnGetConvolutionBackwardFilterAlgorithm_v7(handle, xDesc, dyDesc, convDesc, dwDesc, requestedAlgoCount, returnedAlgoCount, perfResults))
@@ -557,6 +573,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardFilterAlgorithm(cudnnHandle_t handle, 
     const cudnnTensorDescriptor_t dyDesc, const cudnnConvolutionDescriptor_t convDesc, const cudnnFilterDescriptor_t dwDesc,
     const int requestedAlgoCount, int* returnedAlgoCount, cudnnConvolutionBwdFilterAlgoPerf_t perfResults[])
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
   VGRE_HOST_ACCESS();
     if (cudnnStatus_t e = checkShapes(xDesc, dwDesc, convDesc, dyDesc)) return vgre_dnn::done(__func__, e);
     std::vector<char> x(bytesOf(xDesc)), dy(bytesOf(dyDesc)), dw(bytesOf(dwDesc));
@@ -570,6 +587,7 @@ cudnnStatus_t cudnnFindConvolutionBackwardFilterAlgorithm(cudnnHandle_t handle, 
 cudnnStatus_t cudnnIm2Col(cudnnHandle_t handle, const cudnnTensorDescriptor_t xDesc, const void* x,
     const cudnnFilterDescriptor_t wDesc, const cudnnConvolutionDescriptor_t convDesc, void* colBuffer)
 {
+  VGRE_DNN_CALL(cudnnIm2Col, handle, xDesc, x, wDesc, convDesc, colBuffer);
   VGRE_HOST_ARGS(x, colBuffer);
     if (!handle || !xDesc || !x || !wDesc || !convDesc || !colBuffer) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     int xd[kDnnDimMax], st[kDnnDimMax], wd[kDnnDimMax];
@@ -603,6 +621,8 @@ cudnnStatus_t cudnnIm2Col(cudnnHandle_t handle, const cudnnTensorDescriptor_t xD
 cudnnStatus_t cudnnReorderFilterAndBias(cudnnHandle_t handle, const cudnnFilterDescriptor_t filterDesc, cudnnReorderType_t reorderType,
     const void* filterData, void* reorderedFilterData, int reorderBias, const void* biasData, void* reorderedBiasData)
 {
+  VGRE_DNN_CALL(cudnnReorderFilterAndBias, handle, filterDesc, reorderType, filterData, reorderedFilterData,
+      reorderBias, biasData, reorderedBiasData);
   VGRE_HOST_ARGS(filterData, reorderedFilterData, biasData, reorderedBiasData);
     if (!handle || !filterDesc || !filterData || !reorderedFilterData || (reorderBias && (!biasData || !reorderedBiasData)) ||
         (reorderType != CUDNN_DEFAULT_REORDER && reorderType != CUDNN_NO_REORDER))

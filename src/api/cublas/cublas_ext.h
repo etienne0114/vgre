@@ -217,6 +217,20 @@ inline char computeKind(int c) {
     }
 }
 // alpha / beta of a compute kind (complex when C is)
+// The bytes of one value of a cudaDataType_t, and of a scale of a compute type.
+inline size_t dtBytes(int t) {
+    switch (t) {
+    case 5: return 16;                          // C_64F
+    case 1: case 4: return 8;                   // R_64F, C_32F
+    case 2: case 14: return 2;                  // R_16F, R_16BF
+    case 3: case 8: return 1;                   // R_8I, R_8U
+    default: return 4;
+    }
+}
+inline size_t computeBytes(int computeType, int cType) {
+    const char kind = computeKind(computeType);
+    return (kind == 'd' ? 8 : kind == 'h' ? 2 : 4) * (dtComplex(cType) ? 2 : 1);
+}
 inline cd scalarOf(char kind, bool cx, const void* p) {
     switch (kind) {
     case 'h': return cd(vgre::xla::f16_to_f32(*static_cast<const uint16_t*>(p)), 0);

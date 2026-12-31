@@ -499,9 +499,10 @@ cudnnStatus_t cudnnDropoutGetStatesSize(
     return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS);
 }
 cudnnStatus_t cudnnSetDropoutDescriptor(
-    cudnnDropoutDescriptor_t desc, cudnnHandle_t /*handle*/, float dropout, void *states,
+    cudnnDropoutDescriptor_t desc, cudnnHandle_t handle, float dropout, void *states,
     size_t stateSizeInBytes, unsigned long long seed)
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);   // the states are device memory
   VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), states);
     if (!desc || dropout < 0.0f || dropout > 1.0f) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     // cuDNN initializes the generator state in `states`; a null `states` only sets the
@@ -522,9 +523,10 @@ cudnnStatus_t cudnnSetDropoutDescriptor(
 // A descriptor over states a cudnnSetDropoutDescriptor call initialized: the generator
 // continues from them (the seed argument is not used, as in cuDNN).
 cudnnStatus_t cudnnRestoreDropoutDescriptor(
-    cudnnDropoutDescriptor_t desc, cudnnHandle_t /*handle*/, float dropout, void *states,
+    cudnnDropoutDescriptor_t desc, cudnnHandle_t handle, float dropout, void *states,
     size_t stateSizeInBytes, unsigned long long /*seed*/)
 {
+  VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);   // the states are device memory
   VGRE_DNN_OPERANDS(vgre_dnn::dropout(desc), states);
     if (!desc || !states || stateSizeInBytes < kDropoutStatesBytes || dropout < 0.0f || dropout > 1.0f)
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);

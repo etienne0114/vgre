@@ -305,7 +305,9 @@ int vgre_free(void *ptr) {
     return VGRE_SUCCESS; // freeing NULL is valid
   if (int s = require_initialized(); s != VGRE_SUCCESS)
     return s;
-  auto r = vgre::core::RuntimeEngine::instance().getMemoryManager().free(ptr);
+  auto &engine = vgre::core::RuntimeEngine::instance();
+  engine.waitDevices();   // a kernel may still use it
+  auto r = engine.getMemoryManager().free(ptr);
   return to_status(r);
 }
 
@@ -315,6 +317,7 @@ int vgre_memcpy(void *dst, const void *src, size_t count, int direction) {
   if (int s = require_initialized(); s != VGRE_SUCCESS)
     return s;
 
+  vgre::core::RuntimeEngine::instance().getScheduler().waitTurn(0);
   auto &mm = vgre::core::RuntimeEngine::instance().getMemoryManager();
   vgre::VGREResult r;
 
@@ -350,6 +353,7 @@ int vgre_memset(void *ptr, int value, size_t count) {
   void *raw = mm.getPointer(ptr);
   if (!raw)
     return VGRE_ERROR_INVALID_VALUE;
+  vgre::core::RuntimeEngine::instance().getScheduler().waitTurn(0);
   vgre::core::residency::hostRange(raw, count, true);   // CUDA's rule: the GPU copy is stale now
   memset(raw, value, count);
   return VGRE_SUCCESS;

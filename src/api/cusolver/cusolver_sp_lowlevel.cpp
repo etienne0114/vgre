@@ -20,11 +20,14 @@ cusolverStatus_t cusolverSpCcsrcholBufferInfoHost(cusolverSpHandle_t handle, int
 }
 
 cusolverStatus_t cusolverSpCcsrcholDiag(cusolverSpHandle_t handle, csrcholInfo_t info, float *diag) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrcholDiag, handle, info, diag);
     VGRE_HOST_ARGS(diag);
     return cholDiag<std::complex<float>>((info ? &info->s : nullptr), handle, diag);
 }
 
 cusolverStatus_t cusolverSpCcsrcholFactor(cusolverSpHandle_t handle, int n, int nnzA, const cusparseMatDescr_t descrA, const cuComplex *csrValA, const int *csrRowPtrA, const int *csrColIndA, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrcholFactor, handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, info,
+        pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, pBuffer);
     return cholFactor<std::complex<float>>((info ? &info->s : nullptr), handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, pBuffer);
 }
@@ -35,6 +38,7 @@ cusolverStatus_t cusolverSpCcsrcholFactorHost(cusolverSpHandle_t handle, int n, 
 }
 
 cusolverStatus_t cusolverSpCcsrcholSolve(cusolverSpHandle_t handle, int n, const cuComplex *b, cuComplex *x, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrcholSolve, handle, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return cholSolve<std::complex<float>>((info ? &info->s : nullptr), handle, n, b, x, pBuffer);
 }
@@ -45,6 +49,7 @@ cusolverStatus_t cusolverSpCcsrcholSolveHost(cusolverSpHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverSpCcsrcholZeroPivot(cusolverSpHandle_t handle, csrcholInfo_t info, float tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrcholZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return cholZeroPivot<std::complex<float>>((info ? &info->s : nullptr), handle, tol, position);
 }
@@ -90,6 +95,7 @@ cusolverStatus_t cusolverSpCcsrqrBufferInfoHost(cusolverSpHandle_t handle, int m
 }
 
 cusolverStatus_t cusolverSpCcsrqrFactor(cusolverSpHandle_t handle, int m, int n, int nnzA, cuComplex *b, cuComplex *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrqrFactor, handle, m, n, nnzA, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrFactor<std::complex<float>>((info ? &info->low : nullptr), handle, m, n, nnzA, b, x, pBuffer);
 }
@@ -110,6 +116,7 @@ cusolverStatus_t cusolverSpCcsrqrSetupHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpCcsrqrSolve(cusolverSpHandle_t handle, int m, int n, cuComplex *b, cuComplex *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrqrSolve, handle, m, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrSolve<std::complex<float>>((info ? &info->low : nullptr), handle, m, n, b, x, pBuffer);
 }
@@ -120,6 +127,7 @@ cusolverStatus_t cusolverSpCcsrqrSolveHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpCcsrqrZeroPivot(cusolverSpHandle_t handle, csrqrInfo_t info, float tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrqrZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return qrZeroPivot<std::complex<float>>((info ? &info->low : nullptr), handle, tol, position);
 }
@@ -160,11 +168,14 @@ cusolverStatus_t cusolverSpDcsrcholBufferInfoHost(cusolverSpHandle_t handle, int
 }
 
 cusolverStatus_t cusolverSpDcsrcholDiag(cusolverSpHandle_t handle, csrcholInfo_t info, double *diag) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrcholDiag, handle, info, diag);
     VGRE_HOST_ARGS(diag);
     return cholDiag<double>((info ? &info->s : nullptr), handle, diag);
 }
 
 cusolverStatus_t cusolverSpDcsrcholFactor(cusolverSpHandle_t handle, int n, int nnzA, const cusparseMatDescr_t descrA, const double *csrValA, const int *csrRowPtrA, const int *csrColIndA, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrcholFactor, handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, info,
+        pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, pBuffer);
     return cholFactor<double>((info ? &info->s : nullptr), handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, pBuffer);
 }
@@ -175,6 +186,7 @@ cusolverStatus_t cusolverSpDcsrcholFactorHost(cusolverSpHandle_t handle, int n, 
 }
 
 cusolverStatus_t cusolverSpDcsrcholSolve(cusolverSpHandle_t handle, int n, const double *b, double *x, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrcholSolve, handle, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return cholSolve<double>((info ? &info->s : nullptr), handle, n, b, x, pBuffer);
 }
@@ -185,6 +197,7 @@ cusolverStatus_t cusolverSpDcsrcholSolveHost(cusolverSpHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverSpDcsrcholZeroPivot(cusolverSpHandle_t handle, csrcholInfo_t info, double tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrcholZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return cholZeroPivot<double>((info ? &info->s : nullptr), handle, tol, position);
 }
@@ -230,6 +243,7 @@ cusolverStatus_t cusolverSpDcsrqrBufferInfoHost(cusolverSpHandle_t handle, int m
 }
 
 cusolverStatus_t cusolverSpDcsrqrFactor(cusolverSpHandle_t handle, int m, int n, int nnzA, double *b, double *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrqrFactor, handle, m, n, nnzA, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrFactor<double>((info ? &info->low : nullptr), handle, m, n, nnzA, b, x, pBuffer);
 }
@@ -250,6 +264,7 @@ cusolverStatus_t cusolverSpDcsrqrSetupHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpDcsrqrSolve(cusolverSpHandle_t handle, int m, int n, double *b, double *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrqrSolve, handle, m, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrSolve<double>((info ? &info->low : nullptr), handle, m, n, b, x, pBuffer);
 }
@@ -260,6 +275,7 @@ cusolverStatus_t cusolverSpDcsrqrSolveHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpDcsrqrZeroPivot(cusolverSpHandle_t handle, csrqrInfo_t info, double tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrqrZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return qrZeroPivot<double>((info ? &info->low : nullptr), handle, tol, position);
 }
@@ -300,11 +316,14 @@ cusolverStatus_t cusolverSpScsrcholBufferInfoHost(cusolverSpHandle_t handle, int
 }
 
 cusolverStatus_t cusolverSpScsrcholDiag(cusolverSpHandle_t handle, csrcholInfo_t info, float *diag) {
+    VGRE_SOLVER_CALL(cusolverSpScsrcholDiag, handle, info, diag);
     VGRE_HOST_ARGS(diag);
     return cholDiag<float>((info ? &info->s : nullptr), handle, diag);
 }
 
 cusolverStatus_t cusolverSpScsrcholFactor(cusolverSpHandle_t handle, int n, int nnzA, const cusparseMatDescr_t descrA, const float *csrValA, const int *csrRowPtrA, const int *csrColIndA, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpScsrcholFactor, handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, info,
+        pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, pBuffer);
     return cholFactor<float>((info ? &info->s : nullptr), handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, pBuffer);
 }
@@ -315,6 +334,7 @@ cusolverStatus_t cusolverSpScsrcholFactorHost(cusolverSpHandle_t handle, int n, 
 }
 
 cusolverStatus_t cusolverSpScsrcholSolve(cusolverSpHandle_t handle, int n, const float *b, float *x, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpScsrcholSolve, handle, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return cholSolve<float>((info ? &info->s : nullptr), handle, n, b, x, pBuffer);
 }
@@ -325,6 +345,7 @@ cusolverStatus_t cusolverSpScsrcholSolveHost(cusolverSpHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverSpScsrcholZeroPivot(cusolverSpHandle_t handle, csrcholInfo_t info, float tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpScsrcholZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return cholZeroPivot<float>((info ? &info->s : nullptr), handle, tol, position);
 }
@@ -370,6 +391,7 @@ cusolverStatus_t cusolverSpScsrqrBufferInfoHost(cusolverSpHandle_t handle, int m
 }
 
 cusolverStatus_t cusolverSpScsrqrFactor(cusolverSpHandle_t handle, int m, int n, int nnzA, float *b, float *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpScsrqrFactor, handle, m, n, nnzA, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrFactor<float>((info ? &info->low : nullptr), handle, m, n, nnzA, b, x, pBuffer);
 }
@@ -390,6 +412,7 @@ cusolverStatus_t cusolverSpScsrqrSetupHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpScsrqrSolve(cusolverSpHandle_t handle, int m, int n, float *b, float *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpScsrqrSolve, handle, m, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrSolve<float>((info ? &info->low : nullptr), handle, m, n, b, x, pBuffer);
 }
@@ -400,6 +423,7 @@ cusolverStatus_t cusolverSpScsrqrSolveHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpScsrqrZeroPivot(cusolverSpHandle_t handle, csrqrInfo_t info, float tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpScsrqrZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return qrZeroPivot<float>((info ? &info->low : nullptr), handle, tol, position);
 }
@@ -410,6 +434,7 @@ cusolverStatus_t cusolverSpScsrqrZeroPivotHost(cusolverSpHandle_t handle, csrqrI
 }
 
 cusolverStatus_t cusolverSpXcsrcholAnalysis(cusolverSpHandle_t handle, int n, int nnzA, const cusparseMatDescr_t descrA, const int *csrRowPtrA, const int *csrColIndA, csrcholInfo_t info) {
+    VGRE_SOLVER_CALL(cusolverSpXcsrcholAnalysis, handle, n, nnzA, descrA, csrRowPtrA, csrColIndA, info);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA);
     return analyze((info ? &info->s : nullptr), handle, n, n, nnzA, descrA, csrRowPtrA, csrColIndA, kChol);
 }
@@ -430,6 +455,7 @@ cusolverStatus_t cusolverSpXcsrluNnzHost(cusolverSpHandle_t handle, int *nnzLRef
 }
 
 cusolverStatus_t cusolverSpXcsrqrAnalysis(cusolverSpHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const int *csrRowPtrA, const int *csrColIndA, csrqrInfo_t info) {
+    VGRE_SOLVER_CALL(cusolverSpXcsrqrAnalysis, handle, m, n, nnzA, descrA, csrRowPtrA, csrColIndA, info);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA);
     return analyze((info ? &info->low : nullptr), handle, m, n, nnzA, descrA, csrRowPtrA, csrColIndA, kQr);
 }
@@ -450,11 +476,14 @@ cusolverStatus_t cusolverSpZcsrcholBufferInfoHost(cusolverSpHandle_t handle, int
 }
 
 cusolverStatus_t cusolverSpZcsrcholDiag(cusolverSpHandle_t handle, csrcholInfo_t info, double *diag) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrcholDiag, handle, info, diag);
     VGRE_HOST_ARGS(diag);
     return cholDiag<std::complex<double>>((info ? &info->s : nullptr), handle, diag);
 }
 
 cusolverStatus_t cusolverSpZcsrcholFactor(cusolverSpHandle_t handle, int n, int nnzA, const cusparseMatDescr_t descrA, const cuDoubleComplex *csrValA, const int *csrRowPtrA, const int *csrColIndA, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrcholFactor, handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, info,
+        pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, pBuffer);
     return cholFactor<std::complex<double>>((info ? &info->s : nullptr), handle, n, nnzA, descrA, csrValA, csrRowPtrA, csrColIndA, pBuffer);
 }
@@ -465,6 +494,7 @@ cusolverStatus_t cusolverSpZcsrcholFactorHost(cusolverSpHandle_t handle, int n, 
 }
 
 cusolverStatus_t cusolverSpZcsrcholSolve(cusolverSpHandle_t handle, int n, const cuDoubleComplex *b, cuDoubleComplex *x, csrcholInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrcholSolve, handle, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return cholSolve<std::complex<double>>((info ? &info->s : nullptr), handle, n, b, x, pBuffer);
 }
@@ -475,6 +505,7 @@ cusolverStatus_t cusolverSpZcsrcholSolveHost(cusolverSpHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverSpZcsrcholZeroPivot(cusolverSpHandle_t handle, csrcholInfo_t info, double tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrcholZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return cholZeroPivot<std::complex<double>>((info ? &info->s : nullptr), handle, tol, position);
 }
@@ -520,6 +551,7 @@ cusolverStatus_t cusolverSpZcsrqrBufferInfoHost(cusolverSpHandle_t handle, int m
 }
 
 cusolverStatus_t cusolverSpZcsrqrFactor(cusolverSpHandle_t handle, int m, int n, int nnzA, cuDoubleComplex *b, cuDoubleComplex *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrqrFactor, handle, m, n, nnzA, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrFactor<std::complex<double>>((info ? &info->low : nullptr), handle, m, n, nnzA, b, x, pBuffer);
 }
@@ -540,6 +572,7 @@ cusolverStatus_t cusolverSpZcsrqrSetupHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpZcsrqrSolve(cusolverSpHandle_t handle, int m, int n, cuDoubleComplex *b, cuDoubleComplex *x, csrqrInfo_t info, void *pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrqrSolve, handle, m, n, b, x, info, pBuffer);
     VGRE_HOST_ARGS(b, x, pBuffer);
     return qrSolve<std::complex<double>>((info ? &info->low : nullptr), handle, m, n, b, x, pBuffer);
 }
@@ -550,6 +583,7 @@ cusolverStatus_t cusolverSpZcsrqrSolveHost(cusolverSpHandle_t handle, int m, int
 }
 
 cusolverStatus_t cusolverSpZcsrqrZeroPivot(cusolverSpHandle_t handle, csrqrInfo_t info, double tol, int *position) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrqrZeroPivot, handle, info, tol, position);
     VGRE_HOST_ARGS(position);
     return qrZeroPivot<std::complex<double>>((info ? &info->low : nullptr), handle, tol, position);
 }

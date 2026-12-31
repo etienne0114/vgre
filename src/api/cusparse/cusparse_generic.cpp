@@ -619,19 +619,27 @@ extern "C" {
 // ── vector operations ───────────────────────────────────────────────────────
 cusparseStatus_t cusparseAxpby(cusparseHandle_t handle, const void* alpha, cusparseConstSpVecDescr_t vecX, const void* beta,
                                cusparseDnVecDescr_t vecY) {
+    VGRE_SPARSE_CALL(cusparseAxpby, handle, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(vecX ? vecX->type : CUDA_R_32F)), vecX, vgre::api::scalar(beta,
+        vgre_sps::valueBytes(vecX ? vecX->type : CUDA_R_32F)), vecY);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(vecX), beta, vgre_sp::out(vecY));
     return traced("cusparseAxpby", axpby(handle, alpha, vecX, beta, vecY));
 }
 cusparseStatus_t cusparseGather(cusparseHandle_t handle, cusparseConstDnVecDescr_t vecY, cusparseSpVecDescr_t vecX) {
+    VGRE_SPARSE_CALL(cusparseGather, handle, vecY, vecX);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(vecY), vgre_sp::out(vecX));
     return traced("cusparseGather", gather(handle, vecY, vecX));
 }
 cusparseStatus_t cusparseScatter(cusparseHandle_t handle, cusparseConstSpVecDescr_t vecX, cusparseDnVecDescr_t vecY) {
+    VGRE_SPARSE_CALL(cusparseScatter, handle, vecX, vecY);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(vecX), vgre_sp::out(vecY));
     return traced("cusparseScatter", scatter(handle, vecX, vecY));
 }
 cusparseStatus_t cusparseRot(cusparseHandle_t handle, const void* c_coeff, const void* s_coeff, cusparseSpVecDescr_t vecX,
                              cusparseDnVecDescr_t vecY) {
+    VGRE_SPARSE_CALL(cusparseRot, handle, vgre::api::scalar(c_coeff,
+        vgre_sps::valueBytes(vecX ? vecX->type : CUDA_R_32F)), vgre::api::scalar(s_coeff,
+        vgre_sps::valueBytes(vecX ? vecX->type : CUDA_R_32F)), vecX, vecY);
     VGRE_SPARSE_OPERANDS(c_coeff, s_coeff, vgre_sp::out(vecX), vgre_sp::out(vecY));
     return traced("cusparseRot", rot(handle, c_coeff, s_coeff, vecX, vecY));
 }
@@ -645,6 +653,7 @@ cusparseStatus_t cusparseSpVV_bufferSize(cusparseHandle_t handle, cusparseOperat
 }
 cusparseStatus_t cusparseSpVV(cusparseHandle_t handle, cusparseOperation_t opX, cusparseConstSpVecDescr_t vecX, cusparseConstDnVecDescr_t vecY,
                               void* result, cudaDataType computeType, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpVV, handle, opX, vecX, vecY, result, computeType, externalBuffer);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(vecX), vgre_sp::in(vecY), result, externalBuffer);
     return traced("cusparseSpVV", spvv(handle, opX, vecX, vecY, result, computeType));
 }
@@ -662,6 +671,9 @@ cusparseStatus_t cusparseSpMV_bufferSize(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpMV_preprocess(cusparseHandle_t handle, cusparseOperation_t opA, const void* alpha, cusparseConstSpMatDescr_t matA,
                                          cusparseConstDnVecDescr_t vecX, const void* beta, cusparseDnVecDescr_t vecY,
                                          cudaDataType computeType, cusparseSpMVAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpMV_preprocess, handle, opA, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(computeType)), matA, vecX, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)),
+        vecY, computeType, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(vecX), beta, vgre_sp::in(vecY), externalBuffer);
     St s = spmvCheck(handle, opA, alpha, matA, vecX, beta, vecY, computeType, alg);
     return traced("cusparseSpMV_preprocess", s);   // nothing to precompute: SpMV reads the matrix directly
@@ -669,6 +681,8 @@ cusparseStatus_t cusparseSpMV_preprocess(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpMV(cusparseHandle_t handle, cusparseOperation_t opA, const void* alpha, cusparseConstSpMatDescr_t matA,
                               cusparseConstDnVecDescr_t vecX, const void* beta, cusparseDnVecDescr_t vecY, cudaDataType computeType,
                               cusparseSpMVAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpMV, handle, opA, vgre::api::scalar(alpha, vgre_sps::valueBytes(computeType)), matA,
+        vecX, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)), vecY, computeType, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(vecX), beta, vgre_sp::out(vecY), externalBuffer);
     return traced("cusparseSpMV", spmv(handle, opA, alpha, matA, vecX, beta, vecY, computeType, alg, externalBuffer));
 }
@@ -697,6 +711,8 @@ cusparseStatus_t cusparseSpSV_bufferSize(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpSV_analysis(cusparseHandle_t handle, cusparseOperation_t opA, const void* alpha, cusparseConstSpMatDescr_t matA,
                                        cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cudaDataType computeType,
                                        cusparseSpSVAlg_t alg, cusparseSpSVDescr_t spsvDescr, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpSV_analysis, handle, opA, vgre::api::scalar(alpha, vgre_sps::valueBytes(computeType)),
+        matA, vecX, vecY, computeType, alg, spsvDescr, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(vecX), vgre_sp::in(vecY), externalBuffer);
     St s = spsvCheck(handle, opA, alpha, matA, vecX, vecY, computeType, alg, spsvDescr, false);
     if (s == kOk && !externalBuffer) s = kBad;
@@ -706,6 +722,8 @@ cusparseStatus_t cusparseSpSV_analysis(cusparseHandle_t handle, cusparseOperatio
 cusparseStatus_t cusparseSpSV_solve(cusparseHandle_t handle, cusparseOperation_t opA, const void* alpha, cusparseConstSpMatDescr_t matA,
                                     cusparseConstDnVecDescr_t vecX, cusparseDnVecDescr_t vecY, cudaDataType computeType, cusparseSpSVAlg_t alg,
                                     cusparseSpSVDescr_t spsvDescr) {
+    VGRE_SPARSE_CALL(cusparseSpSV_solve, handle, opA, vgre::api::scalar(alpha, vgre_sps::valueBytes(computeType)),
+        matA, vecX, vecY, computeType, alg, spsvDescr);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(vecX), vgre_sp::out(vecY));
     St s = spsvCheck(handle, opA, alpha, matA, vecX, vecY, computeType, alg, spsvDescr, true);
     if (s == kOk && (!spsvDescr->t.analyzed || spsvDescr->t.n != matA->rows)) s = kBad;
@@ -721,6 +739,7 @@ cusparseStatus_t cusparseSpSV_solve(cusparseHandle_t handle, cusparseOperation_t
 }
 cusparseStatus_t cusparseSpSV_updateMatrix(cusparseHandle_t handle, cusparseSpSVDescr_t spsvDescr, void* newValues,
                                            cusparseSpSVUpdate_t updatePart) {
+    VGRE_SPARSE_CALL(cusparseSpSV_updateMatrix, handle, spsvDescr, newValues, updatePart);
     VGRE_HOST_ARGS(newValues);
     St s = kOk;
     if (!handle) s = kNoInit;
@@ -742,6 +761,9 @@ cusparseStatus_t cusparseSpMM_bufferSize(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpMM_preprocess(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                          cusparseConstSpMatDescr_t matA, cusparseConstDnMatDescr_t matB, const void* beta,
                                          cusparseDnMatDescr_t matC, cudaDataType computeType, cusparseSpMMAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpMM_preprocess, handle, opA, opB, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(computeType)), matA, matB, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)),
+        matC, computeType, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::in(matC), externalBuffer);
     St s = spmmCheck(handle, opA, opB, alpha, matA, matB, beta, matC, computeType, alg);
     return traced("cusparseSpMM_preprocess", s);
@@ -749,6 +771,9 @@ cusparseStatus_t cusparseSpMM_preprocess(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpMM(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                               cusparseConstSpMatDescr_t matA, cusparseConstDnMatDescr_t matB, const void* beta, cusparseDnMatDescr_t matC,
                               cudaDataType computeType, cusparseSpMMAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpMM, handle, opA, opB, vgre::api::scalar(alpha, vgre_sps::valueBytes(computeType)),
+        matA, matB, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)), matC, computeType, alg,
+        externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::out(matC), externalBuffer);
     return traced("cusparseSpMM", spmm(handle, opA, opB, alpha, matA, matB, beta, matC, computeType, alg, externalBuffer));
 }
@@ -801,6 +826,8 @@ cusparseStatus_t cusparseSpSM_bufferSize(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpSM_analysis(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                        cusparseConstSpMatDescr_t matA, cusparseConstDnMatDescr_t matB, cusparseDnMatDescr_t matC,
                                        cudaDataType computeType, cusparseSpSMAlg_t alg, cusparseSpSMDescr_t spsmDescr, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpSM_analysis, handle, opA, opB, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(computeType)), matA, matB, matC, computeType, alg, spsmDescr, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::in(matC), externalBuffer);
     St s = spsmCheck(handle, opA, opB, alpha, matA, matB, matC, computeType, alg, spsmDescr);
     if (s == kOk && !externalBuffer) s = kBad;
@@ -810,6 +837,8 @@ cusparseStatus_t cusparseSpSM_analysis(cusparseHandle_t handle, cusparseOperatio
 cusparseStatus_t cusparseSpSM_solve(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                     cusparseConstSpMatDescr_t matA, cusparseConstDnMatDescr_t matB, cusparseDnMatDescr_t matC,
                                     cudaDataType computeType, cusparseSpSMAlg_t alg, cusparseSpSMDescr_t spsmDescr) {
+    VGRE_SPARSE_CALL(cusparseSpSM_solve, handle, opA, opB, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(computeType)), matA, matB, matC, computeType, alg, spsmDescr);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC));
     St s = spsmCheck(handle, opA, opB, alpha, matA, matB, matC, computeType, alg, spsmDescr);
     if (s == kOk && (!spsmDescr->t.analyzed || spsmDescr->t.n != matA->rows)) s = kBad;
@@ -832,6 +861,7 @@ cusparseStatus_t cusparseSpSM_solve(cusparseHandle_t handle, cusparseOperation_t
 }
 cusparseStatus_t cusparseSpSM_updateMatrix(cusparseHandle_t handle, cusparseSpSMDescr_t spsmDescr, void* newValues,
                                            cusparseSpSMUpdate_t updatePart) {
+    VGRE_SPARSE_CALL(cusparseSpSM_updateMatrix, handle, spsmDescr, newValues, updatePart);
     VGRE_HOST_ARGS(newValues);
     St s = kOk;
     if (!handle) s = kNoInit;
@@ -853,12 +883,18 @@ cusparseStatus_t cusparseSDDMM_bufferSize(cusparseHandle_t handle, cusparseOpera
 cusparseStatus_t cusparseSDDMM_preprocess(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                           cusparseConstDnMatDescr_t matA, cusparseConstDnMatDescr_t matB, const void* beta,
                                           cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSDDMMAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSDDMM_preprocess, handle, opA, opB, vgre::api::scalar(alpha,
+        vgre_sps::valueBytes(computeType)), matA, matB, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)),
+        matC, computeType, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::in(matC), externalBuffer);
     return traced("cusparseSDDMM_preprocess", sddmmCheck(handle, opA, opB, alpha, matA, matB, beta, matC, computeType, alg));
 }
 cusparseStatus_t cusparseSDDMM(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                cusparseConstDnMatDescr_t matA, cusparseConstDnMatDescr_t matB, const void* beta, cusparseSpMatDescr_t matC,
                                cudaDataType computeType, cusparseSDDMMAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSDDMM, handle, opA, opB, vgre::api::scalar(alpha, vgre_sps::valueBytes(computeType)),
+        matA, matB, vgre::api::scalar(beta, vgre_sps::valueBytes(computeType)), matC, computeType, alg,
+        externalBuffer);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::out(matC), externalBuffer);
     return traced("cusparseSDDMM", sddmm(handle, opA, opB, alpha, matA, matB, beta, matC, computeType, alg));
 }
@@ -879,6 +915,7 @@ cusparseStatus_t cusparseSpGEMM_workEstimation(cusparseHandle_t handle, cusparse
                                                cusparseConstSpMatDescr_t matA, cusparseConstSpMatDescr_t matB, const void* beta,
                                                cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEMMAlg_t alg,
                                                cusparseSpGEMMDescr_t spgemmDescr, size_t* bufferSize1, void* externalBuffer1) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::in(matC), bufferSize1, externalBuffer1);
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, computeType, alg, spgemmDescr, false);
     if (s == kOk && (!alpha || !beta || !bufferSize1)) s = kBad;
@@ -931,6 +968,7 @@ cusparseStatus_t cusparseSpGEMM_compute(cusparseHandle_t handle, cusparseOperati
                                         cusparseConstSpMatDescr_t matA, cusparseConstSpMatDescr_t matB, const void* beta,
                                         cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEMMAlg_t alg,
                                         cusparseSpGEMMDescr_t spgemmDescr, size_t* bufferSize2, void* externalBuffer2) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::in(matC), bufferSize2, externalBuffer2);
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, computeType, alg, spgemmDescr, false);
     if (s == kOk && (!alpha || !beta || !bufferSize2 || spgemmDescr->stage < 1 || spgemmDescr->reuse)) s = kBad;
@@ -953,6 +991,7 @@ cusparseStatus_t cusparseSpGEMM_compute(cusparseHandle_t handle, cusparseOperati
 cusparseStatus_t cusparseSpGEMM_copy(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, const void* alpha,
                                      cusparseConstSpMatDescr_t matA, cusparseConstSpMatDescr_t matB, const void* beta, cusparseSpMatDescr_t matC,
                                      cudaDataType computeType, cusparseSpGEMMAlg_t alg, cusparseSpGEMMDescr_t spgemmDescr) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::out(matC));
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, computeType, alg, spgemmDescr, false);
     if (s == kOk && (!alpha || !beta || spgemmDescr->stage < 2 || spgemmDescr->reuse)) s = kBad;
@@ -974,6 +1013,7 @@ cusparseStatus_t cusparseSpGEMMreuse_workEstimation(cusparseHandle_t handle, cus
                                                     cusparseConstSpMatDescr_t matA, cusparseConstSpMatDescr_t matB, cusparseSpMatDescr_t matC,
                                                     cusparseSpGEMMAlg_t alg, cusparseSpGEMMDescr_t spgemmDescr, size_t* bufferSize1,
                                                     void* externalBuffer1) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::in(matC), bufferSize1, externalBuffer1);
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, matC ? matC->type : CUDA_R_32F, alg, spgemmDescr, true);
     if (s == kNo && matA && matB && matC && spgemmReuseTypes(matA->type, matB->type, matC->type, CUDA_R_32F)) s = kOk;   // mixed: compute given later
@@ -997,6 +1037,7 @@ cusparseStatus_t cusparseSpGEMMreuse_nnz(cusparseHandle_t handle, cusparseOperat
                                          cusparseConstSpMatDescr_t matB, cusparseSpMatDescr_t matC, cusparseSpGEMMAlg_t alg,
                                          cusparseSpGEMMDescr_t spgemmDescr, size_t* bufferSize2, void* externalBuffer2, size_t* bufferSize3,
                                          void* externalBuffer3, size_t* bufferSize4, void* externalBuffer4) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::in(matC), bufferSize2, externalBuffer2, bufferSize3, externalBuffer3,
                          bufferSize4, externalBuffer4);
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, matC ? matC->type : CUDA_R_32F, alg, spgemmDescr, true);
@@ -1019,6 +1060,7 @@ cusparseStatus_t cusparseSpGEMMreuse_nnz(cusparseHandle_t handle, cusparseOperat
 cusparseStatus_t cusparseSpGEMMreuse_copy(cusparseHandle_t handle, cusparseOperation_t opA, cusparseOperation_t opB, cusparseConstSpMatDescr_t matA,
                                           cusparseConstSpMatDescr_t matB, cusparseSpMatDescr_t matC, cusparseSpGEMMAlg_t alg,
                                           cusparseSpGEMMDescr_t spgemmDescr, size_t* bufferSize5, void* externalBuffer5) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::in(matB), vgre_sp::out(matC), bufferSize5, externalBuffer5);
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, matC ? matC->type : CUDA_R_32F, alg, spgemmDescr, true);
     if (s == kNo && matA && matB && matC && spgemmReuseTypes(matA->type, matB->type, matC->type, CUDA_R_32F)) s = kOk;
@@ -1042,6 +1084,7 @@ cusparseStatus_t cusparseSpGEMMreuse_compute(cusparseHandle_t handle, cusparseOp
                                              cusparseConstSpMatDescr_t matA, cusparseConstSpMatDescr_t matB, const void* beta,
                                              cusparseSpMatDescr_t matC, cudaDataType computeType, cusparseSpGEMMAlg_t alg,
                                              cusparseSpGEMMDescr_t spgemmDescr) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(alpha, vgre_sp::in(matA), vgre_sp::in(matB), beta, vgre_sp::out(matC));
     St s = spgemmCheck(handle, opA, opB, matA, matB, matC, computeType, alg, spgemmDescr, true);
     if (s == kOk && (!alpha || !beta || spgemmDescr->stage < 3 || !spgemmDescr->reuse)) s = kBad;
@@ -1083,6 +1126,7 @@ cusparseStatus_t cusparseSparseToDense_bufferSize(cusparseHandle_t handle, cuspa
 }
 cusparseStatus_t cusparseSparseToDense(cusparseHandle_t handle, cusparseConstSpMatDescr_t matA, cusparseDnMatDescr_t matB,
                                        cusparseSparseToDenseAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseSparseToDense, handle, matA, matB, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB), externalBuffer);
     St s = s2dCheck(handle, matA, matB, alg);
     if (s == kOk) {
@@ -1117,6 +1161,7 @@ cusparseStatus_t cusparseDenseToSparse_bufferSize(cusparseHandle_t handle, cuspa
 }
 cusparseStatus_t cusparseDenseToSparse_analysis(cusparseHandle_t handle, cusparseConstDnMatDescr_t matA, cusparseSpMatDescr_t matB,
                                                 cusparseDenseToSparseAlg_t alg, void* externalBuffer) {
+    VGRE_LIBRARY_TURN(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB), externalBuffer);
     St s = d2sCheck(handle, matA, matB, alg);
     if (s == kOk && !externalBuffer) s = kBad;
@@ -1139,6 +1184,7 @@ cusparseStatus_t cusparseDenseToSparse_analysis(cusparseHandle_t handle, cuspars
 }
 cusparseStatus_t cusparseDenseToSparse_convert(cusparseHandle_t handle, cusparseConstDnMatDescr_t matA, cusparseSpMatDescr_t matB,
                                                cusparseDenseToSparseAlg_t alg, void* externalBuffer) {
+    VGRE_SPARSE_CALL(cusparseDenseToSparse_convert, handle, matA, matB, alg, externalBuffer);
     VGRE_SPARSE_OPERANDS(vgre_sp::in(matA), vgre_sp::out(matB), externalBuffer);
     St s = d2sCheck(handle, matA, matB, alg);
     if (s == kOk && !externalBuffer) s = kBad;
@@ -1220,6 +1266,8 @@ cusparseStatus_t cusparseCsr2cscEx2_bufferSize(cusparseHandle_t handle, int m, i
 cusparseStatus_t cusparseCsr2cscEx2(cusparseHandle_t handle, int m, int n, int nnz, const void* csrVal, const int* csrRowPtr, const int* csrColInd,
                                     void* cscVal, int* cscColPtr, int* cscRowInd, cudaDataType valType, cusparseAction_t copyValues,
                                     cusparseIndexBase_t idxBase, cusparseCsr2CscAlg_t alg, void* buffer) {
+    VGRE_SPARSE_CALL(cusparseCsr2cscEx2, handle, m, n, nnz, csrVal, csrRowPtr, csrColInd, cscVal, cscColPtr,
+        cscRowInd, valType, copyValues, idxBase, alg, buffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, cscVal, cscColPtr, cscRowInd, buffer);
     St s = csr2cscCheck(handle, m, n, nnz, csrVal, csrRowPtr, csrColInd, cscVal, cscColPtr, cscRowInd, valType, copyValues, idxBase, alg);
     if (s == kOk && !buffer) s = kBad;

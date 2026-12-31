@@ -11,6 +11,7 @@
 // Quasi-random (Sobol) generators: direction vectors, scramble constants,
 // and Gray-code quasi-random generation are all fully implemented.
 
+#include "vgre/api/library_call.h"
 #include "vgre/core/device_residency.h"
 #include "vgre/api/curand_shim.h"
 #include <algorithm>  // std::sort/min_element/find_if/... (don't rely on transitive includes)
@@ -37,6 +38,7 @@ struct GeneratorState {
     bool scrambled = false;
     std::mt19937_64 engine;
     bool seeded = false;
+    cudaStream_t stream = nullptr;   // curandSetStream: generation takes its turn there
     std::mutex genMutex; // per-handle lock for concurrent generate calls
 };
 
@@ -270,7 +272,16 @@ GeneratorState *lookup(curandGenerator_t g) {
     return it->second.get();
 }
 
+cudaStream_t streamOf(curandGenerator_t g) {
+    const auto *st = lookup(g);
+    return st ? st->stream : nullptr;
+}
+
 } // namespace
+
+VGRE_SHARED_ARGUMENT(curandGenerator_st);
+#define VGRE_RAND_CALL(function, generator, ...) \
+    VGRE_LIBRARY_CALL(streamOf(generator), CURAND_STATUS_INTERNAL_ERROR, function, generator, __VA_ARGS__)
 
 extern "C" {
 
@@ -303,6 +314,15 @@ curandStatus_t curandDestroyGenerator(curandGenerator_t generator) {
     if (!generator) return CURAND_STATUS_NOT_INITIALIZED;
     std::lock_guard<std::mutex> lk(g_registryMutex);
     g_registry.erase(reinterpret_cast<uintptr_t>(generator));
+    return CURAND_STATUS_SUCCESS;
+}
+
+curandStatus_t curandSetStream(curandGenerator_t generator, cudaStream_t stream) {
+  VGRE_HOST_ARGS(stream);
+    auto *st = lookup(generator);
+    if (!st) return CURAND_STATUS_NOT_INITIALIZED;
+    std::lock_guard<std::mutex> genLk(st->genMutex);
+    st->stream = stream;
     return CURAND_STATUS_SUCCESS;
 }
 
@@ -346,6 +366,7 @@ curandStatus_t curandSetQuasiRandomGeneratorDimensions(curandGenerator_t generat
 // ── Integer generation ───────────────────────────────────────────────────────
 
 curandStatus_t curandGenerate(curandGenerator_t generator, unsigned int *outputPtr, size_t num) {
+  VGRE_RAND_CALL(curandGenerate, generator, outputPtr, num);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || num == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -371,6 +392,7 @@ curandStatus_t curandGenerate(curandGenerator_t generator, unsigned int *outputP
 }
 
 curandStatus_t curandGenerateLongLong(curandGenerator_t generator, unsigned long long *outputPtr, size_t num) {
+  VGRE_RAND_CALL(curandGenerateLongLong, generator, outputPtr, num);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || num == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -398,6 +420,7 @@ curandStatus_t curandGenerateLongLong(curandGenerator_t generator, unsigned long
 // ── Uniform float/double generation ──────────────────────────────────────────
 
 curandStatus_t curandGenerateUniform(curandGenerator_t generator, float *outputPtr, size_t num) {
+  VGRE_RAND_CALL(curandGenerateUniform, generator, outputPtr, num);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || num == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -424,6 +447,7 @@ curandStatus_t curandGenerateUniform(curandGenerator_t generator, float *outputP
 }
 
 curandStatus_t curandGenerateUniformDouble(curandGenerator_t generator, double *outputPtr, size_t num) {
+  VGRE_RAND_CALL(curandGenerateUniformDouble, generator, outputPtr, num);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || num == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -523,6 +547,7 @@ static void sobolNormal64(GeneratorState *st, double *out, size_t n,
 }
 
 curandStatus_t curandGenerateNormal(curandGenerator_t generator, float *outputPtr, size_t n, float mean, float stddev) {
+  VGRE_RAND_CALL(curandGenerateNormal, generator, outputPtr, n, mean, stddev);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || n == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -547,6 +572,7 @@ curandStatus_t curandGenerateNormal(curandGenerator_t generator, float *outputPt
 }
 
 curandStatus_t curandGenerateNormalDouble(curandGenerator_t generator, double *outputPtr, size_t n, double mean, double stddev) {
+  VGRE_RAND_CALL(curandGenerateNormalDouble, generator, outputPtr, n, mean, stddev);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || n == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -572,6 +598,7 @@ curandStatus_t curandGenerateNormalDouble(curandGenerator_t generator, double *o
 // ── Log-normal float/double generation ───────────────────────────────────────
 
 curandStatus_t curandGenerateLogNormal(curandGenerator_t generator, float *outputPtr, size_t n, float mean, float stddev) {
+  VGRE_RAND_CALL(curandGenerateLogNormal, generator, outputPtr, n, mean, stddev);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || n == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -596,6 +623,7 @@ curandStatus_t curandGenerateLogNormal(curandGenerator_t generator, float *outpu
 }
 
 curandStatus_t curandGenerateLogNormalDouble(curandGenerator_t generator, double *outputPtr, size_t n, double mean, double stddev) {
+  VGRE_RAND_CALL(curandGenerateLogNormalDouble, generator, outputPtr, n, mean, stddev);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || n == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -676,6 +704,7 @@ curandStatus_t curandGetScrambleConstants64(unsigned long long **constants) {
 // ── Poisson distribution ─────────────────────────────────────────────────────
 
 curandStatus_t curandGeneratePoisson(curandGenerator_t generator, unsigned int *outputPtr, size_t n, double lambda) {
+  VGRE_RAND_CALL(curandGeneratePoisson, generator, outputPtr, n, lambda);
   VGRE_HOST_ARGS(outputPtr);
     if (!outputPtr || n == 0) return CURAND_STATUS_SUCCESS;
     auto *st = lookup(generator);
@@ -689,6 +718,7 @@ curandStatus_t curandGeneratePoisson(curandGenerator_t generator, unsigned int *
 // ── Seed generation (re-seed from entropy) ───────────────────────────────────
 
 curandStatus_t curandGenerateSeeds(curandGenerator_t generator) {
+  VGRE_LIBRARY_TURN(streamOf(generator), CURAND_STATUS_INTERNAL_ERROR);
   VGRE_HOST_ACCESS();
     auto *st = lookup(generator);
     if (!st) return CURAND_STATUS_NOT_INITIALIZED;

@@ -336,7 +336,11 @@ is refused with CUDA's "no kernel image" error.
   with dependency tracking and optimization. `GraphManager` holds graphs for both APIs:
   `CUDAInterceptor` turns either API's structs into its nodes, and an executable graph is a plan
   the engine runs in stream order. Every wait lasts as long as the work; a worker that
-  has to wait for other work is replaced by a spare thread (`Scheduler::blockOn`).
+  has to wait for other work is replaced by a spare thread (`Scheduler::blockOn`). Stream 0 follows
+  the other streams and they follow it (`Scheduler::others`), except independent ones.
+- **Library calls on streams:** the libraries compute on the calling thread. The first statement of
+  each function (`include/vgre/api/library_call.h`) waits for the stream's earlier work or, while
+  the stream captures, records a host node that calls the function again with kept arguments.
 - **Threading:** an in-tree work-stealing thread pool (`src/xla/thread_pool.cpp`); OpenMP is an
   optional accelerator. Blocks are distributed across cores; NUMA-aware placement where the OS
   exposes it.

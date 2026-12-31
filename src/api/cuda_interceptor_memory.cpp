@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <stdexcept>
 
 #include "vgre/common/os_backend.h"
@@ -120,11 +121,22 @@ cudaError_t CUDAInterceptor::free(void *devPtr) {
     contextMemory_.erase(devPtr);
   }
 
+  // What the device still does with the memory comes first.
+  core::RuntimeEngine::instance().waitDevices();
+
   // Resolve the owning device: cudaFree must work regardless of which device is
   // current (the pointer may have been allocated under a different device).
   auto r = core::RuntimeEngine::instance().memoryManagerForHandle(devPtr).free(devPtr);
   cudaError_t err = convertResult(r);
   return err;
+}
+
+cudaError_t CUDAInterceptor::legacyTurn() {
+  if (core::Scheduler::onWorkerThread()) return cudaSuccess;
+  auto &engine = core::RuntimeEngine::instance();
+  if (auto err = convertResult(engine.refuseCapture(0))) return err;   // it would follow the stream that captures
+  engine.getScheduler().waitTurn(0);
+  return cudaSuccess;
 }
 
 cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
@@ -139,6 +151,8 @@ cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
   if (common::InputValidator::validateMemcpyParams(dst, src, count) != VGREResult::SUCCESS) {
     return cudaErrorInvalidValue;
   }
+
+  if (auto err = legacyTurn()) return err;
 
   // Route to the MemoryManager owning the device-side pointer so copies work
   // regardless of the current device (multi-device correctness).
@@ -182,7 +196,7 @@ cudaError_t CUDAInterceptor::memcpy(void *dst, const void *src, size_t count,
     r = VGREResult::SUCCESS;
     break;
   default:
-    return cudaErrorInvalidValue;
+    return cudaErrorInvalidMemcpyDirection;
   }
 
   cudaError_t err = convertResult(r);
@@ -203,6 +217,8 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
     return cudaErrorInvalidValue;
   }
 
+  if (kind < cudaMemcpyHostToHost || kind > cudaMemcpyDefault) return cudaErrorInvalidMemcpyDirection;
+
   // Check if this stream is currently capturing a graph
   if (core::RuntimeEngine::instance().isStreamCapturing(stream)) {
     GraphNode node;
@@ -215,23 +231,43 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
   if (core::Scheduler::onWorkerThread())
     return this->memcpy(dst, src, count, kind);
 
-  // We capture the parameters and perform the synchronous copy on the stream's
-  // worker thread
+  // Out of the program's own memory the bytes leave before the call returns, so the program may
+  // reuse it; a copy into it is done when the call returns. Page-locked memory waits for no one.
+  std::shared_ptr<uint8_t> staged;
+  const bool toDevice = onDevice(dst, count), fromDevice = onDevice(src, count);
+  if (toDevice && !fromDevice && kind != cudaMemcpyDeviceToHost && kind != cudaMemcpyDeviceToDevice) {
+    staged = stagingMemory(count);
+    if (staged) ::memcpy(staged.get(), src, count);
+  }
+  const bool wait = !toDevice || (!fromDevice && !staged);
+  return onStream(stream, [this, dst, src, count, kind, staged] {
+    return this->memcpy(dst, staged ? staged.get() : src, count, kind);
+  }, wait);
+}
+
+bool CUDAInterceptor::onDevice(const void *ptr, size_t bytes) {
+  PointerInfo info;
+  return pointerInfo(ptr, info) &&
+         bytes <= info.size - static_cast<size_t>(static_cast<const uint8_t *>(ptr) - static_cast<const uint8_t *>(info.base));
+}
+
+std::shared_ptr<uint8_t> CUDAInterceptor::stagingMemory(size_t bytes) {
+  return std::shared_ptr<uint8_t>(new (std::nothrow) uint8_t[bytes], std::default_delete<uint8_t[]>());
+}
+
+cudaError_t CUDAInterceptor::onStream(cudaStream_t stream, std::function<cudaError_t()> work, bool wait) {
+  auto &engine = core::RuntimeEngine::instance();
   int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                       priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [=]() {
-    auto err = this->memcpy(dst, src, count, kind);
-    if (err != cudaSuccess) {
-      throw std::runtime_error("async memcpy failed");
-    }
-  },
-      priority);
-  auto r = fut.get();
-  cudaError_t err = convertResult(r);
-  return err;
+  (void)engine.getDevice().getStreamPriority(stream, priority);
+  auto result = std::make_shared<cudaError_t>(cudaSuccess);
+  auto done = engine.getScheduler().submitStreamTask(stream, [work = std::move(work), result] {
+    *result = work();
+    if (*result) VGRE_LOG_ERROR("CUDAInterceptor", "a copy on a stream failed: error " + std::to_string(*result));
+  }, priority);
+  // A scheduler that refuses the task has answered already.
+  if (!wait && done.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return cudaSuccess;
+  const auto r = done.get();
+  return r == VGREResult::SUCCESS ? *result : convertResult(r);
 }
 
 cudaError_t CUDAInterceptor::memcpy2D(void *dst, size_t dpitch,
@@ -378,6 +414,7 @@ cudaError_t CUDAInterceptor::copySides(CopySide dst, CopySide src, size_t width,
 }
 
 cudaError_t CUDAInterceptor::copy(const core::PitchedCopy &c) {
+  if (auto err = legacyTurn()) return err;
   const auto start = std::chrono::steady_clock::now();
   c.run();
   const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -402,10 +439,26 @@ cudaError_t CUDAInterceptor::copyAsync(const core::PitchedCopy &c, cudaStream_t 
   }
   // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
   if (core::Scheduler::onWorkerThread()) return copy(c);
-  int priority = 0;
-  (void)engine.getDevice().getStreamPriority(stream, priority);
-  // The caller may reuse pageable host memory as soon as the call returns, so it waits.
-  return convertResult(engine.getScheduler().submitStreamTask(stream, [this, c]() { copy(c); }, priority).get());
+  // As memcpyAsync: the program's own memory is read before the call returns, or waited for.
+  const auto end = [](size_t pitch, size_t slice, const core::PitchedCopy &p) {
+    return (p.depth - 1) * slice + (p.height - 1) * pitch + p.width;
+  };
+  const bool toDevice = c.dstStorage || onDevice(c.dst, end(c.dstPitch, c.dstSlice, c));
+  const bool fromDevice = c.srcStorage || onDevice(c.src, end(c.srcPitch, c.srcSlice, c));
+  core::PitchedCopy work = c;
+  std::shared_ptr<uint8_t> staged;
+  if (toDevice && !fromDevice && (staged = stagingMemory(c.bytes()))) {
+    work.dst = staged.get();
+    work.dstStorage = nullptr;
+    work.dstPitch = c.width;
+    work.dstSlice = c.width * c.height;
+    work.run();
+    work = c;
+    work.src = staged.get();
+    work.srcPitch = c.width;
+    work.srcSlice = c.width * c.height;
+  }
+  return onStream(stream, [this, work, staged] { return copy(work); }, !toDevice || (!fromDevice && !staged));
 }
 
 cudaError_t CUDAInterceptor::memcpy3D(const cudaMemcpy3DParms *p) {
@@ -426,26 +479,8 @@ cudaError_t CUDAInterceptor::memcpyBatchAsync(void **dstPtr, const void **srcPtr
                                                cudaStream_t stream) {
   if (!dstPtr || !srcPtr || !size || count == 0)
     return cudaErrorInvalidValue;
-
-  int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                      priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [=]() {
-        for (size_t i = 0; i < count; ++i) {
-          auto err = this->memcpy(dstPtr[i], srcPtr[i], size[i], kind);
-          if (err != cudaSuccess) {
-            throw std::runtime_error("batch memcpy entry " + std::to_string(i) + " failed");
-          }
-        }
-      },
-      priority);
-  if (fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    auto r = fut.get();
-    cudaError_t err = convertResult(r);
-    return err;
-  }
+  for (size_t i = 0; i < count; ++i)
+    if (auto err = memcpyAsync(dstPtr[i], srcPtr[i], size[i], kind, stream)) return err;
   return cudaSuccess;
 }
 
@@ -462,6 +497,7 @@ cudaError_t CUDAInterceptor::memcpyPeer(void *dst, int dstDevice,
       srcDevice < 0 || srcDevice >= devCount)
     return cudaErrorInvalidDevice;
 
+  if (auto err = legacyTurn()) return err;
   auto& mm = engine.getMemoryManager();
   // P2P: copy data and then advise the memory manager about the destination device.
   VGREResult r = mm.copyDeviceToDevice(dst, const_cast<void*>(src), count);
@@ -476,9 +512,6 @@ cudaError_t CUDAInterceptor::memcpyPeerAsync(void *dst, int dstDevice,
                                              const void *src, int srcDevice,
                                              size_t count,
                                              cudaStream_t stream) {
-  // In VGRE single-process model all devices share the host address space;
-  // peer copy == regular device-to-device copy submitted to the stream scheduler.
-  // Math: peer bandwidth = same-node BW (1/hops factor collapses to 1 here).
   if (!dst || !src || count == 0) return cudaErrorInvalidValue;
   auto& engine = core::RuntimeEngine::instance();
   int devCount = engine.getDeviceCount();
@@ -486,21 +519,8 @@ cudaError_t CUDAInterceptor::memcpyPeerAsync(void *dst, int dstDevice,
       srcDevice < 0 || srcDevice >= devCount)
     return cudaErrorInvalidDevice;
 
-  // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
-  if (core::Scheduler::onWorkerThread())
-    return this->memcpyPeer(dst, dstDevice, src, srcDevice, count);
-
-  int priority = 0;
-  (void)engine.getDevice().getStreamPriority(stream, priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [=]() {
-        auto r2 = this->memcpyPeer(dst, dstDevice, src, srcDevice, count);
-        if (r2 != cudaSuccess)
-          throw std::runtime_error("memcpyPeerAsync failed");
-      },
-      priority);
-  return convertResult(fut.get());
+  // Every device's memory is the process's: a copy like any other, also in a capture.
+  return memcpyAsync(dst, src, count, cudaMemcpyDeviceToDevice, stream);
 }
 
 cudaError_t CUDAInterceptor::fill(const Fill &f, bool async, cudaStream_t stream) {
@@ -542,6 +562,7 @@ cudaError_t CUDAInterceptor::fill(const Fill &f, bool async, cudaStream_t stream
       }
   };
   if (!async) {
+    if (auto err = legacyTurn()) return err;
     write();
     return cudaSuccess;
   }
@@ -612,6 +633,7 @@ cudaError_t CUDAInterceptor::freeHost(void *pHost) {
     if (it == pinned_.end() || it->second.registered) return cudaErrorInvalidValue;   // not hostAlloc's
     pinned_.erase(it);
   }
+  core::RuntimeEngine::instance().waitDevices();   // a copy may still use it
 #if defined(_WIN32)
   _aligned_free(pHost);
 #else

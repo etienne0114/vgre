@@ -794,9 +794,10 @@ cudnnStatus_t cudnnBackendGetAttribute(const cudnnBackendDescriptor_t descriptor
 }
 
 cudnnStatus_t cudnnBackendExecute(cudnnHandle_t handle, cudnnBackendDescriptor_t executionPlan, cudnnBackendDescriptor_t variantPack) {
+    VGRE_LIBRARY_PLACE(turn, handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
     VGRE_DNN_BACKEND_OPERANDS(vgre_dnn::backend(handle), vgre_dnn::backend(executionPlan), vgre_dnn::pack(variantPack));
     const auto stream = static_cast<vgre::StreamId>(handle ? reinterpret_cast<uintptr_t>(handle->stream) : 0);
-    if (handle && engine().isInitialized() && engine().isStreamCapturing(stream)) {
+    if (turn == vgre::api::LibraryTurn::Record) {
         // recorded after what the stream captured so far
         std::shared_ptr<GraphCall> c;
         if (cudnnStatus_t e = graphCall(handle, executionPlan, variantPack, c)) return vgre_dnn::done(__func__, e);

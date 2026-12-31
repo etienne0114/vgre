@@ -6,6 +6,12 @@
 // This test reads the sources and fails on any exported function definition without it,
 // so a new entry point cannot silently read stale device memory on a discrete GPU.
 //
+// A library function that works on device memory takes its place on its stream before that
+// (vgre/api/library_call.h): its first statement is VGRE_LIBRARY_CALL or a library's macro for
+// it, naming the function and every parameter in order, or VGRE_LIBRARY_TURN / _PLACE for a call
+// that cannot become a node of a graph this way. Without it the call would overtake the work
+// queued on the stream. kNoTurn lists the functions that only touch the program's memory.
+//
 // Exempt: entry points that never touch device contents (queries, streams, events,
 // allocation, module loading) and those that handle it precisely themselves (the
 // 1-D memcpy / memset family, which reaches MemoryManager's hooked copies, kernel
@@ -68,9 +74,11 @@ static std::vector<std::string> splitParams(std::string p) {
     std::vector<std::string> out;
     std::string cur;
     int depth = 0;
+    char last = 0;
     for (char c : p) {
         if (c == '(' || c == '<' || c == '[') ++depth;
-        if (c == ')' || c == '>' || c == ']') --depth;
+        if (c == ')' || (c == '>' && last != '-' && last != ' ') || c == ']') --depth;
+        last = c;
         if (c == ',' && depth == 0) { out.push_back(cur); cur.clear(); } else cur += c;
     }
     out.push_back(cur);
@@ -268,6 +276,54 @@ static std::string checkHostArgs(const std::string& rel, const std::string& src,
     return "";
 }
 
+// The libraries, and their functions that have no place on a stream: handles, descriptors, sizes,
+// settings, queries, and cuSOLVER's *Host functions, which work in the program's memory.
+static const std::regex kLibraryDir(R"(^src/api/(cublas|cublaslt|cudnn|cufft|curand|cusolver|cusparse|nccl)/.*)");
+static const std::regex kNoTurn(
+    R"([bB]uffer[sS]ize|Create|create|Destroy|destroy|[wW]ork[sS]paceSize|Shutdown|Version|Enable|Disable|WorkSpaceSize|Estimate|estimateMemory)"
+    R"(|Get(?!Vector|Matrix(Async)?(_64)?$|rfBatched|riBatched|rsBatched)|Set(?!Vector|Matrix(Async)?(_64)?$|Tensor$|DropoutDescriptor|upHost|upDevice)|Init|MakePlan|Plan(1d|2d|3d|Many)$|SizeInBytes|Alloc|Free|XtMalloc|QueryPlan)"
+    R"(|Logger|InfosRequest|BufferInfo|getNumProducts|SizeOf|csr\w*Setup|Derive|BuildRNN|BackendFinalize|CudaGraph|AlgoCheck|ClearCallback)"
+    R"(|Host$|Comm[A-Z]\w*|Group(Start|End|SimulateEnd)$|RedOp|DevicesSelect|DeviceSelect|Heuristics?$|ErrorString|^p?ncclMem|^pnccl|ResetPlanProperty|MatmulAlgo|Xerbla|QueryRuntimeError|MakeFusedOpsPlan|SpMMOp$)");
+
+// The library-call macro at src[j], if there is one: `end` is the position after its statement,
+// and `why` says what is wrong with it.
+static bool libraryTurn(const std::string& src, size_t j, const std::string& name, const std::string& params,
+                        size_t& end, std::string& why) {
+    static const std::regex kMacro(R"(^VGRE_(\w+)_(CALL|TURN|PLACE)\()");
+    std::smatch m;
+    const std::string head = src.substr(j, 64);
+    if (!std::regex_search(head, m, kMacro)) return false;
+    size_t close = j + (size_t)m.length(0);
+    const size_t open = close;
+    for (int depth = 1; close < src.size() && depth; ++close) {
+        if (src[close] == '(') ++depth;
+        if (src[close] == ')') --depth;
+    }
+    end = src.find(';', close) + 1;
+    why.clear();
+    if (m[2].str() != "CALL") return true;
+    std::vector<std::string> args = splitParams(src.substr(open, close - 1 - open));
+    for (std::string& a : args)
+        a.erase(std::remove_if(a.begin(), a.end(), [](unsigned char c) { return std::isspace(c); }), a.end());
+    const size_t first = m[1].str() == "LIBRARY" ? 2 : 0;   // VGRE_LIBRARY_CALL(stream, refused, ...)
+    const std::vector<std::string> want = splitParams(params);
+    if (args.size() != first + 1 + want.size() || args[first] != name) {
+        why = "the library call does not name the function and all its parameters";
+        return true;
+    }
+    for (size_t i = 0; i < want.size(); ++i) {
+        std::string p = std::regex_replace(want[i], std::regex(R"(\[[^\]]*\]\s*$)"), "");
+        std::smatch id;
+        if (!std::regex_search(p, id, std::regex(R"(([A-Za-z_]\w*)\s*$)"))) continue;
+        // the parameter itself, or one of the wrappers around it (vgre::api::number(p))
+        const std::string& a = args[first + 1 + i];
+        const size_t paren = a.find('(');
+        const std::string inner = paren == std::string::npos ? a : a.substr(paren + 1, a.find_first_of(",)", paren) - paren - 1);
+        if (inner != id[1].str()) why = "argument " + std::to_string(i + 1) + " of the library call is not '" + id[1].str() + "'";
+    }
+    return true;
+}
+
 static bool startsWithAny(const std::string& line) {
     if (line.empty() || line[0] == ' ' || line[0] == '\t' || line[0] == '#' || line[0] == '/') return false;
     if (line.rfind("static", 0) == 0 || line.rfind("inline", 0) == 0) return false;
@@ -287,7 +343,7 @@ int main(int argc, char** argv) {
     }
     for (const char* f : kExtra) rels.push_back(f);
     std::sort(rels.begin(), rels.end());
-    int defs = 0, exempt = 0, missing = 0, files = 0, precise = 0;
+    int defs = 0, exempt = 0, missing = 0, files = 0, precise = 0, turns = 0;
     for (const std::string& relS : rels) {
         const char* rel = relS.c_str();
         const std::string path = std::string(VGRE_SOURCE_DIR) + "/" + rel;
@@ -332,6 +388,29 @@ int main(int argc, char** argv) {
                             break;
                         }
                         const size_t open = lineStart + (size_t)m.position(0) + (size_t)m.length(0);
+                        size_t end = 0;
+                        std::string wrong;
+                        if (libraryTurn(src, j, name, src.substr(open, i - open), end, wrong)) {
+                            ++turns;
+                            for (j = end; j < src.size();) {
+                                if (std::isspace((unsigned char)src[j])) ++j;
+                                else if (src.compare(j, 2, "//") == 0) j = src.find('\n', j);
+                                else break;
+                            }
+                        } else if (relS == "src/api/cublas/cublas_api.cpp" &&
+                                   src.substr(open, i - open).find("cublasHandle_t") == std::string::npos &&
+                                   src.substr(k, src.find("\n}", k) - k).find(name + "_v2(h") != std::string::npos) {
+                            // cuBLAS's first interface: the _v2 function takes the turn, then syncs the operands
+                            ++turns;
+                            if (src.compare(j, 11, "VGRE_HOST_A") != 0) goto next;
+                            wrong = "syncs its operands before cublas*_v2 has waited for the stream";
+                        } else if (std::regex_match(relS, kLibraryDir) && !std::regex_search(name, kNoTurn)) {
+                            wrong = "a library function on device memory without its place on the stream";
+                        }
+                        if (!wrong.empty()) {
+                            std::printf("FAIL: %s: %s: %s\n", rel, name.c_str(), wrong.c_str());
+                            ++missing;
+                        }
                         const OperandMacro* om = nullptr;
                         for (const OperandMacro& c : operandMacros())
                             if (src.compare(j, std::strlen(c.macro), c.macro) == 0) om = &c;
@@ -349,12 +428,14 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+        next:
             lineStart = lineEnd + 1;
         }
     }
-    std::printf("%d files, %d API definitions, %d exempt, %d syncing only their operands, %d missing the hook\n", files, defs,
-                exempt, precise, missing);
+    std::printf("%d files, %d API definitions, %d exempt, %d syncing only their operands, %d in turn on their stream, %d wrong\n",
+                files, defs, exempt, precise, turns, missing);
     if (defs < 1000) { std::printf("FAIL: expected over 1000 API definitions (did the scan break?)\n"); return 1; }
+    if (turns < 1000) { std::printf("FAIL: expected over 1000 library calls in turn (did the scan break?)\n"); return 1; }
     if (missing) return 1;
     std::printf("PASS: every API entry point that may touch device memory starts with VGRE_HOST_ACCESS()\n");
     return 0;

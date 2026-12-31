@@ -253,6 +253,8 @@ private:
 struct StreamTaskNode {
   VGREFunc task;
   std::promise<VGREResult> promise;
+  std::promise<void> ended;   // for later tasks of other streams
+  std::shared_future<void> end = ended.get_future().share();
 };
 
 /**
@@ -311,9 +313,16 @@ public:
   // waitAll, and waitStream for the stream the thread is running, return ERR_BUSY at once.
   VGREResult waitAll();
   VGREResult waitStream(StreamId stream);
+  // Until an operation that is run at once, now, is in its turn on `stream`: the work queued on it
+  // is done, and so is the work of other streams it has to follow (see independentStream()).
+  // On a worker thread, whose task is in its turn already, it does nothing.
+  void waitTurn(StreamId stream);
+  // CUDA's rule: stream 0 follows all earlier work of the other streams and they follow its
+  // work, except the streams that are independent (cudaStreamNonBlocking).
+  void independentStream(StreamId stream);
   // For teardown only: true if everything finished within the limit.
   bool waitAllFor(std::chrono::milliseconds limit);
-  bool isStreamIdle(StreamId stream) const;
+  bool isStreamIdle(StreamId stream);   // stream 0: and all it has to follow
   /// Forgets a destroyed stream; tasks already submitted to it still run.
   void releaseStream(StreamId stream);
   // True on a scheduler worker thread (inside a stream or graph task).
@@ -448,10 +457,16 @@ private:
     int streamPriority = 0;
     std::queue<std::shared_ptr<StreamTaskNode>> pendingTasks;
     bool isProcessing = false;
+    std::shared_future<void> last;     // the end of the task submitted last
     std::mutex streamMutex;            // guards every field above
+    bool independent = false;          // guarded by the scheduler's mutex_
     std::condition_variable idle;      // signalled under streamMutex when the stream empties
   };
   std::unordered_map<StreamId, std::shared_ptr<StreamQueue>> streamQueues_;
+  std::vector<std::shared_ptr<StreamQueue>> released_;   // destroyed streams with work left
+  // The ends of the other streams' tasks that work submitted to `stream` now has to follow.
+  std::vector<std::shared_future<void>> others(StreamId stream);
+  std::shared_ptr<StreamQueue> queueOf(StreamId stream);   // mutex_ is held
 
   mutable std::mutex mutex_;
   std::condition_variable cv_;

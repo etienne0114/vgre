@@ -19,6 +19,7 @@ struct cudnnCTCLossStruct {
     int maxLabelLength = 0;
 };
 using CTCLossDesc = cudnnCTCLossStruct;
+VGRE_COPIED_ARGUMENT(cudnnCTCLossStruct);
 
 // ── Internal helpers ─────────────────────────────────────────────────────────
 
@@ -349,11 +350,15 @@ cudnnStatus_t cudnnGetCTCLossWorkspaceSize_v8(
 }
 
 cudnnStatus_t cudnnCTCLoss(
-    cudnnHandle_t /*handle*/, const cudnnTensorDescriptor_t probsDesc, const void *probs,
+    cudnnHandle_t handle, const cudnnTensorDescriptor_t probsDesc, const void *probs,
     const int *hostLabels, const int *hostLabelLengths, const int *hostInputLengths, void *costs,
-    const cudnnTensorDescriptor_t gradientsDesc, void *gradients, cudnnCTCLossAlgo_t /*algo*/,
-    cudnnCTCLossDescriptor_t ctcDesc, void *workspace, size_t /*workSpaceSizeInBytes*/)
+    const cudnnTensorDescriptor_t gradientsDesc, void *gradients, cudnnCTCLossAlgo_t algo,
+    cudnnCTCLossDescriptor_t ctcDesc, void *workspace, size_t workSpaceSizeInBytes)
 {
+  VGRE_DNN_CALL(cudnnCTCLoss, handle, probsDesc, probs, vgre::api::array(hostLabels, vgre_dnn::ctcLabels(probsDesc,
+      hostLabelLengths)), vgre::api::array(hostLabelLengths, vgre_dnn::ctcSequences(probsDesc)),
+      vgre::api::array(hostInputLengths, vgre_dnn::ctcSequences(probsDesc)), costs, gradientsDesc, gradients, algo,
+      ctcDesc, workspace, workSpaceSizeInBytes);
   VGRE_HOST_ARGS(probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradients, ctcDesc, workspace);
     if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     return vgre_dnn::done(__func__, ctcLoss(probsDesc, probs, hostLabels, hostLabelLengths, hostInputLengths, costs, gradientsDesc,
@@ -361,11 +366,15 @@ cudnnStatus_t cudnnCTCLoss(
 }
 
 cudnnStatus_t cudnnCTCLoss_v8(
-    cudnnHandle_t /*handle*/, cudnnCTCLossAlgo_t /*algo*/, cudnnCTCLossDescriptor_t ctcDesc,
+    cudnnHandle_t handle, cudnnCTCLossAlgo_t algo, cudnnCTCLossDescriptor_t ctcDesc,
     const cudnnTensorDescriptor_t probsDesc, const void *probs, const int *labels, const int *labelLengths,
     const int *inputLengths, void *costs, const cudnnTensorDescriptor_t gradientsDesc, void *gradients,
-    size_t /*workSpaceSizeInBytes*/, void *workspace)
+    size_t workSpaceSizeInBytes, void *workspace)
 {
+  VGRE_DNN_CALL(cudnnCTCLoss_v8, handle, algo, ctcDesc, probsDesc, probs, vgre::api::array(labels,
+      vgre_dnn::ctcLabels(probsDesc, labelLengths)), vgre::api::array(labelLengths,
+      vgre_dnn::ctcSequences(probsDesc)), vgre::api::array(inputLengths, vgre_dnn::ctcSequences(probsDesc)), costs,
+      gradientsDesc, gradients, workSpaceSizeInBytes, workspace);
   VGRE_HOST_ARGS(ctcDesc, probs, labels, labelLengths, inputLengths, costs, gradients, workspace);
     if (!ctcDesc) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     return vgre_dnn::done(__func__, ctcLoss(probsDesc, probs, labels, labelLengths, inputLengths, costs, gradientsDesc, gradients,

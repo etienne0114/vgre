@@ -263,6 +263,10 @@ cudaError_t cudaHostAlloc(void **pHost, size_t size, unsigned int flags) {
   return recordError(vgre::api::CUDAInterceptor::instance().hostAlloc(pHost, size, flags));
 }
 
+cudaError_t cudaMallocHost(void **pHost, size_t size) {
+  return recordError(vgre::api::CUDAInterceptor::instance().hostAlloc(pHost, size, 0));
+}
+
 cudaError_t cudaFreeHost(void *pHost) {
   return recordError(vgre::api::CUDAInterceptor::instance().freeHost(pHost));
 }

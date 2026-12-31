@@ -8,6 +8,8 @@
 extern "C" {
 
 cusolverStatus_t cusolverDnCCgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCCgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCCgels", vgre_dn::irs_gels<std::complex<float>, vgre_irs::Low::Same>(handle, m, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -18,6 +20,8 @@ cusolverStatus_t cusolverDnCCgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCCgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCCgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCCgesv", vgre_dn::irs_gesv<std::complex<float>, vgre_irs::Low::Same>(handle, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -28,6 +32,8 @@ cusolverStatus_t cusolverDnCCgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCEgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCEgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCEgels", vgre_dn::irs_gels<std::complex<float>, vgre_irs::Low::BF16>(handle, m, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -38,6 +44,8 @@ cusolverStatus_t cusolverDnCEgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCEgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCEgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCEgesv", vgre_dn::irs_gesv<std::complex<float>, vgre_irs::Low::BF16>(handle, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -48,6 +56,8 @@ cusolverStatus_t cusolverDnCEgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCKgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCKgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCKgels", vgre_dn::irs_gels<std::complex<float>, vgre_irs::Low::Half>(handle, m, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -58,6 +68,8 @@ cusolverStatus_t cusolverDnCKgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCKgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCKgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCKgesv", vgre_dn::irs_gesv<std::complex<float>, vgre_irs::Low::Half>(handle, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -68,6 +80,8 @@ cusolverStatus_t cusolverDnCKgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCYgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCYgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCYgels", vgre_dn::irs_gels<std::complex<float>, vgre_irs::Low::TF32>(handle, m, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -78,6 +92,8 @@ cusolverStatus_t cusolverDnCYgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCYgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuComplex *dB, cusolver_int_t lddb, cuComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnCYgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnCYgesv", vgre_dn::irs_gesv<std::complex<float>, vgre_irs::Low::TF32>(handle, n, nrhs, reinterpret_cast<std::complex<float>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<float>*>(dB), lddb, reinterpret_cast<std::complex<float>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -88,6 +104,7 @@ cusolverStatus_t cusolverDnCYgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCgebrd(cusolverDnHandle_t handle, int m, int n, cuComplex *A, int lda, float *D, float *E, cuComplex *TAUQ, cuComplex *TAUP, cuComplex *Work, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCgebrd, handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo);
     VGRE_HOST_ARGS(A, D, E, TAUQ, TAUP, Work, devInfo);
     return vgre_dn::traced("cusolverDnCgebrd", vgre_dn::gebrd<std::complex<float>>(handle, m, n, reinterpret_cast<std::complex<float>*>(A), lda, D, E, reinterpret_cast<std::complex<float>*>(TAUQ), reinterpret_cast<std::complex<float>*>(TAUP), reinterpret_cast<std::complex<float>*>(Work), Lwork, devInfo));
 }
@@ -98,6 +115,7 @@ cusolverStatus_t cusolverDnCgebrd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnCgeqrf(cusolverDnHandle_t handle, int m, int n, cuComplex *A, int lda, cuComplex *TAU, cuComplex *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCgeqrf, handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, TAU, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnCgeqrf", vgre_dn::geqrf<std::complex<float>>(handle, m, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(TAU), reinterpret_cast<std::complex<float>*>(Workspace), Lwork, devInfo));
 }
@@ -108,6 +126,8 @@ cusolverStatus_t cusolverDnCgeqrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnCgesvd(cusolverDnHandle_t handle, signed char jobu, signed char jobvt, int m, int n, cuComplex *A, int lda, float *S, cuComplex *U, int ldu, cuComplex *VT, int ldvt, cuComplex *work, int lwork, float *rwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCgesvd, handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork,
+        info);
     VGRE_HOST_ARGS(A, S, U, VT, work, rwork, info);
     return vgre_dn::traced("cusolverDnCgesvd", vgre_dn::gesvd<std::complex<float>>(handle, jobu, jobvt, m, n, reinterpret_cast<std::complex<float>*>(A), lda, S, reinterpret_cast<std::complex<float>*>(U), ldu, reinterpret_cast<std::complex<float>*>(VT), ldvt, reinterpret_cast<std::complex<float>*>(work), lwork, rwork, info));
 }
@@ -118,6 +138,8 @@ cusolverStatus_t cusolverDnCgesvd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnCgesvdaStridedBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int rank, int m, int n, const cuComplex *d_A, int lda, long long strideA, float *d_S, long long strideS, cuComplex *d_U, int ldu, long long strideU, cuComplex *d_V, int ldv, long long strideV, cuComplex *d_work, int lwork, int *d_info, double *h_R_nrmF, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnCgesvdaStridedBatched, handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U,
+        ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize);
     VGRE_HOST_ARGS(d_A, d_S, d_U, d_V, d_work, d_info, h_R_nrmF);
     return vgre_dn::traced("cusolverDnCgesvdaStridedBatched", vgre_dn::gesvdaStridedBatched<std::complex<float>>(handle, jobz, rank, m, n, reinterpret_cast<const std::complex<float>*>(d_A), lda, strideA, d_S, strideS, reinterpret_cast<std::complex<float>*>(d_U), ldu, strideU, reinterpret_cast<std::complex<float>*>(d_V), ldv, strideV, reinterpret_cast<std::complex<float>*>(d_work), lwork, d_info, h_R_nrmF, batchSize));
 }
@@ -128,11 +150,15 @@ cusolverStatus_t cusolverDnCgesvdaStridedBatched_bufferSize(cusolverDnHandle_t h
 }
 
 cusolverStatus_t cusolverDnCgesvdj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int econ, int m, int n, cuComplex *A, int lda, float *S, cuComplex *U, int ldu, cuComplex *V, int ldv, cuComplex *work, int lwork, int *info, gesvdjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnCgesvdj, handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnCgesvdj", vgre_dn::gesvdj<std::complex<float>>(handle, jobz, econ, m, n, reinterpret_cast<std::complex<float>*>(A), lda, S, reinterpret_cast<std::complex<float>*>(U), ldu, reinterpret_cast<std::complex<float>*>(V), ldv, reinterpret_cast<std::complex<float>*>(work), lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnCgesvdjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int m, int n, cuComplex *A, int lda, float *S, cuComplex *U, int ldu, cuComplex *V, int ldv, cuComplex *work, int lwork, int *info, gesvdjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnCgesvdjBatched, handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params, batchSize);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnCgesvdjBatched", vgre_dn::gesvdjBatched<std::complex<float>>(handle, jobz, m, n, reinterpret_cast<std::complex<float>*>(A), lda, S, reinterpret_cast<std::complex<float>*>(U), ldu, reinterpret_cast<std::complex<float>*>(V), ldv, reinterpret_cast<std::complex<float>*>(work), lwork, info, params, batchSize));
 }
@@ -148,6 +174,7 @@ cusolverStatus_t cusolverDnCgesvdj_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnCgetrf(cusolverDnHandle_t handle, int m, int n, cuComplex *A, int lda, cuComplex *Workspace, int *devIpiv, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCgetrf, handle, m, n, A, lda, Workspace, devIpiv, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devIpiv, devInfo);
     return vgre_dn::traced("cusolverDnCgetrf", vgre_dn::getrf<std::complex<float>>(handle, m, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(Workspace), devIpiv, devInfo));
 }
@@ -158,11 +185,13 @@ cusolverStatus_t cusolverDnCgetrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnCgetrs(cusolverDnHandle_t handle, cublasOperation_t trans, int n, int nrhs, const cuComplex *A, int lda, const int *devIpiv, cuComplex *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCgetrs, handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, devIpiv, B, devInfo);
     return vgre_dn::traced("cusolverDnCgetrs", vgre_dn::getrs<std::complex<float>>(handle, trans, n, nrhs, reinterpret_cast<const std::complex<float>*>(A), lda, devIpiv, reinterpret_cast<std::complex<float>*>(B), ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnCheevd(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuComplex *A, int lda, float *W, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCheevd, handle, jobz, uplo, n, A, lda, W, work, lwork, info);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnCheevd", vgre_dn::syevd<std::complex<float>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, W, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -173,6 +202,8 @@ cusolverStatus_t cusolverDnCheevd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnCheevdx(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, cuComplex *A, int lda, float vl, float vu, int il, int iu, int *meig, float *W, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCheevdx, handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork,
+        info);
     VGRE_HOST_ARGS(A, meig, W, work, info);
     return vgre_dn::traced("cusolverDnCheevdx", vgre_dn::syevdx<std::complex<float>>(handle, jobz, range, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, vl, vu, il, iu, meig, W, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -183,11 +214,13 @@ cusolverStatus_t cusolverDnCheevdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnCheevj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuComplex *A, int lda, float *W, cuComplex *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnCheevj, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnCheevj", vgre_dn::syevj<std::complex<float>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, W, reinterpret_cast<std::complex<float>*>(work), lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnCheevjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuComplex *A, int lda, float *W, cuComplex *work, int lwork, int *info, syevjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnCheevjBatched, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnCheevjBatched", vgre_dn::syevjBatched<std::complex<float>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, W, reinterpret_cast<std::complex<float>*>(work), lwork, info, params, batchSize));
 }
@@ -203,6 +236,7 @@ cusolverStatus_t cusolverDnCheevj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnChegvd(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *B, int ldb, float *W, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnChegvd, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnChegvd", vgre_dn::sygvd<std::complex<float>>(handle, itype, jobz, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(B), ldb, W, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -213,6 +247,8 @@ cusolverStatus_t cusolverDnChegvd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnChegvdx(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *B, int ldb, float vl, float vu, int il, int iu, int *meig, float *W, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnChegvdx, handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W,
+        work, lwork, info);
     VGRE_HOST_ARGS(A, B, meig, W, work, info);
     return vgre_dn::traced("cusolverDnChegvdx", vgre_dn::sygvdx<std::complex<float>>(handle, itype, jobz, range, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(B), ldb, vl, vu, il, iu, meig, W, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -223,6 +259,7 @@ cusolverStatus_t cusolverDnChegvdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnChegvj(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *B, int ldb, float *W, cuComplex *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnChegvj, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnChegvj", vgre_dn::sygvj<std::complex<float>>(handle, itype, jobz, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(B), ldb, W, reinterpret_cast<std::complex<float>*>(work), lwork, info, params));
 }
@@ -233,6 +270,7 @@ cusolverStatus_t cusolverDnChegvj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnChetrd(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, float *d, float *e, cuComplex *tau, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnChetrd, handle, uplo, n, A, lda, d, e, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, d, e, tau, work, info);
     return vgre_dn::traced("cusolverDnChetrd", vgre_dn::sytrd<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, d, e, reinterpret_cast<std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -243,11 +281,13 @@ cusolverStatus_t cusolverDnChetrd_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnClaswp(cusolverDnHandle_t handle, int n, cuComplex *A, int lda, int k1, int k2, const int *devIpiv, int incx) {
+    VGRE_SOLVER_CALL(cusolverDnClaswp, handle, n, A, lda, k1, k2, devIpiv, incx);
     VGRE_HOST_ARGS(A, devIpiv);
     return vgre_dn::traced("cusolverDnClaswp", vgre_dn::laswp<std::complex<float>>(handle, n, reinterpret_cast<std::complex<float>*>(A), lda, k1, k2, devIpiv, incx));
 }
 
 cusolverStatus_t cusolverDnClauum(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnClauum, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnClauum", vgre_dn::lauum<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(work), lwork, devInfo));
 }
@@ -258,11 +298,13 @@ cusolverStatus_t cusolverDnClauum_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnCpotrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCpotrf, handle, uplo, n, A, lda, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnCpotrf", vgre_dn::potrf<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(Workspace), Lwork, devInfo));
 }
 
 cusolverStatus_t cusolverDnCpotrfBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex **Aarray, int lda, int *infoArray, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnCpotrfBatched, handle, uplo, n, Aarray, lda, infoArray, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     return vgre_dn::traced("cusolverDnCpotrfBatched", vgre_dn::potrfBatched<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>**>(Aarray), lda, infoArray, batchSize));
 }
@@ -273,6 +315,7 @@ cusolverStatus_t cusolverDnCpotrf_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnCpotri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, cuComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCpotri, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnCpotri", vgre_dn::potri<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(work), lwork, devInfo));
 }
@@ -283,16 +326,19 @@ cusolverStatus_t cusolverDnCpotri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnCpotrs(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, const cuComplex *A, int lda, cuComplex *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCpotrs, handle, uplo, n, nrhs, A, lda, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, B, devInfo);
     return vgre_dn::traced("cusolverDnCpotrs", vgre_dn::potrs<std::complex<float>>(handle, uplo, n, nrhs, reinterpret_cast<const std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(B), ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnCpotrsBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, cuComplex **A, int lda, cuComplex **B, int ldb, int *d_info, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnCpotrsBatched, handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(B, batchSize), d_info);
     return vgre_dn::traced("cusolverDnCpotrsBatched", vgre_dn::potrsBatched<std::complex<float>>(handle, uplo, n, nrhs, reinterpret_cast<std::complex<float>**>(A), lda, reinterpret_cast<std::complex<float>**>(B), ldb, d_info, batchSize));
 }
 
 cusolverStatus_t cusolverDnCsytrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, int *ipiv, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCsytrf, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnCsytrf", vgre_dn::sytrf<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, ipiv, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -303,6 +349,7 @@ cusolverStatus_t cusolverDnCsytrf_bufferSize(cusolverDnHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverDnCsytri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, const int *ipiv, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCsytri, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnCsytri", vgre_dn::sytri<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, ipiv, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -313,6 +360,7 @@ cusolverStatus_t cusolverDnCsytri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnCungbr(cusolverDnHandle_t handle, cublasSideMode_t side, int m, int n, int k, cuComplex *A, int lda, const cuComplex *tau, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCungbr, handle, side, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnCungbr", vgre_dn::orgbr<std::complex<float>>(handle, side, m, n, k, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<const std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -323,6 +371,7 @@ cusolverStatus_t cusolverDnCungbr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnCungqr(cusolverDnHandle_t handle, int m, int n, int k, cuComplex *A, int lda, const cuComplex *tau, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCungqr, handle, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnCungqr", vgre_dn::orgqr<std::complex<float>>(handle, m, n, k, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<const std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -333,6 +382,7 @@ cusolverStatus_t cusolverDnCungqr_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnCungtr(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuComplex *A, int lda, const cuComplex *tau, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCungtr, handle, uplo, n, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnCungtr", vgre_dn::orgtr<std::complex<float>>(handle, uplo, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<const std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -343,6 +393,7 @@ cusolverStatus_t cusolverDnCungtr_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnCunmqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuComplex *A, int lda, const cuComplex *tau, cuComplex *C, int ldc, cuComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnCunmqr, handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, tau, C, work, devInfo);
     return vgre_dn::traced("cusolverDnCunmqr", vgre_dn::ormqr<std::complex<float>>(handle, side, trans, m, n, k, reinterpret_cast<const std::complex<float>*>(A), lda, reinterpret_cast<const std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(C), ldc, reinterpret_cast<std::complex<float>*>(work), lwork, devInfo));
 }
@@ -353,6 +404,7 @@ cusolverStatus_t cusolverDnCunmqr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnCunmtr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, int m, int n, cuComplex *A, int lda, cuComplex *tau, cuComplex *C, int ldc, cuComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnCunmtr, handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, C, work, info);
     return vgre_dn::traced("cusolverDnCunmtr", vgre_dn::ormtr<std::complex<float>>(handle, side, uplo, trans, m, n, reinterpret_cast<std::complex<float>*>(A), lda, reinterpret_cast<std::complex<float>*>(tau), reinterpret_cast<std::complex<float>*>(C), ldc, reinterpret_cast<std::complex<float>*>(work), lwork, info));
 }
@@ -363,6 +415,8 @@ cusolverStatus_t cusolverDnCunmtr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnDBgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDBgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDBgels", vgre_dn::irs_gels<double, vgre_irs::Low::BF16>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -373,6 +427,8 @@ cusolverStatus_t cusolverDnDBgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDBgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDBgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDBgesv", vgre_dn::irs_gesv<double, vgre_irs::Low::BF16>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -383,6 +439,8 @@ cusolverStatus_t cusolverDnDBgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDDgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDDgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDDgels", vgre_dn::irs_gels<double, vgre_irs::Low::Same>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -393,6 +451,8 @@ cusolverStatus_t cusolverDnDDgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDDgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDDgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDDgesv", vgre_dn::irs_gesv<double, vgre_irs::Low::Same>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -403,6 +463,8 @@ cusolverStatus_t cusolverDnDDgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDHgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDHgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDHgels", vgre_dn::irs_gels<double, vgre_irs::Low::Half>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -413,6 +475,8 @@ cusolverStatus_t cusolverDnDHgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDHgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDHgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDHgesv", vgre_dn::irs_gesv<double, vgre_irs::Low::Half>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -423,6 +487,8 @@ cusolverStatus_t cusolverDnDHgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDSgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDSgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDSgels", vgre_dn::irs_gels<double, vgre_irs::Low::Single>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -433,6 +499,8 @@ cusolverStatus_t cusolverDnDSgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDSgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDSgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDSgesv", vgre_dn::irs_gesv<double, vgre_irs::Low::Single>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -443,6 +511,8 @@ cusolverStatus_t cusolverDnDSgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDXgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDXgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDXgels", vgre_dn::irs_gels<double, vgre_irs::Low::TF32>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -453,6 +523,8 @@ cusolverStatus_t cusolverDnDXgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDXgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, double *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, double *dB, cusolver_int_t lddb, double *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnDXgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnDXgesv", vgre_dn::irs_gesv<double, vgre_irs::Low::TF32>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -463,6 +535,7 @@ cusolverStatus_t cusolverDnDXgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDgebrd(cusolverDnHandle_t handle, int m, int n, double *A, int lda, double *D, double *E, double *TAUQ, double *TAUP, double *Work, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDgebrd, handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo);
     VGRE_HOST_ARGS(A, D, E, TAUQ, TAUP, Work, devInfo);
     return vgre_dn::traced("cusolverDnDgebrd", vgre_dn::gebrd<double>(handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo));
 }
@@ -473,6 +546,7 @@ cusolverStatus_t cusolverDnDgebrd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnDgeqrf(cusolverDnHandle_t handle, int m, int n, double *A, int lda, double *TAU, double *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDgeqrf, handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, TAU, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnDgeqrf", vgre_dn::geqrf<double>(handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo));
 }
@@ -483,6 +557,8 @@ cusolverStatus_t cusolverDnDgeqrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnDgesvd(cusolverDnHandle_t handle, signed char jobu, signed char jobvt, int m, int n, double *A, int lda, double *S, double *U, int ldu, double *VT, int ldvt, double *work, int lwork, double *rwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDgesvd, handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork,
+        info);
     VGRE_HOST_ARGS(A, S, U, VT, work, rwork, info);
     return vgre_dn::traced("cusolverDnDgesvd", vgre_dn::gesvd<double>(handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, info));
 }
@@ -493,6 +569,8 @@ cusolverStatus_t cusolverDnDgesvd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnDgesvdaStridedBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int rank, int m, int n, const double *d_A, int lda, long long strideA, double *d_S, long long strideS, double *d_U, int ldu, long long strideU, double *d_V, int ldv, long long strideV, double *d_work, int lwork, int *d_info, double *h_R_nrmF, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnDgesvdaStridedBatched, handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U,
+        ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize);
     VGRE_HOST_ARGS(d_A, d_S, d_U, d_V, d_work, d_info, h_R_nrmF);
     return vgre_dn::traced("cusolverDnDgesvdaStridedBatched", vgre_dn::gesvdaStridedBatched<double>(handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U, ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize));
 }
@@ -503,11 +581,15 @@ cusolverStatus_t cusolverDnDgesvdaStridedBatched_bufferSize(cusolverDnHandle_t h
 }
 
 cusolverStatus_t cusolverDnDgesvdj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int econ, int m, int n, double *A, int lda, double *S, double *U, int ldu, double *V, int ldv, double *work, int lwork, int *info, gesvdjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnDgesvdj, handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnDgesvdj", vgre_dn::gesvdj<double>(handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnDgesvdjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int m, int n, double *A, int lda, double *S, double *U, int ldu, double *V, int ldv, double *work, int lwork, int *info, gesvdjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnDgesvdjBatched, handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params, batchSize);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnDgesvdjBatched", vgre_dn::gesvdjBatched<double>(handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info, params, batchSize));
 }
@@ -523,6 +605,7 @@ cusolverStatus_t cusolverDnDgesvdj_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnDgetrf(cusolverDnHandle_t handle, int m, int n, double *A, int lda, double *Workspace, int *devIpiv, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDgetrf, handle, m, n, A, lda, Workspace, devIpiv, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devIpiv, devInfo);
     return vgre_dn::traced("cusolverDnDgetrf", vgre_dn::getrf<double>(handle, m, n, A, lda, Workspace, devIpiv, devInfo));
 }
@@ -533,16 +616,19 @@ cusolverStatus_t cusolverDnDgetrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnDgetrs(cusolverDnHandle_t handle, cublasOperation_t trans, int n, int nrhs, const double *A, int lda, const int *devIpiv, double *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDgetrs, handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, devIpiv, B, devInfo);
     return vgre_dn::traced("cusolverDnDgetrs", vgre_dn::getrs<double>(handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnDlaswp(cusolverDnHandle_t handle, int n, double *A, int lda, int k1, int k2, const int *devIpiv, int incx) {
+    VGRE_SOLVER_CALL(cusolverDnDlaswp, handle, n, A, lda, k1, k2, devIpiv, incx);
     VGRE_HOST_ARGS(A, devIpiv);
     return vgre_dn::traced("cusolverDnDlaswp", vgre_dn::laswp<double>(handle, n, A, lda, k1, k2, devIpiv, incx));
 }
 
 cusolverStatus_t cusolverDnDlauum(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, double *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDlauum, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnDlauum", vgre_dn::lauum<double>(handle, uplo, n, A, lda, work, lwork, devInfo));
 }
@@ -553,6 +639,7 @@ cusolverStatus_t cusolverDnDlauum_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnDorgbr(cusolverDnHandle_t handle, cublasSideMode_t side, int m, int n, int k, double *A, int lda, const double *tau, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDorgbr, handle, side, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnDorgbr", vgre_dn::orgbr<double>(handle, side, m, n, k, A, lda, tau, work, lwork, info));
 }
@@ -563,6 +650,7 @@ cusolverStatus_t cusolverDnDorgbr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnDorgqr(cusolverDnHandle_t handle, int m, int n, int k, double *A, int lda, const double *tau, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDorgqr, handle, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnDorgqr", vgre_dn::orgqr<double>(handle, m, n, k, A, lda, tau, work, lwork, info));
 }
@@ -573,6 +661,7 @@ cusolverStatus_t cusolverDnDorgqr_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnDorgtr(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, const double *tau, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDorgtr, handle, uplo, n, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnDorgtr", vgre_dn::orgtr<double>(handle, uplo, n, A, lda, tau, work, lwork, info));
 }
@@ -583,6 +672,7 @@ cusolverStatus_t cusolverDnDorgtr_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnDormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const double *A, int lda, const double *tau, double *C, int ldc, double *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDormqr, handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, tau, C, work, devInfo);
     return vgre_dn::traced("cusolverDnDormqr", vgre_dn::ormqr<double>(handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo));
 }
@@ -593,6 +683,7 @@ cusolverStatus_t cusolverDnDormqr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnDormtr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, int m, int n, double *A, int lda, double *tau, double *C, int ldc, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDormtr, handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, C, work, info);
     return vgre_dn::traced("cusolverDnDormtr", vgre_dn::ormtr<double>(handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info));
 }
@@ -603,11 +694,13 @@ cusolverStatus_t cusolverDnDormtr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnDpotrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, double *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDpotrf, handle, uplo, n, A, lda, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnDpotrf", vgre_dn::potrf<double>(handle, uplo, n, A, lda, Workspace, Lwork, devInfo));
 }
 
 cusolverStatus_t cusolverDnDpotrfBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double **Aarray, int lda, int *infoArray, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnDpotrfBatched, handle, uplo, n, Aarray, lda, infoArray, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     return vgre_dn::traced("cusolverDnDpotrfBatched", vgre_dn::potrfBatched<double>(handle, uplo, n, Aarray, lda, infoArray, batchSize));
 }
@@ -618,6 +711,7 @@ cusolverStatus_t cusolverDnDpotrf_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnDpotri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, double *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDpotri, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnDpotri", vgre_dn::potri<double>(handle, uplo, n, A, lda, work, lwork, devInfo));
 }
@@ -628,16 +722,19 @@ cusolverStatus_t cusolverDnDpotri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnDpotrs(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, const double *A, int lda, double *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnDpotrs, handle, uplo, n, nrhs, A, lda, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, B, devInfo);
     return vgre_dn::traced("cusolverDnDpotrs", vgre_dn::potrs<double>(handle, uplo, n, nrhs, A, lda, B, ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnDpotrsBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, double **A, int lda, double **B, int ldb, int *d_info, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnDpotrsBatched, handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(B, batchSize), d_info);
     return vgre_dn::traced("cusolverDnDpotrsBatched", vgre_dn::potrsBatched<double>(handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize));
 }
 
 cusolverStatus_t cusolverDnDsyevd(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, double *A, int lda, double *W, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsyevd, handle, jobz, uplo, n, A, lda, W, work, lwork, info);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnDsyevd", vgre_dn::syevd<double>(handle, jobz, uplo, n, A, lda, W, work, lwork, info));
 }
@@ -648,6 +745,8 @@ cusolverStatus_t cusolverDnDsyevd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDsyevdx(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, double *A, int lda, double vl, double vu, int il, int iu, int *meig, double *W, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsyevdx, handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork,
+        info);
     VGRE_HOST_ARGS(A, meig, W, work, info);
     return vgre_dn::traced("cusolverDnDsyevdx", vgre_dn::syevdx<double>(handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork, info));
 }
@@ -658,11 +757,13 @@ cusolverStatus_t cusolverDnDsyevdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnDsyevj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, double *A, int lda, double *W, double *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnDsyevj, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnDsyevj", vgre_dn::syevj<double>(handle, jobz, uplo, n, A, lda, W, work, lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnDsyevjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, double *A, int lda, double *W, double *work, int lwork, int *info, syevjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnDsyevjBatched, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnDsyevjBatched", vgre_dn::syevjBatched<double>(handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize));
 }
@@ -678,6 +779,7 @@ cusolverStatus_t cusolverDnDsyevj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDsygvd(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, double *A, int lda, double *B, int ldb, double *W, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsygvd, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnDsygvd", vgre_dn::sygvd<double>(handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info));
 }
@@ -688,6 +790,8 @@ cusolverStatus_t cusolverDnDsygvd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDsygvdx(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, double *A, int lda, double *B, int ldb, double vl, double vu, int il, int iu, int *meig, double *W, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsygvdx, handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W,
+        work, lwork, info);
     VGRE_HOST_ARGS(A, B, meig, W, work, info);
     return vgre_dn::traced("cusolverDnDsygvdx", vgre_dn::sygvdx<double>(handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W, work, lwork, info));
 }
@@ -698,6 +802,7 @@ cusolverStatus_t cusolverDnDsygvdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnDsygvj(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, double *A, int lda, double *B, int ldb, double *W, double *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnDsygvj, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnDsygvj", vgre_dn::sygvj<double>(handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params));
 }
@@ -708,6 +813,7 @@ cusolverStatus_t cusolverDnDsygvj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnDsytrd(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, double *d, double *e, double *tau, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsytrd, handle, uplo, n, A, lda, d, e, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, d, e, tau, work, info);
     return vgre_dn::traced("cusolverDnDsytrd", vgre_dn::sytrd<double>(handle, uplo, n, A, lda, d, e, tau, work, lwork, info));
 }
@@ -718,6 +824,7 @@ cusolverStatus_t cusolverDnDsytrd_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnDsytrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, int *ipiv, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsytrf, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnDsytrf", vgre_dn::sytrf<double>(handle, uplo, n, A, lda, ipiv, work, lwork, info));
 }
@@ -728,6 +835,7 @@ cusolverStatus_t cusolverDnDsytrf_bufferSize(cusolverDnHandle_t handle, int n, d
 }
 
 cusolverStatus_t cusolverDnDsytri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, double *A, int lda, const int *ipiv, double *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnDsytri, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnDsytri", vgre_dn::sytri<double>(handle, uplo, n, A, lda, ipiv, work, lwork, info));
 }
@@ -738,6 +846,8 @@ cusolverStatus_t cusolverDnDsytri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSBgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSBgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSBgels", vgre_dn::irs_gels<float, vgre_irs::Low::BF16>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -748,6 +858,8 @@ cusolverStatus_t cusolverDnSBgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSBgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSBgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSBgesv", vgre_dn::irs_gesv<float, vgre_irs::Low::BF16>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -758,6 +870,8 @@ cusolverStatus_t cusolverDnSBgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSHgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSHgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSHgels", vgre_dn::irs_gels<float, vgre_irs::Low::Half>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -768,6 +882,8 @@ cusolverStatus_t cusolverDnSHgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSHgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSHgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSHgesv", vgre_dn::irs_gesv<float, vgre_irs::Low::Half>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -778,6 +894,8 @@ cusolverStatus_t cusolverDnSHgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSSgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSSgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSSgels", vgre_dn::irs_gels<float, vgre_irs::Low::Same>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -788,6 +906,8 @@ cusolverStatus_t cusolverDnSSgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSSgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSSgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSSgesv", vgre_dn::irs_gesv<float, vgre_irs::Low::Same>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -798,6 +918,8 @@ cusolverStatus_t cusolverDnSSgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSXgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSXgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSXgels", vgre_dn::irs_gels<float, vgre_irs::Low::TF32>(handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -808,6 +930,8 @@ cusolverStatus_t cusolverDnSXgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSXgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, float *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, float *dB, cusolver_int_t lddb, float *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnSXgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnSXgesv", vgre_dn::irs_gesv<float, vgre_irs::Low::TF32>(handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -818,6 +942,7 @@ cusolverStatus_t cusolverDnSXgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSgebrd(cusolverDnHandle_t handle, int m, int n, float *A, int lda, float *D, float *E, float *TAUQ, float *TAUP, float *Work, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSgebrd, handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo);
     VGRE_HOST_ARGS(A, D, E, TAUQ, TAUP, Work, devInfo);
     return vgre_dn::traced("cusolverDnSgebrd", vgre_dn::gebrd<float>(handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo));
 }
@@ -828,6 +953,7 @@ cusolverStatus_t cusolverDnSgebrd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnSgeqrf(cusolverDnHandle_t handle, int m, int n, float *A, int lda, float *TAU, float *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSgeqrf, handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, TAU, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnSgeqrf", vgre_dn::geqrf<float>(handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo));
 }
@@ -838,6 +964,8 @@ cusolverStatus_t cusolverDnSgeqrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnSgesvd(cusolverDnHandle_t handle, signed char jobu, signed char jobvt, int m, int n, float *A, int lda, float *S, float *U, int ldu, float *VT, int ldvt, float *work, int lwork, float *rwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSgesvd, handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork,
+        info);
     VGRE_HOST_ARGS(A, S, U, VT, work, rwork, info);
     return vgre_dn::traced("cusolverDnSgesvd", vgre_dn::gesvd<float>(handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork, info));
 }
@@ -848,6 +976,8 @@ cusolverStatus_t cusolverDnSgesvd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnSgesvdaStridedBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int rank, int m, int n, const float *d_A, int lda, long long strideA, float *d_S, long long strideS, float *d_U, int ldu, long long strideU, float *d_V, int ldv, long long strideV, float *d_work, int lwork, int *d_info, double *h_R_nrmF, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnSgesvdaStridedBatched, handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U,
+        ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize);
     VGRE_HOST_ARGS(d_A, d_S, d_U, d_V, d_work, d_info, h_R_nrmF);
     return vgre_dn::traced("cusolverDnSgesvdaStridedBatched", vgre_dn::gesvdaStridedBatched<float>(handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U, ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize));
 }
@@ -858,11 +988,15 @@ cusolverStatus_t cusolverDnSgesvdaStridedBatched_bufferSize(cusolverDnHandle_t h
 }
 
 cusolverStatus_t cusolverDnSgesvdj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int econ, int m, int n, float *A, int lda, float *S, float *U, int ldu, float *V, int ldv, float *work, int lwork, int *info, gesvdjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnSgesvdj, handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnSgesvdj", vgre_dn::gesvdj<float>(handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnSgesvdjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int m, int n, float *A, int lda, float *S, float *U, int ldu, float *V, int ldv, float *work, int lwork, int *info, gesvdjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnSgesvdjBatched, handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params, batchSize);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnSgesvdjBatched", vgre_dn::gesvdjBatched<float>(handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info, params, batchSize));
 }
@@ -878,6 +1012,7 @@ cusolverStatus_t cusolverDnSgesvdj_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnSgetrf(cusolverDnHandle_t handle, int m, int n, float *A, int lda, float *Workspace, int *devIpiv, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSgetrf, handle, m, n, A, lda, Workspace, devIpiv, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devIpiv, devInfo);
     return vgre_dn::traced("cusolverDnSgetrf", vgre_dn::getrf<float>(handle, m, n, A, lda, Workspace, devIpiv, devInfo));
 }
@@ -888,16 +1023,19 @@ cusolverStatus_t cusolverDnSgetrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnSgetrs(cusolverDnHandle_t handle, cublasOperation_t trans, int n, int nrhs, const float *A, int lda, const int *devIpiv, float *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSgetrs, handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, devIpiv, B, devInfo);
     return vgre_dn::traced("cusolverDnSgetrs", vgre_dn::getrs<float>(handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnSlaswp(cusolverDnHandle_t handle, int n, float *A, int lda, int k1, int k2, const int *devIpiv, int incx) {
+    VGRE_SOLVER_CALL(cusolverDnSlaswp, handle, n, A, lda, k1, k2, devIpiv, incx);
     VGRE_HOST_ARGS(A, devIpiv);
     return vgre_dn::traced("cusolverDnSlaswp", vgre_dn::laswp<float>(handle, n, A, lda, k1, k2, devIpiv, incx));
 }
 
 cusolverStatus_t cusolverDnSlauum(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, float *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSlauum, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnSlauum", vgre_dn::lauum<float>(handle, uplo, n, A, lda, work, lwork, devInfo));
 }
@@ -908,6 +1046,7 @@ cusolverStatus_t cusolverDnSlauum_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSorgbr(cusolverDnHandle_t handle, cublasSideMode_t side, int m, int n, int k, float *A, int lda, const float *tau, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSorgbr, handle, side, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnSorgbr", vgre_dn::orgbr<float>(handle, side, m, n, k, A, lda, tau, work, lwork, info));
 }
@@ -918,6 +1057,7 @@ cusolverStatus_t cusolverDnSorgbr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnSorgqr(cusolverDnHandle_t handle, int m, int n, int k, float *A, int lda, const float *tau, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSorgqr, handle, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnSorgqr", vgre_dn::orgqr<float>(handle, m, n, k, A, lda, tau, work, lwork, info));
 }
@@ -928,6 +1068,7 @@ cusolverStatus_t cusolverDnSorgqr_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnSorgtr(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, const float *tau, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSorgtr, handle, uplo, n, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnSorgtr", vgre_dn::orgtr<float>(handle, uplo, n, A, lda, tau, work, lwork, info));
 }
@@ -938,6 +1079,7 @@ cusolverStatus_t cusolverDnSorgtr_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSormqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const float *A, int lda, const float *tau, float *C, int ldc, float *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSormqr, handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, tau, C, work, devInfo);
     return vgre_dn::traced("cusolverDnSormqr", vgre_dn::ormqr<float>(handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo));
 }
@@ -948,6 +1090,7 @@ cusolverStatus_t cusolverDnSormqr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnSormtr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, int m, int n, float *A, int lda, float *tau, float *C, int ldc, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSormtr, handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, C, work, info);
     return vgre_dn::traced("cusolverDnSormtr", vgre_dn::ormtr<float>(handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info));
 }
@@ -958,11 +1101,13 @@ cusolverStatus_t cusolverDnSormtr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnSpotrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, float *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSpotrf, handle, uplo, n, A, lda, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnSpotrf", vgre_dn::potrf<float>(handle, uplo, n, A, lda, Workspace, Lwork, devInfo));
 }
 
 cusolverStatus_t cusolverDnSpotrfBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float **Aarray, int lda, int *infoArray, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnSpotrfBatched, handle, uplo, n, Aarray, lda, infoArray, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     return vgre_dn::traced("cusolverDnSpotrfBatched", vgre_dn::potrfBatched<float>(handle, uplo, n, Aarray, lda, infoArray, batchSize));
 }
@@ -973,6 +1118,7 @@ cusolverStatus_t cusolverDnSpotrf_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSpotri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, float *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSpotri, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnSpotri", vgre_dn::potri<float>(handle, uplo, n, A, lda, work, lwork, devInfo));
 }
@@ -983,16 +1129,19 @@ cusolverStatus_t cusolverDnSpotri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSpotrs(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, const float *A, int lda, float *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnSpotrs, handle, uplo, n, nrhs, A, lda, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, B, devInfo);
     return vgre_dn::traced("cusolverDnSpotrs", vgre_dn::potrs<float>(handle, uplo, n, nrhs, A, lda, B, ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnSpotrsBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, float **A, int lda, float **B, int ldb, int *d_info, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnSpotrsBatched, handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(B, batchSize), d_info);
     return vgre_dn::traced("cusolverDnSpotrsBatched", vgre_dn::potrsBatched<float>(handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize));
 }
 
 cusolverStatus_t cusolverDnSsyevd(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, float *A, int lda, float *W, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsyevd, handle, jobz, uplo, n, A, lda, W, work, lwork, info);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnSsyevd", vgre_dn::syevd<float>(handle, jobz, uplo, n, A, lda, W, work, lwork, info));
 }
@@ -1003,6 +1152,8 @@ cusolverStatus_t cusolverDnSsyevd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSsyevdx(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, float *A, int lda, float vl, float vu, int il, int iu, int *meig, float *W, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsyevdx, handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork,
+        info);
     VGRE_HOST_ARGS(A, meig, W, work, info);
     return vgre_dn::traced("cusolverDnSsyevdx", vgre_dn::syevdx<float>(handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork, info));
 }
@@ -1013,11 +1164,13 @@ cusolverStatus_t cusolverDnSsyevdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnSsyevj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, float *A, int lda, float *W, float *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnSsyevj, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnSsyevj", vgre_dn::syevj<float>(handle, jobz, uplo, n, A, lda, W, work, lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnSsyevjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, float *A, int lda, float *W, float *work, int lwork, int *info, syevjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnSsyevjBatched, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnSsyevjBatched", vgre_dn::syevjBatched<float>(handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize));
 }
@@ -1033,6 +1186,7 @@ cusolverStatus_t cusolverDnSsyevj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSsygvd(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, float *A, int lda, float *B, int ldb, float *W, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsygvd, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnSsygvd", vgre_dn::sygvd<float>(handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info));
 }
@@ -1043,6 +1197,8 @@ cusolverStatus_t cusolverDnSsygvd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSsygvdx(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, float *A, int lda, float *B, int ldb, float vl, float vu, int il, int iu, int *meig, float *W, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsygvdx, handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W,
+        work, lwork, info);
     VGRE_HOST_ARGS(A, B, meig, W, work, info);
     return vgre_dn::traced("cusolverDnSsygvdx", vgre_dn::sygvdx<float>(handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W, work, lwork, info));
 }
@@ -1053,6 +1209,7 @@ cusolverStatus_t cusolverDnSsygvdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnSsygvj(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, float *A, int lda, float *B, int ldb, float *W, float *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnSsygvj, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnSsygvj", vgre_dn::sygvj<float>(handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params));
 }
@@ -1063,6 +1220,7 @@ cusolverStatus_t cusolverDnSsygvj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnSsytrd(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, float *d, float *e, float *tau, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsytrd, handle, uplo, n, A, lda, d, e, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, d, e, tau, work, info);
     return vgre_dn::traced("cusolverDnSsytrd", vgre_dn::sytrd<float>(handle, uplo, n, A, lda, d, e, tau, work, lwork, info));
 }
@@ -1073,6 +1231,7 @@ cusolverStatus_t cusolverDnSsytrd_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnSsytrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, int *ipiv, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsytrf, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnSsytrf", vgre_dn::sytrf<float>(handle, uplo, n, A, lda, ipiv, work, lwork, info));
 }
@@ -1083,6 +1242,7 @@ cusolverStatus_t cusolverDnSsytrf_bufferSize(cusolverDnHandle_t handle, int n, f
 }
 
 cusolverStatus_t cusolverDnSsytri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, float *A, int lda, const int *ipiv, float *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnSsytri, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnSsytri", vgre_dn::sytri<float>(handle, uplo, n, A, lda, ipiv, work, lwork, info));
 }
@@ -1093,6 +1253,8 @@ cusolverStatus_t cusolverDnSsytri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZCgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZCgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZCgels", vgre_dn::irs_gels<std::complex<double>, vgre_irs::Low::Single>(handle, m, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1103,6 +1265,8 @@ cusolverStatus_t cusolverDnZCgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZCgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZCgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZCgesv", vgre_dn::irs_gesv<std::complex<double>, vgre_irs::Low::Single>(handle, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1113,6 +1277,8 @@ cusolverStatus_t cusolverDnZCgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZEgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZEgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZEgels", vgre_dn::irs_gels<std::complex<double>, vgre_irs::Low::BF16>(handle, m, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1123,6 +1289,8 @@ cusolverStatus_t cusolverDnZEgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZEgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZEgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZEgesv", vgre_dn::irs_gesv<std::complex<double>, vgre_irs::Low::BF16>(handle, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1133,6 +1301,8 @@ cusolverStatus_t cusolverDnZEgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZKgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZKgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZKgels", vgre_dn::irs_gels<std::complex<double>, vgre_irs::Low::Half>(handle, m, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1143,6 +1313,8 @@ cusolverStatus_t cusolverDnZKgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZKgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZKgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZKgesv", vgre_dn::irs_gesv<std::complex<double>, vgre_irs::Low::Half>(handle, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1153,6 +1325,8 @@ cusolverStatus_t cusolverDnZKgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZYgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZYgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZYgels", vgre_dn::irs_gels<std::complex<double>, vgre_irs::Low::TF32>(handle, m, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1163,6 +1337,8 @@ cusolverStatus_t cusolverDnZYgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZYgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZYgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZYgesv", vgre_dn::irs_gesv<std::complex<double>, vgre_irs::Low::TF32>(handle, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1173,6 +1349,8 @@ cusolverStatus_t cusolverDnZYgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZZgels(cusolverDnHandle_t handle, cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZZgels, handle, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZZgels", vgre_dn::irs_gels<std::complex<double>, vgre_irs::Low::Same>(handle, m, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1183,6 +1361,8 @@ cusolverStatus_t cusolverDnZZgels_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZZgesv(cusolverDnHandle_t handle, cusolver_int_t n, cusolver_int_t nrhs, cuDoubleComplex *dA, cusolver_int_t ldda, cusolver_int_t *dipiv, cuDoubleComplex *dB, cusolver_int_t lddb, cuDoubleComplex *dX, cusolver_int_t lddx, void *dWorkspace, size_t lwork_bytes, cusolver_int_t *iter, cusolver_int_t *d_info) {
+    VGRE_SOLVER_CALL(cusolverDnZZgesv, handle, n, nrhs, dA, ldda, dipiv, dB, lddb, dX, lddx, dWorkspace, lwork_bytes,
+        iter, d_info);
     VGRE_HOST_ARGS(dA, dipiv, dB, dX, dWorkspace, iter, d_info);
     return vgre_dn::traced("cusolverDnZZgesv", vgre_dn::irs_gesv<std::complex<double>, vgre_irs::Low::Same>(handle, n, nrhs, reinterpret_cast<std::complex<double>*>(dA), ldda, dipiv, reinterpret_cast<std::complex<double>*>(dB), lddb, reinterpret_cast<std::complex<double>*>(dX), lddx, dWorkspace, lwork_bytes, iter, d_info));
 }
@@ -1193,6 +1373,7 @@ cusolverStatus_t cusolverDnZZgesv_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZgebrd(cusolverDnHandle_t handle, int m, int n, cuDoubleComplex *A, int lda, double *D, double *E, cuDoubleComplex *TAUQ, cuDoubleComplex *TAUP, cuDoubleComplex *Work, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZgebrd, handle, m, n, A, lda, D, E, TAUQ, TAUP, Work, Lwork, devInfo);
     VGRE_HOST_ARGS(A, D, E, TAUQ, TAUP, Work, devInfo);
     return vgre_dn::traced("cusolverDnZgebrd", vgre_dn::gebrd<std::complex<double>>(handle, m, n, reinterpret_cast<std::complex<double>*>(A), lda, D, E, reinterpret_cast<std::complex<double>*>(TAUQ), reinterpret_cast<std::complex<double>*>(TAUP), reinterpret_cast<std::complex<double>*>(Work), Lwork, devInfo));
 }
@@ -1203,6 +1384,7 @@ cusolverStatus_t cusolverDnZgebrd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnZgeqrf(cusolverDnHandle_t handle, int m, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *TAU, cuDoubleComplex *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZgeqrf, handle, m, n, A, lda, TAU, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, TAU, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnZgeqrf", vgre_dn::geqrf<std::complex<double>>(handle, m, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(TAU), reinterpret_cast<std::complex<double>*>(Workspace), Lwork, devInfo));
 }
@@ -1213,6 +1395,8 @@ cusolverStatus_t cusolverDnZgeqrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnZgesvd(cusolverDnHandle_t handle, signed char jobu, signed char jobvt, int m, int n, cuDoubleComplex *A, int lda, double *S, cuDoubleComplex *U, int ldu, cuDoubleComplex *VT, int ldvt, cuDoubleComplex *work, int lwork, double *rwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZgesvd, handle, jobu, jobvt, m, n, A, lda, S, U, ldu, VT, ldvt, work, lwork, rwork,
+        info);
     VGRE_HOST_ARGS(A, S, U, VT, work, rwork, info);
     return vgre_dn::traced("cusolverDnZgesvd", vgre_dn::gesvd<std::complex<double>>(handle, jobu, jobvt, m, n, reinterpret_cast<std::complex<double>*>(A), lda, S, reinterpret_cast<std::complex<double>*>(U), ldu, reinterpret_cast<std::complex<double>*>(VT), ldvt, reinterpret_cast<std::complex<double>*>(work), lwork, rwork, info));
 }
@@ -1223,6 +1407,8 @@ cusolverStatus_t cusolverDnZgesvd_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnZgesvdaStridedBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int rank, int m, int n, const cuDoubleComplex *d_A, int lda, long long strideA, double *d_S, long long strideS, cuDoubleComplex *d_U, int ldu, long long strideU, cuDoubleComplex *d_V, int ldv, long long strideV, cuDoubleComplex *d_work, int lwork, int *d_info, double *h_R_nrmF, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnZgesvdaStridedBatched, handle, jobz, rank, m, n, d_A, lda, strideA, d_S, strideS, d_U,
+        ldu, strideU, d_V, ldv, strideV, d_work, lwork, d_info, h_R_nrmF, batchSize);
     VGRE_HOST_ARGS(d_A, d_S, d_U, d_V, d_work, d_info, h_R_nrmF);
     return vgre_dn::traced("cusolverDnZgesvdaStridedBatched", vgre_dn::gesvdaStridedBatched<std::complex<double>>(handle, jobz, rank, m, n, reinterpret_cast<const std::complex<double>*>(d_A), lda, strideA, d_S, strideS, reinterpret_cast<std::complex<double>*>(d_U), ldu, strideU, reinterpret_cast<std::complex<double>*>(d_V), ldv, strideV, reinterpret_cast<std::complex<double>*>(d_work), lwork, d_info, h_R_nrmF, batchSize));
 }
@@ -1233,11 +1419,15 @@ cusolverStatus_t cusolverDnZgesvdaStridedBatched_bufferSize(cusolverDnHandle_t h
 }
 
 cusolverStatus_t cusolverDnZgesvdj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int econ, int m, int n, cuDoubleComplex *A, int lda, double *S, cuDoubleComplex *U, int ldu, cuDoubleComplex *V, int ldv, cuDoubleComplex *work, int lwork, int *info, gesvdjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnZgesvdj, handle, jobz, econ, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnZgesvdj", vgre_dn::gesvdj<std::complex<double>>(handle, jobz, econ, m, n, reinterpret_cast<std::complex<double>*>(A), lda, S, reinterpret_cast<std::complex<double>*>(U), ldu, reinterpret_cast<std::complex<double>*>(V), ldv, reinterpret_cast<std::complex<double>*>(work), lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnZgesvdjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, int m, int n, cuDoubleComplex *A, int lda, double *S, cuDoubleComplex *U, int ldu, cuDoubleComplex *V, int ldv, cuDoubleComplex *work, int lwork, int *info, gesvdjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnZgesvdjBatched, handle, jobz, m, n, A, lda, S, U, ldu, V, ldv, work, lwork, info,
+        params, batchSize);
     VGRE_HOST_ARGS(A, S, U, V, work, info);
     return vgre_dn::traced("cusolverDnZgesvdjBatched", vgre_dn::gesvdjBatched<std::complex<double>>(handle, jobz, m, n, reinterpret_cast<std::complex<double>*>(A), lda, S, reinterpret_cast<std::complex<double>*>(U), ldu, reinterpret_cast<std::complex<double>*>(V), ldv, reinterpret_cast<std::complex<double>*>(work), lwork, info, params, batchSize));
 }
@@ -1253,6 +1443,7 @@ cusolverStatus_t cusolverDnZgesvdj_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnZgetrf(cusolverDnHandle_t handle, int m, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *Workspace, int *devIpiv, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZgetrf, handle, m, n, A, lda, Workspace, devIpiv, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devIpiv, devInfo);
     return vgre_dn::traced("cusolverDnZgetrf", vgre_dn::getrf<std::complex<double>>(handle, m, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(Workspace), devIpiv, devInfo));
 }
@@ -1263,11 +1454,13 @@ cusolverStatus_t cusolverDnZgetrf_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnZgetrs(cusolverDnHandle_t handle, cublasOperation_t trans, int n, int nrhs, const cuDoubleComplex *A, int lda, const int *devIpiv, cuDoubleComplex *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZgetrs, handle, trans, n, nrhs, A, lda, devIpiv, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, devIpiv, B, devInfo);
     return vgre_dn::traced("cusolverDnZgetrs", vgre_dn::getrs<std::complex<double>>(handle, trans, n, nrhs, reinterpret_cast<const std::complex<double>*>(A), lda, devIpiv, reinterpret_cast<std::complex<double>*>(B), ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnZheevd(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, double *W, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZheevd, handle, jobz, uplo, n, A, lda, W, work, lwork, info);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnZheevd", vgre_dn::syevd<std::complex<double>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, W, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1278,6 +1471,8 @@ cusolverStatus_t cusolverDnZheevd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZheevdx(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, double vl, double vu, int il, int iu, int *meig, double *W, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZheevdx, handle, jobz, range, uplo, n, A, lda, vl, vu, il, iu, meig, W, work, lwork,
+        info);
     VGRE_HOST_ARGS(A, meig, W, work, info);
     return vgre_dn::traced("cusolverDnZheevdx", vgre_dn::syevdx<std::complex<double>>(handle, jobz, range, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, vl, vu, il, iu, meig, W, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1288,11 +1483,13 @@ cusolverStatus_t cusolverDnZheevdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnZheevj(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, double *W, cuDoubleComplex *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnZheevj, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnZheevj", vgre_dn::syevj<std::complex<double>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, W, reinterpret_cast<std::complex<double>*>(work), lwork, info, params));
 }
 
 cusolverStatus_t cusolverDnZheevjBatched(cusolverDnHandle_t handle, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, double *W, cuDoubleComplex *work, int lwork, int *info, syevjInfo_t params, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnZheevjBatched, handle, jobz, uplo, n, A, lda, W, work, lwork, info, params, batchSize);
     VGRE_HOST_ARGS(A, W, work, info);
     return vgre_dn::traced("cusolverDnZheevjBatched", vgre_dn::syevjBatched<std::complex<double>>(handle, jobz, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, W, reinterpret_cast<std::complex<double>*>(work), lwork, info, params, batchSize));
 }
@@ -1308,6 +1505,7 @@ cusolverStatus_t cusolverDnZheevj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZhegvd(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb, double *W, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZhegvd, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnZhegvd", vgre_dn::sygvd<std::complex<double>>(handle, itype, jobz, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(B), ldb, W, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1318,6 +1516,8 @@ cusolverStatus_t cusolverDnZhegvd_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZhegvdx(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cusolverEigRange_t range, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb, double vl, double vu, int il, int iu, int *meig, double *W, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZhegvdx, handle, itype, jobz, range, uplo, n, A, lda, B, ldb, vl, vu, il, iu, meig, W,
+        work, lwork, info);
     VGRE_HOST_ARGS(A, B, meig, W, work, info);
     return vgre_dn::traced("cusolverDnZhegvdx", vgre_dn::sygvdx<std::complex<double>>(handle, itype, jobz, range, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(B), ldb, vl, vu, il, iu, meig, W, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1328,6 +1528,7 @@ cusolverStatus_t cusolverDnZhegvdx_bufferSize(cusolverDnHandle_t handle, cusolve
 }
 
 cusolverStatus_t cusolverDnZhegvj(cusolverDnHandle_t handle, cusolverEigType_t itype, cusolverEigMode_t jobz, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb, double *W, cuDoubleComplex *work, int lwork, int *info, syevjInfo_t params) {
+    VGRE_SOLVER_CALL(cusolverDnZhegvj, handle, itype, jobz, uplo, n, A, lda, B, ldb, W, work, lwork, info, params);
     VGRE_HOST_ARGS(A, B, W, work, info);
     return vgre_dn::traced("cusolverDnZhegvj", vgre_dn::sygvj<std::complex<double>>(handle, itype, jobz, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(B), ldb, W, reinterpret_cast<std::complex<double>*>(work), lwork, info, params));
 }
@@ -1338,6 +1539,7 @@ cusolverStatus_t cusolverDnZhegvj_bufferSize(cusolverDnHandle_t handle, cusolver
 }
 
 cusolverStatus_t cusolverDnZhetrd(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, double *d, double *e, cuDoubleComplex *tau, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZhetrd, handle, uplo, n, A, lda, d, e, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, d, e, tau, work, info);
     return vgre_dn::traced("cusolverDnZhetrd", vgre_dn::sytrd<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, d, e, reinterpret_cast<std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1348,11 +1550,13 @@ cusolverStatus_t cusolverDnZhetrd_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZlaswp(cusolverDnHandle_t handle, int n, cuDoubleComplex *A, int lda, int k1, int k2, const int *devIpiv, int incx) {
+    VGRE_SOLVER_CALL(cusolverDnZlaswp, handle, n, A, lda, k1, k2, devIpiv, incx);
     VGRE_HOST_ARGS(A, devIpiv);
     return vgre_dn::traced("cusolverDnZlaswp", vgre_dn::laswp<std::complex<double>>(handle, n, reinterpret_cast<std::complex<double>*>(A), lda, k1, k2, devIpiv, incx));
 }
 
 cusolverStatus_t cusolverDnZlauum(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZlauum, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnZlauum", vgre_dn::lauum<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(work), lwork, devInfo));
 }
@@ -1363,11 +1567,13 @@ cusolverStatus_t cusolverDnZlauum_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZpotrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *Workspace, int Lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZpotrf, handle, uplo, n, A, lda, Workspace, Lwork, devInfo);
     VGRE_HOST_ARGS(A, Workspace, devInfo);
     return vgre_dn::traced("cusolverDnZpotrf", vgre_dn::potrf<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(Workspace), Lwork, devInfo));
 }
 
 cusolverStatus_t cusolverDnZpotrfBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex **Aarray, int lda, int *infoArray, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnZpotrfBatched, handle, uplo, n, Aarray, lda, infoArray, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), infoArray);
     return vgre_dn::traced("cusolverDnZpotrfBatched", vgre_dn::potrfBatched<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>**>(Aarray), lda, infoArray, batchSize));
 }
@@ -1378,6 +1584,7 @@ cusolverStatus_t cusolverDnZpotrf_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZpotri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZpotri, handle, uplo, n, A, lda, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, work, devInfo);
     return vgre_dn::traced("cusolverDnZpotri", vgre_dn::potri<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(work), lwork, devInfo));
 }
@@ -1388,16 +1595,19 @@ cusolverStatus_t cusolverDnZpotri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZpotrs(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, const cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZpotrs, handle, uplo, n, nrhs, A, lda, B, ldb, devInfo);
     VGRE_HOST_ARGS(A, B, devInfo);
     return vgre_dn::traced("cusolverDnZpotrs", vgre_dn::potrs<std::complex<double>>(handle, uplo, n, nrhs, reinterpret_cast<const std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(B), ldb, devInfo));
 }
 
 cusolverStatus_t cusolverDnZpotrsBatched(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, int nrhs, cuDoubleComplex **A, int lda, cuDoubleComplex **B, int ldb, int *d_info, int batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnZpotrsBatched, handle, uplo, n, nrhs, A, lda, B, ldb, d_info, batchSize);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(B, batchSize), d_info);
     return vgre_dn::traced("cusolverDnZpotrsBatched", vgre_dn::potrsBatched<std::complex<double>>(handle, uplo, n, nrhs, reinterpret_cast<std::complex<double>**>(A), lda, reinterpret_cast<std::complex<double>**>(B), ldb, d_info, batchSize));
 }
 
 cusolverStatus_t cusolverDnZsytrf(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, int *ipiv, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZsytrf, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnZsytrf", vgre_dn::sytrf<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, ipiv, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1408,6 +1618,7 @@ cusolverStatus_t cusolverDnZsytrf_bufferSize(cusolverDnHandle_t handle, int n, c
 }
 
 cusolverStatus_t cusolverDnZsytri(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, const int *ipiv, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZsytri, handle, uplo, n, A, lda, ipiv, work, lwork, info);
     VGRE_HOST_ARGS(A, ipiv, work, info);
     return vgre_dn::traced("cusolverDnZsytri", vgre_dn::sytri<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, ipiv, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1418,6 +1629,7 @@ cusolverStatus_t cusolverDnZsytri_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZungbr(cusolverDnHandle_t handle, cublasSideMode_t side, int m, int n, int k, cuDoubleComplex *A, int lda, const cuDoubleComplex *tau, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZungbr, handle, side, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnZungbr", vgre_dn::orgbr<std::complex<double>>(handle, side, m, n, k, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<const std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1428,6 +1640,7 @@ cusolverStatus_t cusolverDnZungbr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnZungqr(cusolverDnHandle_t handle, int m, int n, int k, cuDoubleComplex *A, int lda, const cuDoubleComplex *tau, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZungqr, handle, m, n, k, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnZungqr", vgre_dn::orgqr<std::complex<double>>(handle, m, n, k, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<const std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1438,6 +1651,7 @@ cusolverStatus_t cusolverDnZungqr_bufferSize(cusolverDnHandle_t handle, int m, i
 }
 
 cusolverStatus_t cusolverDnZungtr(cusolverDnHandle_t handle, cublasFillMode_t uplo, int n, cuDoubleComplex *A, int lda, const cuDoubleComplex *tau, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZungtr, handle, uplo, n, A, lda, tau, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, work, info);
     return vgre_dn::traced("cusolverDnZungtr", vgre_dn::orgtr<std::complex<double>>(handle, uplo, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<const std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }
@@ -1448,6 +1662,7 @@ cusolverStatus_t cusolverDnZungtr_bufferSize(cusolverDnHandle_t handle, cublasFi
 }
 
 cusolverStatus_t cusolverDnZunmqr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasOperation_t trans, int m, int n, int k, const cuDoubleComplex *A, int lda, const cuDoubleComplex *tau, cuDoubleComplex *C, int ldc, cuDoubleComplex *work, int lwork, int *devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnZunmqr, handle, side, trans, m, n, k, A, lda, tau, C, ldc, work, lwork, devInfo);
     VGRE_HOST_ARGS(A, tau, C, work, devInfo);
     return vgre_dn::traced("cusolverDnZunmqr", vgre_dn::ormqr<std::complex<double>>(handle, side, trans, m, n, k, reinterpret_cast<const std::complex<double>*>(A), lda, reinterpret_cast<const std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(C), ldc, reinterpret_cast<std::complex<double>*>(work), lwork, devInfo));
 }
@@ -1458,6 +1673,7 @@ cusolverStatus_t cusolverDnZunmqr_bufferSize(cusolverDnHandle_t handle, cublasSi
 }
 
 cusolverStatus_t cusolverDnZunmtr(cusolverDnHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, int m, int n, cuDoubleComplex *A, int lda, cuDoubleComplex *tau, cuDoubleComplex *C, int ldc, cuDoubleComplex *work, int lwork, int *info) {
+    VGRE_SOLVER_CALL(cusolverDnZunmtr, handle, side, uplo, trans, m, n, A, lda, tau, C, ldc, work, lwork, info);
     VGRE_HOST_ARGS(A, tau, C, work, info);
     return vgre_dn::traced("cusolverDnZunmtr", vgre_dn::ormtr<std::complex<double>>(handle, side, uplo, trans, m, n, reinterpret_cast<std::complex<double>*>(A), lda, reinterpret_cast<std::complex<double>*>(tau), reinterpret_cast<std::complex<double>*>(C), ldc, reinterpret_cast<std::complex<double>*>(work), lwork, info));
 }

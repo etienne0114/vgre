@@ -21,6 +21,7 @@
 // Every rank reduces the same inputs in the same order, so all results agree bit for bit.
 
 #include "nccl.h"
+#include "vgre/api/library_call.h"
 #include "vgre/core/device_residency.h"
 
 #include <atomic>
@@ -200,5 +201,13 @@ struct ncclComm {
 // clique, and every rank's outputs are written only by the operation it posted, so the
 // communicator itself needs no sync.
 #define VGRE_NCCL_OPERANDS(...) ::vgre_nccl::hostOperands(__VA_ARGS__)
+
+// The place of a call on its stream (vgre/api/library_call.h). The calls of a group become one
+// operation when the group ends, so a group cannot be captured.
+VGRE_SHARED_ARGUMENT(ncclComm);
+namespace vgre_nccl { bool inGroup(); }
+#define VGRE_NCCL_CALL(function, ...)                                                          \
+    if (::vgre_nccl::inGroup() && !::vgre::api::libraryTurnOnly(stream)) return ncclInvalidUsage; \
+    VGRE_LIBRARY_CALL(stream, ncclInvalidUsage, function, __VA_ARGS__)
 
 #endif  // VGRE_API_NCCL_INTERNAL_H

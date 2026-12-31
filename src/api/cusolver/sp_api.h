@@ -3,8 +3,9 @@
 // API's state, and the argument checks every call makes.
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/api/cusolver_shim.h"
-#include "vgre/api/cusparse_shim.h"
+#include "../cusparse/cusparse_internal.h"   // cusparseMatDescr, which a recorded call copies
 #include "sp_engine.h"
 
 #include <algorithm>
@@ -42,6 +43,14 @@ struct csrqrInfo {
     int maxBatch = 0;          // set by csrqrBufferInfoBatched
     vgre_spll::LowState low;   // cusolverSpXcsrqrAnalysis and the calls after it
 };
+
+VGRE_COPIED_ARGUMENT(cusolverSpContext);
+VGRE_SHARED_ARGUMENT(csrqrInfo);
+VGRE_SHARED_ARGUMENT(csrcholInfo);
+#ifndef VGRE_SOLVER_CALL   // the place of a call on its handle's stream (vgre/api/library_call.h)
+#define VGRE_SOLVER_CALL(function, handle, ...)                                                           \
+    VGRE_LIBRARY_CALL(handle ? handle->stream : nullptr, CUSOLVER_STATUS_INTERNAL_ERROR, function, handle, __VA_ARGS__)
+#endif
 
 namespace vgre_spapi {
 using vgre_la::real_t;

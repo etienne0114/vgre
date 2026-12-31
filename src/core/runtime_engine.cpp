@@ -820,6 +820,17 @@ VGREResult RuntimeEngine::synchronize() {
   return sched->waitAll();
 }
 
+void RuntimeEngine::waitDevices() {
+  if (Scheduler::onWorkerThread()) return;
+  std::vector<Scheduler *> busy;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    for (Scheduler *scheduler : deviceSchedulers_)
+      if (scheduler->getPendingTasks()) busy.push_back(scheduler);
+  }
+  for (Scheduler *scheduler : busy) (void)scheduler->waitAll();
+}
+
 VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
   stream = resolveStream(stream);
   Scheduler *sched = nullptr;
@@ -840,6 +851,11 @@ VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
     return dev->synchronizeStream(stream);
   }
   return sched->waitStream(stream);
+}
+
+void RuntimeEngine::independentStream(StreamId stream) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  for (auto &scheduler : deviceSchedulers_) scheduler->independentStream(stream);
 }
 
 void RuntimeEngine::releaseStream(StreamId stream) {

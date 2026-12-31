@@ -330,6 +330,12 @@ public:
   // What every synchronization does once the work is done: memory freed to pools beyond their
   // release threshold goes, and memory shared with other processes is up to date on the host.
   void settle();
+  // Before an operation the calling thread does at once on the legacy stream (cudaMemcpy and the
+  // like): that stream's turn. Nothing on a worker thread, whose task is in its turn already.
+  static cudaError_t legacyTurn();
+  // Queues a copy on the stream; with `wait` the call answers for it, otherwise it is on its way.
+  cudaError_t onStream(cudaStream_t stream, std::function<cudaError_t()> work, bool wait);
+  static std::shared_ptr<uint8_t> stagingMemory(size_t bytes);   // null if there is not enough
 
   // ── Contexts ───────────────────────────────────────────────────────────
   Context *currentContext() const;                       // of this thread; null if it has none
@@ -377,6 +383,8 @@ public:
     cudaMemPool_t pool = nullptr;
   };
   bool pointerInfo(const void *ptr, PointerInfo &out);
+  // `bytes` from here on are a device's, managed or page-locked: a copy need not wait for the program.
+  bool onDevice(const void *ptr, size_t bytes);
 
   // ── Pitched copies ─────────────────────────────────────────────────────
   // One side of a copy: an array, or pitched memory whose slices are `rows` rows apart

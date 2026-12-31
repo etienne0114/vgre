@@ -73,22 +73,22 @@ extern "C" {
 
 ncclResult_t ncclReduce(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, ncclRedOp_t op, int root,
                         ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclReduce, sendbuff, recvbuff, count, datatype, op, root, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;   // the operation is done when the call (or the group) returns
     const bool isRoot = comm && comm->rank == root;
     return collective("ncclReduce", Kind::Reduce, comm, sendbuff, recvbuff, count, datatype, op, root, kSend | (isRoot ? kRecv : 0), 1.0);
 }
 
 ncclResult_t ncclBcast(void* buff, size_t count, ncclDataType_t datatype, int root, ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclBcast, buff, count, datatype, root, comm, stream);
     VGRE_NCCL_OPERANDS(buff, vgre_nccl::comm(comm));
-    (void)stream;
     return collective("ncclBcast", Kind::Broadcast, comm, buff, buff, count, datatype, -1, root, kSend | kRecv, 1.0);
 }
 
 ncclResult_t ncclBroadcast(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, int root, ncclComm_t comm,
                            cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclBroadcast, sendbuff, recvbuff, count, datatype, root, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const bool isRoot = comm && comm->rank == root;
     return collective("ncclBroadcast", Kind::Broadcast, comm, sendbuff, recvbuff, count, datatype, -1, root,
                       kRecv | (isRoot ? kSend : 0), 1.0);
@@ -96,24 +96,24 @@ ncclResult_t ncclBroadcast(const void* sendbuff, void* recvbuff, size_t count, n
 
 ncclResult_t ncclAllReduce(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, ncclRedOp_t op,
                            ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclAllReduce, sendbuff, recvbuff, count, datatype, op, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const double f = comm ? 2.0 * ringFactor(comm->cl->n) : 0.0;
     return collective("ncclAllReduce", Kind::AllReduce, comm, sendbuff, recvbuff, count, datatype, op, 0, kSend | kRecv, f);
 }
 
 ncclResult_t ncclReduceScatter(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype, ncclRedOp_t op,
                                ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclReduceScatter, sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const double f = comm ? comm->cl->n * ringFactor(comm->cl->n) : 0.0;
     return collective("ncclReduceScatter", Kind::ReduceScatter, comm, sendbuff, recvbuff, recvcount, datatype, op, 0, kSend | kRecv, f);
 }
 
 ncclResult_t ncclAllGather(const void* sendbuff, void* recvbuff, size_t sendcount, ncclDataType_t datatype, ncclComm_t comm,
                            cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclAllGather, sendbuff, recvbuff, sendcount, datatype, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const double f = comm ? comm->cl->n * ringFactor(comm->cl->n) : 0.0;
     return collective("ncclAllGather", Kind::AllGather, comm, sendbuff, recvbuff, sendcount, datatype, -1, 0, kSend | kRecv, f);
 }

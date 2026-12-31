@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/core/device_residency.h"
 #include <initializer_list>
 
@@ -1168,3 +1169,38 @@ inline void hostOperands(const A&... a) {
 }
 }  // namespace vgre_dnn
 #define VGRE_DNN_OPERANDS(...) ::vgre_dnn::hostOperands(__VA_ARGS__)
+
+// ── The place of a call on its handle's stream (vgre/api/library_call.h) ─────
+VGRE_COPIED_ARGUMENT(cudnnContext);
+VGRE_COPIED_ARGUMENT(cudnnTensorStruct);
+VGRE_COPIED_ARGUMENT(cudnnFilterStruct);
+VGRE_COPIED_ARGUMENT(cudnnConvolutionStruct);
+VGRE_COPIED_ARGUMENT(cudnnPoolingStruct);
+VGRE_COPIED_ARGUMENT(cudnnActivationStruct);
+VGRE_COPIED_ARGUMENT(cudnnDropoutStruct);
+VGRE_COPIED_ARGUMENT(cudnnLRNStruct);
+VGRE_COPIED_ARGUMENT(cudnnOpTensorStruct);
+VGRE_COPIED_ARGUMENT(cudnnReduceTensorStruct);
+VGRE_COPIED_ARGUMENT(cudnnRNNStruct);
+VGRE_COPIED_ARGUMENT(cudnnRNNDataStruct);
+VGRE_COPIED_ARGUMENT(cudnnAttnStruct);
+VGRE_COPIED_ARGUMENT(cudnnSeqDataStruct);
+VGRE_COPIED_ARGUMENT(cudnnSpatialTransformerStruct);
+VGRE_COPIED_ARGUMENT(cudnnTensorTransformStruct);
+namespace vgre_dnn {
+inline size_t scaleBytes(const cudnnTensorStruct* t) { return t && t->dtype == CUDNN_DATA_DOUBLE ? 8 : 4; }
+// The lengths of cudnnCTCLoss's host arrays; the probabilities are time x batch x classes.
+inline int ctcSequences(const cudnnTensorStruct* probs) { return probs && probs->nbDims == 3 ? probs->dims[1] : 0; }
+inline int64_t ctcLabels(const cudnnTensorStruct* probs, const int* lengths) {
+    int64_t n = 0;
+    for (int i = 0; lengths && i < ctcSequences(probs); ++i) n += lengths[i] > 0 ? lengths[i] : 0;
+    return n;
+}
+inline int attnSteps(const cudnnSeqDataStruct* q) {   // the query's time axis: a window per step
+    for (int i = 0; q && i < q->nbDims; ++i)
+        if (q->axes[i] == CUDNN_SEQDATA_TIME_DIM) return q->dims[i];
+    return 0;
+}
+}  // namespace vgre_dnn
+#define VGRE_DNN_CALL(function, handle, ...)                                                              \
+    VGRE_LIBRARY_CALL(handle ? handle->stream : nullptr, CUDNN_STATUS_EXECUTION_FAILED_CUDART, function, handle, __VA_ARGS__)

@@ -404,8 +404,7 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     // Stream order: these tiers run the kernel here and now, so work already queued on the
     // stream (asynchronous launches and copies) finishes first — what it writes is what this
     // kernel reads. A scheduler worker (graph and stream tasks) is already in order.
-    if (!Scheduler::onWorkerThread() && !currentScheduler().isStreamIdle(stream))
-        currentScheduler().waitStream(stream);
+    currentScheduler().waitTurn(stream);
     const auto start = std::chrono::steady_clock::now();
     VGREResult result = VGREResult::ERR_NOT_SUPPORTED;
     bool ranOnGpu = false;

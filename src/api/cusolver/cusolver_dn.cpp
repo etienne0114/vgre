@@ -646,6 +646,8 @@ cusolverStatus_t cusolverDnIRSXgesv(cusolverDnHandle_t handle, cusolverDnIRSPara
                                     cusolver_int_t n, cusolver_int_t nrhs, void* dA, cusolver_int_t ldda, void* dB, cusolver_int_t lddb,
                                     void* dX, cusolver_int_t lddx, void* dWorkspace, size_t lwork_bytes, cusolver_int_t* niters,
                                     cusolver_int_t* d_info) {
+    VGRE_SOLVER_CALL(cusolverDnIRSXgesv, handle, gesv_irs_params, gesv_irs_infos, n, nrhs, dA, ldda, dB, lddb, dX,
+        lddx, dWorkspace, lwork_bytes, niters, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, niters, d_info);
     return traced("cusolverDnIRSXgesv", irsX(handle, gesv_irs_params, gesv_irs_infos, false, n, n, nrhs, dA, ldda, dB, lddb, dX, lddx,
                                              lwork_bytes, niters, d_info));
@@ -668,6 +670,8 @@ cusolverStatus_t cusolverDnIRSXgels(cusolverDnHandle_t handle, cusolverDnIRSPara
                                     cusolver_int_t m, cusolver_int_t n, cusolver_int_t nrhs, void* dA, cusolver_int_t ldda, void* dB,
                                     cusolver_int_t lddb, void* dX, cusolver_int_t lddx, void* dWorkspace, size_t lwork_bytes,
                                     cusolver_int_t* niters, cusolver_int_t* d_info) {
+    VGRE_SOLVER_CALL(cusolverDnIRSXgels, handle, gels_irs_params, gels_irs_infos, m, n, nrhs, dA, ldda, dB, lddb, dX,
+        lddx, dWorkspace, lwork_bytes, niters, d_info);
     VGRE_HOST_ARGS(dA, dB, dX, dWorkspace, niters, d_info);
     return traced("cusolverDnIRSXgels", irsX(handle, gels_irs_params, gels_irs_infos, true, m, n, nrhs, dA, ldda, dB, lddb, dX, lddx,
                                              lwork_bytes, niters, d_info));
@@ -683,9 +687,12 @@ cusolverStatus_t cusolverDnXpotrf_bufferSize(cusolverDnHandle_t handle, cusolver
     if (fillBad(uplo) || n < 0 || ldBad(lda, n)) return CUSOLVER_STATUS_INVALID_VALUE;
     return onType(dataTypeA, [&](auto z) { return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<decltype(z)>(n)); });
 }
-cusolverStatus_t cusolverDnXpotrf(cusolverDnHandle_t handle, cusolverDnParams_t, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA,
+cusolverStatus_t cusolverDnXpotrf(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA,
                                   void* A, int64_t lda, cudaDataType computeType, void* bufferOnDevice, size_t workspaceInBytesOnDevice,
                                   void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXpotrf, handle, params, uplo, n, dataTypeA, A, lda, computeType,
+        bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost),
+        workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -700,9 +707,11 @@ cusolverStatus_t cusolverDnXpotrf(cusolverDnHandle_t handle, cusolverDnParams_t,
                       return CUSOLVER_STATUS_SUCCESS;
                   }));
 }
-cusolverStatus_t cusolverDnXpotrs(cusolverDnHandle_t handle, cusolverDnParams_t, cublasFillMode_t uplo, int64_t n, int64_t nrhs,
+cusolverStatus_t cusolverDnXpotrs(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasFillMode_t uplo, int64_t n, int64_t nrhs,
                                   cudaDataType dataTypeA, const void* A, int64_t lda, cudaDataType dataTypeB, void* B, int64_t ldb,
                                   int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXpotrs, handle, params, uplo, n, nrhs, dataTypeA, A, lda, dataTypeB, B,
+        ldb, info);
     VGRE_HOST_ARGS(A, B, info);
     if (!handle) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (dataTypeA != dataTypeB) return CUSOLVER_STATUS_NOT_SUPPORTED;
@@ -727,9 +736,12 @@ cusolverStatus_t cusolverDnXgetrf_bufferSize(cusolverDnHandle_t handle, cusolver
     if (m < 0 || n < 0 || ldBad(lda, m)) return CUSOLVER_STATUS_INVALID_VALUE;
     return onType(dataTypeA, [&](auto z) { return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<decltype(z)>(m * n)); });
 }
-cusolverStatus_t cusolverDnXgetrf(cusolverDnHandle_t handle, cusolverDnParams_t, int64_t m, int64_t n, cudaDataType dataTypeA, void* A,
+cusolverStatus_t cusolverDnXgetrf(cusolverDnHandle_t handle, cusolverDnParams_t params, int64_t m, int64_t n, cudaDataType dataTypeA, void* A,
                                   int64_t lda, int64_t* ipiv, cudaDataType computeType, void* bufferOnDevice,
                                   size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXgetrf, handle, params, m, n, dataTypeA, A, lda, ipiv, computeType,
+        bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost),
+        workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, ipiv, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -744,9 +756,11 @@ cusolverStatus_t cusolverDnXgetrf(cusolverDnHandle_t handle, cusolverDnParams_t,
                       return CUSOLVER_STATUS_SUCCESS;
                   }));
 }
-cusolverStatus_t cusolverDnXgetrs(cusolverDnHandle_t handle, cusolverDnParams_t, cublasOperation_t trans, int64_t n, int64_t nrhs,
+cusolverStatus_t cusolverDnXgetrs(cusolverDnHandle_t handle, cusolverDnParams_t params, cublasOperation_t trans, int64_t n, int64_t nrhs,
                                   cudaDataType dataTypeA, const void* A, int64_t lda, const int64_t* ipiv, cudaDataType dataTypeB, void* B,
                                   int64_t ldb, int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXgetrs, handle, params, trans, n, nrhs, dataTypeA, A, lda, ipiv,
+        dataTypeB, B, ldb, info);
     VGRE_HOST_ARGS(A, ipiv, B, info);
     if (!handle) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (dataTypeA != dataTypeB) return CUSOLVER_STATUS_NOT_SUPPORTED;
@@ -771,9 +785,12 @@ cusolverStatus_t cusolverDnXgeqrf_bufferSize(cusolverDnHandle_t handle, cusolver
     if (m < 0 || n < 0 || ldBad(lda, m)) return CUSOLVER_STATUS_INVALID_VALUE;
     return onType(dataTypeA, [&](auto z) { return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<decltype(z)>(n)); });
 }
-cusolverStatus_t cusolverDnXgeqrf(cusolverDnHandle_t handle, cusolverDnParams_t, int64_t m, int64_t n, cudaDataType dataTypeA, void* A,
+cusolverStatus_t cusolverDnXgeqrf(cusolverDnHandle_t handle, cusolverDnParams_t params, int64_t m, int64_t n, cudaDataType dataTypeA, void* A,
                                   int64_t lda, cudaDataType dataTypeTau, void* tau, cudaDataType computeType, void* bufferOnDevice,
                                   size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXgeqrf, handle, params, m, n, dataTypeA, A, lda, dataTypeTau, tau,
+        computeType, bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost,
+        workspaceInBytesOnHost), workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, tau, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -801,6 +818,9 @@ cusolverStatus_t cusolverDnXtrtri_bufferSize(cusolverDnHandle_t handle, cublasFi
 cusolverStatus_t cusolverDnXtrtri(cusolverDnHandle_t handle, cublasFillMode_t uplo, cublasDiagType_t diag, int64_t n, cudaDataType dataTypeA,
                                   void* A, int64_t lda, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost,
                                   size_t workspaceInBytesOnHost, int* devInfo) {
+    VGRE_SOLVER_CALL(cusolverDnXtrtri, handle, uplo, diag, n, dataTypeA, A, lda, bufferOnDevice,
+        workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost,
+        devInfo);
     VGRE_HOST_ARGS(A, bufferOnDevice, bufferOnHost, devInfo);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -822,6 +842,9 @@ cusolverStatus_t cusolverDnXsytrs(cusolverDnHandle_t handle, cublasFillMode_t up
                                   const void* A, int64_t lda, const int64_t* ipiv, cudaDataType dataTypeB, void* B, int64_t ldb,
                                   void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                   int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXsytrs, handle, uplo, n, nrhs, dataTypeA, A, lda, ipiv, dataTypeB, B, ldb,
+        bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost),
+        workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, ipiv, B, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -845,10 +868,13 @@ cusolverStatus_t cusolverDnXlarft_bufferSize(cusolverDnHandle_t handle, cusolver
         return CUSOLVER_STATUS_INVALID_VALUE;
     return onType(computeType, [&](auto z) { return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<decltype(z)>(k)); });
 }
-cusolverStatus_t cusolverDnXlarft(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverDirectMode_t direct, cusolverStorevMode_t storev,
+cusolverStatus_t cusolverDnXlarft(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverDirectMode_t direct, cusolverStorevMode_t storev,
                                   int64_t n, int64_t k, cudaDataType dataTypeV, const void* V, int64_t ldv, cudaDataType dataTypeTau,
                                   const void* tau, cudaDataType dataTypeT, void* T, int64_t ldt, cudaDataType computeType,
                                   void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost) {
+    VGRE_SOLVER_CALL(cusolverDnXlarft, handle, params, direct, storev, n, k, dataTypeV, V, ldv,
+        dataTypeTau, tau, dataTypeT, T, ldt, computeType, bufferOnDevice, workspaceInBytesOnDevice,
+        vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost);
     VGRE_HOST_ARGS(V, tau, T, bufferOnDevice, bufferOnHost);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -879,10 +905,13 @@ cusolverStatus_t cusolverDnXsyevd_bufferSize(cusolverDnHandle_t handle, cusolver
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<T>(2 * n * n + 6 * n));
     });
 }
-cusolverStatus_t cusolverDnXsyevd(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t n,
+cusolverStatus_t cusolverDnXsyevd(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigMode_t jobz, cublasFillMode_t uplo, int64_t n,
                                   cudaDataType dataTypeA, void* A, int64_t lda, cudaDataType dataTypeW, void* W, cudaDataType computeType,
                                   void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                   int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXsyevd, handle, params, jobz, uplo, n, dataTypeA, A, lda, dataTypeW, W,
+        computeType, bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost,
+        workspaceInBytesOnHost), workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, W, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -916,11 +945,15 @@ cusolverStatus_t cusolverDnXsyevdx_bufferSize(cusolverDnHandle_t handle, cusolve
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<T>(2 * n * n + 6 * n));
     });
 }
-cusolverStatus_t cusolverDnXsyevdx(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverEigMode_t jobz, cusolverEigRange_t range,
+cusolverStatus_t cusolverDnXsyevdx(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigMode_t jobz, cusolverEigRange_t range,
                                    cublasFillMode_t uplo, int64_t n, cudaDataType dataTypeA, void* A, int64_t lda, void* vl, void* vu,
                                    int64_t il, int64_t iu, int64_t* meig64, cudaDataType dataTypeW, void* W, cudaDataType computeType,
                                    void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                    int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXsyevdx, handle, params, jobz, range, uplo, n, dataTypeA, A, lda,
+        vgre::api::input(vl, vgre_dn_valueBytes(dataTypeW)), vgre::api::input(vu, vgre_dn_valueBytes(dataTypeW)), il,
+        iu, meig64, dataTypeW, W, computeType, bufferOnDevice, workspaceInBytesOnDevice,
+        vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, vl, vu, meig64, W, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -962,10 +995,13 @@ cusolverStatus_t cusolverDnXsyevBatched_bufferSize(cusolverDnHandle_t handle, cu
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<T>(2 * n * n + 6 * n));
     });
 }
-cusolverStatus_t cusolverDnXsyevBatched(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverEigMode_t jobz, cublasFillMode_t uplo,
+cusolverStatus_t cusolverDnXsyevBatched(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigMode_t jobz, cublasFillMode_t uplo,
                                         int64_t n, cudaDataType dataTypeA, void* A, int64_t lda, cudaDataType dataTypeW, void* W,
                                         cudaDataType computeType, void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost,
                                         size_t workspaceInBytesOnHost, int* info, int64_t batchSize) {
+    VGRE_SOLVER_CALL(cusolverDnXsyevBatched, handle, params, jobz, uplo, n, dataTypeA, A, lda, dataTypeW,
+        W, computeType, bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost,
+        workspaceInBytesOnHost), workspaceInBytesOnHost, info, batchSize);
     VGRE_HOST_ARGS(A, W, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -1003,11 +1039,14 @@ cusolverStatus_t cusolverDnXgesvd_bufferSize(cusolverDnHandle_t handle, cusolver
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<T>(m * n + 5 * std::max(m, n)));
     });
 }
-cusolverStatus_t cusolverDnXgesvd(cusolverDnHandle_t handle, cusolverDnParams_t, signed char jobu, signed char jobvt, int64_t m, int64_t n,
+cusolverStatus_t cusolverDnXgesvd(cusolverDnHandle_t handle, cusolverDnParams_t params, signed char jobu, signed char jobvt, int64_t m, int64_t n,
                                   cudaDataType dataTypeA, void* A, int64_t lda, cudaDataType dataTypeS, void* S, cudaDataType dataTypeU,
                                   void* U, int64_t ldu, cudaDataType dataTypeVT, void* VT, int64_t ldvt, cudaDataType computeType,
                                   void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                   int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXgesvd, handle, params, jobu, jobvt, m, n, dataTypeA, A, lda, dataTypeS,
+        S, dataTypeU, U, ldu, dataTypeVT, VT, ldvt, computeType, bufferOnDevice, workspaceInBytesOnDevice,
+        vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, S, U, VT, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -1045,11 +1084,14 @@ cusolverStatus_t cusolverDnXgesvdp_bufferSize(cusolverDnHandle_t handle, cusolve
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<T>(m * n + m * m + n * n));
     });
 }
-cusolverStatus_t cusolverDnXgesvdp(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverEigMode_t jobz, int econ, int64_t m, int64_t n,
+cusolverStatus_t cusolverDnXgesvdp(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigMode_t jobz, int econ, int64_t m, int64_t n,
                                    cudaDataType dataTypeA, void* A, int64_t lda, cudaDataType dataTypeS, void* S, cudaDataType dataTypeU,
                                    void* U, int64_t ldu, cudaDataType dataTypeV, void* V, int64_t ldv, cudaDataType computeType,
                                    void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                    int* d_info, double* h_err_sigma) {
+    VGRE_SOLVER_CALL(cusolverDnXgesvdp, handle, params, jobz, econ, m, n, dataTypeA, A, lda, dataTypeS,
+        S, dataTypeU, U, ldu, dataTypeV, V, ldv, computeType, bufferOnDevice, workspaceInBytesOnDevice,
+        vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost, d_info, h_err_sigma);
     VGRE_HOST_ARGS(A, S, U, V, bufferOnDevice, bufferOnHost, d_info, h_err_sigma);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -1106,6 +1148,10 @@ cusolverStatus_t cusolverDnXgesvdr(cusolverDnHandle_t handle, cusolverDnParams_t
                                    cudaDataType dataTypeSrand, void* Srand, cudaDataType dataTypeUrand, void* Urand, int64_t ldUrand,
                                    cudaDataType dataTypeVrand, void* Vrand, int64_t ldVrand, cudaDataType computeType, void* bufferOnDevice,
                                    size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost, int* d_info) {
+    VGRE_SOLVER_CALL(cusolverDnXgesvdr, handle, params, jobu, jobv, m, n, k, p, niters, dataTypeA, A, lda,
+        dataTypeSrand, Srand, dataTypeUrand, Urand, ldUrand, dataTypeVrand, Vrand, ldVrand, computeType,
+        bufferOnDevice, workspaceInBytesOnDevice, vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost),
+        workspaceInBytesOnHost, d_info);
     VGRE_HOST_ARGS(A, Srand, Urand, Vrand, bufferOnDevice, bufferOnHost, d_info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;
@@ -1152,11 +1198,14 @@ cusolverStatus_t cusolverDnXgeev_bufferSize(cusolverDnHandle_t handle, cusolverD
         return setSizes(workspaceInBytesOnDevice, workspaceInBytesOnHost, elems<std::complex<real_t<T>>>(3 * n * n + 4 * n));
     });
 }
-cusolverStatus_t cusolverDnXgeev(cusolverDnHandle_t handle, cusolverDnParams_t, cusolverEigMode_t jobvl, cusolverEigMode_t jobvr, int64_t n,
+cusolverStatus_t cusolverDnXgeev(cusolverDnHandle_t handle, cusolverDnParams_t params, cusolverEigMode_t jobvl, cusolverEigMode_t jobvr, int64_t n,
                                  cudaDataType dataTypeA, void* A, int64_t lda, cudaDataType dataTypeW, void* W, cudaDataType dataTypeVL,
                                  void* VL, int64_t ldvl, cudaDataType dataTypeVR, void* VR, int64_t ldvr, cudaDataType computeType,
                                  void* bufferOnDevice, size_t workspaceInBytesOnDevice, void* bufferOnHost, size_t workspaceInBytesOnHost,
                                  int* info) {
+    VGRE_SOLVER_CALL(cusolverDnXgeev, handle, params, jobvl, jobvr, n, dataTypeA, A, lda, dataTypeW, W,
+        dataTypeVL, VL, ldvl, dataTypeVR, VR, ldvr, computeType, bufferOnDevice, workspaceInBytesOnDevice,
+        vgre::api::scratch(bufferOnHost, workspaceInBytesOnHost), workspaceInBytesOnHost, info);
     VGRE_HOST_ARGS(A, W, VL, VR, bufferOnDevice, bufferOnHost, info);
     (void)workspaceInBytesOnDevice;
     (void)workspaceInBytesOnHost;

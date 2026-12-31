@@ -371,6 +371,8 @@ extern "C" {
 cublasStatus_t cublasSgemm_v2(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
                               int m, int n, int k, const float* alpha, const float* A, int lda,
                               const float* B, int ldb, const float* beta, float* C, int ldc) {
+  VGRE_BLAS_CALL(cublasSgemm_v2, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     vgreCublasLog("cublasSgemm_v2");
     return gemmColumnMajor<float>(handle, transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc,
@@ -380,6 +382,8 @@ cublasStatus_t cublasSgemm_v2(cublasHandle_t handle, cublasOperation_t transa, c
 cublasStatus_t cublasDgemm_v2(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb,
                               int m, int n, int k, const double* alpha, const double* A, int lda,
                               const double* B, int ldb, const double* beta, double* C, int ldc) {
+  VGRE_BLAS_CALL(cublasDgemm_v2, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     vgreCublasLog("cublasDgemm_v2");
     return gemmColumnMajor<double>(handle, transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc,

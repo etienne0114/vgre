@@ -34,16 +34,16 @@ extern "C" {
 
 ncclResult_t ncclAlltoAll(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, ncclComm_t comm,
                           cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclAlltoAll, sendbuff, recvbuff, count, datatype, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const double f = comm ? comm->cl->n * ringFactor(comm->cl->n) : 0.0;
     return collective("ncclAlltoAll", Kind::AlltoAll, comm, sendbuff, recvbuff, count, datatype, -1, 0, kSend | kRecv, f);
 }
 
 ncclResult_t ncclGather(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, int root, ncclComm_t comm,
                         cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclGather, sendbuff, recvbuff, count, datatype, root, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const bool isRoot = comm && comm->rank == root;
     const double f = comm && isRoot ? comm->cl->n * ringFactor(comm->cl->n) : 1.0;
     return collective("ncclGather", Kind::Gather, comm, sendbuff, recvbuff, count, datatype, -1, root, kSend | (isRoot ? kRecv : 0), f);
@@ -51,24 +51,24 @@ ncclResult_t ncclGather(const void* sendbuff, void* recvbuff, size_t count, nccl
 
 ncclResult_t ncclScatter(const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype, int root, ncclComm_t comm,
                          cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclScatter, sendbuff, recvbuff, count, datatype, root, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     const bool isRoot = comm && comm->rank == root;
     const double f = comm && isRoot ? comm->cl->n * ringFactor(comm->cl->n) : 1.0;
     return collective("ncclScatter", Kind::Scatter, comm, sendbuff, recvbuff, count, datatype, -1, root, kRecv | (isRoot ? kSend : 0), f);
 }
 
 ncclResult_t ncclSend(const void* sendbuff, size_t count, ncclDataType_t datatype, int peer, ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclSend, sendbuff, count, datatype, peer, comm, stream);
     VGRE_NCCL_OPERANDS(sendbuff, vgre_nccl::comm(comm));
-    (void)stream;
     if (count && !sendbuff) return err(comm, ncclInvalidArgument, "ncclSend: sendbuff is NULL");
     static const char kZero = 0;   // a zero-count send still matches a receive
     return p2p("ncclSend", comm, sendbuff ? sendbuff : &kZero, nullptr, count, datatype, peer);
 }
 
 ncclResult_t ncclRecv(void* recvbuff, size_t count, ncclDataType_t datatype, int peer, ncclComm_t comm, cudaStream_t stream) {
+    VGRE_NCCL_CALL(ncclRecv, recvbuff, count, datatype, peer, comm, stream);
     VGRE_NCCL_OPERANDS(recvbuff, vgre_nccl::comm(comm));
-    (void)stream;
     if (count && !recvbuff) return err(comm, ncclInvalidArgument, "ncclRecv: recvbuff is NULL");
     static char zero = 0;
     return p2p("ncclRecv", comm, nullptr, recvbuff ? recvbuff : &zero, count, datatype, peer);

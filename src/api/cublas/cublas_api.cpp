@@ -110,6 +110,7 @@ cublasStatus_t cublasDestroy_v2(cublasHandle_t handle);
 cublasStatus_t cublasSetStream_v2(cublasHandle_t handle, cudaStream_t streamId);
 
 cublasStatus_t cublasAsumEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, void *result, int resultType, int executiontype) {
+  VGRE_BLAS_CALL(cublasAsumEx, handle, n, x, xType, incx, result, resultType, executiontype);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasAsumEx");
@@ -119,6 +120,7 @@ cublasStatus_t cublasAsumEx(cublasHandle_t handle, int n, const void *x, int xTy
 }
 
 cublasStatus_t cublasAsumEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, void *result, int resultType, int executiontype) {
+  VGRE_BLAS_CALL(cublasAsumEx_64, handle, n, x, xType, incx, result, resultType, executiontype);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasAsumEx_64");
@@ -128,6 +130,8 @@ cublasStatus_t cublasAsumEx_64(cublasHandle_t handle, int64_t n, const void *x, 
 }
 
 cublasStatus_t cublasAxpyEx(cublasHandle_t handle, int n, const void *alpha, int alphaType, const void *x, int xType, int incx, void *y, int yType, int incy, int executiontype) {
+  VGRE_BLAS_CALL(cublasAxpyEx, handle, n, vgre::api::scalar(alpha, vgre_blas::dtBytes(alphaType)), alphaType, x,
+      xType, incx, y, yType, incy, executiontype);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasAxpyEx");
@@ -137,6 +141,8 @@ cublasStatus_t cublasAxpyEx(cublasHandle_t handle, int n, const void *alpha, int
 }
 
 cublasStatus_t cublasAxpyEx_64(cublasHandle_t handle, int64_t n, const void *alpha, int alphaType, const void *x, int xType, int64_t incx, void *y, int yType, int64_t incy, int executiontype) {
+  VGRE_BLAS_CALL(cublasAxpyEx_64, handle, n, vgre::api::scalar(alpha, vgre_blas::dtBytes(alphaType)), alphaType, x,
+      xType, incx, y, yType, incy, executiontype);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasAxpyEx_64");
@@ -146,6 +152,7 @@ cublasStatus_t cublasAxpyEx_64(cublasHandle_t handle, int64_t n, const void *alp
 }
 
 cublasStatus_t cublasCaxpy_v2(cublasHandle_t handle, int n, const cuComplex *alpha, const cuComplex *x, int incx, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCaxpy_v2, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCaxpy_v2");
@@ -154,6 +161,7 @@ cublasStatus_t cublasCaxpy_v2(cublasHandle_t handle, int n, const cuComplex *alp
 }
 
 cublasStatus_t cublasCaxpy_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCaxpy_v2_64, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCaxpy_v2_64");
@@ -162,6 +170,7 @@ cublasStatus_t cublasCaxpy_v2_64(cublasHandle_t handle, int64_t n, const cuCompl
 }
 
 cublasStatus_t cublasCcopy_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCcopy_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCcopy_v2");
@@ -170,6 +179,7 @@ cublasStatus_t cublasCcopy_v2(cublasHandle_t handle, int n, const cuComplex *x, 
 }
 
 cublasStatus_t cublasCcopy_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCcopy_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCcopy_v2_64");
@@ -178,6 +188,7 @@ cublasStatus_t cublasCcopy_v2_64(cublasHandle_t handle, int64_t n, const cuCompl
 }
 
 cublasStatus_t cublasCdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, int n, const cuComplex *A, int lda, const cuComplex *x, int incx, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCdgmm, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdgmm");
@@ -186,6 +197,7 @@ cublasStatus_t cublasCdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, 
 }
 
 cublasStatus_t cublasCdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int64_t m, int64_t n, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCdgmm_64, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdgmm_64");
@@ -194,6 +206,7 @@ cublasStatus_t cublasCdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int6
 }
 
 cublasStatus_t cublasCdotc_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *result) {
+  VGRE_BLAS_CALL(cublasCdotc_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdotc_v2");
@@ -204,6 +217,7 @@ cublasStatus_t cublasCdotc_v2(cublasHandle_t handle, int n, const cuComplex *x, 
 }
 
 cublasStatus_t cublasCdotc_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *result) {
+  VGRE_BLAS_CALL(cublasCdotc_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdotc_v2_64");
@@ -214,6 +228,7 @@ cublasStatus_t cublasCdotc_v2_64(cublasHandle_t handle, int64_t n, const cuCompl
 }
 
 cublasStatus_t cublasCdotu_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *result) {
+  VGRE_BLAS_CALL(cublasCdotu_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdotu_v2");
@@ -224,6 +239,7 @@ cublasStatus_t cublasCdotu_v2(cublasHandle_t handle, int n, const cuComplex *x, 
 }
 
 cublasStatus_t cublasCdotu_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *result) {
+  VGRE_BLAS_CALL(cublasCdotu_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCdotu_v2_64");
@@ -234,6 +250,8 @@ cublasStatus_t cublasCdotu_v2_64(cublasHandle_t handle, int64_t n, const cuCompl
 }
 
 cublasStatus_t cublasCgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int kl, int ku, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCgbmv_v2, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgbmv_v2");
@@ -242,6 +260,8 @@ cublasStatus_t cublasCgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasCgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, int64_t kl, int64_t ku, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCgbmv_v2_64, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgbmv_v2_64");
@@ -250,6 +270,8 @@ cublasStatus_t cublasCgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasCgeam(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *beta, const cuComplex *B, int ldb, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCgeam, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgeam");
@@ -258,6 +280,8 @@ cublasStatus_t cublasCgeam(cublasHandle_t handle, cublasOperation_t transa, cubl
 }
 
 cublasStatus_t cublasCgeam_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *beta, const cuComplex *B, int64_t ldb, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCgeam_64, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgeam_64");
@@ -266,6 +290,8 @@ cublasStatus_t cublasCgeam_64(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasCgelsBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int nrhs, cuComplex *const *Aarray, int lda, cuComplex *const *Carray, int ldc, int *info, int *devInfoArray, int batchSize) {
+  VGRE_BLAS_CALL(cublasCgelsBatched, handle, trans, m, n, nrhs, Aarray, lda, Carray, ldc, vgre::api::status(info),
+      devInfoArray, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(Carray, batchSize), info, devInfoArray);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgelsBatched");
@@ -291,6 +317,8 @@ cublasStatus_t cublasCgelsBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasCgemm3m(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCgemm3m, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3m");
@@ -299,6 +327,8 @@ cublasStatus_t cublasCgemm3m(cublasHandle_t handle, cublasOperation_t transa, cu
 }
 
 cublasStatus_t cublasCgemm3mBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *Barray, int ldb, const cuComplex *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemm3mBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mBatched");
@@ -312,6 +342,8 @@ cublasStatus_t cublasCgemm3mBatched(cublasHandle_t handle, cublasOperation_t tra
 }
 
 cublasStatus_t cublasCgemm3mBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *const *Aarray, int64_t lda, const cuComplex *const *Barray, int64_t ldb, const cuComplex *beta, cuComplex *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemm3mBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mBatched_64");
@@ -325,6 +357,8 @@ cublasStatus_t cublasCgemm3mBatched_64(cublasHandle_t handle, cublasOperation_t 
 }
 
 cublasStatus_t cublasCgemm3mEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const void *A, int Atype, int lda, const void *B, int Btype, int ldb, const cuComplex *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCgemm3mEx, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B, Btype,
+      ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mEx");
@@ -333,6 +367,8 @@ cublasStatus_t cublasCgemm3mEx(cublasHandle_t handle, cublasOperation_t transa, 
 }
 
 cublasStatus_t cublasCgemm3mEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const void *A, int Atype, int64_t lda, const void *B, int Btype, int64_t ldb, const cuComplex *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCgemm3mEx_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B,
+      Btype, ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mEx_64");
@@ -341,6 +377,8 @@ cublasStatus_t cublasCgemm3mEx_64(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasCgemm3mStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, long long strideA, const cuComplex *B, int ldb, long long strideB, const cuComplex *beta, cuComplex *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemm3mStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mStridedBatched");
@@ -354,6 +392,8 @@ cublasStatus_t cublasCgemm3mStridedBatched(cublasHandle_t handle, cublasOperatio
 }
 
 cublasStatus_t cublasCgemm3mStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, long long strideA, const cuComplex *B, int64_t ldb, long long strideB, const cuComplex *beta, cuComplex *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemm3mStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3mStridedBatched_64");
@@ -367,6 +407,8 @@ cublasStatus_t cublasCgemm3mStridedBatched_64(cublasHandle_t handle, cublasOpera
 }
 
 cublasStatus_t cublasCgemm3m_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCgemm3m_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm3m_64");
@@ -375,6 +417,8 @@ cublasStatus_t cublasCgemm3m_64(cublasHandle_t handle, cublasOperation_t transa,
 }
 
 cublasStatus_t cublasCgemmBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *Barray, int ldb, const cuComplex *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemmBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda, Barray,
+      ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmBatched");
@@ -388,6 +432,8 @@ cublasStatus_t cublasCgemmBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasCgemmBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *const *Aarray, int64_t lda, const cuComplex *const *Barray, int64_t ldb, const cuComplex *beta, cuComplex *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemmBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmBatched_64");
@@ -401,6 +447,8 @@ cublasStatus_t cublasCgemmBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasCgemmEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const void *A, int Atype, int lda, const void *B, int Btype, int ldb, const cuComplex *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCgemmEx, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B, Btype,
+      ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmEx");
@@ -409,6 +457,8 @@ cublasStatus_t cublasCgemmEx(cublasHandle_t handle, cublasOperation_t transa, cu
 }
 
 cublasStatus_t cublasCgemmEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const void *A, int Atype, int64_t lda, const void *B, int Btype, int64_t ldb, const cuComplex *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCgemmEx_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B,
+      Btype, ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmEx_64");
@@ -417,6 +467,8 @@ cublasStatus_t cublasCgemmEx_64(cublasHandle_t handle, cublasOperation_t transa,
 }
 
 cublasStatus_t cublasCgemmStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, long long strideA, const cuComplex *B, int ldb, long long strideB, const cuComplex *beta, cuComplex *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemmStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmStridedBatched");
@@ -430,6 +482,8 @@ cublasStatus_t cublasCgemmStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasCgemmStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, long long strideA, const cuComplex *B, int64_t ldb, long long strideB, const cuComplex *beta, cuComplex *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemmStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemmStridedBatched_64");
@@ -443,6 +497,8 @@ cublasStatus_t cublasCgemmStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasCgemm_v2(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCgemm_v2, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm_v2");
@@ -451,6 +507,8 @@ cublasStatus_t cublasCgemm_v2(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasCgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCgemm_v2_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemm_v2_64");
@@ -459,6 +517,8 @@ cublasStatus_t cublasCgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa
 }
 
 cublasStatus_t cublasCgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *xarray, int incx, const cuComplex *beta, cuComplex *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemvBatched");
@@ -472,6 +532,8 @@ cublasStatus_t cublasCgemvBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasCgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *const *Aarray, int64_t lda, const cuComplex *const *xarray, int64_t incx, const cuComplex *beta, cuComplex *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemvBatched_64");
@@ -485,6 +547,8 @@ cublasStatus_t cublasCgemvBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasCgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, long long strideA, const cuComplex *x, int incx, long long stridex, const cuComplex *beta, cuComplex *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasCgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x, incx,
+      stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemvStridedBatched");
@@ -498,6 +562,8 @@ cublasStatus_t cublasCgemvStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasCgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, long long strideA, const cuComplex *x, int64_t incx, long long stridex, const cuComplex *beta, cuComplex *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemvStridedBatched_64");
@@ -511,6 +577,8 @@ cublasStatus_t cublasCgemvStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasCgemv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCgemv_v2, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemv_v2");
@@ -519,6 +587,8 @@ cublasStatus_t cublasCgemv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasCgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCgemv_v2_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgemv_v2_64");
@@ -527,6 +597,7 @@ cublasStatus_t cublasCgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasCgeqrfBatched(cublasHandle_t handle, int m, int n, cuComplex *const *Aarray, int lda, cuComplex *const *TauArray, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasCgeqrfBatched, handle, m, n, Aarray, lda, TauArray, vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgeqrfBatched");
@@ -539,6 +610,7 @@ cublasStatus_t cublasCgeqrfBatched(cublasHandle_t handle, int m, int n, cuComple
 }
 
 cublasStatus_t cublasCgerc_v2(cublasHandle_t handle, int m, int n, const cuComplex *alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCgerc_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgerc_v2");
@@ -547,6 +619,7 @@ cublasStatus_t cublasCgerc_v2(cublasHandle_t handle, int m, int n, const cuCompl
 }
 
 cublasStatus_t cublasCgerc_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCgerc_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgerc_v2_64");
@@ -555,6 +628,7 @@ cublasStatus_t cublasCgerc_v2_64(cublasHandle_t handle, int64_t m, int64_t n, co
 }
 
 cublasStatus_t cublasCgeru_v2(cublasHandle_t handle, int m, int n, const cuComplex *alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCgeru_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgeru_v2");
@@ -563,6 +637,7 @@ cublasStatus_t cublasCgeru_v2(cublasHandle_t handle, int m, int n, const cuCompl
 }
 
 cublasStatus_t cublasCgeru_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCgeru_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgeru_v2_64");
@@ -571,6 +646,7 @@ cublasStatus_t cublasCgeru_v2_64(cublasHandle_t handle, int64_t m, int64_t n, co
 }
 
 cublasStatus_t cublasCgetrfBatched(cublasHandle_t handle, int n, cuComplex *const *A, int lda, int *P, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasCgetrfBatched, handle, n, A, lda, P, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgetrfBatched");
@@ -585,6 +661,7 @@ cublasStatus_t cublasCgetrfBatched(cublasHandle_t handle, int n, cuComplex *cons
 }
 
 cublasStatus_t cublasCgetriBatched(cublasHandle_t handle, int n, const cuComplex *const *A, int lda, const int *P, cuComplex *const *C, int ldc, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasCgetriBatched, handle, n, A, lda, P, C, ldc, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, VGRE_PTR_ARRAY(C, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgetriBatched");
@@ -604,6 +681,8 @@ cublasStatus_t cublasCgetriBatched(cublasHandle_t handle, int n, const cuComplex
 }
 
 cublasStatus_t cublasCgetrsBatched(cublasHandle_t handle, cublasOperation_t trans, int n, int nrhs, const cuComplex *const *Aarray, int lda, const int *devIpiv, cuComplex *const *Barray, int ldb, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasCgetrsBatched, handle, trans, n, nrhs, Aarray, lda, devIpiv, Barray, ldb,
+      vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpiv, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCgetrsBatched");
@@ -617,6 +696,8 @@ cublasStatus_t cublasCgetrsBatched(cublasHandle_t handle, cublasOperation_t tran
 }
 
 cublasStatus_t cublasChbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasChbmv_v2, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChbmv_v2");
@@ -625,6 +706,8 @@ cublasStatus_t cublasChbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasChbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasChbmv_v2_64, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChbmv_v2_64");
@@ -633,6 +716,8 @@ cublasStatus_t cublasChbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasChemm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasChemm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChemm_v2");
@@ -641,6 +726,8 @@ cublasStatus_t cublasChemm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasChemm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasChemm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChemm_v2_64");
@@ -649,6 +736,8 @@ cublasStatus_t cublasChemm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasChemv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasChemv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChemv_v2");
@@ -657,6 +746,8 @@ cublasStatus_t cublasChemv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasChemv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasChemv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChemv_v2_64");
@@ -665,6 +756,7 @@ cublasStatus_t cublasChemv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasCher2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCher2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher2_v2");
@@ -673,6 +765,7 @@ cublasStatus_t cublasCher2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasCher2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCher2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher2_v2_64");
@@ -681,6 +774,8 @@ cublasStatus_t cublasCher2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasCher2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const float *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCher2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher2k_v2");
@@ -689,6 +784,8 @@ cublasStatus_t cublasCher2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasCher2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const float *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCher2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher2k_v2_64");
@@ -697,6 +794,7 @@ cublasStatus_t cublasCher2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCher_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const cuComplex *x, int incx, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCher_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher_v2");
@@ -705,6 +803,7 @@ cublasStatus_t cublasCher_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasCher_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const cuComplex *x, int64_t incx, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCher_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCher_v2_64");
@@ -713,6 +812,8 @@ cublasStatus_t cublasCher_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasCherk3mEx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const void *A, int Atype, int lda, const float *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCherk3mEx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherk3mEx");
@@ -721,6 +822,8 @@ cublasStatus_t cublasCherk3mEx(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasCherk3mEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const void *A, int Atype, int64_t lda, const float *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCherk3mEx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherk3mEx_64");
@@ -729,6 +832,8 @@ cublasStatus_t cublasCherk3mEx_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCherkEx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const void *A, int Atype, int lda, const float *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCherkEx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherkEx");
@@ -737,6 +842,8 @@ cublasStatus_t cublasCherkEx(cublasHandle_t handle, cublasFillMode_t uplo, cubla
 }
 
 cublasStatus_t cublasCherkEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const void *A, int Atype, int64_t lda, const float *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCherkEx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherkEx_64");
@@ -745,6 +852,8 @@ cublasStatus_t cublasCherkEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cu
 }
 
 cublasStatus_t cublasCherk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const cuComplex *A, int lda, const float *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCherk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherk_v2");
@@ -753,6 +862,8 @@ cublasStatus_t cublasCherk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCherk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const cuComplex *A, int64_t lda, const float *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCherk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherk_v2_64");
@@ -761,6 +872,8 @@ cublasStatus_t cublasCherk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCherkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const float *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCherkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherkx");
@@ -769,6 +882,8 @@ cublasStatus_t cublasCherkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasCherkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const float *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCherkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCherkx_64");
@@ -777,6 +892,8 @@ cublasStatus_t cublasCherkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasChpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *AP, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasChpmv_v2, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta), y,
+      incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpmv_v2");
@@ -785,6 +902,8 @@ cublasStatus_t cublasChpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasChpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *AP, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasChpmv_v2_64, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpmv_v2_64");
@@ -793,6 +912,7 @@ cublasStatus_t cublasChpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasChpr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *AP) {
+  VGRE_BLAS_CALL(cublasChpr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpr2_v2");
@@ -801,6 +921,7 @@ cublasStatus_t cublasChpr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasChpr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *AP) {
+  VGRE_BLAS_CALL(cublasChpr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpr2_v2_64");
@@ -809,6 +930,7 @@ cublasStatus_t cublasChpr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasChpr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const cuComplex *x, int incx, cuComplex *AP) {
+  VGRE_BLAS_CALL(cublasChpr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpr_v2");
@@ -817,6 +939,7 @@ cublasStatus_t cublasChpr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasChpr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const cuComplex *x, int64_t incx, cuComplex *AP) {
+  VGRE_BLAS_CALL(cublasChpr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasChpr_v2_64");
@@ -825,6 +948,7 @@ cublasStatus_t cublasChpr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasCmatinvBatched(cublasHandle_t handle, int n, const cuComplex *const *A, int lda, cuComplex *const *Ainv, int lda_inv, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasCmatinvBatched, handle, n, A, lda, Ainv, lda_inv, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(Ainv, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCmatinvBatched");
@@ -846,6 +970,7 @@ cublasStatus_t cublasCmatinvBatched(cublasHandle_t handle, int n, const cuComple
 }
 
 cublasStatus_t cublasCopyEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, void *y, int yType, int incy) {
+  VGRE_BLAS_CALL(cublasCopyEx, handle, n, x, xType, incx, y, yType, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCopyEx");
@@ -854,6 +979,7 @@ cublasStatus_t cublasCopyEx(cublasHandle_t handle, int n, const void *x, int xTy
 }
 
 cublasStatus_t cublasCopyEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, void *y, int yType, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCopyEx_64, handle, n, x, xType, incx, y, yType, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCopyEx_64");
@@ -862,6 +988,7 @@ cublasStatus_t cublasCopyEx_64(cublasHandle_t handle, int64_t n, const void *x, 
 }
 
 cublasStatus_t cublasCrot_v2(cublasHandle_t handle, int n, cuComplex *x, int incx, cuComplex *y, int incy, const float *c, const cuComplex *s) {
+  VGRE_BLAS_CALL(cublasCrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCrot_v2");
@@ -870,6 +997,7 @@ cublasStatus_t cublasCrot_v2(cublasHandle_t handle, int n, cuComplex *x, int inc
 }
 
 cublasStatus_t cublasCrot_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x, int64_t incx, cuComplex *y, int64_t incy, const float *c, const cuComplex *s) {
+  VGRE_BLAS_CALL(cublasCrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCrot_v2_64");
@@ -878,6 +1006,7 @@ cublasStatus_t cublasCrot_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x, 
 }
 
 cublasStatus_t cublasCrotg_v2(cublasHandle_t handle, cuComplex *a, cuComplex *b, float *c, cuComplex *s) {
+  VGRE_BLAS_CALL(cublasCrotg_v2, handle, a, b, c, s);
   VGRE_HOST_ARGS(a, b, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCrotg_v2");
@@ -887,6 +1016,7 @@ cublasStatus_t cublasCrotg_v2(cublasHandle_t handle, cuComplex *a, cuComplex *b,
 }
 
 cublasStatus_t cublasCscal_v2(cublasHandle_t handle, int n, const cuComplex *alpha, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCscal_v2");
@@ -895,6 +1025,7 @@ cublasStatus_t cublasCscal_v2(cublasHandle_t handle, int n, const cuComplex *alp
 }
 
 cublasStatus_t cublasCscal_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *alpha, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCscal_v2_64");
@@ -903,6 +1034,7 @@ cublasStatus_t cublasCscal_v2_64(cublasHandle_t handle, int64_t n, const cuCompl
 }
 
 cublasStatus_t cublasCsrot_v2(cublasHandle_t handle, int n, cuComplex *x, int incx, cuComplex *y, int incy, const float *c, const float *s) {
+  VGRE_BLAS_CALL(cublasCsrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsrot_v2");
@@ -911,6 +1043,7 @@ cublasStatus_t cublasCsrot_v2(cublasHandle_t handle, int n, cuComplex *x, int in
 }
 
 cublasStatus_t cublasCsrot_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x, int64_t incx, cuComplex *y, int64_t incy, const float *c, const float *s) {
+  VGRE_BLAS_CALL(cublasCsrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsrot_v2_64");
@@ -919,6 +1052,7 @@ cublasStatus_t cublasCsrot_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x,
 }
 
 cublasStatus_t cublasCsscal_v2(cublasHandle_t handle, int n, const float *alpha, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCsscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsscal_v2");
@@ -927,6 +1061,7 @@ cublasStatus_t cublasCsscal_v2(cublasHandle_t handle, int n, const float *alpha,
 }
 
 cublasStatus_t cublasCsscal_v2_64(cublasHandle_t handle, int64_t n, const float *alpha, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCsscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsscal_v2_64");
@@ -935,6 +1070,7 @@ cublasStatus_t cublasCsscal_v2_64(cublasHandle_t handle, int64_t n, const float 
 }
 
 cublasStatus_t cublasCswap_v2(cublasHandle_t handle, int n, cuComplex *x, int incx, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCswap_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCswap_v2");
@@ -943,6 +1079,7 @@ cublasStatus_t cublasCswap_v2(cublasHandle_t handle, int n, cuComplex *x, int in
 }
 
 cublasStatus_t cublasCswap_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x, int64_t incx, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCswap_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCswap_v2_64");
@@ -951,6 +1088,8 @@ cublasStatus_t cublasCswap_v2_64(cublasHandle_t handle, int64_t n, cuComplex *x,
 }
 
 cublasStatus_t cublasCsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCsymm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsymm_v2");
@@ -959,6 +1098,8 @@ cublasStatus_t cublasCsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasCsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsymm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsymm_v2_64");
@@ -967,6 +1108,8 @@ cublasStatus_t cublasCsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasCsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, const cuComplex *beta, cuComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasCsymv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsymv_v2");
@@ -975,6 +1118,8 @@ cublasStatus_t cublasCsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasCsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *x, int64_t incx, const cuComplex *beta, cuComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasCsymv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsymv_v2_64");
@@ -983,6 +1128,7 @@ cublasStatus_t cublasCsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasCsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCsyr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr2_v2");
@@ -991,6 +1137,7 @@ cublasStatus_t cublasCsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasCsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, const cuComplex *y, int64_t incy, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCsyr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr2_v2_64");
@@ -999,6 +1146,8 @@ cublasStatus_t cublasCsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasCsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCsyr2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr2k_v2");
@@ -1007,6 +1156,8 @@ cublasStatus_t cublasCsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasCsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsyr2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr2k_v2_64");
@@ -1015,6 +1166,7 @@ cublasStatus_t cublasCsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *alpha, const cuComplex *x, int incx, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCsyr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr_v2");
@@ -1023,6 +1175,7 @@ cublasStatus_t cublasCsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasCsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuComplex *alpha, const cuComplex *x, int64_t incx, cuComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasCsyr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyr_v2_64");
@@ -1031,6 +1184,8 @@ cublasStatus_t cublasCsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasCsyrk3mEx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const void *A, int Atype, int lda, const cuComplex *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCsyrk3mEx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrk3mEx");
@@ -1039,6 +1194,8 @@ cublasStatus_t cublasCsyrk3mEx(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasCsyrk3mEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const void *A, int Atype, int64_t lda, const cuComplex *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsyrk3mEx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrk3mEx_64");
@@ -1047,6 +1204,8 @@ cublasStatus_t cublasCsyrk3mEx_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCsyrkEx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const void *A, int Atype, int lda, const cuComplex *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasCsyrkEx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrkEx");
@@ -1055,6 +1214,8 @@ cublasStatus_t cublasCsyrkEx(cublasHandle_t handle, cublasFillMode_t uplo, cubla
 }
 
 cublasStatus_t cublasCsyrkEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const void *A, int Atype, int64_t lda, const cuComplex *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsyrkEx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, Atype, lda,
+      vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrkEx_64");
@@ -1063,6 +1224,8 @@ cublasStatus_t cublasCsyrkEx_64(cublasHandle_t handle, cublasFillMode_t uplo, cu
 }
 
 cublasStatus_t cublasCsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCsyrk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrk_v2");
@@ -1071,6 +1234,8 @@ cublasStatus_t cublasCsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsyrk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrk_v2_64");
@@ -1079,6 +1244,8 @@ cublasStatus_t cublasCsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, const cuComplex *beta, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCsyrkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrkx");
@@ -1087,6 +1254,8 @@ cublasStatus_t cublasCsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasCsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, const cuComplex *beta, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCsyrkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCsyrkx_64");
@@ -1095,6 +1264,7 @@ cublasStatus_t cublasCsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasCtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const cuComplex *A, int lda, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtbmv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtbmv_v2");
@@ -1103,6 +1273,7 @@ cublasStatus_t cublasCtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const cuComplex *A, int64_t lda, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtbmv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtbmv_v2_64");
@@ -1111,6 +1282,7 @@ cublasStatus_t cublasCtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const cuComplex *A, int lda, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtbsv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtbsv_v2");
@@ -1119,6 +1291,7 @@ cublasStatus_t cublasCtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const cuComplex *A, int64_t lda, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtbsv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtbsv_v2_64");
@@ -1127,6 +1300,7 @@ cublasStatus_t cublasCtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *AP, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtpmv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtpmv_v2");
@@ -1135,6 +1309,7 @@ cublasStatus_t cublasCtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuComplex *AP, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtpmv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtpmv_v2_64");
@@ -1143,6 +1318,7 @@ cublasStatus_t cublasCtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *AP, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtpsv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtpsv_v2");
@@ -1151,6 +1327,7 @@ cublasStatus_t cublasCtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuComplex *AP, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtpsv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtpsv_v2_64");
@@ -1159,6 +1336,7 @@ cublasStatus_t cublasCtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *AP, cuComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasCtpttr, handle, uplo, n, AP, A, lda);
   VGRE_HOST_ARGS(AP, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtpttr");
@@ -1167,6 +1345,8 @@ cublasStatus_t cublasCtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasCtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, cuComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasCtrmm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb, C,
+      ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrmm_v2");
@@ -1175,6 +1355,8 @@ cublasStatus_t cublasCtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasCtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, const cuComplex *B, int64_t ldb, cuComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasCtrmm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrmm_v2_64");
@@ -1183,6 +1365,7 @@ cublasStatus_t cublasCtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasCtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *A, int lda, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtrmv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrmv_v2");
@@ -1191,6 +1374,7 @@ cublasStatus_t cublasCtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuComplex *A, int64_t lda, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtrmv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrmv_v2_64");
@@ -1199,6 +1383,8 @@ cublasStatus_t cublasCtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *const *A, int lda, cuComplex *const *B, int ldb, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrsmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsmBatched");
@@ -1212,6 +1398,8 @@ cublasStatus_t cublasCtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasCtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *const *A, int64_t lda, cuComplex *const *B, int64_t ldb, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasCtrsmBatched_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B,
+      ldb, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsmBatched_64");
@@ -1225,6 +1413,7 @@ cublasStatus_t cublasCtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t sid
 }
 
 cublasStatus_t cublasCtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, cuComplex *B, int ldb) {
+  VGRE_BLAS_CALL(cublasCtrsm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsm_v2");
@@ -1233,6 +1422,7 @@ cublasStatus_t cublasCtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasCtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuComplex *alpha, const cuComplex *A, int64_t lda, cuComplex *B, int64_t ldb) {
+  VGRE_BLAS_CALL(cublasCtrsm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsm_v2_64");
@@ -1241,6 +1431,7 @@ cublasStatus_t cublasCtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasCtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *A, int lda, cuComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasCtrsv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsv_v2");
@@ -1249,6 +1440,7 @@ cublasStatus_t cublasCtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasCtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuComplex *A, int64_t lda, cuComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasCtrsv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrsv_v2_64");
@@ -1257,6 +1449,7 @@ cublasStatus_t cublasCtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasCtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuComplex *A, int lda, cuComplex *AP) {
+  VGRE_BLAS_CALL(cublasCtrttp, handle, uplo, n, A, lda, AP);
   VGRE_HOST_ARGS(A, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasCtrttp");
@@ -1265,6 +1458,7 @@ cublasStatus_t cublasCtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasDasum_v2(cublasHandle_t handle, int n, const double *x, int incx, double *result) {
+  VGRE_BLAS_CALL(cublasDasum_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDasum_v2");
@@ -1275,6 +1469,7 @@ cublasStatus_t cublasDasum_v2(cublasHandle_t handle, int n, const double *x, int
 }
 
 cublasStatus_t cublasDasum_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, double *result) {
+  VGRE_BLAS_CALL(cublasDasum_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDasum_v2_64");
@@ -1285,6 +1480,7 @@ cublasStatus_t cublasDasum_v2_64(cublasHandle_t handle, int64_t n, const double 
 }
 
 cublasStatus_t cublasDaxpy_v2(cublasHandle_t handle, int n, const double *alpha, const double *x, int incx, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDaxpy_v2, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDaxpy_v2");
@@ -1293,6 +1489,7 @@ cublasStatus_t cublasDaxpy_v2(cublasHandle_t handle, int n, const double *alpha,
 }
 
 cublasStatus_t cublasDaxpy_v2_64(cublasHandle_t handle, int64_t n, const double *alpha, const double *x, int64_t incx, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDaxpy_v2_64, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDaxpy_v2_64");
@@ -1301,6 +1498,7 @@ cublasStatus_t cublasDaxpy_v2_64(cublasHandle_t handle, int64_t n, const double 
 }
 
 cublasStatus_t cublasDcopy_v2(cublasHandle_t handle, int n, const double *x, int incx, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDcopy_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDcopy_v2");
@@ -1309,6 +1507,7 @@ cublasStatus_t cublasDcopy_v2(cublasHandle_t handle, int n, const double *x, int
 }
 
 cublasStatus_t cublasDcopy_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDcopy_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDcopy_v2_64");
@@ -1317,6 +1516,7 @@ cublasStatus_t cublasDcopy_v2_64(cublasHandle_t handle, int64_t n, const double 
 }
 
 cublasStatus_t cublasDdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, int n, const double *A, int lda, const double *x, int incx, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDdgmm, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDdgmm");
@@ -1325,6 +1525,7 @@ cublasStatus_t cublasDdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, 
 }
 
 cublasStatus_t cublasDdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int64_t m, int64_t n, const double *A, int64_t lda, const double *x, int64_t incx, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDdgmm_64, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDdgmm_64");
@@ -1333,6 +1534,7 @@ cublasStatus_t cublasDdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int6
 }
 
 cublasStatus_t cublasDdot_v2(cublasHandle_t handle, int n, const double *x, int incx, const double *y, int incy, double *result) {
+  VGRE_BLAS_CALL(cublasDdot_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDdot_v2");
@@ -1343,6 +1545,7 @@ cublasStatus_t cublasDdot_v2(cublasHandle_t handle, int n, const double *x, int 
 }
 
 cublasStatus_t cublasDdot_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, const double *y, int64_t incy, double *result) {
+  VGRE_BLAS_CALL(cublasDdot_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDdot_v2_64");
@@ -1353,6 +1556,8 @@ cublasStatus_t cublasDdot_v2_64(cublasHandle_t handle, int64_t n, const double *
 }
 
 cublasStatus_t cublasDgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int kl, int ku, const double *alpha, const double *A, int lda, const double *x, int incx, const double *beta, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDgbmv_v2, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgbmv_v2");
@@ -1361,6 +1566,8 @@ cublasStatus_t cublasDgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasDgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, int64_t kl, int64_t ku, const double *alpha, const double *A, int64_t lda, const double *x, int64_t incx, const double *beta, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDgbmv_v2_64, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgbmv_v2_64");
@@ -1369,6 +1576,8 @@ cublasStatus_t cublasDgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasDgeam(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, const double *alpha, const double *A, int lda, const double *beta, const double *B, int ldb, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDgeam, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgeam");
@@ -1377,6 +1586,8 @@ cublasStatus_t cublasDgeam(cublasHandle_t handle, cublasOperation_t transa, cubl
 }
 
 cublasStatus_t cublasDgeam_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, const double *beta, const double *B, int64_t ldb, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDgeam_64, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgeam_64");
@@ -1385,6 +1596,8 @@ cublasStatus_t cublasDgeam_64(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasDgelsBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int nrhs, double *const *Aarray, int lda, double *const *Carray, int ldc, int *info, int *devInfoArray, int batchSize) {
+  VGRE_BLAS_CALL(cublasDgelsBatched, handle, trans, m, n, nrhs, Aarray, lda, Carray, ldc, vgre::api::status(info),
+      devInfoArray, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(Carray, batchSize), info, devInfoArray);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgelsBatched");
@@ -1410,6 +1623,8 @@ cublasStatus_t cublasDgelsBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasDgemmBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const double *alpha, const double *const *Aarray, int lda, const double *const *Barray, int ldb, const double *beta, double *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasDgemmBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda, Barray,
+      ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmBatched");
@@ -1423,6 +1638,8 @@ cublasStatus_t cublasDgemmBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasDgemmBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const double *alpha, const double *const *Aarray, int64_t lda, const double *const *Barray, int64_t ldb, const double *beta, double *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasDgemmBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmBatched_64");
@@ -1436,6 +1653,12 @@ cublasStatus_t cublasDgemmBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasDgemmGroupedBatched(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int *m_array, const int *n_array, const int *k_array, const double *alpha_array, const double *const *Aarray, const int *lda_array, const double *const *Barray, const int *ldb_array, const double *beta_array, double *const *Carray, const int *ldc_array, int group_count, const int *group_size) {
+  VGRE_BLAS_CALL(cublasDgemmGroupedBatched, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::array(alpha_array, group_count), Aarray,
+      vgre::api::array(lda_array, group_count), Barray, vgre::api::array(ldb_array, group_count),
+      vgre::api::array(beta_array, group_count), Carray, vgre::api::array(ldc_array, group_count), group_count,
+      vgre::api::array(group_size, group_count));
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmGroupedBatched");
@@ -1453,6 +1676,12 @@ cublasStatus_t cublasDgemmGroupedBatched(cublasHandle_t handle, const cublasOper
 }
 
 cublasStatus_t cublasDgemmGroupedBatched_64(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int64_t *m_array, const int64_t *n_array, const int64_t *k_array, const double *alpha_array, const double *const *Aarray, const int64_t *lda_array, const double *const *Barray, const int64_t *ldb_array, const double *beta_array, double *const *Carray, const int64_t *ldc_array, int64_t group_count, const int64_t *group_size) {
+  VGRE_BLAS_CALL(cublasDgemmGroupedBatched_64, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::array(alpha_array, group_count), Aarray,
+      vgre::api::array(lda_array, group_count), Barray, vgre::api::array(ldb_array, group_count),
+      vgre::api::array(beta_array, group_count), Carray, vgre::api::array(ldc_array, group_count), group_count,
+      vgre::api::array(group_size, group_count));
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmGroupedBatched_64");
@@ -1470,6 +1699,8 @@ cublasStatus_t cublasDgemmGroupedBatched_64(cublasHandle_t handle, const cublasO
 }
 
 cublasStatus_t cublasDgemmStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const double *alpha, const double *A, int lda, long long strideA, const double *B, int ldb, long long strideB, const double *beta, double *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasDgemmStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmStridedBatched");
@@ -1483,6 +1714,8 @@ cublasStatus_t cublasDgemmStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasDgemmStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, long long strideA, const double *B, int64_t ldb, long long strideB, const double *beta, double *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasDgemmStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemmStridedBatched_64");
@@ -1496,6 +1729,8 @@ cublasStatus_t cublasDgemmStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasDgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, const double *B, int64_t ldb, const double *beta, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDgemm_v2_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemm_v2_64");
@@ -1504,6 +1739,8 @@ cublasStatus_t cublasDgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa
 }
 
 cublasStatus_t cublasDgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const double *alpha, const double *const *Aarray, int lda, const double *const *xarray, int incx, const double *beta, double *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasDgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemvBatched");
@@ -1517,6 +1754,8 @@ cublasStatus_t cublasDgemvBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasDgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const double *alpha, const double *const *Aarray, int64_t lda, const double *const *xarray, int64_t incx, const double *beta, double *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasDgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemvBatched_64");
@@ -1530,6 +1769,8 @@ cublasStatus_t cublasDgemvBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasDgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const double *alpha, const double *A, int lda, long long strideA, const double *x, int incx, long long stridex, const double *beta, double *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasDgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x, incx,
+      stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemvStridedBatched");
@@ -1543,6 +1784,8 @@ cublasStatus_t cublasDgemvStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasDgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, long long strideA, const double *x, int64_t incx, long long stridex, const double *beta, double *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasDgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemvStridedBatched_64");
@@ -1556,6 +1799,8 @@ cublasStatus_t cublasDgemvStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasDgemv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const double *alpha, const double *A, int lda, const double *x, int incx, const double *beta, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDgemv_v2, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemv_v2");
@@ -1564,6 +1809,8 @@ cublasStatus_t cublasDgemv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasDgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, const double *x, int64_t incx, const double *beta, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDgemv_v2_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgemv_v2_64");
@@ -1572,6 +1819,7 @@ cublasStatus_t cublasDgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasDgeqrfBatched(cublasHandle_t handle, int m, int n, double *const *Aarray, int lda, double *const *TauArray, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasDgeqrfBatched, handle, m, n, Aarray, lda, TauArray, vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgeqrfBatched");
@@ -1584,6 +1832,7 @@ cublasStatus_t cublasDgeqrfBatched(cublasHandle_t handle, int m, int n, double *
 }
 
 cublasStatus_t cublasDger_v2(cublasHandle_t handle, int m, int n, const double *alpha, const double *x, int incx, const double *y, int incy, double *A, int lda) {
+  VGRE_BLAS_CALL(cublasDger_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDger_v2");
@@ -1592,6 +1841,7 @@ cublasStatus_t cublasDger_v2(cublasHandle_t handle, int m, int n, const double *
 }
 
 cublasStatus_t cublasDger_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const double *alpha, const double *x, int64_t incx, const double *y, int64_t incy, double *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasDger_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDger_v2_64");
@@ -1600,6 +1850,7 @@ cublasStatus_t cublasDger_v2_64(cublasHandle_t handle, int64_t m, int64_t n, con
 }
 
 cublasStatus_t cublasDgetrfBatched(cublasHandle_t handle, int n, double *const *A, int lda, int *P, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasDgetrfBatched, handle, n, A, lda, P, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgetrfBatched");
@@ -1614,6 +1865,7 @@ cublasStatus_t cublasDgetrfBatched(cublasHandle_t handle, int n, double *const *
 }
 
 cublasStatus_t cublasDgetriBatched(cublasHandle_t handle, int n, const double *const *A, int lda, const int *P, double *const *C, int ldc, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasDgetriBatched, handle, n, A, lda, P, C, ldc, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, VGRE_PTR_ARRAY(C, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgetriBatched");
@@ -1633,6 +1885,8 @@ cublasStatus_t cublasDgetriBatched(cublasHandle_t handle, int n, const double *c
 }
 
 cublasStatus_t cublasDgetrsBatched(cublasHandle_t handle, cublasOperation_t trans, int n, int nrhs, const double *const *Aarray, int lda, const int *devIpiv, double *const *Barray, int ldb, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasDgetrsBatched, handle, trans, n, nrhs, Aarray, lda, devIpiv, Barray, ldb,
+      vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpiv, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDgetrsBatched");
@@ -1646,6 +1900,7 @@ cublasStatus_t cublasDgetrsBatched(cublasHandle_t handle, cublasOperation_t tran
 }
 
 cublasStatus_t cublasDmatinvBatched(cublasHandle_t handle, int n, const double *const *A, int lda, double *const *Ainv, int lda_inv, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasDmatinvBatched, handle, n, A, lda, Ainv, lda_inv, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(Ainv, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDmatinvBatched");
@@ -1667,6 +1922,7 @@ cublasStatus_t cublasDmatinvBatched(cublasHandle_t handle, int n, const double *
 }
 
 cublasStatus_t cublasDnrm2_v2(cublasHandle_t handle, int n, const double *x, int incx, double *result) {
+  VGRE_BLAS_CALL(cublasDnrm2_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDnrm2_v2");
@@ -1677,6 +1933,7 @@ cublasStatus_t cublasDnrm2_v2(cublasHandle_t handle, int n, const double *x, int
 }
 
 cublasStatus_t cublasDnrm2_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, double *result) {
+  VGRE_BLAS_CALL(cublasDnrm2_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDnrm2_v2_64");
@@ -1687,6 +1944,7 @@ cublasStatus_t cublasDnrm2_v2_64(cublasHandle_t handle, int64_t n, const double 
 }
 
 cublasStatus_t cublasDotEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, const void *y, int yType, int incy, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasDotEx, handle, n, x, xType, incx, y, yType, incy, result, resultType, executionType);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDotEx");
@@ -1696,6 +1954,7 @@ cublasStatus_t cublasDotEx(cublasHandle_t handle, int n, const void *x, int xTyp
 }
 
 cublasStatus_t cublasDotEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, const void *y, int yType, int64_t incy, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasDotEx_64, handle, n, x, xType, incx, y, yType, incy, result, resultType, executionType);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDotEx_64");
@@ -1705,6 +1964,7 @@ cublasStatus_t cublasDotEx_64(cublasHandle_t handle, int64_t n, const void *x, i
 }
 
 cublasStatus_t cublasDotcEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, const void *y, int yType, int incy, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasDotcEx, handle, n, x, xType, incx, y, yType, incy, result, resultType, executionType);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDotcEx");
@@ -1714,6 +1974,7 @@ cublasStatus_t cublasDotcEx(cublasHandle_t handle, int n, const void *x, int xTy
 }
 
 cublasStatus_t cublasDotcEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, const void *y, int yType, int64_t incy, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasDotcEx_64, handle, n, x, xType, incx, y, yType, incy, result, resultType, executionType);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDotcEx_64");
@@ -1723,6 +1984,7 @@ cublasStatus_t cublasDotcEx_64(cublasHandle_t handle, int64_t n, const void *x, 
 }
 
 cublasStatus_t cublasDrot_v2(cublasHandle_t handle, int n, double *x, int incx, double *y, int incy, const double *c, const double *s) {
+  VGRE_BLAS_CALL(cublasDrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrot_v2");
@@ -1731,6 +1993,7 @@ cublasStatus_t cublasDrot_v2(cublasHandle_t handle, int n, double *x, int incx, 
 }
 
 cublasStatus_t cublasDrot_v2_64(cublasHandle_t handle, int64_t n, double *x, int64_t incx, double *y, int64_t incy, const double *c, const double *s) {
+  VGRE_BLAS_CALL(cublasDrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrot_v2_64");
@@ -1739,6 +2002,7 @@ cublasStatus_t cublasDrot_v2_64(cublasHandle_t handle, int64_t n, double *x, int
 }
 
 cublasStatus_t cublasDrotg_v2(cublasHandle_t handle, double *a, double *b, double *c, double *s) {
+  VGRE_BLAS_CALL(cublasDrotg_v2, handle, a, b, c, s);
   VGRE_HOST_ARGS(a, b, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrotg_v2");
@@ -1748,6 +2012,7 @@ cublasStatus_t cublasDrotg_v2(cublasHandle_t handle, double *a, double *b, doubl
 }
 
 cublasStatus_t cublasDrotm_v2(cublasHandle_t handle, int n, double *x, int incx, double *y, int incy, const double *param) {
+  VGRE_BLAS_CALL(cublasDrotm_v2, handle, n, x, incx, y, incy, vgre::api::array(param, 5));
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrotm_v2");
@@ -1757,6 +2022,7 @@ cublasStatus_t cublasDrotm_v2(cublasHandle_t handle, int n, double *x, int incx,
 }
 
 cublasStatus_t cublasDrotm_v2_64(cublasHandle_t handle, int64_t n, double *x, int64_t incx, double *y, int64_t incy, const double *param) {
+  VGRE_BLAS_CALL(cublasDrotm_v2_64, handle, n, x, incx, y, incy, vgre::api::array(param, 5));
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrotm_v2_64");
@@ -1766,6 +2032,7 @@ cublasStatus_t cublasDrotm_v2_64(cublasHandle_t handle, int64_t n, double *x, in
 }
 
 cublasStatus_t cublasDrotmg_v2(cublasHandle_t handle, double *d1, double *d2, double *x1, const double *y1, double *param) {
+  VGRE_BLAS_CALL(cublasDrotmg_v2, handle, d1, d2, x1, vgre::api::number(y1), param);
   VGRE_HOST_ARGS(d1, d2, x1, y1, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDrotmg_v2");
@@ -1775,6 +2042,8 @@ cublasStatus_t cublasDrotmg_v2(cublasHandle_t handle, double *d1, double *d2, do
 }
 
 cublasStatus_t cublasDsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, int k, const double *alpha, const double *A, int lda, const double *x, int incx, const double *beta, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDsbmv_v2, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsbmv_v2");
@@ -1783,6 +2052,8 @@ cublasStatus_t cublasDsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasDsbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, const double *x, int64_t incx, const double *beta, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDsbmv_v2_64, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsbmv_v2_64");
@@ -1791,6 +2062,7 @@ cublasStatus_t cublasDsbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasDscal_v2(cublasHandle_t handle, int n, const double *alpha, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDscal_v2");
@@ -1799,6 +2071,7 @@ cublasStatus_t cublasDscal_v2(cublasHandle_t handle, int n, const double *alpha,
 }
 
 cublasStatus_t cublasDscal_v2_64(cublasHandle_t handle, int64_t n, const double *alpha, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDscal_v2_64");
@@ -1807,6 +2080,8 @@ cublasStatus_t cublasDscal_v2_64(cublasHandle_t handle, int64_t n, const double 
 }
 
 cublasStatus_t cublasDspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *AP, const double *x, int incx, const double *beta, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDspmv_v2, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta), y,
+      incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspmv_v2");
@@ -1815,6 +2090,8 @@ cublasStatus_t cublasDspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasDspmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *AP, const double *x, int64_t incx, const double *beta, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDspmv_v2_64, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspmv_v2_64");
@@ -1823,6 +2100,7 @@ cublasStatus_t cublasDspmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasDspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *x, int incx, const double *y, int incy, double *AP) {
+  VGRE_BLAS_CALL(cublasDspr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspr2_v2");
@@ -1831,6 +2109,7 @@ cublasStatus_t cublasDspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasDspr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *x, int64_t incx, const double *y, int64_t incy, double *AP) {
+  VGRE_BLAS_CALL(cublasDspr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspr2_v2_64");
@@ -1839,6 +2118,7 @@ cublasStatus_t cublasDspr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasDspr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *x, int incx, double *AP) {
+  VGRE_BLAS_CALL(cublasDspr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspr_v2");
@@ -1847,6 +2127,7 @@ cublasStatus_t cublasDspr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasDspr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *x, int64_t incx, double *AP) {
+  VGRE_BLAS_CALL(cublasDspr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDspr_v2_64");
@@ -1855,6 +2136,7 @@ cublasStatus_t cublasDspr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasDswap_v2(cublasHandle_t handle, int n, double *x, int incx, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDswap_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDswap_v2");
@@ -1863,6 +2145,7 @@ cublasStatus_t cublasDswap_v2(cublasHandle_t handle, int n, double *x, int incx,
 }
 
 cublasStatus_t cublasDswap_v2_64(cublasHandle_t handle, int64_t n, double *x, int64_t incx, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDswap_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDswap_v2_64");
@@ -1871,6 +2154,8 @@ cublasStatus_t cublasDswap_v2_64(cublasHandle_t handle, int64_t n, double *x, in
 }
 
 cublasStatus_t cublasDsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const double *alpha, const double *A, int lda, const double *B, int ldb, const double *beta, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDsymm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsymm_v2");
@@ -1879,6 +2164,8 @@ cublasStatus_t cublasDsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasDsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, const double *B, int64_t ldb, const double *beta, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDsymm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsymm_v2_64");
@@ -1887,6 +2174,8 @@ cublasStatus_t cublasDsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasDsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *A, int lda, const double *x, int incx, const double *beta, double *y, int incy) {
+  VGRE_BLAS_CALL(cublasDsymv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsymv_v2");
@@ -1895,6 +2184,8 @@ cublasStatus_t cublasDsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasDsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *A, int64_t lda, const double *x, int64_t incx, const double *beta, double *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasDsymv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsymv_v2_64");
@@ -1903,6 +2194,7 @@ cublasStatus_t cublasDsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasDsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *x, int incx, const double *y, int incy, double *A, int lda) {
+  VGRE_BLAS_CALL(cublasDsyr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr2_v2");
@@ -1911,6 +2203,7 @@ cublasStatus_t cublasDsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasDsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *x, int64_t incx, const double *y, int64_t incy, double *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasDsyr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr2_v2_64");
@@ -1919,6 +2212,8 @@ cublasStatus_t cublasDsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasDsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const double *A, int lda, const double *B, int ldb, const double *beta, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDsyr2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr2k_v2");
@@ -1927,6 +2222,8 @@ cublasStatus_t cublasDsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasDsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, const double *B, int64_t ldb, const double *beta, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDsyr2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr2k_v2_64");
@@ -1935,6 +2232,7 @@ cublasStatus_t cublasDsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasDsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const double *x, int incx, double *A, int lda) {
+  VGRE_BLAS_CALL(cublasDsyr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr_v2");
@@ -1943,6 +2241,7 @@ cublasStatus_t cublasDsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasDsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const double *x, int64_t incx, double *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasDsyr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyr_v2_64");
@@ -1951,6 +2250,8 @@ cublasStatus_t cublasDsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasDsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const double *A, int lda, const double *beta, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDsyrk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyrk_v2");
@@ -1959,6 +2260,8 @@ cublasStatus_t cublasDsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, const double *beta, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDsyrk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyrk_v2_64");
@@ -1967,6 +2270,8 @@ cublasStatus_t cublasDsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const double *A, int lda, const double *B, int ldb, const double *beta, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDsyrkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyrkx");
@@ -1975,6 +2280,8 @@ cublasStatus_t cublasDsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasDsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const double *alpha, const double *A, int64_t lda, const double *B, int64_t ldb, const double *beta, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDsyrkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDsyrkx_64");
@@ -1983,6 +2290,7 @@ cublasStatus_t cublasDsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasDtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const double *A, int lda, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtbmv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtbmv_v2");
@@ -1991,6 +2299,7 @@ cublasStatus_t cublasDtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const double *A, int64_t lda, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtbmv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtbmv_v2_64");
@@ -1999,6 +2308,7 @@ cublasStatus_t cublasDtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const double *A, int lda, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtbsv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtbsv_v2");
@@ -2007,6 +2317,7 @@ cublasStatus_t cublasDtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const double *A, int64_t lda, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtbsv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtbsv_v2_64");
@@ -2015,6 +2326,7 @@ cublasStatus_t cublasDtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *AP, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtpmv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtpmv_v2");
@@ -2023,6 +2335,7 @@ cublasStatus_t cublasDtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const double *AP, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtpmv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtpmv_v2_64");
@@ -2031,6 +2344,7 @@ cublasStatus_t cublasDtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *AP, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtpsv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtpsv_v2");
@@ -2039,6 +2353,7 @@ cublasStatus_t cublasDtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const double *AP, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtpsv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtpsv_v2_64");
@@ -2047,6 +2362,7 @@ cublasStatus_t cublasDtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *AP, double *A, int lda) {
+  VGRE_BLAS_CALL(cublasDtpttr, handle, uplo, n, AP, A, lda);
   VGRE_HOST_ARGS(AP, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtpttr");
@@ -2055,6 +2371,8 @@ cublasStatus_t cublasDtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasDtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *A, int lda, const double *B, int ldb, double *C, int ldc) {
+  VGRE_BLAS_CALL(cublasDtrmm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb, C,
+      ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrmm_v2");
@@ -2063,6 +2381,8 @@ cublasStatus_t cublasDtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasDtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, const double *B, int64_t ldb, double *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasDtrmm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrmm_v2_64");
@@ -2071,6 +2391,7 @@ cublasStatus_t cublasDtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasDtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *A, int lda, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtrmv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrmv_v2");
@@ -2079,6 +2400,7 @@ cublasStatus_t cublasDtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const double *A, int64_t lda, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtrmv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrmv_v2_64");
@@ -2087,6 +2409,8 @@ cublasStatus_t cublasDtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *const *A, int lda, double *const *B, int ldb, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrsmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsmBatched");
@@ -2100,6 +2424,8 @@ cublasStatus_t cublasDtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasDtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const double *alpha, const double *const *A, int64_t lda, double *const *B, int64_t ldb, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasDtrsmBatched_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B,
+      ldb, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsmBatched_64");
@@ -2113,6 +2439,7 @@ cublasStatus_t cublasDtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t sid
 }
 
 cublasStatus_t cublasDtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *A, int lda, double *B, int ldb) {
+  VGRE_BLAS_CALL(cublasDtrsm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsm_v2");
@@ -2121,6 +2448,7 @@ cublasStatus_t cublasDtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasDtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const double *alpha, const double *A, int64_t lda, double *B, int64_t ldb) {
+  VGRE_BLAS_CALL(cublasDtrsm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsm_v2_64");
@@ -2129,6 +2457,7 @@ cublasStatus_t cublasDtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasDtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *A, int lda, double *x, int incx) {
+  VGRE_BLAS_CALL(cublasDtrsv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsv_v2");
@@ -2137,6 +2466,7 @@ cublasStatus_t cublasDtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasDtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const double *A, int64_t lda, double *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasDtrsv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrsv_v2_64");
@@ -2145,6 +2475,7 @@ cublasStatus_t cublasDtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasDtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *A, int lda, double *AP) {
+  VGRE_BLAS_CALL(cublasDtrttp, handle, uplo, n, A, lda, AP);
   VGRE_HOST_ARGS(A, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDtrttp");
@@ -2153,6 +2484,7 @@ cublasStatus_t cublasDtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasDzasum_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, double *result) {
+  VGRE_BLAS_CALL(cublasDzasum_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDzasum_v2");
@@ -2163,6 +2495,7 @@ cublasStatus_t cublasDzasum_v2(cublasHandle_t handle, int n, const cuDoubleCompl
 }
 
 cublasStatus_t cublasDzasum_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, double *result) {
+  VGRE_BLAS_CALL(cublasDzasum_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDzasum_v2_64");
@@ -2173,6 +2506,7 @@ cublasStatus_t cublasDzasum_v2_64(cublasHandle_t handle, int64_t n, const cuDoub
 }
 
 cublasStatus_t cublasDznrm2_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, double *result) {
+  VGRE_BLAS_CALL(cublasDznrm2_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDznrm2_v2");
@@ -2183,6 +2517,7 @@ cublasStatus_t cublasDznrm2_v2(cublasHandle_t handle, int n, const cuDoubleCompl
 }
 
 cublasStatus_t cublasDznrm2_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, double *result) {
+  VGRE_BLAS_CALL(cublasDznrm2_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasDznrm2_v2_64");
@@ -2193,6 +2528,9 @@ cublasStatus_t cublasDznrm2_v2_64(cublasHandle_t handle, int64_t n, const cuDoub
 }
 
 cublasStatus_t cublasGemmBatchedEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const void *alpha, const void *const *Aarray, int Atype, int lda, const void *const *Barray, int Btype, int ldb, const void *beta, void *const *Carray, int Ctype, int ldc, int batchCount, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmBatchedEx, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), Aarray, Atype, lda, Barray, Btype, ldb, vgre::api::scalar(beta,
+      vgre_blas::computeBytes(computeType, Ctype)), Carray, Ctype, ldc, batchCount, computeType, algo);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmBatchedEx");
@@ -2207,6 +2545,9 @@ cublasStatus_t cublasGemmBatchedEx(cublasHandle_t handle, cublasOperation_t tran
 }
 
 cublasStatus_t cublasGemmBatchedEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const void *alpha, const void *const *Aarray, int Atype, int64_t lda, const void *const *Barray, int Btype, int64_t ldb, const void *beta, void *const *Carray, int Ctype, int64_t ldc, int64_t batchCount, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmBatchedEx_64, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), Aarray, Atype, lda, Barray, Btype, ldb, vgre::api::scalar(beta,
+      vgre_blas::computeBytes(computeType, Ctype)), Carray, Ctype, ldc, batchCount, computeType, algo);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmBatchedEx_64");
@@ -2221,6 +2562,9 @@ cublasStatus_t cublasGemmBatchedEx_64(cublasHandle_t handle, cublasOperation_t t
 }
 
 cublasStatus_t cublasGemmEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const void *alpha, const void *A, int Atype, int lda, const void *B, int Btype, int ldb, const void *beta, void *C, int Ctype, int ldc, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmEx, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), A, Atype, lda, B, Btype, ldb, vgre::api::scalar(beta,
+      vgre_blas::computeBytes(computeType, Ctype)), C, Ctype, ldc, computeType, algo);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmEx");
@@ -2230,6 +2574,9 @@ cublasStatus_t cublasGemmEx(cublasHandle_t handle, cublasOperation_t transa, cub
 }
 
 cublasStatus_t cublasGemmEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const void *alpha, const void *A, int Atype, int64_t lda, const void *B, int Btype, int64_t ldb, const void *beta, void *C, int Ctype, int64_t ldc, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmEx_64, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), A, Atype, lda, B, Btype, ldb, vgre::api::scalar(beta,
+      vgre_blas::computeBytes(computeType, Ctype)), C, Ctype, ldc, computeType, algo);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmEx_64");
@@ -2239,6 +2586,15 @@ cublasStatus_t cublasGemmEx_64(cublasHandle_t handle, cublasOperation_t transa, 
 }
 
 cublasStatus_t cublasGemmGroupedBatchedEx(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int *m_array, const int *n_array, const int *k_array, const void *alpha_array, const void *const *Aarray, int Atype, const int *lda_array, const void *const *Barray, int Btype, const int *ldb_array, const void *beta_array, void *const *Carray, int Ctype, const int *ldc_array, int group_count, const int *group_size, int computeType) {
+  VGRE_BLAS_CALL(cublasGemmGroupedBatchedEx, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::scalar(alpha_array,
+      static_cast<size_t>(group_count > 0 ? group_count : 0) * vgre_blas::computeBytes(computeType, Ctype)), Aarray,
+      Atype, vgre::api::array(lda_array, group_count), Barray, Btype, vgre::api::array(ldb_array, group_count),
+      vgre::api::scalar(beta_array,
+      static_cast<size_t>(group_count > 0 ? group_count : 0) * vgre_blas::computeBytes(computeType, Ctype)), Carray,
+      Ctype, vgre::api::array(ldc_array, group_count), group_count, vgre::api::array(group_size, group_count),
+      computeType);
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmGroupedBatchedEx");
@@ -2260,6 +2616,15 @@ cublasStatus_t cublasGemmGroupedBatchedEx(cublasHandle_t handle, const cublasOpe
 }
 
 cublasStatus_t cublasGemmGroupedBatchedEx_64(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int64_t *m_array, const int64_t *n_array, const int64_t *k_array, const void *alpha_array, const void *const *Aarray, int Atype, const int64_t *lda_array, const void *const *Barray, int Btype, const int64_t *ldb_array, const void *beta_array, void *const *Carray, int Ctype, const int64_t *ldc_array, int64_t group_count, const int64_t *group_size, int computeType) {
+  VGRE_BLAS_CALL(cublasGemmGroupedBatchedEx_64, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::scalar(alpha_array,
+      static_cast<size_t>(group_count > 0 ? group_count : 0) * vgre_blas::computeBytes(computeType, Ctype)), Aarray,
+      Atype, vgre::api::array(lda_array, group_count), Barray, Btype, vgre::api::array(ldb_array, group_count),
+      vgre::api::scalar(beta_array,
+      static_cast<size_t>(group_count > 0 ? group_count : 0) * vgre_blas::computeBytes(computeType, Ctype)), Carray,
+      Ctype, vgre::api::array(ldc_array, group_count), group_count, vgre::api::array(group_size, group_count),
+      computeType);
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmGroupedBatchedEx_64");
@@ -2281,6 +2646,10 @@ cublasStatus_t cublasGemmGroupedBatchedEx_64(cublasHandle_t handle, const cublas
 }
 
 cublasStatus_t cublasGemmStridedBatchedEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const void *alpha, const void *A, int Atype, int lda, long long strideA, const void *B, int Btype, int ldb, long long strideB, const void *beta, void *C, int Ctype, int ldc, long long strideC, int batchCount, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmStridedBatchedEx, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), A, Atype, lda, strideA, B, Btype, ldb, strideB,
+      vgre::api::scalar(beta, vgre_blas::computeBytes(computeType, Ctype)), C, Ctype, ldc, strideC, batchCount,
+      computeType, algo);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmStridedBatchedEx");
@@ -2296,6 +2665,10 @@ cublasStatus_t cublasGemmStridedBatchedEx(cublasHandle_t handle, cublasOperation
 }
 
 cublasStatus_t cublasGemmStridedBatchedEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const void *alpha, const void *A, int Atype, int64_t lda, long long strideA, const void *B, int Btype, int64_t ldb, long long strideB, const void *beta, void *C, int Ctype, int64_t ldc, long long strideC, int64_t batchCount, int computeType, int algo) {
+  VGRE_BLAS_CALL(cublasGemmStridedBatchedEx_64, handle, transa, transb, m, n, k, vgre::api::scalar(alpha,
+      vgre_blas::computeBytes(computeType, Ctype)), A, Atype, lda, strideA, B, Btype, ldb, strideB,
+      vgre::api::scalar(beta, vgre_blas::computeBytes(computeType, Ctype)), C, Ctype, ldc, strideC, batchCount,
+      computeType, algo);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasGemmStridedBatchedEx_64");
@@ -2377,6 +2750,7 @@ cublasStatus_t cublasGetFixedPointEmulationMaxMantissaBitCount(cublasHandle_t ha
 }
 
 cublasStatus_t cublasGetMatrix(int rows, int cols, int elemSize, const void *A, int lda, void *B, int ldb) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetMatrix, rows, cols, elemSize, A, lda, B, ldb);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasGetMatrix");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2389,6 +2763,8 @@ cublasStatus_t cublasGetMatrix(int rows, int cols, int elemSize, const void *A, 
 }
 
 cublasStatus_t cublasGetMatrixAsync(int rows, int cols, int elemSize, const void *A, int lda, void *B, int ldb, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetMatrixAsync, rows, cols, elemSize, A, lda, vgre::api::hostData(B), ldb,
+      stream);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasGetMatrixAsync");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2402,6 +2778,8 @@ cublasStatus_t cublasGetMatrixAsync(int rows, int cols, int elemSize, const void
 }
 
 cublasStatus_t cublasGetMatrixAsync_64(int64_t rows, int64_t cols, int64_t elemSize, const void *A, int64_t lda, void *B, int64_t ldb, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetMatrixAsync_64, rows, cols, elemSize, A, lda, vgre::api::hostData(B),
+      ldb, stream);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasGetMatrixAsync_64");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2415,6 +2793,7 @@ cublasStatus_t cublasGetMatrixAsync_64(int64_t rows, int64_t cols, int64_t elemS
 }
 
 cublasStatus_t cublasGetMatrix_64(int64_t rows, int64_t cols, int64_t elemSize, const void *A, int64_t lda, void *B, int64_t ldb) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetMatrix_64, rows, cols, elemSize, A, lda, B, ldb);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasGetMatrix_64");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2467,6 +2846,7 @@ const char * cublasGetStatusString(cublasStatus_t status) {
 }
 
 cublasStatus_t cublasGetVector(int n, int elemSize, const void *x, int incx, void *y, int incy) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetVector, n, elemSize, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     vgreCublasLog("cublasGetVector");
     if (n > 0 && (!x || !y)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2477,6 +2857,8 @@ cublasStatus_t cublasGetVector(int n, int elemSize, const void *x, int incx, voi
 }
 
 cublasStatus_t cublasGetVectorAsync(int n, int elemSize, const void *devicePtr, int incx, void *hostPtr, int incy, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetVectorAsync, n, elemSize, devicePtr, incx,
+      vgre::api::hostData(hostPtr), incy, stream);
   VGRE_HOST_ARGS(devicePtr, hostPtr);
     vgreCublasLog("cublasGetVectorAsync");
     if (n > 0 && (!devicePtr || !hostPtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2488,6 +2870,8 @@ cublasStatus_t cublasGetVectorAsync(int n, int elemSize, const void *devicePtr, 
 }
 
 cublasStatus_t cublasGetVectorAsync_64(int64_t n, int64_t elemSize, const void *devicePtr, int64_t incx, void *hostPtr, int64_t incy, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetVectorAsync_64, n, elemSize, devicePtr, incx,
+      vgre::api::hostData(hostPtr), incy, stream);
   VGRE_HOST_ARGS(devicePtr, hostPtr);
     vgreCublasLog("cublasGetVectorAsync_64");
     if (n > 0 && (!devicePtr || !hostPtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2499,6 +2883,7 @@ cublasStatus_t cublasGetVectorAsync_64(int64_t n, int64_t elemSize, const void *
 }
 
 cublasStatus_t cublasGetVector_64(int64_t n, int64_t elemSize, const void *x, int64_t incx, void *y, int64_t incy) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasGetVector_64, n, elemSize, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     vgreCublasLog("cublasGetVector_64");
     if (n > 0 && (!x || !y)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -2509,6 +2894,8 @@ cublasStatus_t cublasGetVector_64(int64_t n, int64_t elemSize, const void *x, in
 }
 
 cublasStatus_t cublasHSHgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __half *const *Aarray, int lda, const __half *const *xarray, int incx, const float *beta, __half *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasHSHgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSHgemvBatched");
@@ -2523,6 +2910,8 @@ cublasStatus_t cublasHSHgemvBatched(cublasHandle_t handle, cublasOperation_t tra
 }
 
 cublasStatus_t cublasHSHgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __half *const *Aarray, int64_t lda, const __half *const *xarray, int64_t incx, const float *beta, __half *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHSHgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSHgemvBatched_64");
@@ -2537,6 +2926,8 @@ cublasStatus_t cublasHSHgemvBatched_64(cublasHandle_t handle, cublasOperation_t 
 }
 
 cublasStatus_t cublasHSHgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __half *A, int lda, long long strideA, const __half *x, int incx, long long stridex, const float *beta, __half *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasHSHgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSHgemvStridedBatched");
@@ -2551,6 +2942,8 @@ cublasStatus_t cublasHSHgemvStridedBatched(cublasHandle_t handle, cublasOperatio
 }
 
 cublasStatus_t cublasHSHgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __half *A, int64_t lda, long long strideA, const __half *x, int64_t incx, long long stridex, const float *beta, __half *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHSHgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSHgemvStridedBatched_64");
@@ -2565,6 +2958,8 @@ cublasStatus_t cublasHSHgemvStridedBatched_64(cublasHandle_t handle, cublasOpera
 }
 
 cublasStatus_t cublasHSSgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __half *const *Aarray, int lda, const __half *const *xarray, int incx, const float *beta, float *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasHSSgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSSgemvBatched");
@@ -2579,6 +2974,8 @@ cublasStatus_t cublasHSSgemvBatched(cublasHandle_t handle, cublasOperation_t tra
 }
 
 cublasStatus_t cublasHSSgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __half *const *Aarray, int64_t lda, const __half *const *xarray, int64_t incx, const float *beta, float *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHSSgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSSgemvBatched_64");
@@ -2593,6 +2990,8 @@ cublasStatus_t cublasHSSgemvBatched_64(cublasHandle_t handle, cublasOperation_t 
 }
 
 cublasStatus_t cublasHSSgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __half *A, int lda, long long strideA, const __half *x, int incx, long long stridex, const float *beta, float *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasHSSgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSSgemvStridedBatched");
@@ -2607,6 +3006,8 @@ cublasStatus_t cublasHSSgemvStridedBatched(cublasHandle_t handle, cublasOperatio
 }
 
 cublasStatus_t cublasHSSgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __half *A, int64_t lda, long long strideA, const __half *x, int64_t incx, long long stridex, const float *beta, float *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHSSgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHSSgemvStridedBatched_64");
@@ -2621,6 +3022,8 @@ cublasStatus_t cublasHSSgemvStridedBatched_64(cublasHandle_t handle, cublasOpera
 }
 
 cublasStatus_t cublasHgemm(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const __half *alpha, const __half *A, int lda, const __half *B, int ldb, const __half *beta, __half *C, int ldc) {
+  VGRE_BLAS_CALL(cublasHgemm, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemm");
@@ -2629,6 +3032,8 @@ cublasStatus_t cublasHgemm(cublasHandle_t handle, cublasOperation_t transa, cubl
 }
 
 cublasStatus_t cublasHgemmBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const __half *alpha, const __half *const *Aarray, int lda, const __half *const *Barray, int ldb, const __half *beta, __half *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasHgemmBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda, Barray,
+      ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemmBatched");
@@ -2642,6 +3047,8 @@ cublasStatus_t cublasHgemmBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasHgemmBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const __half *alpha, const __half *const *Aarray, int64_t lda, const __half *const *Barray, int64_t ldb, const __half *beta, __half *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHgemmBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemmBatched_64");
@@ -2655,6 +3062,8 @@ cublasStatus_t cublasHgemmBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasHgemmStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const __half *alpha, const __half *A, int lda, long long strideA, const __half *B, int ldb, long long strideB, const __half *beta, __half *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasHgemmStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemmStridedBatched");
@@ -2668,6 +3077,8 @@ cublasStatus_t cublasHgemmStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasHgemmStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const __half *alpha, const __half *A, int64_t lda, long long strideA, const __half *B, int64_t ldb, long long strideB, const __half *beta, __half *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasHgemmStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemmStridedBatched_64");
@@ -2681,6 +3092,8 @@ cublasStatus_t cublasHgemmStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasHgemm_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const __half *alpha, const __half *A, int64_t lda, const __half *B, int64_t ldb, const __half *beta, __half *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasHgemm_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasHgemm_64");
@@ -2689,6 +3102,7 @@ cublasStatus_t cublasHgemm_64(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasIamaxEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIamaxEx, handle, n, x, xType, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIamaxEx");
@@ -2697,6 +3111,7 @@ cublasStatus_t cublasIamaxEx(cublasHandle_t handle, int n, const void *x, int xT
 }
 
 cublasStatus_t cublasIamaxEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIamaxEx_64, handle, n, x, xType, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIamaxEx_64");
@@ -2705,6 +3120,7 @@ cublasStatus_t cublasIamaxEx_64(cublasHandle_t handle, int64_t n, const void *x,
 }
 
 cublasStatus_t cublasIaminEx(cublasHandle_t handle, int n, const void *x, int xType, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIaminEx, handle, n, x, xType, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIaminEx");
@@ -2713,6 +3129,7 @@ cublasStatus_t cublasIaminEx(cublasHandle_t handle, int n, const void *x, int xT
 }
 
 cublasStatus_t cublasIaminEx_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIaminEx_64, handle, n, x, xType, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIaminEx_64");
@@ -2721,6 +3138,7 @@ cublasStatus_t cublasIaminEx_64(cublasHandle_t handle, int64_t n, const void *x,
 }
 
 cublasStatus_t cublasIcamax_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIcamax_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIcamax_v2");
@@ -2731,6 +3149,7 @@ cublasStatus_t cublasIcamax_v2(cublasHandle_t handle, int n, const cuComplex *x,
 }
 
 cublasStatus_t cublasIcamax_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIcamax_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIcamax_v2_64");
@@ -2741,6 +3160,7 @@ cublasStatus_t cublasIcamax_v2_64(cublasHandle_t handle, int64_t n, const cuComp
 }
 
 cublasStatus_t cublasIcamin_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIcamin_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIcamin_v2");
@@ -2751,6 +3171,7 @@ cublasStatus_t cublasIcamin_v2(cublasHandle_t handle, int n, const cuComplex *x,
 }
 
 cublasStatus_t cublasIcamin_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIcamin_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIcamin_v2_64");
@@ -2761,6 +3182,7 @@ cublasStatus_t cublasIcamin_v2_64(cublasHandle_t handle, int64_t n, const cuComp
 }
 
 cublasStatus_t cublasIdamax_v2(cublasHandle_t handle, int n, const double *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIdamax_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIdamax_v2");
@@ -2771,6 +3193,7 @@ cublasStatus_t cublasIdamax_v2(cublasHandle_t handle, int n, const double *x, in
 }
 
 cublasStatus_t cublasIdamax_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIdamax_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIdamax_v2_64");
@@ -2781,6 +3204,7 @@ cublasStatus_t cublasIdamax_v2_64(cublasHandle_t handle, int64_t n, const double
 }
 
 cublasStatus_t cublasIdamin_v2(cublasHandle_t handle, int n, const double *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIdamin_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIdamin_v2");
@@ -2791,6 +3215,7 @@ cublasStatus_t cublasIdamin_v2(cublasHandle_t handle, int n, const double *x, in
 }
 
 cublasStatus_t cublasIdamin_v2_64(cublasHandle_t handle, int64_t n, const double *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIdamin_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIdamin_v2_64");
@@ -2801,6 +3226,7 @@ cublasStatus_t cublasIdamin_v2_64(cublasHandle_t handle, int64_t n, const double
 }
 
 cublasStatus_t cublasIsamax_v2(cublasHandle_t handle, int n, const float *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIsamax_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIsamax_v2");
@@ -2811,6 +3237,7 @@ cublasStatus_t cublasIsamax_v2(cublasHandle_t handle, int n, const float *x, int
 }
 
 cublasStatus_t cublasIsamax_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIsamax_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIsamax_v2_64");
@@ -2821,6 +3248,7 @@ cublasStatus_t cublasIsamax_v2_64(cublasHandle_t handle, int64_t n, const float 
 }
 
 cublasStatus_t cublasIsamin_v2(cublasHandle_t handle, int n, const float *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIsamin_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIsamin_v2");
@@ -2831,6 +3259,7 @@ cublasStatus_t cublasIsamin_v2(cublasHandle_t handle, int n, const float *x, int
 }
 
 cublasStatus_t cublasIsamin_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIsamin_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIsamin_v2_64");
@@ -2841,6 +3270,7 @@ cublasStatus_t cublasIsamin_v2_64(cublasHandle_t handle, int64_t n, const float 
 }
 
 cublasStatus_t cublasIzamax_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIzamax_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIzamax_v2");
@@ -2851,6 +3281,7 @@ cublasStatus_t cublasIzamax_v2(cublasHandle_t handle, int n, const cuDoubleCompl
 }
 
 cublasStatus_t cublasIzamax_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIzamax_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIzamax_v2_64");
@@ -2861,6 +3292,7 @@ cublasStatus_t cublasIzamax_v2_64(cublasHandle_t handle, int64_t n, const cuDoub
 }
 
 cublasStatus_t cublasIzamin_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, int *result) {
+  VGRE_BLAS_CALL(cublasIzamin_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIzamin_v2");
@@ -2871,6 +3303,7 @@ cublasStatus_t cublasIzamin_v2(cublasHandle_t handle, int n, const cuDoubleCompl
 }
 
 cublasStatus_t cublasIzamin_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, int64_t *result) {
+  VGRE_BLAS_CALL(cublasIzamin_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasIzamin_v2_64");
@@ -2881,6 +3314,7 @@ cublasStatus_t cublasIzamin_v2_64(cublasHandle_t handle, int64_t n, const cuDoub
 }
 
 cublasStatus_t cublasNrm2Ex(cublasHandle_t handle, int n, const void *x, int xType, int incx, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasNrm2Ex, handle, n, x, xType, incx, result, resultType, executionType);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasNrm2Ex");
@@ -2890,6 +3324,7 @@ cublasStatus_t cublasNrm2Ex(cublasHandle_t handle, int n, const void *x, int xTy
 }
 
 cublasStatus_t cublasNrm2Ex_64(cublasHandle_t handle, int64_t n, const void *x, int xType, int64_t incx, void *result, int resultType, int executionType) {
+  VGRE_BLAS_CALL(cublasNrm2Ex_64, handle, n, x, xType, incx, result, resultType, executionType);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasNrm2Ex_64");
@@ -2899,6 +3334,8 @@ cublasStatus_t cublasNrm2Ex_64(cublasHandle_t handle, int64_t n, const void *x, 
 }
 
 cublasStatus_t cublasRotEx(cublasHandle_t handle, int n, void *x, int xType, int incx, void *y, int yType, int incy, const void *c, const void *s, int csType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotEx, handle, n, x, xType, incx, y, yType, incy, vgre::api::scalar(c,
+      vgre_blas::dtBytes(csType)), vgre::api::scalar(s, vgre_blas::dtBytes(csType)), csType, executiontype);
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotEx");
@@ -2908,6 +3345,8 @@ cublasStatus_t cublasRotEx(cublasHandle_t handle, int n, void *x, int xType, int
 }
 
 cublasStatus_t cublasRotEx_64(cublasHandle_t handle, int64_t n, void *x, int xType, int64_t incx, void *y, int yType, int64_t incy, const void *c, const void *s, int csType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotEx_64, handle, n, x, xType, incx, y, yType, incy, vgre::api::scalar(c,
+      vgre_blas::dtBytes(csType)), vgre::api::scalar(s, vgre_blas::dtBytes(csType)), csType, executiontype);
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotEx_64");
@@ -2917,6 +3356,7 @@ cublasStatus_t cublasRotEx_64(cublasHandle_t handle, int64_t n, void *x, int xTy
 }
 
 cublasStatus_t cublasRotgEx(cublasHandle_t handle, void *a, void *b, int abType, void *c, void *s, int csType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotgEx, handle, a, b, abType, c, s, csType, executiontype);
   VGRE_HOST_ARGS(a, b, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotgEx");
@@ -2926,6 +3366,8 @@ cublasStatus_t cublasRotgEx(cublasHandle_t handle, void *a, void *b, int abType,
 }
 
 cublasStatus_t cublasRotmEx(cublasHandle_t handle, int n, void *x, int xType, int incx, void *y, int yType, int incy, const void *param, int paramType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotmEx, handle, n, x, xType, incx, y, yType, incy, vgre::api::scalar(param,
+      5 * vgre_blas::dtBytes(paramType)), paramType, executiontype);
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotmEx");
@@ -2935,6 +3377,8 @@ cublasStatus_t cublasRotmEx(cublasHandle_t handle, int n, void *x, int xType, in
 }
 
 cublasStatus_t cublasRotmEx_64(cublasHandle_t handle, int64_t n, void *x, int xType, int64_t incx, void *y, int yType, int64_t incy, const void *param, int paramType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotmEx_64, handle, n, x, xType, incx, y, yType, incy, vgre::api::scalar(param,
+      5 * vgre_blas::dtBytes(paramType)), paramType, executiontype);
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotmEx_64");
@@ -2944,6 +3388,8 @@ cublasStatus_t cublasRotmEx_64(cublasHandle_t handle, int64_t n, void *x, int xT
 }
 
 cublasStatus_t cublasRotmgEx(cublasHandle_t handle, void *d1, int d1Type, void *d2, int d2Type, void *x1, int x1Type, const void *y1, int y1Type, void *param, int paramType, int executiontype) {
+  VGRE_BLAS_CALL(cublasRotmgEx, handle, d1, d1Type, d2, d2Type, x1, x1Type, vgre::api::scalar(y1,
+      vgre_blas::dtBytes(y1Type)), y1Type, param, paramType, executiontype);
   VGRE_HOST_ARGS(d1, d2, x1, y1, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasRotmgEx");
@@ -2953,6 +3399,7 @@ cublasStatus_t cublasRotmgEx(cublasHandle_t handle, void *d1, int d1Type, void *
 }
 
 cublasStatus_t cublasSasum_v2(cublasHandle_t handle, int n, const float *x, int incx, float *result) {
+  VGRE_BLAS_CALL(cublasSasum_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSasum_v2");
@@ -2963,6 +3410,7 @@ cublasStatus_t cublasSasum_v2(cublasHandle_t handle, int n, const float *x, int 
 }
 
 cublasStatus_t cublasSasum_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, float *result) {
+  VGRE_BLAS_CALL(cublasSasum_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSasum_v2_64");
@@ -2973,6 +3421,7 @@ cublasStatus_t cublasSasum_v2_64(cublasHandle_t handle, int64_t n, const float *
 }
 
 cublasStatus_t cublasSaxpy_v2(cublasHandle_t handle, int n, const float *alpha, const float *x, int incx, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSaxpy_v2, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSaxpy_v2");
@@ -2981,6 +3430,7 @@ cublasStatus_t cublasSaxpy_v2(cublasHandle_t handle, int n, const float *alpha, 
 }
 
 cublasStatus_t cublasSaxpy_v2_64(cublasHandle_t handle, int64_t n, const float *alpha, const float *x, int64_t incx, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSaxpy_v2_64, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSaxpy_v2_64");
@@ -2989,6 +3439,8 @@ cublasStatus_t cublasSaxpy_v2_64(cublasHandle_t handle, int64_t n, const float *
 }
 
 cublasStatus_t cublasScalEx(cublasHandle_t handle, int n, const void *alpha, int alphaType, void *x, int xType, int incx, int executionType) {
+  VGRE_BLAS_CALL(cublasScalEx, handle, n, vgre::api::scalar(alpha, vgre_blas::dtBytes(alphaType)), alphaType, x,
+      xType, incx, executionType);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScalEx");
@@ -2998,6 +3450,8 @@ cublasStatus_t cublasScalEx(cublasHandle_t handle, int n, const void *alpha, int
 }
 
 cublasStatus_t cublasScalEx_64(cublasHandle_t handle, int64_t n, const void *alpha, int alphaType, void *x, int xType, int64_t incx, int executionType) {
+  VGRE_BLAS_CALL(cublasScalEx_64, handle, n, vgre::api::scalar(alpha, vgre_blas::dtBytes(alphaType)), alphaType, x,
+      xType, incx, executionType);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScalEx_64");
@@ -3007,6 +3461,7 @@ cublasStatus_t cublasScalEx_64(cublasHandle_t handle, int64_t n, const void *alp
 }
 
 cublasStatus_t cublasScasum_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, float *result) {
+  VGRE_BLAS_CALL(cublasScasum_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScasum_v2");
@@ -3017,6 +3472,7 @@ cublasStatus_t cublasScasum_v2(cublasHandle_t handle, int n, const cuComplex *x,
 }
 
 cublasStatus_t cublasScasum_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, float *result) {
+  VGRE_BLAS_CALL(cublasScasum_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScasum_v2_64");
@@ -3027,6 +3483,7 @@ cublasStatus_t cublasScasum_v2_64(cublasHandle_t handle, int64_t n, const cuComp
 }
 
 cublasStatus_t cublasScnrm2_v2(cublasHandle_t handle, int n, const cuComplex *x, int incx, float *result) {
+  VGRE_BLAS_CALL(cublasScnrm2_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScnrm2_v2");
@@ -3037,6 +3494,7 @@ cublasStatus_t cublasScnrm2_v2(cublasHandle_t handle, int n, const cuComplex *x,
 }
 
 cublasStatus_t cublasScnrm2_v2_64(cublasHandle_t handle, int64_t n, const cuComplex *x, int64_t incx, float *result) {
+  VGRE_BLAS_CALL(cublasScnrm2_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScnrm2_v2_64");
@@ -3047,6 +3505,7 @@ cublasStatus_t cublasScnrm2_v2_64(cublasHandle_t handle, int64_t n, const cuComp
 }
 
 cublasStatus_t cublasScopy_v2(cublasHandle_t handle, int n, const float *x, int incx, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasScopy_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScopy_v2");
@@ -3055,6 +3514,7 @@ cublasStatus_t cublasScopy_v2(cublasHandle_t handle, int n, const float *x, int 
 }
 
 cublasStatus_t cublasScopy_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasScopy_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasScopy_v2_64");
@@ -3063,6 +3523,7 @@ cublasStatus_t cublasScopy_v2_64(cublasHandle_t handle, int64_t n, const float *
 }
 
 cublasStatus_t cublasSdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, int n, const float *A, int lda, const float *x, int incx, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSdgmm, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSdgmm");
@@ -3071,6 +3532,7 @@ cublasStatus_t cublasSdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, 
 }
 
 cublasStatus_t cublasSdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int64_t m, int64_t n, const float *A, int64_t lda, const float *x, int64_t incx, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSdgmm_64, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSdgmm_64");
@@ -3079,6 +3541,7 @@ cublasStatus_t cublasSdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int6
 }
 
 cublasStatus_t cublasSdot_v2(cublasHandle_t handle, int n, const float *x, int incx, const float *y, int incy, float *result) {
+  VGRE_BLAS_CALL(cublasSdot_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSdot_v2");
@@ -3089,6 +3552,7 @@ cublasStatus_t cublasSdot_v2(cublasHandle_t handle, int n, const float *x, int i
 }
 
 cublasStatus_t cublasSdot_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, const float *y, int64_t incy, float *result) {
+  VGRE_BLAS_CALL(cublasSdot_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSdot_v2_64");
@@ -3148,6 +3612,7 @@ cublasStatus_t cublasSetFixedPointEmulationMaxMantissaBitCount(cublasHandle_t ha
 }
 
 cublasStatus_t cublasSetMatrix(int rows, int cols, int elemSize, const void *A, int lda, void *B, int ldb) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetMatrix, rows, cols, elemSize, A, lda, B, ldb);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasSetMatrix");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3160,6 +3625,8 @@ cublasStatus_t cublasSetMatrix(int rows, int cols, int elemSize, const void *A, 
 }
 
 cublasStatus_t cublasSetMatrixAsync(int rows, int cols, int elemSize, const void *A, int lda, void *B, int ldb, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetMatrixAsync, rows, cols, elemSize, vgre::api::hostData(A), lda, B, ldb,
+      stream);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasSetMatrixAsync");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3173,6 +3640,8 @@ cublasStatus_t cublasSetMatrixAsync(int rows, int cols, int elemSize, const void
 }
 
 cublasStatus_t cublasSetMatrixAsync_64(int64_t rows, int64_t cols, int64_t elemSize, const void *A, int64_t lda, void *B, int64_t ldb, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetMatrixAsync_64, rows, cols, elemSize, vgre::api::hostData(A), lda, B,
+      ldb, stream);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasSetMatrixAsync_64");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3186,6 +3655,7 @@ cublasStatus_t cublasSetMatrixAsync_64(int64_t rows, int64_t cols, int64_t elemS
 }
 
 cublasStatus_t cublasSetMatrix_64(int64_t rows, int64_t cols, int64_t elemSize, const void *A, int64_t lda, void *B, int64_t ldb) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetMatrix_64, rows, cols, elemSize, A, lda, B, ldb);
   VGRE_HOST_ARGS(A, B);
     vgreCublasLog("cublasSetMatrix_64");
     if (rows > 0 && cols > 0 && (!A || !B)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3214,6 +3684,7 @@ cublasStatus_t cublasSetSmCountTarget(cublasHandle_t handle, int smCountTarget) 
 }
 
 cublasStatus_t cublasSetVector(int n, int elemSize, const void *x, int incx, void *devicePtr, int incy) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetVector, n, elemSize, x, incx, devicePtr, incy);
   VGRE_HOST_ARGS(x, devicePtr);
     vgreCublasLog("cublasSetVector");
     if (n > 0 && (!x || !devicePtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3224,6 +3695,8 @@ cublasStatus_t cublasSetVector(int n, int elemSize, const void *x, int incx, voi
 }
 
 cublasStatus_t cublasSetVectorAsync(int n, int elemSize, const void *hostPtr, int incx, void *devicePtr, int incy, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetVectorAsync, n, elemSize, vgre::api::hostData(hostPtr), incx,
+      devicePtr, incy, stream);
   VGRE_HOST_ARGS(hostPtr, devicePtr);
     vgreCublasLog("cublasSetVectorAsync");
     if (n > 0 && (!hostPtr || !devicePtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3235,6 +3708,8 @@ cublasStatus_t cublasSetVectorAsync(int n, int elemSize, const void *hostPtr, in
 }
 
 cublasStatus_t cublasSetVectorAsync_64(int64_t n, int64_t elemSize, const void *hostPtr, int64_t incx, void *devicePtr, int64_t incy, cudaStream_t stream) {
+  VGRE_LIBRARY_CALL(stream, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetVectorAsync_64, n, elemSize, vgre::api::hostData(hostPtr), incx,
+      devicePtr, incy, stream);
   VGRE_HOST_ARGS(hostPtr, devicePtr);
     vgreCublasLog("cublasSetVectorAsync_64");
     if (n > 0 && (!hostPtr || !devicePtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3246,6 +3721,7 @@ cublasStatus_t cublasSetVectorAsync_64(int64_t n, int64_t elemSize, const void *
 }
 
 cublasStatus_t cublasSetVector_64(int64_t n, int64_t elemSize, const void *x, int64_t incx, void *devicePtr, int64_t incy) {
+  VGRE_LIBRARY_CALL(nullptr, CUBLAS_STATUS_INTERNAL_ERROR, cublasSetVector_64, n, elemSize, x, incx, devicePtr, incy);
   VGRE_HOST_ARGS(x, devicePtr);
     vgreCublasLog("cublasSetVector_64");
     if (n > 0 && (!x || !devicePtr)) return CUBLAS_STATUS_INVALID_VALUE;
@@ -3256,6 +3732,8 @@ cublasStatus_t cublasSetVector_64(int64_t n, int64_t elemSize, const void *x, in
 }
 
 cublasStatus_t cublasSgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int kl, int ku, const float *alpha, const float *A, int lda, const float *x, int incx, const float *beta, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSgbmv_v2, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgbmv_v2");
@@ -3264,6 +3742,8 @@ cublasStatus_t cublasSgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasSgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, int64_t kl, int64_t ku, const float *alpha, const float *A, int64_t lda, const float *x, int64_t incx, const float *beta, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSgbmv_v2_64, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgbmv_v2_64");
@@ -3272,6 +3752,8 @@ cublasStatus_t cublasSgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasSgeam(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, const float *alpha, const float *A, int lda, const float *beta, const float *B, int ldb, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSgeam, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgeam");
@@ -3280,6 +3762,8 @@ cublasStatus_t cublasSgeam(cublasHandle_t handle, cublasOperation_t transa, cubl
 }
 
 cublasStatus_t cublasSgeam_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, const float *beta, const float *B, int64_t ldb, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSgeam_64, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgeam_64");
@@ -3288,6 +3772,8 @@ cublasStatus_t cublasSgeam_64(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasSgelsBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int nrhs, float *const *Aarray, int lda, float *const *Carray, int ldc, int *info, int *devInfoArray, int batchSize) {
+  VGRE_BLAS_CALL(cublasSgelsBatched, handle, trans, m, n, nrhs, Aarray, lda, Carray, ldc, vgre::api::status(info),
+      devInfoArray, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(Carray, batchSize), info, devInfoArray);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgelsBatched");
@@ -3313,6 +3799,8 @@ cublasStatus_t cublasSgelsBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasSgemmBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const float *alpha, const float *const *Aarray, int lda, const float *const *Barray, int ldb, const float *beta, float *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasSgemmBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda, Barray,
+      ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmBatched");
@@ -3326,6 +3814,8 @@ cublasStatus_t cublasSgemmBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasSgemmBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const float *alpha, const float *const *Aarray, int64_t lda, const float *const *Barray, int64_t ldb, const float *beta, float *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasSgemmBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmBatched_64");
@@ -3339,6 +3829,8 @@ cublasStatus_t cublasSgemmBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasSgemmEx(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const float *alpha, const void *A, int Atype, int lda, const void *B, int Btype, int ldb, const float *beta, void *C, int Ctype, int ldc) {
+  VGRE_BLAS_CALL(cublasSgemmEx, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B, Btype,
+      ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmEx");
@@ -3347,6 +3839,8 @@ cublasStatus_t cublasSgemmEx(cublasHandle_t handle, cublasOperation_t transa, cu
 }
 
 cublasStatus_t cublasSgemmEx_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const float *alpha, const void *A, int Atype, int64_t lda, const void *B, int Btype, int64_t ldb, const float *beta, void *C, int Ctype, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSgemmEx_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, Atype, lda, B,
+      Btype, ldb, vgre::api::number(beta), C, Ctype, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmEx_64");
@@ -3355,6 +3849,12 @@ cublasStatus_t cublasSgemmEx_64(cublasHandle_t handle, cublasOperation_t transa,
 }
 
 cublasStatus_t cublasSgemmGroupedBatched(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int *m_array, const int *n_array, const int *k_array, const float *alpha_array, const float *const *Aarray, const int *lda_array, const float *const *Barray, const int *ldb_array, const float *beta_array, float *const *Carray, const int *ldc_array, int group_count, const int *group_size) {
+  VGRE_BLAS_CALL(cublasSgemmGroupedBatched, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::array(alpha_array, group_count), Aarray,
+      vgre::api::array(lda_array, group_count), Barray, vgre::api::array(ldb_array, group_count),
+      vgre::api::array(beta_array, group_count), Carray, vgre::api::array(ldc_array, group_count), group_count,
+      vgre::api::array(group_size, group_count));
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmGroupedBatched");
@@ -3372,6 +3872,12 @@ cublasStatus_t cublasSgemmGroupedBatched(cublasHandle_t handle, const cublasOper
 }
 
 cublasStatus_t cublasSgemmGroupedBatched_64(cublasHandle_t handle, const cublasOperation_t *transa_array, const cublasOperation_t *transb_array, const int64_t *m_array, const int64_t *n_array, const int64_t *k_array, const float *alpha_array, const float *const *Aarray, const int64_t *lda_array, const float *const *Barray, const int64_t *ldb_array, const float *beta_array, float *const *Carray, const int64_t *ldc_array, int64_t group_count, const int64_t *group_size) {
+  VGRE_BLAS_CALL(cublasSgemmGroupedBatched_64, handle, vgre::api::array(transa_array, group_count),
+      vgre::api::array(transb_array, group_count), vgre::api::array(m_array, group_count), vgre::api::array(n_array,
+      group_count), vgre::api::array(k_array, group_count), vgre::api::array(alpha_array, group_count), Aarray,
+      vgre::api::array(lda_array, group_count), Barray, vgre::api::array(ldb_array, group_count),
+      vgre::api::array(beta_array, group_count), Carray, vgre::api::array(ldc_array, group_count), group_count,
+      vgre::api::array(group_size, group_count));
   VGRE_HOST_ACCESS();
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmGroupedBatched_64");
@@ -3389,6 +3895,8 @@ cublasStatus_t cublasSgemmGroupedBatched_64(cublasHandle_t handle, const cublasO
 }
 
 cublasStatus_t cublasSgemmStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const float *alpha, const float *A, int lda, long long strideA, const float *B, int ldb, long long strideB, const float *beta, float *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasSgemmStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmStridedBatched");
@@ -3402,6 +3910,8 @@ cublasStatus_t cublasSgemmStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasSgemmStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, long long strideA, const float *B, int64_t ldb, long long strideB, const float *beta, float *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasSgemmStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemmStridedBatched_64");
@@ -3415,6 +3925,8 @@ cublasStatus_t cublasSgemmStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasSgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, const float *B, int64_t ldb, const float *beta, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSgemm_v2_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemm_v2_64");
@@ -3423,6 +3935,8 @@ cublasStatus_t cublasSgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa
 }
 
 cublasStatus_t cublasSgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const float *const *Aarray, int lda, const float *const *xarray, int incx, const float *beta, float *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasSgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemvBatched");
@@ -3436,6 +3950,8 @@ cublasStatus_t cublasSgemvBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasSgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const float *const *Aarray, int64_t lda, const float *const *xarray, int64_t incx, const float *beta, float *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasSgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemvBatched_64");
@@ -3449,6 +3965,8 @@ cublasStatus_t cublasSgemvBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasSgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const float *A, int lda, long long strideA, const float *x, int incx, long long stridex, const float *beta, float *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasSgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x, incx,
+      stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemvStridedBatched");
@@ -3462,6 +3980,8 @@ cublasStatus_t cublasSgemvStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasSgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, long long strideA, const float *x, int64_t incx, long long stridex, const float *beta, float *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasSgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemvStridedBatched_64");
@@ -3475,6 +3995,8 @@ cublasStatus_t cublasSgemvStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasSgemv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const float *A, int lda, const float *x, int incx, const float *beta, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSgemv_v2, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemv_v2");
@@ -3483,6 +4005,8 @@ cublasStatus_t cublasSgemv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasSgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, const float *x, int64_t incx, const float *beta, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSgemv_v2_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgemv_v2_64");
@@ -3491,6 +4015,7 @@ cublasStatus_t cublasSgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasSgeqrfBatched(cublasHandle_t handle, int m, int n, float *const *Aarray, int lda, float *const *TauArray, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasSgeqrfBatched, handle, m, n, Aarray, lda, TauArray, vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgeqrfBatched");
@@ -3503,6 +4028,7 @@ cublasStatus_t cublasSgeqrfBatched(cublasHandle_t handle, int m, int n, float *c
 }
 
 cublasStatus_t cublasSger_v2(cublasHandle_t handle, int m, int n, const float *alpha, const float *x, int incx, const float *y, int incy, float *A, int lda) {
+  VGRE_BLAS_CALL(cublasSger_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSger_v2");
@@ -3511,6 +4037,7 @@ cublasStatus_t cublasSger_v2(cublasHandle_t handle, int m, int n, const float *a
 }
 
 cublasStatus_t cublasSger_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const float *alpha, const float *x, int64_t incx, const float *y, int64_t incy, float *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasSger_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSger_v2_64");
@@ -3519,6 +4046,7 @@ cublasStatus_t cublasSger_v2_64(cublasHandle_t handle, int64_t m, int64_t n, con
 }
 
 cublasStatus_t cublasSgetrfBatched(cublasHandle_t handle, int n, float *const *A, int lda, int *P, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasSgetrfBatched, handle, n, A, lda, P, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgetrfBatched");
@@ -3533,6 +4061,7 @@ cublasStatus_t cublasSgetrfBatched(cublasHandle_t handle, int n, float *const *A
 }
 
 cublasStatus_t cublasSgetriBatched(cublasHandle_t handle, int n, const float *const *A, int lda, const int *P, float *const *C, int ldc, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasSgetriBatched, handle, n, A, lda, P, C, ldc, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, VGRE_PTR_ARRAY(C, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgetriBatched");
@@ -3552,6 +4081,8 @@ cublasStatus_t cublasSgetriBatched(cublasHandle_t handle, int n, const float *co
 }
 
 cublasStatus_t cublasSgetrsBatched(cublasHandle_t handle, cublasOperation_t trans, int n, int nrhs, const float *const *Aarray, int lda, const int *devIpiv, float *const *Barray, int ldb, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasSgetrsBatched, handle, trans, n, nrhs, Aarray, lda, devIpiv, Barray, ldb,
+      vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpiv, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSgetrsBatched");
@@ -3565,6 +4096,7 @@ cublasStatus_t cublasSgetrsBatched(cublasHandle_t handle, cublasOperation_t tran
 }
 
 cublasStatus_t cublasSmatinvBatched(cublasHandle_t handle, int n, const float *const *A, int lda, float *const *Ainv, int lda_inv, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasSmatinvBatched, handle, n, A, lda, Ainv, lda_inv, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(Ainv, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSmatinvBatched");
@@ -3586,6 +4118,7 @@ cublasStatus_t cublasSmatinvBatched(cublasHandle_t handle, int n, const float *c
 }
 
 cublasStatus_t cublasSnrm2_v2(cublasHandle_t handle, int n, const float *x, int incx, float *result) {
+  VGRE_BLAS_CALL(cublasSnrm2_v2, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSnrm2_v2");
@@ -3596,6 +4129,7 @@ cublasStatus_t cublasSnrm2_v2(cublasHandle_t handle, int n, const float *x, int 
 }
 
 cublasStatus_t cublasSnrm2_v2_64(cublasHandle_t handle, int64_t n, const float *x, int64_t incx, float *result) {
+  VGRE_BLAS_CALL(cublasSnrm2_v2_64, handle, n, x, incx, result);
   VGRE_HOST_ARGS(x, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSnrm2_v2_64");
@@ -3606,6 +4140,7 @@ cublasStatus_t cublasSnrm2_v2_64(cublasHandle_t handle, int64_t n, const float *
 }
 
 cublasStatus_t cublasSrot_v2(cublasHandle_t handle, int n, float *x, int incx, float *y, int incy, const float *c, const float *s) {
+  VGRE_BLAS_CALL(cublasSrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrot_v2");
@@ -3614,6 +4149,7 @@ cublasStatus_t cublasSrot_v2(cublasHandle_t handle, int n, float *x, int incx, f
 }
 
 cublasStatus_t cublasSrot_v2_64(cublasHandle_t handle, int64_t n, float *x, int64_t incx, float *y, int64_t incy, const float *c, const float *s) {
+  VGRE_BLAS_CALL(cublasSrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrot_v2_64");
@@ -3622,6 +4158,7 @@ cublasStatus_t cublasSrot_v2_64(cublasHandle_t handle, int64_t n, float *x, int6
 }
 
 cublasStatus_t cublasSrotg_v2(cublasHandle_t handle, float *a, float *b, float *c, float *s) {
+  VGRE_BLAS_CALL(cublasSrotg_v2, handle, a, b, c, s);
   VGRE_HOST_ARGS(a, b, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrotg_v2");
@@ -3631,6 +4168,7 @@ cublasStatus_t cublasSrotg_v2(cublasHandle_t handle, float *a, float *b, float *
 }
 
 cublasStatus_t cublasSrotm_v2(cublasHandle_t handle, int n, float *x, int incx, float *y, int incy, const float *param) {
+  VGRE_BLAS_CALL(cublasSrotm_v2, handle, n, x, incx, y, incy, vgre::api::array(param, 5));
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrotm_v2");
@@ -3640,6 +4178,7 @@ cublasStatus_t cublasSrotm_v2(cublasHandle_t handle, int n, float *x, int incx, 
 }
 
 cublasStatus_t cublasSrotm_v2_64(cublasHandle_t handle, int64_t n, float *x, int64_t incx, float *y, int64_t incy, const float *param) {
+  VGRE_BLAS_CALL(cublasSrotm_v2_64, handle, n, x, incx, y, incy, vgre::api::array(param, 5));
   VGRE_HOST_ARGS(x, y, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrotm_v2_64");
@@ -3649,6 +4188,7 @@ cublasStatus_t cublasSrotm_v2_64(cublasHandle_t handle, int64_t n, float *x, int
 }
 
 cublasStatus_t cublasSrotmg_v2(cublasHandle_t handle, float *d1, float *d2, float *x1, const float *y1, float *param) {
+  VGRE_BLAS_CALL(cublasSrotmg_v2, handle, d1, d2, x1, vgre::api::number(y1), param);
   VGRE_HOST_ARGS(d1, d2, x1, y1, param);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSrotmg_v2");
@@ -3658,6 +4198,8 @@ cublasStatus_t cublasSrotmg_v2(cublasHandle_t handle, float *d1, float *d2, floa
 }
 
 cublasStatus_t cublasSsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, int k, const float *alpha, const float *A, int lda, const float *x, int incx, const float *beta, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSsbmv_v2, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsbmv_v2");
@@ -3666,6 +4208,8 @@ cublasStatus_t cublasSsbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasSsbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, const float *x, int64_t incx, const float *beta, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSsbmv_v2_64, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsbmv_v2_64");
@@ -3674,6 +4218,7 @@ cublasStatus_t cublasSsbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasSscal_v2(cublasHandle_t handle, int n, const float *alpha, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasSscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSscal_v2");
@@ -3682,6 +4227,7 @@ cublasStatus_t cublasSscal_v2(cublasHandle_t handle, int n, const float *alpha, 
 }
 
 cublasStatus_t cublasSscal_v2_64(cublasHandle_t handle, int64_t n, const float *alpha, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasSscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSscal_v2_64");
@@ -3690,6 +4236,8 @@ cublasStatus_t cublasSscal_v2_64(cublasHandle_t handle, int64_t n, const float *
 }
 
 cublasStatus_t cublasSspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *AP, const float *x, int incx, const float *beta, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSspmv_v2, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta), y,
+      incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspmv_v2");
@@ -3698,6 +4246,8 @@ cublasStatus_t cublasSspmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasSspmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *AP, const float *x, int64_t incx, const float *beta, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSspmv_v2_64, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspmv_v2_64");
@@ -3706,6 +4256,7 @@ cublasStatus_t cublasSspmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasSspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *x, int incx, const float *y, int incy, float *AP) {
+  VGRE_BLAS_CALL(cublasSspr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspr2_v2");
@@ -3714,6 +4265,7 @@ cublasStatus_t cublasSspr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasSspr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *x, int64_t incx, const float *y, int64_t incy, float *AP) {
+  VGRE_BLAS_CALL(cublasSspr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspr2_v2_64");
@@ -3722,6 +4274,7 @@ cublasStatus_t cublasSspr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasSspr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *x, int incx, float *AP) {
+  VGRE_BLAS_CALL(cublasSspr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspr_v2");
@@ -3730,6 +4283,7 @@ cublasStatus_t cublasSspr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasSspr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *x, int64_t incx, float *AP) {
+  VGRE_BLAS_CALL(cublasSspr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSspr_v2_64");
@@ -3738,6 +4292,7 @@ cublasStatus_t cublasSspr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasSswap_v2(cublasHandle_t handle, int n, float *x, int incx, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSswap_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSswap_v2");
@@ -3746,6 +4301,7 @@ cublasStatus_t cublasSswap_v2(cublasHandle_t handle, int n, float *x, int incx, 
 }
 
 cublasStatus_t cublasSswap_v2_64(cublasHandle_t handle, int64_t n, float *x, int64_t incx, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSswap_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSswap_v2_64");
@@ -3754,6 +4310,8 @@ cublasStatus_t cublasSswap_v2_64(cublasHandle_t handle, int64_t n, float *x, int
 }
 
 cublasStatus_t cublasSsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const float *alpha, const float *A, int lda, const float *B, int ldb, const float *beta, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSsymm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsymm_v2");
@@ -3762,6 +4320,8 @@ cublasStatus_t cublasSsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasSsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, const float *B, int64_t ldb, const float *beta, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSsymm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsymm_v2_64");
@@ -3770,6 +4330,8 @@ cublasStatus_t cublasSsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasSsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *A, int lda, const float *x, int incx, const float *beta, float *y, int incy) {
+  VGRE_BLAS_CALL(cublasSsymv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsymv_v2");
@@ -3778,6 +4340,8 @@ cublasStatus_t cublasSsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasSsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *A, int64_t lda, const float *x, int64_t incx, const float *beta, float *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSsymv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsymv_v2_64");
@@ -3786,6 +4350,7 @@ cublasStatus_t cublasSsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasSsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *x, int incx, const float *y, int incy, float *A, int lda) {
+  VGRE_BLAS_CALL(cublasSsyr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr2_v2");
@@ -3794,6 +4359,7 @@ cublasStatus_t cublasSsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasSsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *x, int64_t incx, const float *y, int64_t incy, float *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasSsyr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr2_v2_64");
@@ -3802,6 +4368,8 @@ cublasStatus_t cublasSsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasSsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const float *A, int lda, const float *B, int ldb, const float *beta, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSsyr2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr2k_v2");
@@ -3810,6 +4378,8 @@ cublasStatus_t cublasSsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasSsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, const float *B, int64_t ldb, const float *beta, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSsyr2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr2k_v2_64");
@@ -3818,6 +4388,7 @@ cublasStatus_t cublasSsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasSsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *alpha, const float *x, int incx, float *A, int lda) {
+  VGRE_BLAS_CALL(cublasSsyr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr_v2");
@@ -3826,6 +4397,7 @@ cublasStatus_t cublasSsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasSsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const float *alpha, const float *x, int64_t incx, float *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasSsyr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyr_v2_64");
@@ -3834,6 +4406,8 @@ cublasStatus_t cublasSsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasSsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const float *A, int lda, const float *beta, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSsyrk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyrk_v2");
@@ -3842,6 +4416,8 @@ cublasStatus_t cublasSsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasSsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, const float *beta, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSsyrk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyrk_v2_64");
@@ -3850,6 +4426,8 @@ cublasStatus_t cublasSsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasSsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const float *A, int lda, const float *B, int ldb, const float *beta, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasSsyrkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyrkx");
@@ -3858,6 +4436,8 @@ cublasStatus_t cublasSsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasSsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const float *alpha, const float *A, int64_t lda, const float *B, int64_t ldb, const float *beta, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasSsyrkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSsyrkx_64");
@@ -3866,6 +4446,7 @@ cublasStatus_t cublasSsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasStbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const float *A, int lda, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStbmv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStbmv_v2");
@@ -3874,6 +4455,7 @@ cublasStatus_t cublasStbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const float *A, int64_t lda, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStbmv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStbmv_v2_64");
@@ -3882,6 +4464,7 @@ cublasStatus_t cublasStbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const float *A, int lda, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStbsv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStbsv_v2");
@@ -3890,6 +4473,7 @@ cublasStatus_t cublasStbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const float *A, int64_t lda, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStbsv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStbsv_v2_64");
@@ -3898,6 +4482,7 @@ cublasStatus_t cublasStbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *AP, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStpmv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStpmv_v2");
@@ -3906,6 +4491,7 @@ cublasStatus_t cublasStpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const float *AP, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStpmv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStpmv_v2_64");
@@ -3914,6 +4500,7 @@ cublasStatus_t cublasStpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *AP, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStpsv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStpsv_v2");
@@ -3922,6 +4509,7 @@ cublasStatus_t cublasStpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const float *AP, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStpsv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStpsv_v2_64");
@@ -3930,6 +4518,7 @@ cublasStatus_t cublasStpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *AP, float *A, int lda) {
+  VGRE_BLAS_CALL(cublasStpttr, handle, uplo, n, AP, A, lda);
   VGRE_HOST_ARGS(AP, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStpttr");
@@ -3938,6 +4527,8 @@ cublasStatus_t cublasStpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasStrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *A, int lda, const float *B, int ldb, float *C, int ldc) {
+  VGRE_BLAS_CALL(cublasStrmm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb, C,
+      ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrmm_v2");
@@ -3946,6 +4537,8 @@ cublasStatus_t cublasStrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasStrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, const float *B, int64_t ldb, float *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasStrmm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrmm_v2_64");
@@ -3954,6 +4547,7 @@ cublasStatus_t cublasStrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasStrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *A, int lda, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStrmv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrmv_v2");
@@ -3962,6 +4556,7 @@ cublasStatus_t cublasStrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const float *A, int64_t lda, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStrmv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrmv_v2_64");
@@ -3970,6 +4565,8 @@ cublasStatus_t cublasStrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStrsmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *const *A, int lda, float *const *B, int ldb, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrsmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsmBatched");
@@ -3983,6 +4580,8 @@ cublasStatus_t cublasStrsmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasStrsmBatched_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const float *alpha, const float *const *A, int64_t lda, float *const *B, int64_t ldb, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasStrsmBatched_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B,
+      ldb, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsmBatched_64");
@@ -3996,6 +4595,7 @@ cublasStatus_t cublasStrsmBatched_64(cublasHandle_t handle, cublasSideMode_t sid
 }
 
 cublasStatus_t cublasStrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *A, int lda, float *B, int ldb) {
+  VGRE_BLAS_CALL(cublasStrsm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsm_v2");
@@ -4004,6 +4604,7 @@ cublasStatus_t cublasStrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasStrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const float *alpha, const float *A, int64_t lda, float *B, int64_t ldb) {
+  VGRE_BLAS_CALL(cublasStrsm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsm_v2_64");
@@ -4012,6 +4613,7 @@ cublasStatus_t cublasStrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasStrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *A, int lda, float *x, int incx) {
+  VGRE_BLAS_CALL(cublasStrsv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsv_v2");
@@ -4020,6 +4622,7 @@ cublasStatus_t cublasStrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasStrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const float *A, int64_t lda, float *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasStrsv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrsv_v2_64");
@@ -4028,6 +4631,7 @@ cublasStatus_t cublasStrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasStrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n, const float *A, int lda, float *AP) {
+  VGRE_BLAS_CALL(cublasStrttp, handle, uplo, n, A, lda, AP);
   VGRE_HOST_ARGS(A, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasStrttp");
@@ -4036,6 +4640,7 @@ cublasStatus_t cublasStrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasSwapEx(cublasHandle_t handle, int n, void *x, int xType, int incx, void *y, int yType, int incy) {
+  VGRE_BLAS_CALL(cublasSwapEx, handle, n, x, xType, incx, y, yType, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSwapEx");
@@ -4044,6 +4649,7 @@ cublasStatus_t cublasSwapEx(cublasHandle_t handle, int n, void *x, int xType, in
 }
 
 cublasStatus_t cublasSwapEx_64(cublasHandle_t handle, int64_t n, void *x, int xType, int64_t incx, void *y, int yType, int64_t incy) {
+  VGRE_BLAS_CALL(cublasSwapEx_64, handle, n, x, xType, incx, y, yType, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasSwapEx_64");
@@ -4052,6 +4658,8 @@ cublasStatus_t cublasSwapEx_64(cublasHandle_t handle, int64_t n, void *x, int xT
 }
 
 cublasStatus_t cublasTSSgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __nv_bfloat16 *const *Aarray, int lda, const __nv_bfloat16 *const *xarray, int incx, const float *beta, float *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasTSSgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSSgemvBatched");
@@ -4066,6 +4674,8 @@ cublasStatus_t cublasTSSgemvBatched(cublasHandle_t handle, cublasOperation_t tra
 }
 
 cublasStatus_t cublasTSSgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __nv_bfloat16 *const *Aarray, int64_t lda, const __nv_bfloat16 *const *xarray, int64_t incx, const float *beta, float *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasTSSgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSSgemvBatched_64");
@@ -4080,6 +4690,8 @@ cublasStatus_t cublasTSSgemvBatched_64(cublasHandle_t handle, cublasOperation_t 
 }
 
 cublasStatus_t cublasTSSgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __nv_bfloat16 *A, int lda, long long strideA, const __nv_bfloat16 *x, int incx, long long stridex, const float *beta, float *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasTSSgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSSgemvStridedBatched");
@@ -4094,6 +4706,8 @@ cublasStatus_t cublasTSSgemvStridedBatched(cublasHandle_t handle, cublasOperatio
 }
 
 cublasStatus_t cublasTSSgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __nv_bfloat16 *A, int64_t lda, long long strideA, const __nv_bfloat16 *x, int64_t incx, long long stridex, const float *beta, float *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasTSSgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSSgemvStridedBatched_64");
@@ -4108,6 +4722,8 @@ cublasStatus_t cublasTSSgemvStridedBatched_64(cublasHandle_t handle, cublasOpera
 }
 
 cublasStatus_t cublasTSTgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __nv_bfloat16 *const *Aarray, int lda, const __nv_bfloat16 *const *xarray, int incx, const float *beta, __nv_bfloat16 *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasTSTgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSTgemvBatched");
@@ -4122,6 +4738,8 @@ cublasStatus_t cublasTSTgemvBatched(cublasHandle_t handle, cublasOperation_t tra
 }
 
 cublasStatus_t cublasTSTgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __nv_bfloat16 *const *Aarray, int64_t lda, const __nv_bfloat16 *const *xarray, int64_t incx, const float *beta, __nv_bfloat16 *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasTSTgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSTgemvBatched_64");
@@ -4136,6 +4754,8 @@ cublasStatus_t cublasTSTgemvBatched_64(cublasHandle_t handle, cublasOperation_t 
 }
 
 cublasStatus_t cublasTSTgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const float *alpha, const __nv_bfloat16 *A, int lda, long long strideA, const __nv_bfloat16 *x, int incx, long long stridex, const float *beta, __nv_bfloat16 *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasTSTgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSTgemvStridedBatched");
@@ -4150,6 +4770,8 @@ cublasStatus_t cublasTSTgemvStridedBatched(cublasHandle_t handle, cublasOperatio
 }
 
 cublasStatus_t cublasTSTgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const float *alpha, const __nv_bfloat16 *A, int64_t lda, long long strideA, const __nv_bfloat16 *x, int64_t incx, long long stridex, const float *beta, __nv_bfloat16 *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasTSTgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasTSTgemvStridedBatched_64");
@@ -4164,6 +4786,8 @@ cublasStatus_t cublasTSTgemvStridedBatched_64(cublasHandle_t handle, cublasOpera
 }
 
 cublasStatus_t cublasUint8gemmBias(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, cublasOperation_t transc, int m, int n, int k, const unsigned char *A, int A_bias, int lda, const unsigned char *B, int B_bias, int ldb, unsigned char *C, int C_bias, int ldc, int C_mult, int C_shift) {
+  VGRE_BLAS_CALL(cublasUint8gemmBias, handle, transa, transb, transc, m, n, k, A, A_bias, lda, B, B_bias, ldb, C,
+      C_bias, ldc, C_mult, C_shift);
   VGRE_HOST_ARGS(A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasUint8gemmBias");
@@ -4194,6 +4818,7 @@ void cublasXerbla(const char *srName, int info) {
 }
 
 cublasStatus_t cublasZaxpy_v2(cublasHandle_t handle, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZaxpy_v2, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZaxpy_v2");
@@ -4202,6 +4827,7 @@ cublasStatus_t cublasZaxpy_v2(cublasHandle_t handle, int n, const cuDoubleComple
 }
 
 cublasStatus_t cublasZaxpy_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZaxpy_v2_64, handle, n, vgre::api::number(alpha), x, incx, y, incy);
   VGRE_HOST_ARGS(alpha, x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZaxpy_v2_64");
@@ -4210,6 +4836,7 @@ cublasStatus_t cublasZaxpy_v2_64(cublasHandle_t handle, int64_t n, const cuDoubl
 }
 
 cublasStatus_t cublasZcopy_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZcopy_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZcopy_v2");
@@ -4218,6 +4845,7 @@ cublasStatus_t cublasZcopy_v2(cublasHandle_t handle, int n, const cuDoubleComple
 }
 
 cublasStatus_t cublasZcopy_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZcopy_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZcopy_v2_64");
@@ -4226,6 +4854,7 @@ cublasStatus_t cublasZcopy_v2_64(cublasHandle_t handle, int64_t n, const cuDoubl
 }
 
 cublasStatus_t cublasZdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, int n, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZdgmm, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdgmm");
@@ -4234,6 +4863,7 @@ cublasStatus_t cublasZdgmm(cublasHandle_t handle, cublasSideMode_t mode, int m, 
 }
 
 cublasStatus_t cublasZdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int64_t m, int64_t n, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZdgmm_64, handle, mode, m, n, A, lda, x, incx, C, ldc);
   VGRE_HOST_ARGS(A, x, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdgmm_64");
@@ -4242,6 +4872,7 @@ cublasStatus_t cublasZdgmm_64(cublasHandle_t handle, cublasSideMode_t mode, int6
 }
 
 cublasStatus_t cublasZdotc_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *result) {
+  VGRE_BLAS_CALL(cublasZdotc_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdotc_v2");
@@ -4252,6 +4883,7 @@ cublasStatus_t cublasZdotc_v2(cublasHandle_t handle, int n, const cuDoubleComple
 }
 
 cublasStatus_t cublasZdotc_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *result) {
+  VGRE_BLAS_CALL(cublasZdotc_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdotc_v2_64");
@@ -4262,6 +4894,7 @@ cublasStatus_t cublasZdotc_v2_64(cublasHandle_t handle, int64_t n, const cuDoubl
 }
 
 cublasStatus_t cublasZdotu_v2(cublasHandle_t handle, int n, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *result) {
+  VGRE_BLAS_CALL(cublasZdotu_v2, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdotu_v2");
@@ -4272,6 +4905,7 @@ cublasStatus_t cublasZdotu_v2(cublasHandle_t handle, int n, const cuDoubleComple
 }
 
 cublasStatus_t cublasZdotu_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *result) {
+  VGRE_BLAS_CALL(cublasZdotu_v2_64, handle, n, x, incx, y, incy, result);
   VGRE_HOST_ARGS(x, y, result);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdotu_v2_64");
@@ -4282,6 +4916,7 @@ cublasStatus_t cublasZdotu_v2_64(cublasHandle_t handle, int64_t n, const cuDoubl
 }
 
 cublasStatus_t cublasZdrot_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy, const double *c, const double *s) {
+  VGRE_BLAS_CALL(cublasZdrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdrot_v2");
@@ -4290,6 +4925,7 @@ cublasStatus_t cublasZdrot_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, 
 }
 
 cublasStatus_t cublasZdrot_v2_64(cublasHandle_t handle, int64_t n, cuDoubleComplex *x, int64_t incx, cuDoubleComplex *y, int64_t incy, const double *c, const double *s) {
+  VGRE_BLAS_CALL(cublasZdrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdrot_v2_64");
@@ -4298,6 +4934,7 @@ cublasStatus_t cublasZdrot_v2_64(cublasHandle_t handle, int64_t n, cuDoubleCompl
 }
 
 cublasStatus_t cublasZdscal_v2(cublasHandle_t handle, int n, const double *alpha, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZdscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdscal_v2");
@@ -4306,6 +4943,7 @@ cublasStatus_t cublasZdscal_v2(cublasHandle_t handle, int n, const double *alpha
 }
 
 cublasStatus_t cublasZdscal_v2_64(cublasHandle_t handle, int64_t n, const double *alpha, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZdscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZdscal_v2_64");
@@ -4314,6 +4952,8 @@ cublasStatus_t cublasZdscal_v2_64(cublasHandle_t handle, int64_t n, const double
 }
 
 cublasStatus_t cublasZgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int kl, int ku, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZgbmv_v2, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgbmv_v2");
@@ -4322,6 +4962,8 @@ cublasStatus_t cublasZgbmv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasZgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, int64_t kl, int64_t ku, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZgbmv_v2_64, handle, trans, m, n, kl, ku, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgbmv_v2_64");
@@ -4330,6 +4972,8 @@ cublasStatus_t cublasZgbmv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasZgeam(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *beta, const cuDoubleComplex *B, int ldb, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZgeam, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgeam");
@@ -4338,6 +4982,8 @@ cublasStatus_t cublasZgeam(cublasHandle_t handle, cublasOperation_t transa, cubl
 }
 
 cublasStatus_t cublasZgeam_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *beta, const cuDoubleComplex *B, int64_t ldb, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZgeam_64, handle, transa, transb, m, n, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), B, ldb, C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgeam_64");
@@ -4346,6 +4992,8 @@ cublasStatus_t cublasZgeam_64(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasZgelsBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, int nrhs, cuDoubleComplex *const *Aarray, int lda, cuDoubleComplex *const *Carray, int ldc, int *info, int *devInfoArray, int batchSize) {
+  VGRE_BLAS_CALL(cublasZgelsBatched, handle, trans, m, n, nrhs, Aarray, lda, Carray, ldc, vgre::api::status(info),
+      devInfoArray, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(Carray, batchSize), info, devInfoArray);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgelsBatched");
@@ -4371,6 +5019,8 @@ cublasStatus_t cublasZgelsBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasZgemm3m(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZgemm3m, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemm3m");
@@ -4379,6 +5029,8 @@ cublasStatus_t cublasZgemm3m(cublasHandle_t handle, cublasOperation_t transa, cu
 }
 
 cublasStatus_t cublasZgemm3m_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZgemm3m_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemm3m_64");
@@ -4387,6 +5039,8 @@ cublasStatus_t cublasZgemm3m_64(cublasHandle_t handle, cublasOperation_t transa,
 }
 
 cublasStatus_t cublasZgemmBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int lda, const cuDoubleComplex *const *Barray, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZgemmBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda, Barray,
+      ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemmBatched");
@@ -4400,6 +5054,8 @@ cublasStatus_t cublasZgemmBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasZgemmBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int64_t lda, const cuDoubleComplex *const *Barray, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *const *Carray, int64_t ldc, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasZgemmBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), Aarray, lda,
+      Barray, ldb, vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemmBatched_64");
@@ -4413,6 +5069,8 @@ cublasStatus_t cublasZgemmBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasZgemmStridedBatched(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, long long strideA, const cuDoubleComplex *B, int ldb, long long strideB, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasZgemmStridedBatched, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemmStridedBatched");
@@ -4426,6 +5084,8 @@ cublasStatus_t cublasZgemmStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasZgemmStridedBatched_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, long long strideA, const cuDoubleComplex *B, int64_t ldb, long long strideB, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc, long long strideC, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasZgemmStridedBatched_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, vgre::api::number(beta), C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemmStridedBatched_64");
@@ -4439,6 +5099,8 @@ cublasStatus_t cublasZgemmStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasZgemm_v2(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int m, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZgemm_v2, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemm_v2");
@@ -4447,6 +5109,8 @@ cublasStatus_t cublasZgemm_v2(cublasHandle_t handle, cublasOperation_t transa, c
 }
 
 cublasStatus_t cublasZgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa, cublasOperation_t transb, int64_t m, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZgemm_v2_64, handle, transa, transb, m, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemm_v2_64");
@@ -4455,6 +5119,8 @@ cublasStatus_t cublasZgemm_v2_64(cublasHandle_t handle, cublasOperation_t transa
 }
 
 cublasStatus_t cublasZgemvBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int lda, const cuDoubleComplex *const *xarray, int incx, const cuDoubleComplex *beta, cuDoubleComplex *const *yarray, int incy, int batchCount) {
+  VGRE_BLAS_CALL(cublasZgemvBatched, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemvBatched");
@@ -4468,6 +5134,8 @@ cublasStatus_t cublasZgemvBatched(cublasHandle_t handle, cublasOperation_t trans
 }
 
 cublasStatus_t cublasZgemvBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int64_t lda, const cuDoubleComplex *const *xarray, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *const *yarray, int64_t incy, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasZgemvBatched_64, handle, trans, m, n, vgre::api::number(alpha), Aarray, lda, xarray, incx,
+      vgre::api::number(beta), yarray, incy, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount), beta, VGRE_PTR_ARRAY(yarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemvBatched_64");
@@ -4481,6 +5149,8 @@ cublasStatus_t cublasZgemvBatched_64(cublasHandle_t handle, cublasOperation_t tr
 }
 
 cublasStatus_t cublasZgemvStridedBatched(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, long long strideA, const cuDoubleComplex *x, int incx, long long stridex, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy, long long stridey, int batchCount) {
+  VGRE_BLAS_CALL(cublasZgemvStridedBatched, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x, incx,
+      stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemvStridedBatched");
@@ -4494,6 +5164,8 @@ cublasStatus_t cublasZgemvStridedBatched(cublasHandle_t handle, cublasOperation_
 }
 
 cublasStatus_t cublasZgemvStridedBatched_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, long long strideA, const cuDoubleComplex *x, int64_t incx, long long stridex, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy, long long stridey, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasZgemvStridedBatched_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, strideA, x,
+      incx, stridex, vgre::api::number(beta), y, incy, stridey, batchCount);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemvStridedBatched_64");
@@ -4507,6 +5179,8 @@ cublasStatus_t cublasZgemvStridedBatched_64(cublasHandle_t handle, cublasOperati
 }
 
 cublasStatus_t cublasZgemv_v2(cublasHandle_t handle, cublasOperation_t trans, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZgemv_v2, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemv_v2");
@@ -4515,6 +5189,8 @@ cublasStatus_t cublasZgemv_v2(cublasHandle_t handle, cublasOperation_t trans, in
 }
 
 cublasStatus_t cublasZgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZgemv_v2_64, handle, trans, m, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgemv_v2_64");
@@ -4523,6 +5199,7 @@ cublasStatus_t cublasZgemv_v2_64(cublasHandle_t handle, cublasOperation_t trans,
 }
 
 cublasStatus_t cublasZgeqrfBatched(cublasHandle_t handle, int m, int n, cuDoubleComplex *const *Aarray, int lda, cuDoubleComplex *const *TauArray, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasZgeqrfBatched, handle, m, n, Aarray, lda, TauArray, vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), VGRE_PTR_ARRAY(TauArray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgeqrfBatched");
@@ -4535,6 +5212,7 @@ cublasStatus_t cublasZgeqrfBatched(cublasHandle_t handle, int m, int n, cuDouble
 }
 
 cublasStatus_t cublasZgerc_v2(cublasHandle_t handle, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZgerc_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgerc_v2");
@@ -4543,6 +5221,7 @@ cublasStatus_t cublasZgerc_v2(cublasHandle_t handle, int m, int n, const cuDoubl
 }
 
 cublasStatus_t cublasZgerc_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZgerc_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgerc_v2_64");
@@ -4551,6 +5230,7 @@ cublasStatus_t cublasZgerc_v2_64(cublasHandle_t handle, int64_t m, int64_t n, co
 }
 
 cublasStatus_t cublasZgeru_v2(cublasHandle_t handle, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZgeru_v2, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgeru_v2");
@@ -4559,6 +5239,7 @@ cublasStatus_t cublasZgeru_v2(cublasHandle_t handle, int m, int n, const cuDoubl
 }
 
 cublasStatus_t cublasZgeru_v2_64(cublasHandle_t handle, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZgeru_v2_64, handle, m, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgeru_v2_64");
@@ -4567,6 +5248,7 @@ cublasStatus_t cublasZgeru_v2_64(cublasHandle_t handle, int64_t m, int64_t n, co
 }
 
 cublasStatus_t cublasZgetrfBatched(cublasHandle_t handle, int n, cuDoubleComplex *const *A, int lda, int *P, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasZgetrfBatched, handle, n, A, lda, P, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgetrfBatched");
@@ -4581,6 +5263,7 @@ cublasStatus_t cublasZgetrfBatched(cublasHandle_t handle, int n, cuDoubleComplex
 }
 
 cublasStatus_t cublasZgetriBatched(cublasHandle_t handle, int n, const cuDoubleComplex *const *A, int lda, const int *P, cuDoubleComplex *const *C, int ldc, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasZgetriBatched, handle, n, A, lda, P, C, ldc, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), P, VGRE_PTR_ARRAY(C, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgetriBatched");
@@ -4600,6 +5283,8 @@ cublasStatus_t cublasZgetriBatched(cublasHandle_t handle, int n, const cuDoubleC
 }
 
 cublasStatus_t cublasZgetrsBatched(cublasHandle_t handle, cublasOperation_t trans, int n, int nrhs, const cuDoubleComplex *const *Aarray, int lda, const int *devIpiv, cuDoubleComplex *const *Barray, int ldb, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasZgetrsBatched, handle, trans, n, nrhs, Aarray, lda, devIpiv, Barray, ldb,
+      vgre::api::status(info), batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchSize), devIpiv, VGRE_PTR_ARRAY(Barray, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZgetrsBatched");
@@ -4613,6 +5298,8 @@ cublasStatus_t cublasZgetrsBatched(cublasHandle_t handle, cublasOperation_t tran
 }
 
 cublasStatus_t cublasZhbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZhbmv_v2, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhbmv_v2");
@@ -4621,6 +5308,8 @@ cublasStatus_t cublasZhbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZhbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZhbmv_v2_64, handle, uplo, n, k, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhbmv_v2_64");
@@ -4629,6 +5318,8 @@ cublasStatus_t cublasZhbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZhemm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZhemm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhemm_v2");
@@ -4637,6 +5328,8 @@ cublasStatus_t cublasZhemm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasZhemm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZhemm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhemm_v2_64");
@@ -4645,6 +5338,8 @@ cublasStatus_t cublasZhemm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasZhemv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZhemv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhemv_v2");
@@ -4653,6 +5348,8 @@ cublasStatus_t cublasZhemv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZhemv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZhemv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhemv_v2_64");
@@ -4661,6 +5358,7 @@ cublasStatus_t cublasZhemv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZher2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZher2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher2_v2");
@@ -4669,6 +5367,7 @@ cublasStatus_t cublasZher2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZher2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZher2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher2_v2_64");
@@ -4677,6 +5376,8 @@ cublasStatus_t cublasZher2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZher2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const double *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZher2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher2k_v2");
@@ -4685,6 +5386,8 @@ cublasStatus_t cublasZher2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasZher2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const double *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZher2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher2k_v2_64");
@@ -4693,6 +5396,7 @@ cublasStatus_t cublasZher2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasZher_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZher_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher_v2");
@@ -4701,6 +5405,7 @@ cublasStatus_t cublasZher_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasZher_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZher_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZher_v2_64");
@@ -4709,6 +5414,8 @@ cublasStatus_t cublasZher_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasZherk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const cuDoubleComplex *A, int lda, const double *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZherk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZherk_v2");
@@ -4717,6 +5424,8 @@ cublasStatus_t cublasZherk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZherk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const double *alpha, const cuDoubleComplex *A, int64_t lda, const double *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZherk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZherk_v2_64");
@@ -4725,6 +5434,8 @@ cublasStatus_t cublasZherk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZherkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const double *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZherkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZherkx");
@@ -4733,6 +5444,8 @@ cublasStatus_t cublasZherkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasZherkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const double *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZherkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZherkx_64");
@@ -4741,6 +5454,8 @@ cublasStatus_t cublasZherkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasZhpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *AP, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZhpmv_v2, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta), y,
+      incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpmv_v2");
@@ -4749,6 +5464,8 @@ cublasStatus_t cublasZhpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZhpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *AP, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZhpmv_v2_64, handle, uplo, n, vgre::api::number(alpha), AP, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, AP, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpmv_v2_64");
@@ -4757,6 +5474,7 @@ cublasStatus_t cublasZhpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZhpr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *AP) {
+  VGRE_BLAS_CALL(cublasZhpr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpr2_v2");
@@ -4765,6 +5483,7 @@ cublasStatus_t cublasZhpr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZhpr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *AP) {
+  VGRE_BLAS_CALL(cublasZhpr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, AP);
   VGRE_HOST_ARGS(alpha, x, y, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpr2_v2_64");
@@ -4773,6 +5492,7 @@ cublasStatus_t cublasZhpr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZhpr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const double *alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *AP) {
+  VGRE_BLAS_CALL(cublasZhpr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpr_v2");
@@ -4781,6 +5501,7 @@ cublasStatus_t cublasZhpr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasZhpr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const double *alpha, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *AP) {
+  VGRE_BLAS_CALL(cublasZhpr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, AP);
   VGRE_HOST_ARGS(alpha, x, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZhpr_v2_64");
@@ -4789,6 +5510,7 @@ cublasStatus_t cublasZhpr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasZmatinvBatched(cublasHandle_t handle, int n, const cuDoubleComplex *const *A, int lda, cuDoubleComplex *const *Ainv, int lda_inv, int *info, int batchSize) {
+  VGRE_BLAS_CALL(cublasZmatinvBatched, handle, n, A, lda, Ainv, lda_inv, info, batchSize);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(A, batchSize), VGRE_PTR_ARRAY(Ainv, batchSize), info);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZmatinvBatched");
@@ -4810,6 +5532,7 @@ cublasStatus_t cublasZmatinvBatched(cublasHandle_t handle, int n, const cuDouble
 }
 
 cublasStatus_t cublasZrot_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy, const double *c, const cuDoubleComplex *s) {
+  VGRE_BLAS_CALL(cublasZrot_v2, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZrot_v2");
@@ -4818,6 +5541,7 @@ cublasStatus_t cublasZrot_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, i
 }
 
 cublasStatus_t cublasZrot_v2_64(cublasHandle_t handle, int64_t n, cuDoubleComplex *x, int64_t incx, cuDoubleComplex *y, int64_t incy, const double *c, const cuDoubleComplex *s) {
+  VGRE_BLAS_CALL(cublasZrot_v2_64, handle, n, x, incx, y, incy, vgre::api::number(c), vgre::api::number(s));
   VGRE_HOST_ARGS(x, y, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZrot_v2_64");
@@ -4826,6 +5550,7 @@ cublasStatus_t cublasZrot_v2_64(cublasHandle_t handle, int64_t n, cuDoubleComple
 }
 
 cublasStatus_t cublasZrotg_v2(cublasHandle_t handle, cuDoubleComplex *a, cuDoubleComplex *b, double *c, cuDoubleComplex *s) {
+  VGRE_BLAS_CALL(cublasZrotg_v2, handle, a, b, c, s);
   VGRE_HOST_ARGS(a, b, c, s);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZrotg_v2");
@@ -4835,6 +5560,7 @@ cublasStatus_t cublasZrotg_v2(cublasHandle_t handle, cuDoubleComplex *a, cuDoubl
 }
 
 cublasStatus_t cublasZscal_v2(cublasHandle_t handle, int n, const cuDoubleComplex *alpha, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZscal_v2, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZscal_v2");
@@ -4843,6 +5569,7 @@ cublasStatus_t cublasZscal_v2(cublasHandle_t handle, int n, const cuDoubleComple
 }
 
 cublasStatus_t cublasZscal_v2_64(cublasHandle_t handle, int64_t n, const cuDoubleComplex *alpha, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZscal_v2_64, handle, n, vgre::api::number(alpha), x, incx);
   VGRE_HOST_ARGS(alpha, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZscal_v2_64");
@@ -4851,6 +5578,7 @@ cublasStatus_t cublasZscal_v2_64(cublasHandle_t handle, int64_t n, const cuDoubl
 }
 
 cublasStatus_t cublasZswap_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZswap_v2, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZswap_v2");
@@ -4859,6 +5587,7 @@ cublasStatus_t cublasZswap_v2(cublasHandle_t handle, int n, cuDoubleComplex *x, 
 }
 
 cublasStatus_t cublasZswap_v2_64(cublasHandle_t handle, int64_t n, cuDoubleComplex *x, int64_t incx, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZswap_v2_64, handle, n, x, incx, y, incy);
   VGRE_HOST_ARGS(x, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZswap_v2_64");
@@ -4867,6 +5596,8 @@ cublasStatus_t cublasZswap_v2_64(cublasHandle_t handle, int64_t n, cuDoubleCompl
 }
 
 cublasStatus_t cublasZsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZsymm_v2, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsymm_v2");
@@ -4875,6 +5606,8 @@ cublasStatus_t cublasZsymm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasZsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZsymm_v2_64, handle, side, uplo, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsymm_v2_64");
@@ -4883,6 +5616,8 @@ cublasStatus_t cublasZsymm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasZsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int incy) {
+  VGRE_BLAS_CALL(cublasZsymv_v2, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx, vgre::api::number(beta),
+      y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsymv_v2");
@@ -4891,6 +5626,8 @@ cublasStatus_t cublasZsymv_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *beta, cuDoubleComplex *y, int64_t incy) {
+  VGRE_BLAS_CALL(cublasZsymv_v2_64, handle, uplo, n, vgre::api::number(alpha), A, lda, x, incx,
+      vgre::api::number(beta), y, incy);
   VGRE_HOST_ARGS(alpha, A, x, beta, y);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsymv_v2_64");
@@ -4899,6 +5636,7 @@ cublasStatus_t cublasZsymv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZsyr2_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr2_v2");
@@ -4907,6 +5645,7 @@ cublasStatus_t cublasZsyr2_v2(cublasHandle_t handle, cublasFillMode_t uplo, int 
 }
 
 cublasStatus_t cublasZsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, const cuDoubleComplex *y, int64_t incy, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZsyr2_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, y, incy, A, lda);
   VGRE_HOST_ARGS(alpha, x, y, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr2_v2_64");
@@ -4915,6 +5654,8 @@ cublasStatus_t cublasZsyr2_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, i
 }
 
 cublasStatus_t cublasZsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZsyr2k_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr2k_v2");
@@ -4923,6 +5664,8 @@ cublasStatus_t cublasZsyr2k_v2(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasZsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZsyr2k_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr2k_v2_64");
@@ -4931,6 +5674,7 @@ cublasStatus_t cublasZsyr2k_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasZsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZsyr_v2, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr_v2");
@@ -4939,6 +5683,7 @@ cublasStatus_t cublasZsyr_v2(cublasHandle_t handle, cublasFillMode_t uplo, int n
 }
 
 cublasStatus_t cublasZsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *x, int64_t incx, cuDoubleComplex *A, int64_t lda) {
+  VGRE_BLAS_CALL(cublasZsyr_v2_64, handle, uplo, n, vgre::api::number(alpha), x, incx, A, lda);
   VGRE_HOST_ARGS(alpha, x, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyr_v2_64");
@@ -4947,6 +5692,8 @@ cublasStatus_t cublasZsyr_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, in
 }
 
 cublasStatus_t cublasZsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZsyrk_v2, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyrk_v2");
@@ -4955,6 +5702,8 @@ cublasStatus_t cublasZsyrk_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZsyrk_v2_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyrk_v2_64");
@@ -4963,6 +5712,8 @@ cublasStatus_t cublasZsyrk_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZsyrkx, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyrkx");
@@ -4971,6 +5722,8 @@ cublasStatus_t cublasZsyrkx(cublasHandle_t handle, cublasFillMode_t uplo, cublas
 }
 
 cublasStatus_t cublasZsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int64_t n, int64_t k, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, const cuDoubleComplex *beta, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZsyrkx_64, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, beta, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZsyrkx_64");
@@ -4979,6 +5732,7 @@ cublasStatus_t cublasZsyrkx_64(cublasHandle_t handle, cublasFillMode_t uplo, cub
 }
 
 cublasStatus_t cublasZtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtbmv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtbmv_v2");
@@ -4987,6 +5741,7 @@ cublasStatus_t cublasZtbmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const cuDoubleComplex *A, int64_t lda, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtbmv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtbmv_v2_64");
@@ -4995,6 +5750,7 @@ cublasStatus_t cublasZtbmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, int k, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtbsv_v2, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtbsv_v2");
@@ -5003,6 +5759,7 @@ cublasStatus_t cublasZtbsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, int64_t k, const cuDoubleComplex *A, int64_t lda, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtbsv_v2_64, handle, uplo, trans, diag, n, k, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtbsv_v2_64");
@@ -5011,6 +5768,7 @@ cublasStatus_t cublasZtbsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *AP, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtpmv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtpmv_v2");
@@ -5019,6 +5777,7 @@ cublasStatus_t cublasZtpmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuDoubleComplex *AP, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtpmv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtpmv_v2_64");
@@ -5027,6 +5786,7 @@ cublasStatus_t cublasZtpmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *AP, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtpsv_v2, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtpsv_v2");
@@ -5035,6 +5795,7 @@ cublasStatus_t cublasZtpsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuDoubleComplex *AP, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtpsv_v2_64, handle, uplo, trans, diag, n, AP, x, incx);
   VGRE_HOST_ARGS(AP, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtpsv_v2_64");
@@ -5043,6 +5804,7 @@ cublasStatus_t cublasZtpsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *AP, cuDoubleComplex *A, int lda) {
+  VGRE_BLAS_CALL(cublasZtpttr, handle, uplo, n, AP, A, lda);
   VGRE_HOST_ARGS(AP, A);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtpttr");
@@ -5051,6 +5813,8 @@ cublasStatus_t cublasZtpttr(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasZtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, cuDoubleComplex *C, int ldc) {
+  VGRE_BLAS_CALL(cublasZtrmm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb, C,
+      ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrmm_v2");
@@ -5059,6 +5823,8 @@ cublasStatus_t cublasZtrmm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasZtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, const cuDoubleComplex *B, int64_t ldb, cuDoubleComplex *C, int64_t ldc) {
+  VGRE_BLAS_CALL(cublasZtrmm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrmm_v2_64");
@@ -5067,6 +5833,7 @@ cublasStatus_t cublasZtrmm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasZtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtrmv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrmv_v2");
@@ -5075,6 +5842,7 @@ cublasStatus_t cublasZtrmv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuDoubleComplex *A, int64_t lda, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtrmv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrmv_v2_64");
@@ -5083,6 +5851,8 @@ cublasStatus_t cublasZtrmv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *A, int lda, cuDoubleComplex *const *B, int ldb, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrsmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsmBatched");
@@ -5096,6 +5866,8 @@ cublasStatus_t cublasZtrsmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasZtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *A, int64_t lda, cuDoubleComplex *const *B, int64_t ldb, int64_t batchCount) {
+  VGRE_BLAS_CALL(cublasZtrsmBatched_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B,
+      ldb, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsmBatched_64");
@@ -5109,6 +5881,7 @@ cublasStatus_t cublasZtrsmBatched_64(cublasHandle_t handle, cublasSideMode_t sid
 }
 
 cublasStatus_t cublasZtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb) {
+  VGRE_BLAS_CALL(cublasZtrsm_v2, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsm_v2");
@@ -5117,6 +5890,7 @@ cublasStatus_t cublasZtrsm_v2(cublasHandle_t handle, cublasSideMode_t side, cubl
 }
 
 cublasStatus_t cublasZtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t m, int64_t n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int64_t lda, cuDoubleComplex *B, int64_t ldb) {
+  VGRE_BLAS_CALL(cublasZtrsm_v2_64, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsm_v2_64");
@@ -5125,6 +5899,7 @@ cublasStatus_t cublasZtrsm_v2_64(cublasHandle_t handle, cublasSideMode_t side, c
 }
 
 cublasStatus_t cublasZtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
+  VGRE_BLAS_CALL(cublasZtrsv_v2, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsv_v2");
@@ -5133,6 +5908,7 @@ cublasStatus_t cublasZtrsv_v2(cublasHandle_t handle, cublasFillMode_t uplo, cubl
 }
 
 cublasStatus_t cublasZtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int64_t n, const cuDoubleComplex *A, int64_t lda, cuDoubleComplex *x, int64_t incx) {
+  VGRE_BLAS_CALL(cublasZtrsv_v2_64, handle, uplo, trans, diag, n, A, lda, x, incx);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrsv_v2_64");
@@ -5141,6 +5917,7 @@ cublasStatus_t cublasZtrsv_v2_64(cublasHandle_t handle, cublasFillMode_t uplo, c
 }
 
 cublasStatus_t cublasZtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n, const cuDoubleComplex *A, int lda, cuDoubleComplex *AP) {
+  VGRE_BLAS_CALL(cublasZtrttp, handle, uplo, n, A, lda, AP);
   VGRE_HOST_ARGS(A, AP);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     vgreCublasLog("cublasZtrttp");
@@ -5149,6 +5926,8 @@ cublasStatus_t cublasZtrttp(cublasHandle_t handle, cublasFillMode_t uplo, int n,
 }
 
 cublasStatus_t cublasCHer2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *Barray, int ldb, const float *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCHer2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5160,6 +5939,8 @@ cublasStatus_t cublasCHer2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasCHerkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const cuComplex *const *Aarray, int lda, const float *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCHerkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), Aarray, lda,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5171,6 +5952,8 @@ cublasStatus_t cublasCHerkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasChemmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *Barray, int ldb, const cuComplex *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasChemmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5182,6 +5965,8 @@ cublasStatus_t cublasChemmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasCsymmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuComplex *alpha, const cuComplex *const *Aarray, int lda, const cuComplex *const *Barray, int ldb, const cuComplex *beta, cuComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCsymmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5193,6 +5978,8 @@ cublasStatus_t cublasCsymmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasCsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *const *A, int lda, const cuComplex *const *B, int ldb, const cuComplex *beta, cuComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCsyr2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5204,6 +5991,8 @@ cublasStatus_t cublasCsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasCsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuComplex *alpha, const cuComplex *const *A, int lda, const cuComplex *beta, cuComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCsyrkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5215,6 +6004,8 @@ cublasStatus_t cublasCsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *const *A, int lda, const cuComplex *const *B, int ldb, cuComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrmmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5226,6 +6017,8 @@ cublasStatus_t cublasCtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasCtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, long long strideA, const cuComplex *B, int ldb, long long strideB, cuComplex *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrmmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5237,6 +6030,8 @@ cublasStatus_t cublasCtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasCtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuComplex *alpha, const cuComplex *A, int lda, long long strideA, cuComplex *B, int ldb, long long strideB, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrsmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, batchCount);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5248,6 +6043,7 @@ cublasStatus_t cublasCtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasCtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *const *Aarray, int lda, cuComplex *const *xarray, int incx, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrsvBatched, handle, uplo, trans, diag, n, Aarray, lda, xarray, incx, batchCount);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5259,6 +6055,8 @@ cublasStatus_t cublasCtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasCtrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuComplex *A, int lda, long long strideA, cuComplex *x, int incx, long long strideX, int batchCount) {
+  VGRE_BLAS_CALL(cublasCtrsvStridedBatched, handle, uplo, trans, diag, n, A, lda, strideA, x, incx, strideX,
+      batchCount);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5270,6 +6068,8 @@ cublasStatus_t cublasCtrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t
 }
 
 cublasStatus_t cublasDsymmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const double *alpha, const double *const *Aarray, int lda, const double *const *Barray, int ldb, const double *beta, double *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasDsymmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5281,6 +6081,8 @@ cublasStatus_t cublasDsymmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasDsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const double *const *A, int lda, const double *const *B, int ldb, const double *beta, double *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasDsyr2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5292,6 +6094,8 @@ cublasStatus_t cublasDsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasDsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const double *const *A, int lda, const double *beta, double *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasDsyrkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5303,6 +6107,8 @@ cublasStatus_t cublasDsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasDtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *const *A, int lda, const double *const *B, int ldb, double *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrmmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5314,6 +6120,8 @@ cublasStatus_t cublasDtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasDtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *A, int lda, long long strideA, const double *B, int ldb, long long strideB, double *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrmmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5325,6 +6133,8 @@ cublasStatus_t cublasDtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasDtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const double *alpha, const double *A, int lda, long long strideA, double *B, int ldb, long long strideB, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrsmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, batchCount);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5336,6 +6146,7 @@ cublasStatus_t cublasDtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasDtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *const *Aarray, int lda, double *const *xarray, int incx, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrsvBatched, handle, uplo, trans, diag, n, Aarray, lda, xarray, incx, batchCount);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5347,6 +6158,8 @@ cublasStatus_t cublasDtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasDtrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const double *A, int lda, long long strideA, double *x, int incx, long long strideX, int batchCount) {
+  VGRE_BLAS_CALL(cublasDtrsvStridedBatched, handle, uplo, trans, diag, n, A, lda, strideA, x, incx, strideX,
+      batchCount);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5358,6 +6171,8 @@ cublasStatus_t cublasDtrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t
 }
 
 cublasStatus_t cublasSsymmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const float *alpha, const float *const *Aarray, int lda, const float *const *Barray, int ldb, const float *beta, float *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasSsymmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5369,6 +6184,8 @@ cublasStatus_t cublasSsymmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasSsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const float *const *A, int lda, const float *const *B, int ldb, const float *beta, float *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasSsyr2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5380,6 +6197,8 @@ cublasStatus_t cublasSsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasSsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const float *alpha, const float *const *A, int lda, const float *beta, float *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasSsyrkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5391,6 +6210,8 @@ cublasStatus_t cublasSsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasStrmmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *const *A, int lda, const float *const *B, int ldb, float *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrmmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5402,6 +6223,8 @@ cublasStatus_t cublasStrmmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasStrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *A, int lda, long long strideA, const float *B, int ldb, long long strideB, float *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrmmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5413,6 +6236,8 @@ cublasStatus_t cublasStrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasStrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const float *alpha, const float *A, int lda, long long strideA, float *B, int ldb, long long strideB, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrsmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, batchCount);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5424,6 +6249,7 @@ cublasStatus_t cublasStrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasStrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *const *Aarray, int lda, float *const *xarray, int incx, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrsvBatched, handle, uplo, trans, diag, n, Aarray, lda, xarray, incx, batchCount);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5435,6 +6261,8 @@ cublasStatus_t cublasStrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasStrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const float *A, int lda, long long strideA, float *x, int incx, long long strideX, int batchCount) {
+  VGRE_BLAS_CALL(cublasStrsvStridedBatched, handle, uplo, trans, diag, n, A, lda, strideA, x, incx, strideX,
+      batchCount);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5446,6 +6274,8 @@ cublasStatus_t cublasStrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t
 }
 
 cublasStatus_t cublasZHer2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int lda, const cuDoubleComplex *const *Barray, int ldb, const double *beta, cuDoubleComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZHer2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5457,6 +6287,8 @@ cublasStatus_t cublasZHer2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasZHerkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const double *alpha, const cuDoubleComplex *const *Aarray, int lda, const double *beta, cuDoubleComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZHerkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), Aarray, lda,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5468,6 +6300,8 @@ cublasStatus_t cublasZHerkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasZhemmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int lda, const cuDoubleComplex *const *Barray, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZhemmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5479,6 +6313,8 @@ cublasStatus_t cublasZhemmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasZsymmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *Aarray, int lda, const cuDoubleComplex *const *Barray, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const *Carray, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZsymmBatched, handle, side, uplo, m, n, vgre::api::number(alpha), Aarray, lda, Barray, ldb,
+      vgre::api::number(beta), Carray, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(Barray, batchCount), beta, VGRE_PTR_ARRAY(Carray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5490,6 +6326,8 @@ cublasStatus_t cublasZsymmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasZsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *const *A, int lda, const cuDoubleComplex *const *B, int ldb, const cuDoubleComplex *beta, cuDoubleComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZsyr2kBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda, B, ldb,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5501,6 +6339,8 @@ cublasStatus_t cublasZsyr2kBatched(cublasHandle_t handle, cublasFillMode_t uplo,
 }
 
 cublasStatus_t cublasZsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, int n, int k, const cuDoubleComplex *alpha, const cuDoubleComplex *const *A, int lda, const cuDoubleComplex *beta, cuDoubleComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZsyrkBatched, handle, uplo, trans, n, k, vgre::api::number(alpha), A, lda,
+      vgre::api::number(beta), C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), beta, VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5512,6 +6352,8 @@ cublasStatus_t cublasZsyrkBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasZtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *const *A, int lda, const cuDoubleComplex *const *B, int ldb, cuDoubleComplex *const *C, int ldc, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrmmBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda, B, ldb,
+      C, ldc, batchCount);
   VGRE_HOST_ARGS(alpha, VGRE_PTR_ARRAY(A, batchCount), VGRE_PTR_ARRAY(B, batchCount), VGRE_PTR_ARRAY(C, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5523,6 +6365,8 @@ cublasStatus_t cublasZtrmmBatched(cublasHandle_t handle, cublasSideMode_t side, 
 }
 
 cublasStatus_t cublasZtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, long long strideA, const cuDoubleComplex *B, int ldb, long long strideB, cuDoubleComplex *C, int ldc, long long strideC, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrmmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, C, ldc, strideC, batchCount);
   VGRE_HOST_ARGS(alpha, A, B, C);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5534,6 +6378,8 @@ cublasStatus_t cublasZtrmmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasZtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t side, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int m, int n, const cuDoubleComplex *alpha, const cuDoubleComplex *A, int lda, long long strideA, cuDoubleComplex *B, int ldb, long long strideB, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrsmStridedBatched, handle, side, uplo, trans, diag, m, n, vgre::api::number(alpha), A, lda,
+      strideA, B, ldb, strideB, batchCount);
   VGRE_HOST_ARGS(alpha, A, B);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5545,6 +6391,7 @@ cublasStatus_t cublasZtrsmStridedBatched(cublasHandle_t handle, cublasSideMode_t
 }
 
 cublasStatus_t cublasZtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *const *Aarray, int lda, cuDoubleComplex *const *xarray, int incx, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrsvBatched, handle, uplo, trans, diag, n, Aarray, lda, xarray, incx, batchCount);
   VGRE_HOST_ARGS(VGRE_PTR_ARRAY(Aarray, batchCount), VGRE_PTR_ARRAY(xarray, batchCount));
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5556,6 +6403,8 @@ cublasStatus_t cublasZtrsvBatched(cublasHandle_t handle, cublasFillMode_t uplo, 
 }
 
 cublasStatus_t cublasZtrsvStridedBatched(cublasHandle_t handle, cublasFillMode_t uplo, cublasOperation_t trans, cublasDiagType_t diag, int n, const cuDoubleComplex *A, int lda, long long strideA, cuDoubleComplex *x, int incx, long long strideX, int batchCount) {
+  VGRE_BLAS_CALL(cublasZtrsvStridedBatched, handle, uplo, trans, diag, n, A, lda, strideA, x, incx, strideX,
+      batchCount);
   VGRE_HOST_ARGS(A, x);
     if (!handle) return CUBLAS_STATUS_NOT_INITIALIZED;
     if (batchCount < 0) return CUBLAS_STATUS_INVALID_VALUE;
@@ -5638,21 +6487,18 @@ cublasStatus_t cublasFree(void* devicePtr) {
 }
 
 void cublasCaxpy(int n, cuComplex alpha, const cuComplex *x, int incx, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCaxpy_v2(h, n, &alpha, x, incx, y, incy));
 }
 
 void cublasCcopy(int n, const cuComplex *x, int incx, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCcopy_v2(h, n, x, incx, y, incy));
 }
 
 cuComplex cublasCdotc(int n, const cuComplex *x, int incx, const cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return cuComplex{0.f, 0.f};
     cuComplex r{};
@@ -5661,7 +6507,6 @@ cuComplex cublasCdotc(int n, const cuComplex *x, int incx, const cuComplex *y, i
 }
 
 cuComplex cublasCdotu(int n, const cuComplex *x, int incx, const cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return cuComplex{0.f, 0.f};
     cuComplex r{};
@@ -5670,7 +6515,6 @@ cuComplex cublasCdotu(int n, const cuComplex *x, int incx, const cuComplex *y, i
 }
 
 void cublasCgbmv(char trans, int m, int n, int kl, int ku, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, cuComplex beta, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -5679,7 +6523,6 @@ void cublasCgbmv(char trans, int m, int n, int kl, int ku, cuComplex alpha, cons
 }
 
 void cublasCgemm(char transa, char transb, int m, int n, int k, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, cuComplex beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int transa_ = legacyOp(transa);
@@ -5689,7 +6532,6 @@ void cublasCgemm(char transa, char transb, int m, int n, int k, cuComplex alpha,
 }
 
 void cublasCgemv(char trans, int m, int n, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, cuComplex beta, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -5698,21 +6540,18 @@ void cublasCgemv(char trans, int m, int n, cuComplex alpha, const cuComplex *A, 
 }
 
 void cublasCgerc(int m, int n, cuComplex alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCgerc_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 void cublasCgeru(int m, int n, cuComplex alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCgeru_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 void cublasChbmv(char uplo, int n, int k, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, cuComplex beta, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5721,7 +6560,6 @@ void cublasChbmv(char uplo, int n, int k, cuComplex alpha, const cuComplex *A, i
 }
 
 void cublasChemm(char side, char uplo, int m, int n, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, cuComplex beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -5731,7 +6569,6 @@ void cublasChemm(char side, char uplo, int m, int n, cuComplex alpha, const cuCo
 }
 
 void cublasChemv(char uplo, int n, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *x, int incx, cuComplex beta, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5740,7 +6577,6 @@ void cublasChemv(char uplo, int n, cuComplex alpha, const cuComplex *A, int lda,
 }
 
 void cublasCher(char uplo, int n, float alpha, const cuComplex *x, int incx, cuComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5749,7 +6585,6 @@ void cublasCher(char uplo, int n, float alpha, const cuComplex *x, int incx, cuC
 }
 
 void cublasCher2(char uplo, int n, cuComplex alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5758,7 +6593,6 @@ void cublasCher2(char uplo, int n, cuComplex alpha, const cuComplex *x, int incx
 }
 
 void cublasCher2k(char uplo, char trans, int n, int k, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, float beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5768,7 +6602,6 @@ void cublasCher2k(char uplo, char trans, int n, int k, cuComplex alpha, const cu
 }
 
 void cublasCherk(char uplo, char trans, int n, int k, float alpha, const cuComplex *A, int lda, float beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5778,7 +6611,6 @@ void cublasCherk(char uplo, char trans, int n, int k, float alpha, const cuCompl
 }
 
 void cublasChpmv(char uplo, int n, cuComplex alpha, const cuComplex *AP, const cuComplex *x, int incx, cuComplex beta, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(AP, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5787,7 +6619,6 @@ void cublasChpmv(char uplo, int n, cuComplex alpha, const cuComplex *AP, const c
 }
 
 void cublasChpr(char uplo, int n, float alpha, const cuComplex *x, int incx, cuComplex *AP) {
-  VGRE_HOST_ARGS(x, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5796,7 +6627,6 @@ void cublasChpr(char uplo, int n, float alpha, const cuComplex *x, int incx, cuC
 }
 
 void cublasChpr2(char uplo, int n, cuComplex alpha, const cuComplex *x, int incx, const cuComplex *y, int incy, cuComplex *AP) {
-  VGRE_HOST_ARGS(x, y, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5805,49 +6635,42 @@ void cublasChpr2(char uplo, int n, cuComplex alpha, const cuComplex *x, int incx
 }
 
 void cublasCrot(int n, cuComplex *x, int incx, cuComplex *y, int incy, float c, cuComplex s) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCrot_v2(h, n, x, incx, y, incy, &c, &s));
 }
 
 void cublasCrotg(cuComplex *ca, cuComplex cb, float *sc, cuComplex *cs) {
-  VGRE_HOST_ARGS(ca, sc, cs);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCrotg_v2(h, ca, &cb, sc, cs));
 }
 
 void cublasCscal(int n, cuComplex alpha, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasCsrot(int n, cuComplex *x, int incx, cuComplex *y, int incy, float c, float s) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCsrot_v2(h, n, x, incx, y, incy, &c, &s));
 }
 
 void cublasCsscal(int n, float alpha, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCsscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasCswap(int n, cuComplex *x, int incx, cuComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasCswap_v2(h, n, x, incx, y, incy));
 }
 
 void cublasCsymm(char side, char uplo, int m, int n, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, cuComplex beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -5857,7 +6680,6 @@ void cublasCsymm(char side, char uplo, int m, int n, cuComplex alpha, const cuCo
 }
 
 void cublasCsyr2k(char uplo, char trans, int n, int k, cuComplex alpha, const cuComplex *A, int lda, const cuComplex *B, int ldb, cuComplex beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5867,7 +6689,6 @@ void cublasCsyr2k(char uplo, char trans, int n, int k, cuComplex alpha, const cu
 }
 
 void cublasCsyrk(char uplo, char trans, int n, int k, cuComplex alpha, const cuComplex *A, int lda, cuComplex beta, cuComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5877,7 +6698,6 @@ void cublasCsyrk(char uplo, char trans, int n, int k, cuComplex alpha, const cuC
 }
 
 void cublasCtbmv(char uplo, char trans, char diag, int n, int k, const cuComplex *A, int lda, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5888,7 +6708,6 @@ void cublasCtbmv(char uplo, char trans, char diag, int n, int k, const cuComplex
 }
 
 void cublasCtbsv(char uplo, char trans, char diag, int n, int k, const cuComplex *A, int lda, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5899,7 +6718,6 @@ void cublasCtbsv(char uplo, char trans, char diag, int n, int k, const cuComplex
 }
 
 void cublasCtpmv(char uplo, char trans, char diag, int n, const cuComplex *AP, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5910,7 +6728,6 @@ void cublasCtpmv(char uplo, char trans, char diag, int n, const cuComplex *AP, c
 }
 
 void cublasCtpsv(char uplo, char trans, char diag, int n, const cuComplex *AP, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5921,7 +6738,6 @@ void cublasCtpsv(char uplo, char trans, char diag, int n, const cuComplex *AP, c
 }
 
 void cublasCtrmm(char side, char uplo, char transa, char diag, int m, int n, cuComplex alpha, const cuComplex *A, int lda, cuComplex *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -5933,7 +6749,6 @@ void cublasCtrmm(char side, char uplo, char transa, char diag, int m, int n, cuC
 }
 
 void cublasCtrmv(char uplo, char trans, char diag, int n, const cuComplex *A, int lda, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5944,7 +6759,6 @@ void cublasCtrmv(char uplo, char trans, char diag, int n, const cuComplex *A, in
 }
 
 void cublasCtrsm(char side, char uplo, char transa, char diag, int m, int n, cuComplex alpha, const cuComplex *A, int lda, cuComplex *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -5956,7 +6770,6 @@ void cublasCtrsm(char side, char uplo, char transa, char diag, int m, int n, cuC
 }
 
 void cublasCtrsv(char uplo, char trans, char diag, int n, const cuComplex *A, int lda, cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -5967,7 +6780,6 @@ void cublasCtrsv(char uplo, char trans, char diag, int n, const cuComplex *A, in
 }
 
 double cublasDasum(int n, const double *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.0;
     double r{};
@@ -5976,21 +6788,18 @@ double cublasDasum(int n, const double *x, int incx) {
 }
 
 void cublasDaxpy(int n, double alpha, const double *x, int incx, double *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDaxpy_v2(h, n, &alpha, x, incx, y, incy));
 }
 
 void cublasDcopy(int n, const double *x, int incx, double *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDcopy_v2(h, n, x, incx, y, incy));
 }
 
 double cublasDdot(int n, const double *x, int incx, const double *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return 0.0;
     double r{};
@@ -5999,7 +6808,6 @@ double cublasDdot(int n, const double *x, int incx, const double *y, int incy) {
 }
 
 void cublasDgbmv(char trans, int m, int n, int kl, int ku, double alpha, const double *A, int lda, const double *x, int incx, double beta, double *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6008,7 +6816,6 @@ void cublasDgbmv(char trans, int m, int n, int kl, int ku, double alpha, const d
 }
 
 void cublasDgemm(char transa, char transb, int m, int n, int k, double alpha, const double *A, int lda, const double *B, int ldb, double beta, double *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int transa_ = legacyOp(transa);
@@ -6018,7 +6825,6 @@ void cublasDgemm(char transa, char transb, int m, int n, int k, double alpha, co
 }
 
 void cublasDgemv(char trans, int m, int n, double alpha, const double *A, int lda, const double *x, int incx, double beta, double *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6027,14 +6833,12 @@ void cublasDgemv(char trans, int m, int n, double alpha, const double *A, int ld
 }
 
 void cublasDger(int m, int n, double alpha, const double *x, int incx, const double *y, int incy, double *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDger_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 double cublasDnrm2(int n, const double *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.0;
     double r{};
@@ -6043,35 +6847,30 @@ double cublasDnrm2(int n, const double *x, int incx) {
 }
 
 void cublasDrot(int n, double *x, int incx, double *y, int incy, double sc, double ss) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDrot_v2(h, n, x, incx, y, incy, &sc, &ss));
 }
 
 void cublasDrotg(double *sa, double *sb, double *sc, double *ss) {
-  VGRE_HOST_ARGS(sa, sb, sc, ss);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDrotg_v2(h, sa, sb, sc, ss));
 }
 
 void cublasDrotm(int n, double *x, int incx, double *y, int incy, const double *sparam) {
-  VGRE_HOST_ARGS(x, y, sparam);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDrotm_v2(h, n, x, incx, y, incy, sparam));
 }
 
 void cublasDrotmg(double *sd1, double *sd2, double *sx1, const double *sy1, double *sparam) {
-  VGRE_HOST_ARGS(sd1, sd2, sx1, sy1, sparam);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDrotmg_v2(h, sd1, sd2, sx1, sy1, sparam));
 }
 
 void cublasDsbmv(char uplo, int n, int k, double alpha, const double *A, int lda, const double *x, int incx, double beta, double *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6080,14 +6879,12 @@ void cublasDsbmv(char uplo, int n, int k, double alpha, const double *A, int lda
 }
 
 void cublasDscal(int n, double alpha, double *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasDspmv(char uplo, int n, double alpha, const double *AP, const double *x, int incx, double beta, double *y, int incy) {
-  VGRE_HOST_ARGS(AP, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6096,7 +6893,6 @@ void cublasDspmv(char uplo, int n, double alpha, const double *AP, const double 
 }
 
 void cublasDspr(char uplo, int n, double alpha, const double *x, int incx, double *AP) {
-  VGRE_HOST_ARGS(x, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6105,7 +6901,6 @@ void cublasDspr(char uplo, int n, double alpha, const double *x, int incx, doubl
 }
 
 void cublasDspr2(char uplo, int n, double alpha, const double *x, int incx, const double *y, int incy, double *AP) {
-  VGRE_HOST_ARGS(x, y, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6114,14 +6909,12 @@ void cublasDspr2(char uplo, int n, double alpha, const double *x, int incx, cons
 }
 
 void cublasDswap(int n, double *x, int incx, double *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasDswap_v2(h, n, x, incx, y, incy));
 }
 
 void cublasDsymm(char side, char uplo, int m, int n, double alpha, const double *A, int lda, const double *B, int ldb, double beta, double *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6131,7 +6924,6 @@ void cublasDsymm(char side, char uplo, int m, int n, double alpha, const double 
 }
 
 void cublasDsymv(char uplo, int n, double alpha, const double *A, int lda, const double *x, int incx, double beta, double *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6140,7 +6932,6 @@ void cublasDsymv(char uplo, int n, double alpha, const double *A, int lda, const
 }
 
 void cublasDsyr(char uplo, int n, double alpha, const double *x, int incx, double *A, int lda) {
-  VGRE_HOST_ARGS(x, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6149,7 +6940,6 @@ void cublasDsyr(char uplo, int n, double alpha, const double *x, int incx, doubl
 }
 
 void cublasDsyr2(char uplo, int n, double alpha, const double *x, int incx, const double *y, int incy, double *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6158,7 +6948,6 @@ void cublasDsyr2(char uplo, int n, double alpha, const double *x, int incx, cons
 }
 
 void cublasDsyr2k(char uplo, char trans, int n, int k, double alpha, const double *A, int lda, const double *B, int ldb, double beta, double *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6168,7 +6957,6 @@ void cublasDsyr2k(char uplo, char trans, int n, int k, double alpha, const doubl
 }
 
 void cublasDsyrk(char uplo, char trans, int n, int k, double alpha, const double *A, int lda, double beta, double *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6178,7 +6966,6 @@ void cublasDsyrk(char uplo, char trans, int n, int k, double alpha, const double
 }
 
 void cublasDtbmv(char uplo, char trans, char diag, int n, int k, const double *A, int lda, double *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6189,7 +6976,6 @@ void cublasDtbmv(char uplo, char trans, char diag, int n, int k, const double *A
 }
 
 void cublasDtbsv(char uplo, char trans, char diag, int n, int k, const double *A, int lda, double *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6200,7 +6986,6 @@ void cublasDtbsv(char uplo, char trans, char diag, int n, int k, const double *A
 }
 
 void cublasDtpmv(char uplo, char trans, char diag, int n, const double *AP, double *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6211,7 +6996,6 @@ void cublasDtpmv(char uplo, char trans, char diag, int n, const double *AP, doub
 }
 
 void cublasDtpsv(char uplo, char trans, char diag, int n, const double *AP, double *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6222,7 +7006,6 @@ void cublasDtpsv(char uplo, char trans, char diag, int n, const double *AP, doub
 }
 
 void cublasDtrmm(char side, char uplo, char transa, char diag, int m, int n, double alpha, const double *A, int lda, double *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6234,7 +7017,6 @@ void cublasDtrmm(char side, char uplo, char transa, char diag, int m, int n, dou
 }
 
 void cublasDtrmv(char uplo, char trans, char diag, int n, const double *A, int lda, double *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6245,7 +7027,6 @@ void cublasDtrmv(char uplo, char trans, char diag, int n, const double *A, int l
 }
 
 void cublasDtrsm(char side, char uplo, char transa, char diag, int m, int n, double alpha, const double *A, int lda, double *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6257,7 +7038,6 @@ void cublasDtrsm(char side, char uplo, char transa, char diag, int m, int n, dou
 }
 
 void cublasDtrsv(char uplo, char trans, char diag, int n, const double *A, int lda, double *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6268,7 +7048,6 @@ void cublasDtrsv(char uplo, char trans, char diag, int n, const double *A, int l
 }
 
 double cublasDzasum(int n, const cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.0;
     double r{};
@@ -6277,7 +7056,6 @@ double cublasDzasum(int n, const cuDoubleComplex *x, int incx) {
 }
 
 double cublasDznrm2(int n, const cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.0;
     double r{};
@@ -6286,7 +7064,6 @@ double cublasDznrm2(int n, const cuDoubleComplex *x, int incx) {
 }
 
 int cublasIcamax(int n, const cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6295,7 +7072,6 @@ int cublasIcamax(int n, const cuComplex *x, int incx) {
 }
 
 int cublasIcamin(int n, const cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6304,7 +7080,6 @@ int cublasIcamin(int n, const cuComplex *x, int incx) {
 }
 
 int cublasIdamax(int n, const double *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6313,7 +7088,6 @@ int cublasIdamax(int n, const double *x, int incx) {
 }
 
 int cublasIdamin(int n, const double *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6322,7 +7096,6 @@ int cublasIdamin(int n, const double *x, int incx) {
 }
 
 int cublasIsamax(int n, const float *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6331,7 +7104,6 @@ int cublasIsamax(int n, const float *x, int incx) {
 }
 
 int cublasIsamin(int n, const float *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6340,7 +7112,6 @@ int cublasIsamin(int n, const float *x, int incx) {
 }
 
 int cublasIzamax(int n, const cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6349,7 +7120,6 @@ int cublasIzamax(int n, const cuDoubleComplex *x, int incx) {
 }
 
 int cublasIzamin(int n, const cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0;
     int r{};
@@ -6358,7 +7128,6 @@ int cublasIzamin(int n, const cuDoubleComplex *x, int incx) {
 }
 
 float cublasSasum(int n, const float *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.f;
     float r{};
@@ -6367,14 +7136,12 @@ float cublasSasum(int n, const float *x, int incx) {
 }
 
 void cublasSaxpy(int n, float alpha, const float *x, int incx, float *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSaxpy_v2(h, n, &alpha, x, incx, y, incy));
 }
 
 float cublasScasum(int n, const cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.f;
     float r{};
@@ -6383,7 +7150,6 @@ float cublasScasum(int n, const cuComplex *x, int incx) {
 }
 
 float cublasScnrm2(int n, const cuComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.f;
     float r{};
@@ -6392,14 +7158,12 @@ float cublasScnrm2(int n, const cuComplex *x, int incx) {
 }
 
 void cublasScopy(int n, const float *x, int incx, float *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasScopy_v2(h, n, x, incx, y, incy));
 }
 
 float cublasSdot(int n, const float *x, int incx, const float *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return 0.f;
     float r{};
@@ -6408,7 +7172,6 @@ float cublasSdot(int n, const float *x, int incx, const float *y, int incy) {
 }
 
 void cublasSgbmv(char trans, int m, int n, int kl, int ku, float alpha, const float *A, int lda, const float *x, int incx, float beta, float *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6417,7 +7180,6 @@ void cublasSgbmv(char trans, int m, int n, int kl, int ku, float alpha, const fl
 }
 
 void cublasSgemm(char transa, char transb, int m, int n, int k, float alpha, const float *A, int lda, const float *B, int ldb, float beta, float *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int transa_ = legacyOp(transa);
@@ -6427,7 +7189,6 @@ void cublasSgemm(char transa, char transb, int m, int n, int k, float alpha, con
 }
 
 void cublasSgemv(char trans, int m, int n, float alpha, const float *A, int lda, const float *x, int incx, float beta, float *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6436,14 +7197,12 @@ void cublasSgemv(char trans, int m, int n, float alpha, const float *A, int lda,
 }
 
 void cublasSger(int m, int n, float alpha, const float *x, int incx, const float *y, int incy, float *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSger_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 float cublasSnrm2(int n, const float *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return 0.f;
     float r{};
@@ -6452,35 +7211,30 @@ float cublasSnrm2(int n, const float *x, int incx) {
 }
 
 void cublasSrot(int n, float *x, int incx, float *y, int incy, float sc, float ss) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSrot_v2(h, n, x, incx, y, incy, &sc, &ss));
 }
 
 void cublasSrotg(float *sa, float *sb, float *sc, float *ss) {
-  VGRE_HOST_ARGS(sa, sb, sc, ss);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSrotg_v2(h, sa, sb, sc, ss));
 }
 
 void cublasSrotm(int n, float *x, int incx, float *y, int incy, const float *sparam) {
-  VGRE_HOST_ARGS(x, y, sparam);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSrotm_v2(h, n, x, incx, y, incy, sparam));
 }
 
 void cublasSrotmg(float *sd1, float *sd2, float *sx1, const float *sy1, float *sparam) {
-  VGRE_HOST_ARGS(sd1, sd2, sx1, sy1, sparam);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSrotmg_v2(h, sd1, sd2, sx1, sy1, sparam));
 }
 
 void cublasSsbmv(char uplo, int n, int k, float alpha, const float *A, int lda, const float *x, int incx, float beta, float *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6489,14 +7243,12 @@ void cublasSsbmv(char uplo, int n, int k, float alpha, const float *A, int lda, 
 }
 
 void cublasSscal(int n, float alpha, float *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasSspmv(char uplo, int n, float alpha, const float *AP, const float *x, int incx, float beta, float *y, int incy) {
-  VGRE_HOST_ARGS(AP, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6505,7 +7257,6 @@ void cublasSspmv(char uplo, int n, float alpha, const float *AP, const float *x,
 }
 
 void cublasSspr(char uplo, int n, float alpha, const float *x, int incx, float *AP) {
-  VGRE_HOST_ARGS(x, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6514,7 +7265,6 @@ void cublasSspr(char uplo, int n, float alpha, const float *x, int incx, float *
 }
 
 void cublasSspr2(char uplo, int n, float alpha, const float *x, int incx, const float *y, int incy, float *AP) {
-  VGRE_HOST_ARGS(x, y, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6523,14 +7273,12 @@ void cublasSspr2(char uplo, int n, float alpha, const float *x, int incx, const 
 }
 
 void cublasSswap(int n, float *x, int incx, float *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasSswap_v2(h, n, x, incx, y, incy));
 }
 
 void cublasSsymm(char side, char uplo, int m, int n, float alpha, const float *A, int lda, const float *B, int ldb, float beta, float *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6540,7 +7288,6 @@ void cublasSsymm(char side, char uplo, int m, int n, float alpha, const float *A
 }
 
 void cublasSsymv(char uplo, int n, float alpha, const float *A, int lda, const float *x, int incx, float beta, float *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6549,7 +7296,6 @@ void cublasSsymv(char uplo, int n, float alpha, const float *A, int lda, const f
 }
 
 void cublasSsyr(char uplo, int n, float alpha, const float *x, int incx, float *A, int lda) {
-  VGRE_HOST_ARGS(x, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6558,7 +7304,6 @@ void cublasSsyr(char uplo, int n, float alpha, const float *x, int incx, float *
 }
 
 void cublasSsyr2(char uplo, int n, float alpha, const float *x, int incx, const float *y, int incy, float *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6567,7 +7312,6 @@ void cublasSsyr2(char uplo, int n, float alpha, const float *x, int incx, const 
 }
 
 void cublasSsyr2k(char uplo, char trans, int n, int k, float alpha, const float *A, int lda, const float *B, int ldb, float beta, float *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6577,7 +7321,6 @@ void cublasSsyr2k(char uplo, char trans, int n, int k, float alpha, const float 
 }
 
 void cublasSsyrk(char uplo, char trans, int n, int k, float alpha, const float *A, int lda, float beta, float *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6587,7 +7330,6 @@ void cublasSsyrk(char uplo, char trans, int n, int k, float alpha, const float *
 }
 
 void cublasStbmv(char uplo, char trans, char diag, int n, int k, const float *A, int lda, float *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6598,7 +7340,6 @@ void cublasStbmv(char uplo, char trans, char diag, int n, int k, const float *A,
 }
 
 void cublasStbsv(char uplo, char trans, char diag, int n, int k, const float *A, int lda, float *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6609,7 +7350,6 @@ void cublasStbsv(char uplo, char trans, char diag, int n, int k, const float *A,
 }
 
 void cublasStpmv(char uplo, char trans, char diag, int n, const float *AP, float *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6620,7 +7360,6 @@ void cublasStpmv(char uplo, char trans, char diag, int n, const float *AP, float
 }
 
 void cublasStpsv(char uplo, char trans, char diag, int n, const float *AP, float *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6631,7 +7370,6 @@ void cublasStpsv(char uplo, char trans, char diag, int n, const float *AP, float
 }
 
 void cublasStrmm(char side, char uplo, char transa, char diag, int m, int n, float alpha, const float *A, int lda, float *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6643,7 +7381,6 @@ void cublasStrmm(char side, char uplo, char transa, char diag, int m, int n, flo
 }
 
 void cublasStrmv(char uplo, char trans, char diag, int n, const float *A, int lda, float *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6654,7 +7391,6 @@ void cublasStrmv(char uplo, char trans, char diag, int n, const float *A, int ld
 }
 
 void cublasStrsm(char side, char uplo, char transa, char diag, int m, int n, float alpha, const float *A, int lda, float *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6666,7 +7402,6 @@ void cublasStrsm(char side, char uplo, char transa, char diag, int m, int n, flo
 }
 
 void cublasStrsv(char uplo, char trans, char diag, int n, const float *A, int lda, float *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6677,21 +7412,18 @@ void cublasStrsv(char uplo, char trans, char diag, int n, const float *A, int ld
 }
 
 void cublasZaxpy(int n, cuDoubleComplex alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZaxpy_v2(h, n, &alpha, x, incx, y, incy));
 }
 
 void cublasZcopy(int n, const cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZcopy_v2(h, n, x, incx, y, incy));
 }
 
 cuDoubleComplex cublasZdotc(int n, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return cuDoubleComplex{0.0, 0.0};
     cuDoubleComplex r{};
@@ -6700,7 +7432,6 @@ cuDoubleComplex cublasZdotc(int n, const cuDoubleComplex *x, int incx, const cuD
 }
 
 cuDoubleComplex cublasZdotu(int n, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return cuDoubleComplex{0.0, 0.0};
     cuDoubleComplex r{};
@@ -6709,21 +7440,18 @@ cuDoubleComplex cublasZdotu(int n, const cuDoubleComplex *x, int incx, const cuD
 }
 
 void cublasZdrot(int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy, double c, double s) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZdrot_v2(h, n, x, incx, y, incy, &c, &s));
 }
 
 void cublasZdscal(int n, double alpha, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZdscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasZgbmv(char trans, int m, int n, int kl, int ku, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, cuDoubleComplex beta, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6732,7 +7460,6 @@ void cublasZgbmv(char trans, int m, int n, int kl, int ku, cuDoubleComplex alpha
 }
 
 void cublasZgemm(char transa, char transb, int m, int n, int k, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, cuDoubleComplex beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int transa_ = legacyOp(transa);
@@ -6742,7 +7469,6 @@ void cublasZgemm(char transa, char transb, int m, int n, int k, cuDoubleComplex 
 }
 
 void cublasZgemv(char trans, int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, cuDoubleComplex beta, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int trans_ = legacyOp(trans);
@@ -6751,21 +7477,18 @@ void cublasZgemv(char trans, int m, int n, cuDoubleComplex alpha, const cuDouble
 }
 
 void cublasZgerc(int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZgerc_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 void cublasZgeru(int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZgeru_v2(h, m, n, &alpha, x, incx, y, incy, A, lda));
 }
 
 void cublasZhbmv(char uplo, int n, int k, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, cuDoubleComplex beta, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6774,7 +7497,6 @@ void cublasZhbmv(char uplo, int n, int k, cuDoubleComplex alpha, const cuDoubleC
 }
 
 void cublasZhemm(char side, char uplo, int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, cuDoubleComplex beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6784,7 +7506,6 @@ void cublasZhemm(char side, char uplo, int m, int n, cuDoubleComplex alpha, cons
 }
 
 void cublasZhemv(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *x, int incx, cuDoubleComplex beta, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(A, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6793,7 +7514,6 @@ void cublasZhemv(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex 
 }
 
 void cublasZher(char uplo, int n, double alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6802,7 +7522,6 @@ void cublasZher(char uplo, int n, double alpha, const cuDoubleComplex *x, int in
 }
 
 void cublasZher2(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *A, int lda) {
-  VGRE_HOST_ARGS(x, y, A);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6811,7 +7530,6 @@ void cublasZher2(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex 
 }
 
 void cublasZher2k(char uplo, char trans, int n, int k, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, double beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6821,7 +7539,6 @@ void cublasZher2k(char uplo, char trans, int n, int k, cuDoubleComplex alpha, co
 }
 
 void cublasZherk(char uplo, char trans, int n, int k, double alpha, const cuDoubleComplex *A, int lda, double beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6831,7 +7548,6 @@ void cublasZherk(char uplo, char trans, int n, int k, double alpha, const cuDoub
 }
 
 void cublasZhpmv(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex *AP, const cuDoubleComplex *x, int incx, cuDoubleComplex beta, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(AP, x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6840,7 +7556,6 @@ void cublasZhpmv(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex 
 }
 
 void cublasZhpr(char uplo, int n, double alpha, const cuDoubleComplex *x, int incx, cuDoubleComplex *AP) {
-  VGRE_HOST_ARGS(x, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6849,7 +7564,6 @@ void cublasZhpr(char uplo, int n, double alpha, const cuDoubleComplex *x, int in
 }
 
 void cublasZhpr2(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex *x, int incx, const cuDoubleComplex *y, int incy, cuDoubleComplex *AP) {
-  VGRE_HOST_ARGS(x, y, AP);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6858,35 +7572,30 @@ void cublasZhpr2(char uplo, int n, cuDoubleComplex alpha, const cuDoubleComplex 
 }
 
 void cublasZrot(int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy, double sc, cuDoubleComplex cs) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZrot_v2(h, n, x, incx, y, incy, &sc, &cs));
 }
 
 void cublasZrotg(cuDoubleComplex *ca, cuDoubleComplex cb, double *sc, cuDoubleComplex *cs) {
-  VGRE_HOST_ARGS(ca, sc, cs);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZrotg_v2(h, ca, &cb, sc, cs));
 }
 
 void cublasZscal(int n, cuDoubleComplex alpha, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(x);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZscal_v2(h, n, &alpha, x, incx));
 }
 
 void cublasZswap(int n, cuDoubleComplex *x, int incx, cuDoubleComplex *y, int incy) {
-  VGRE_HOST_ARGS(x, y);
     cublasHandle_t h = legacy();
     if (!h) return;
     legacyStatus(cublasZswap_v2(h, n, x, incx, y, incy));
 }
 
 void cublasZsymm(char side, char uplo, int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, cuDoubleComplex beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6896,7 +7605,6 @@ void cublasZsymm(char side, char uplo, int m, int n, cuDoubleComplex alpha, cons
 }
 
 void cublasZsyr2k(char uplo, char trans, int n, int k, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, const cuDoubleComplex *B, int ldb, cuDoubleComplex beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, B, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6906,7 +7614,6 @@ void cublasZsyr2k(char uplo, char trans, int n, int k, cuDoubleComplex alpha, co
 }
 
 void cublasZsyrk(char uplo, char trans, int n, int k, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, cuDoubleComplex beta, cuDoubleComplex *C, int ldc) {
-  VGRE_HOST_ARGS(A, C);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6916,7 +7623,6 @@ void cublasZsyrk(char uplo, char trans, int n, int k, cuDoubleComplex alpha, con
 }
 
 void cublasZtbmv(char uplo, char trans, char diag, int n, int k, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6927,7 +7633,6 @@ void cublasZtbmv(char uplo, char trans, char diag, int n, int k, const cuDoubleC
 }
 
 void cublasZtbsv(char uplo, char trans, char diag, int n, int k, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6938,7 +7643,6 @@ void cublasZtbsv(char uplo, char trans, char diag, int n, int k, const cuDoubleC
 }
 
 void cublasZtpmv(char uplo, char trans, char diag, int n, const cuDoubleComplex *AP, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6949,7 +7653,6 @@ void cublasZtpmv(char uplo, char trans, char diag, int n, const cuDoubleComplex 
 }
 
 void cublasZtpsv(char uplo, char trans, char diag, int n, const cuDoubleComplex *AP, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(AP, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6960,7 +7663,6 @@ void cublasZtpsv(char uplo, char trans, char diag, int n, const cuDoubleComplex 
 }
 
 void cublasZtrmm(char side, char uplo, char transa, char diag, int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6972,7 +7674,6 @@ void cublasZtrmm(char side, char uplo, char transa, char diag, int m, int n, cuD
 }
 
 void cublasZtrmv(char uplo, char trans, char diag, int n, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);
@@ -6983,7 +7684,6 @@ void cublasZtrmv(char uplo, char trans, char diag, int n, const cuDoubleComplex 
 }
 
 void cublasZtrsm(char side, char uplo, char transa, char diag, int m, int n, cuDoubleComplex alpha, const cuDoubleComplex *A, int lda, cuDoubleComplex *B, int ldb) {
-  VGRE_HOST_ARGS(A, B);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int side_ = legacySide(side);
@@ -6995,7 +7695,6 @@ void cublasZtrsm(char side, char uplo, char transa, char diag, int m, int n, cuD
 }
 
 void cublasZtrsv(char uplo, char trans, char diag, int n, const cuDoubleComplex *A, int lda, cuDoubleComplex *x, int incx) {
-  VGRE_HOST_ARGS(A, x);
     cublasHandle_t h = legacy();
     if (!h) return;
     const int uplo_ = legacyFill(uplo);

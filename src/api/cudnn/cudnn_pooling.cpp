@@ -158,8 +158,10 @@ cudnnStatus_t poolBackward(const PoolDesc* p, const void* alpha, cudnnTensorDesc
 
 extern "C" {
 
-cudnnStatus_t cudnnPoolingForward(cudnnHandle_t /*handle*/, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t xDesc,
+cudnnStatus_t cudnnPoolingForward(cudnnHandle_t handle, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t xDesc,
                                   const void* x, const void* beta, const cudnnTensorDescriptor_t yDesc, void* y) {
+    VGRE_DNN_CALL(cudnnPoolingForward, handle, pd, vgre::api::scalar(alpha, sizeof(float)), xDesc, x,
+        vgre::api::scalar(beta, sizeof(float)), yDesc, y);
     VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
     const void* xs = st.in(xDesc, x);
@@ -168,9 +170,11 @@ cudnnStatus_t cudnnPoolingForward(cudnnHandle_t /*handle*/, const cudnnPoolingDe
     return vgre_dnn::done(__func__, st.finish(poolForward(pd, alpha, st.view(xDesc), xs, beta, st.view(yDesc), ys)));
 }
 
-cudnnStatus_t cudnnPoolingBackward(cudnnHandle_t /*handle*/, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t yDesc,
+cudnnStatus_t cudnnPoolingBackward(cudnnHandle_t handle, const cudnnPoolingDescriptor_t pd, const void* alpha, const cudnnTensorDescriptor_t yDesc,
                                    const void* y, const cudnnTensorDescriptor_t dyDesc, const void* dy, const cudnnTensorDescriptor_t xDesc,
                                    const void* x, const void* beta, const cudnnTensorDescriptor_t dxDesc, void* dx) {
+    VGRE_DNN_CALL(cudnnPoolingBackward, handle, pd, vgre::api::scalar(alpha, sizeof(float)), yDesc, y, dyDesc, dy,
+        xDesc, x, vgre::api::scalar(beta, sizeof(float)), dxDesc, dx);
     VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8 | DnnStage::kI8Vec);
     const void* ys = st.in(yDesc, y);

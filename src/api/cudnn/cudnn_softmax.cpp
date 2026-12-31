@@ -88,6 +88,8 @@ cudnnStatus_t cudnnSoftmaxForward(
     const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
     void *y)
 {
+  VGRE_DNN_CALL(cudnnSoftmaxForward, u0, algo, mode, vgre::api::scalar(alpha, sizeof(float)), xDesc, x,
+      vgre::api::scalar(beta, sizeof(float)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats);
     const void* x_s = st.in(xDesc, x);
@@ -182,6 +184,8 @@ cudnnStatus_t cudnnSoftmaxBackward(
     const cudnnTensorDescriptor_t yDesc, const void *y, const cudnnTensorDescriptor_t dyDesc, const void *dy,
     const void *beta, const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
+  VGRE_DNN_CALL(cudnnSoftmaxBackward, u0, algo, mode, vgre::api::scalar(alpha, sizeof(float)), yDesc, y, dyDesc, dy,
+      vgre::api::scalar(beta, sizeof(float)), dxDesc, dx);
   VGRE_HOST_ARGS(alpha, y, dy, beta, dx);
     DnnStage st(DnnStage::kFloats);
     const void* y_s = st.in(yDesc, y);

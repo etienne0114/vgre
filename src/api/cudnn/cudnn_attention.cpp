@@ -382,6 +382,10 @@ cudnnStatus_t cudnnMultiHeadAttnForward(cudnnHandle_t handle, const cudnnAttnDes
     void* out, size_t weightSizeInBytes, const void* weights, size_t workSpaceSizeInBytes, void* workSpace,
     size_t reserveSpaceSizeInBytes, void* reserveSpace)
 {
+  VGRE_DNN_CALL(cudnnMultiHeadAttnForward, handle, attnDesc, currIdx, vgre::api::array(loWinIdx,
+      vgre_dnn::attnSteps(qDesc)), vgre::api::array(hiWinIdx, vgre_dnn::attnSteps(qDesc)), devSeqLengthsQO,
+      devSeqLengthsKV, qDesc, queries, residuals, kDesc, keys, vDesc, values, oDesc, out, weightSizeInBytes, weights,
+      workSpaceSizeInBytes, workSpace, reserveSpaceSizeInBytes, reserveSpace);
   VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), loWinIdx, hiWinIdx, devSeqLengthsQO, devSeqLengthsKV, queries, residuals, keys,
                     values, out, weights, workSpace, reserveSpace);
     (void)workSpaceSizeInBytes;
@@ -486,6 +490,10 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardData(cudnnHandle_t handle, const cudnnAt
     const void* values, size_t weightSizeInBytes, const void* weights, size_t workSpaceSizeInBytes, void* workSpace,
     size_t reserveSpaceSizeInBytes, void* reserveSpace)
 {
+  VGRE_DNN_CALL(cudnnMultiHeadAttnBackwardData, handle, attnDesc, vgre::api::array(loWinIdx,
+      vgre_dnn::attnSteps(dqDesc)), vgre::api::array(hiWinIdx, vgre_dnn::attnSteps(dqDesc)), devSeqLengthsDQDO,
+      devSeqLengthsDKDV, doDesc, dout, dqDesc, dqueries, queries, dkDesc, dkeys, keys, dvDesc, dvalues, values,
+      weightSizeInBytes, weights, workSpaceSizeInBytes, workSpace, reserveSpaceSizeInBytes, reserveSpace);
   VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), loWinIdx, hiWinIdx, devSeqLengthsDQDO, devSeqLengthsDKDV, dout, dqueries,
                     queries, dkeys, keys, dvalues, values, weights, workSpace, reserveSpace);
     (void)workSpaceSizeInBytes; (void)devSeqLengthsDQDO; (void)devSeqLengthsDKDV;
@@ -541,6 +549,9 @@ cudnnStatus_t cudnnMultiHeadAttnBackwardWeights(cudnnHandle_t handle, const cudn
     const void* dout, size_t weightSizeInBytes, const void* weights, void* dweights, size_t workSpaceSizeInBytes,
     void* workSpace, size_t reserveSpaceSizeInBytes, void* reserveSpace)
 {
+  VGRE_DNN_CALL(cudnnMultiHeadAttnBackwardWeights, handle, attnDesc, addGrad, qDesc, queries, kDesc, keys, vDesc,
+      values, doDesc, dout, weightSizeInBytes, weights, dweights, workSpaceSizeInBytes, workSpace,
+      reserveSpaceSizeInBytes, reserveSpace);
   VGRE_DNN_OPERANDS(vgre_dnn::attn(attnDesc), queries, keys, values, dout, weights, dweights, workSpace, reserveSpace);
     (void)workSpaceSizeInBytes;
     Call c;

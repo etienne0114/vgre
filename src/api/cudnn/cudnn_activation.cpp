@@ -71,6 +71,8 @@ cudnnStatus_t cudnnActivationForward(
     const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta, const cudnnTensorDescriptor_t yDesc,
     void *y)
 {
+  VGRE_DNN_CALL(cudnnActivationForward, u0, actDesc, vgre::api::scalar(alpha, sizeof(float)), xDesc, x,
+      vgre::api::scalar(beta, sizeof(float)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, beta, y);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8);
     const void* x_s = st.in(xDesc, x);
@@ -156,6 +158,8 @@ cudnnStatus_t cudnnActivationBackward(
     const cudnnTensorDescriptor_t xDesc, const void *x, const void *beta,
     const cudnnTensorDescriptor_t dxDesc, void *dx)
 {
+  VGRE_DNN_CALL(cudnnActivationBackward, u0, actDesc, vgre::api::scalar(alpha, sizeof(float)), yDesc, y, dyDesc, dy,
+      xDesc, x, vgre::api::scalar(beta, sizeof(float)), dxDesc, dx);
   VGRE_HOST_ARGS(alpha, y, dy, x, beta, dx);
     DnnStage st(DnnStage::kFloats | DnnStage::kI8);
     const void* y_s = st.in(yDesc, y);

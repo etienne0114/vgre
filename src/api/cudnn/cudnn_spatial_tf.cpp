@@ -83,6 +83,7 @@ cudnnStatus_t cudnnSetSpatialTransformerNdDescriptor(cudnnSpatialTransformerDesc
 cudnnStatus_t cudnnSpatialTfGridGeneratorForward(cudnnHandle_t handle, const cudnnSpatialTransformerDescriptor_t stDesc,
     const void* theta, void* grid)
 {
+  VGRE_DNN_CALL(cudnnSpatialTfGridGeneratorForward, handle, stDesc, theta, grid);
   VGRE_HOST_ARGS(theta, grid);
     if (!handle || !stDesc || stDesc->n == 0 || !theta || !grid) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const cudnnDataType_t t = stDesc->dtype;
@@ -102,6 +103,7 @@ cudnnStatus_t cudnnSpatialTfGridGeneratorForward(cudnnHandle_t handle, const cud
 cudnnStatus_t cudnnSpatialTfGridGeneratorBackward(cudnnHandle_t handle, const cudnnSpatialTransformerDescriptor_t stDesc,
     const void* dgrid, void* dtheta)
 {
+  VGRE_DNN_CALL(cudnnSpatialTfGridGeneratorBackward, handle, stDesc, dgrid, dtheta);
   VGRE_HOST_ARGS(dgrid, dtheta);
     if (!handle || !stDesc || stDesc->n == 0 || !dgrid || !dtheta) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const cudnnDataType_t t = stDesc->dtype;
@@ -126,6 +128,8 @@ cudnnStatus_t cudnnSpatialTfGridGeneratorBackward(cudnnHandle_t handle, const cu
 cudnnStatus_t cudnnSpatialTfSamplerForward(cudnnHandle_t handle, cudnnSpatialTransformerDescriptor_t stDesc, const void* alpha,
     const cudnnTensorDescriptor_t xDesc, const void* x, const void* grid, const void* beta, cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_DNN_CALL(cudnnSpatialTfSamplerForward, handle, stDesc, vgre::api::scalar(alpha, sizeof(float)), xDesc, x,
+      grid, vgre::api::scalar(beta, sizeof(float)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, grid, beta, y);
     if (!handle || !stDesc || !alpha || !beta || !xDesc || !x || !grid || !yDesc || !y) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Image in(xDesc), out(yDesc);
@@ -157,6 +161,9 @@ cudnnStatus_t cudnnSpatialTfSamplerBackward(cudnnHandle_t handle, cudnnSpatialTr
     const void* alphaDgrid, const cudnnTensorDescriptor_t dyDesc, const void* dy, const void* grid, const void* betaDgrid,
     void* dgrid)
 {
+  VGRE_DNN_CALL(cudnnSpatialTfSamplerBackward, handle, stDesc, vgre::api::scalar(alpha, sizeof(float)), xDesc, x,
+      vgre::api::scalar(beta, sizeof(float)), dxDesc, dx, vgre::api::scalar(alphaDgrid, sizeof(float)), dyDesc, dy,
+      grid, vgre::api::scalar(betaDgrid, sizeof(float)), dgrid);
   VGRE_HOST_ARGS(alpha, x, beta, dx, alphaDgrid, dy, grid, betaDgrid, dgrid);
     if (!handle || !stDesc || !alpha || !beta || !alphaDgrid || !betaDgrid || !x || !dx || !dy || !grid || !dgrid)
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);

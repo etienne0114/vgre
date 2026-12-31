@@ -4,6 +4,7 @@
 // Included by cublaslt.cpp only.
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/api/cublaslt_shim.h"
 #include "vgre/core/device_residency.h"
 
@@ -148,3 +149,20 @@ template <typename... A> inline void hostOperands(const A&... a) {
 }   // namespace vgre_lt
 
 #define VGRE_LT_OPERANDS(...) ::vgre_lt::hostOperands(__VA_ARGS__)
+
+// ── The place of a call on its stream (vgre/api/library_call.h) ─────────────
+VGRE_COPIED_ARGUMENT(cublasLtContext);
+VGRE_COPIED_ARGUMENT(cublasLtMatrixLayoutOpaque_t);
+VGRE_COPIED_ARGUMENT(cublasLtMatmulDescOpaque_t);
+VGRE_COPIED_ARGUMENT(cublasLtMatrixTransformDescOpaque_t);
+VGRE_COPIED_ARGUMENT(cublasLtMatmulAlgo_t);
+namespace vgre_lt {
+inline size_t scalarBytes(int type) {
+    return type == CUDA_C_64F ? 16 : type == CUDA_R_64F || type == CUDA_C_32F ? 8 : type == CUDA_R_16F || type == CUDA_R_16BF ? 2 : 4;
+}
+inline size_t scalarBytes(cublasLtMatmulDesc_t d) { return matmul(d) ? scalarBytes(matmul(d)->scaleType) : 0; }
+inline size_t scalarBytes(cublasLtMatrixTransformDesc_t d) {
+    const TransformDesc* t = view<TransformDesc>(d, kTransformMagic);
+    return t ? scalarBytes(t->scaleType) : 0;
+}
+}   // namespace vgre_lt

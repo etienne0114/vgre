@@ -402,6 +402,7 @@ cusolverStatus_t cusolverSpDestroyCsrqrInfo(csrqrInfo_t info) {
 }
 cusolverStatus_t cusolverSpXcsrqrAnalysisBatched(cusolverSpHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA,
                                                  const int* csrRowPtrA, const int* csrColIndA, csrqrInfo_t info) {
+    VGRE_SOLVER_CALL(cusolverSpXcsrqrAnalysisBatched, handle, m, n, nnzA, descrA, csrRowPtrA, csrColIndA, info);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA);
     if (const cusolverStatus_t st = checkDescr(handle, m, n, nnzA, descrA)) return st;
     if (!info || m < n) return CUSOLVER_STATUS_INVALID_VALUE;
@@ -426,6 +427,8 @@ cusolverStatus_t cusolverSpScsrlsvluHost(cusolverSpHandle_t handle, int n, int n
 cusolverStatus_t cusolverSpScsrlsvqr(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const float* csrVal,
                                          const int* csrRowPtr, const int* csrColInd, const float* b, float tol, int reorder, float* x,
                                          int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpScsrlsvqr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<float>(Method::Qr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -438,6 +441,8 @@ cusolverStatus_t cusolverSpScsrlsvqrHost(cusolverSpHandle_t handle, int m, int n
 cusolverStatus_t cusolverSpScsrlsvchol(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const float* csrVal,
                                            const int* csrRowPtr, const int* csrColInd, const float* b, float tol, int reorder, float* x,
                                            int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpScsrlsvchol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<float>(Method::Chol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -475,6 +480,8 @@ cusolverStatus_t cusolverSpScsrqrBufferInfoBatched(cusolverSpHandle_t handle, in
 cusolverStatus_t cusolverSpScsrqrsvBatched(cusolverSpHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA,
                                                const float* csrValA, const int* csrRowPtrA, const int* csrColIndA, const float* b, float* x,
                                                int batchSize, csrqrInfo_t info, void* pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpScsrqrsvBatched, handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x,
+        batchSize, info, pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, b, x, pBuffer);
     return qrsvBatched<float>(handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x, batchSize, info, pBuffer);
 }
@@ -488,6 +495,8 @@ cusolverStatus_t cusolverSpDcsrlsvluHost(cusolverSpHandle_t handle, int n, int n
 cusolverStatus_t cusolverSpDcsrlsvqr(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const double* csrVal,
                                          const int* csrRowPtr, const int* csrColInd, const double* b, double tol, int reorder, double* x,
                                          int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrlsvqr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<double>(Method::Qr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -500,6 +509,8 @@ cusolverStatus_t cusolverSpDcsrlsvqrHost(cusolverSpHandle_t handle, int m, int n
 cusolverStatus_t cusolverSpDcsrlsvchol(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const double* csrVal,
                                            const int* csrRowPtr, const int* csrColInd, const double* b, double tol, int reorder, double* x,
                                            int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrlsvchol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<double>(Method::Chol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -537,6 +548,8 @@ cusolverStatus_t cusolverSpDcsrqrBufferInfoBatched(cusolverSpHandle_t handle, in
 cusolverStatus_t cusolverSpDcsrqrsvBatched(cusolverSpHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA,
                                                const double* csrValA, const int* csrRowPtrA, const int* csrColIndA, const double* b, double* x,
                                                int batchSize, csrqrInfo_t info, void* pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpDcsrqrsvBatched, handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x,
+        batchSize, info, pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, b, x, pBuffer);
     return qrsvBatched<double>(handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x, batchSize, info, pBuffer);
 }
@@ -550,6 +563,8 @@ cusolverStatus_t cusolverSpCcsrlsvluHost(cusolverSpHandle_t handle, int n, int n
 cusolverStatus_t cusolverSpCcsrlsvqr(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuComplex* csrVal,
                                          const int* csrRowPtr, const int* csrColInd, const cuComplex* b, float tol, int reorder, cuComplex* x,
                                          int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrlsvqr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<std::complex<float>>(Method::Qr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -562,6 +577,8 @@ cusolverStatus_t cusolverSpCcsrlsvqrHost(cusolverSpHandle_t handle, int m, int n
 cusolverStatus_t cusolverSpCcsrlsvchol(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuComplex* csrVal,
                                            const int* csrRowPtr, const int* csrColInd, const cuComplex* b, float tol, int reorder, cuComplex* x,
                                            int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrlsvchol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<std::complex<float>>(Method::Chol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -599,6 +616,8 @@ cusolverStatus_t cusolverSpCcsrqrBufferInfoBatched(cusolverSpHandle_t handle, in
 cusolverStatus_t cusolverSpCcsrqrsvBatched(cusolverSpHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA,
                                                const cuComplex* csrValA, const int* csrRowPtrA, const int* csrColIndA, const cuComplex* b, cuComplex* x,
                                                int batchSize, csrqrInfo_t info, void* pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpCcsrqrsvBatched, handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x,
+        batchSize, info, pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, b, x, pBuffer);
     return qrsvBatched<std::complex<float>>(handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x, batchSize, info, pBuffer);
 }
@@ -612,6 +631,8 @@ cusolverStatus_t cusolverSpZcsrlsvluHost(cusolverSpHandle_t handle, int n, int n
 cusolverStatus_t cusolverSpZcsrlsvqr(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuDoubleComplex* csrVal,
                                          const int* csrRowPtr, const int* csrColInd, const cuDoubleComplex* b, double tol, int reorder, cuDoubleComplex* x,
                                          int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrlsvqr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<std::complex<double>>(Method::Qr, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -624,6 +645,8 @@ cusolverStatus_t cusolverSpZcsrlsvqrHost(cusolverSpHandle_t handle, int m, int n
 cusolverStatus_t cusolverSpZcsrlsvchol(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuDoubleComplex* csrVal,
                                            const int* csrRowPtr, const int* csrColInd, const cuDoubleComplex* b, double tol, int reorder, cuDoubleComplex* x,
                                            int* singularity) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrlsvchol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x,
+        singularity);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, b, x, singularity);
     return lsv<std::complex<double>>(Method::Chol, handle, m, nnz, descrA, csrVal, csrRowPtr, csrColInd, b, tol, reorder, x, singularity);
 }
@@ -661,6 +684,8 @@ cusolverStatus_t cusolverSpZcsrqrBufferInfoBatched(cusolverSpHandle_t handle, in
 cusolverStatus_t cusolverSpZcsrqrsvBatched(cusolverSpHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA,
                                                const cuDoubleComplex* csrValA, const int* csrRowPtrA, const int* csrColIndA, const cuDoubleComplex* b, cuDoubleComplex* x,
                                                int batchSize, csrqrInfo_t info, void* pBuffer) {
+    VGRE_SOLVER_CALL(cusolverSpZcsrqrsvBatched, handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x,
+        batchSize, info, pBuffer);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, b, x, pBuffer);
     return qrsvBatched<std::complex<double>>(handle, m, n, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, b, x, batchSize, info, pBuffer);
 }
@@ -669,6 +694,8 @@ cusolverStatus_t cusolverSpZcsrqrsvBatched(cusolverSpHandle_t handle, int m, int
 cusolverStatus_t cusolverSpScsreigvsi(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA,
                                                   const float* csrValA, const int* csrRowPtrA, const int* csrColIndA, float mu0, const float* x0,
                                                   int maxite, float eps, float* mu, float* x) {
+    VGRE_SOLVER_CALL(cusolverSpScsreigvsi, handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite,
+        eps, mu, x);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, x0, mu, x);
     return eigvsi<float>(handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite, eps, mu, x);
 }
@@ -683,6 +710,8 @@ cusolverStatus_t cusolverSpScsreigvsiHost(cusolverSpHandle_t handle, int m, int 
 cusolverStatus_t cusolverSpDcsreigvsi(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA,
                                                   const double* csrValA, const int* csrRowPtrA, const int* csrColIndA, double mu0, const double* x0,
                                                   int maxite, double eps, double* mu, double* x) {
+    VGRE_SOLVER_CALL(cusolverSpDcsreigvsi, handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite,
+        eps, mu, x);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, x0, mu, x);
     return eigvsi<double>(handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite, eps, mu, x);
 }
@@ -697,6 +726,8 @@ cusolverStatus_t cusolverSpDcsreigvsiHost(cusolverSpHandle_t handle, int m, int 
 cusolverStatus_t cusolverSpCcsreigvsi(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA,
                                                   const cuComplex* csrValA, const int* csrRowPtrA, const int* csrColIndA, cuComplex mu0, const cuComplex* x0,
                                                   int maxite, float eps, cuComplex* mu, cuComplex* x) {
+    VGRE_SOLVER_CALL(cusolverSpCcsreigvsi, handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite,
+        eps, mu, x);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, x0, mu, x);
     return eigvsi<std::complex<float>>(handle, m, nnz, descrA, reinterpret_cast<const std::complex<float>*>(csrValA), csrRowPtrA, csrColIndA, std::complex<float>(mu0.x, mu0.y),
                      reinterpret_cast<const std::complex<float>*>(x0), maxite, eps, reinterpret_cast<std::complex<float>*>(mu), reinterpret_cast<std::complex<float>*>(x));
@@ -713,6 +744,8 @@ cusolverStatus_t cusolverSpCcsreigvsiHost(cusolverSpHandle_t handle, int m, int 
 cusolverStatus_t cusolverSpZcsreigvsi(cusolverSpHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA,
                                                   const cuDoubleComplex* csrValA, const int* csrRowPtrA, const int* csrColIndA, cuDoubleComplex mu0, const cuDoubleComplex* x0,
                                                   int maxite, double eps, cuDoubleComplex* mu, cuDoubleComplex* x) {
+    VGRE_SOLVER_CALL(cusolverSpZcsreigvsi, handle, m, nnz, descrA, csrValA, csrRowPtrA, csrColIndA, mu0, x0, maxite,
+        eps, mu, x);
     VGRE_HOST_ARGS(csrValA, csrRowPtrA, csrColIndA, x0, mu, x);
     return eigvsi<std::complex<double>>(handle, m, nnz, descrA, reinterpret_cast<const std::complex<double>*>(csrValA), csrRowPtrA, csrColIndA, std::complex<double>(mu0.x, mu0.y),
                      reinterpret_cast<const std::complex<double>*>(x0), maxite, eps, reinterpret_cast<std::complex<double>*>(mu), reinterpret_cast<std::complex<double>*>(x));

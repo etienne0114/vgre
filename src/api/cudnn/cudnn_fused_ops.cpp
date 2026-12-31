@@ -85,6 +85,9 @@ struct cudnnFusedOpsPlanStruct {
     cudnnFusedOpsConstParamStruct c;
 };
 
+VGRE_COPIED_ARGUMENT(cudnnFusedOpsVariantParamStruct);
+VGRE_COPIED_ARGUMENT(cudnnFusedOpsPlanStruct);
+
 vgre_dnn::PointersOperand vgre_dnn::fused(cudnnFusedOpsVariantParamPack_t p) {
     return p ? PointersOperand{p->ptr, kPointers} : PointersOperand{nullptr, 0};
 }
@@ -403,6 +406,7 @@ cudnnStatus_t cudnnMakeFusedOpsPlan(cudnnHandle_t handle, cudnnFusedOpsPlan_t pl
 }
 cudnnStatus_t cudnnFusedOpsExecute(cudnnHandle_t handle, const cudnnFusedOpsPlan_t plan, cudnnFusedOpsVariantParamPack_t varPack)
 {
+  VGRE_DNN_CALL(cudnnFusedOpsExecute, handle, plan, varPack);
   VGRE_DNN_OPERANDS(vgre_dnn::fused(varPack));
     if (!handle || !plan || !varPack || !plan->made || plan->ops != varPack->ops) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     for (const auto& p : pointerOf()) {   // every pointer the plan was made for, aligned as it says

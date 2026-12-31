@@ -6,6 +6,7 @@
 // Workspaces are accepted and not used (the engine allocates what it needs on the host).
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/api/cusolver_shim.h"
 #include "la_eig.h"
 
@@ -33,6 +34,18 @@ struct vgreJacobiParams {
 };
 struct syevjInfo : vgreJacobiParams {};
 struct gesvdjInfo : vgreJacobiParams {};
+
+VGRE_COPIED_ARGUMENT(cusolverDnContext);
+VGRE_SHARED_ARGUMENT(syevjInfo);   // the call's report goes there
+VGRE_SHARED_ARGUMENT(gesvdjInfo);
+VGRE_SHARED_ARGUMENT(cusolverDnParams);
+VGRE_SHARED_ARGUMENT(cusolverDnIRSParams);
+VGRE_SHARED_ARGUMENT(cusolverDnIRSInfos);
+inline size_t vgre_dn_valueBytes(int type) { return type == CUDA_R_64F ? 8 : 4; }
+#ifndef VGRE_SOLVER_CALL   // the place of a call on its handle's stream (vgre/api/library_call.h)
+#define VGRE_SOLVER_CALL(function, handle, ...)                                                           \
+    VGRE_LIBRARY_CALL(handle ? handle->stream : nullptr, CUSOLVER_STATUS_INTERNAL_ERROR, function, handle, __VA_ARGS__)
+#endif
 
 namespace vgre_dn {
 using vgre_la::idx;

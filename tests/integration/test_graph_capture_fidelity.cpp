@@ -53,12 +53,19 @@ int main() {
     cuda.memsetAsync(d_buf, V, N, stream);                                   // node 1: memset
     cuda.memcpyAsync(d_out, d_buf, N, cudaMemcpyDeviceToDevice, stream);     // node 2: dep memcpy
 
-    // (1) The memset must be DEFERRED (recorded), not executed during capture.
+    // (1) The memset must be DEFERRED (recorded), not executed during capture. A synchronous
+    // copy would follow the capturing stream, so the program can only look once it ended.
+    cuda.streamEndCapture(stream, &graph);
     cuda.memcpy(host.data(), d_buf, N, cudaMemcpyDeviceToHost);
     check("memsetAsync on a capturing stream is deferred (recorded, not executed)",
           allEqual(host, 0x00));
 
-    cuda.streamEndCapture(stream, &graph);
+    cudaGraph_t spoiled{};
+    cuda.streamBeginCapture(stream);
+    const auto refused = cuda.memcpy(host.data(), d_buf, N, cudaMemcpyDeviceToHost);
+    const auto ended = cuda.streamEndCapture(stream, &spoiled);
+    check("a synchronous copy during a capture is refused and invalidates it",
+          refused == cudaErrorStreamCaptureImplicit && ended == cudaErrorStreamCaptureInvalidated);
 
     cudaGraphExec_t exec;
     cuda.graphInstantiate(&exec, graph);

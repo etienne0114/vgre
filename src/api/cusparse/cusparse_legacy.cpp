@@ -5,14 +5,20 @@
 extern "C" {
 
 cusparseStatus_t cusparseCbsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, cuComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseCbsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, blockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::bsr2csr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseCbsric02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsric02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsric02<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCbsric02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pInputBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsric02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pInputBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pInputBuffer);
     return vgre_spl::bsric02_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pInputBuffer));
 }
@@ -25,10 +31,14 @@ cusparseStatus_t cusparseCbsric02_bufferSizeExt(cusparseHandle_t handle, cuspars
     return vgre_spl::bsric02_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCbsrilu02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrilu02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCbsrilu02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrilu02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -41,18 +51,26 @@ cusparseStatus_t cusparseCbsrilu02_bufferSizeExt(cusparseHandle_t handle, cuspar
     return vgre_spl::bsrilu02_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCbsrilu02_numericBoost(cusparseHandle_t handle, bsrilu02Info_t info, int enable_boost, double * tol, cuComplex * boost_val) {
+    VGRE_SPARSE_CALL(cusparseCbsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::bsrilu02_numericBoost<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseCbsrmm(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transB, int mb, int n, int kb, int nnzb, const cuComplex * alpha, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, const int blockSize, const cuComplex * B, const int ldb, const cuComplex * beta, cuComplex * C, int ldc) {
+    VGRE_SPARSE_CALL(cusparseCbsrmm, handle, dirA, transA, transB, mb, n, kb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockSize, B, ldb, vgre::api::number(beta), C, ldc);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, B, beta, C);
     return vgre_spl::bsrmm<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(kb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(beta), vgre_spl::sc(C), vgre_spl::sc(ldc));
 }
 cusparseStatus_t cusparseCbsrmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nb, int nnzb, const cuComplex * alpha, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cuComplex * x, const cuComplex * beta, cuComplex * y) {
+    VGRE_SPARSE_CALL(cusparseCbsrmv, handle, dirA, transA, mb, nb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, x, vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrmv<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseCbsrsm2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrsm2_analysis, handle, dirA, transA, transXY, mb, n, nnzb, descrA, bsrSortedVal,
+        bsrSortedRowPtr, bsrSortedColInd, blockSize, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrsm2_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -65,10 +83,14 @@ cusparseStatus_t cusparseCbsrsm2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsm2_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCbsrsm2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cuComplex * alpha, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, const cuComplex * B, int ldb, cuComplex * X, int ldx, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrsm2_solve, handle, dirA, transA, transXY, mb, n, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, blockSize, info, B, ldb, X, ldx, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, B, X, pBuffer);
     return vgre_spl::bsrsm2_solve<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(X), vgre_spl::sc(ldx), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCbsrsv2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrsv2_analysis, handle, dirA, transA, mb, nnzb, descrA, bsrSortedValA,
+        bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, pBuffer);
     return vgre_spl::bsrsv2_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -81,26 +103,39 @@ cusparseStatus_t cusparseCbsrsv2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsv2_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCbsrsv2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cuComplex * alpha, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, const cuComplex * f, cuComplex * x, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCbsrsv2_solve, handle, dirA, transA, mb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, f, x, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, f, x, pBuffer);
     return vgre_spl::bsrsv2_solve<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(f), vgre_spl::sc(x), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCbsrxmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int sizeOfMask, int mb, int nb, int nnzb, const cuComplex * alpha, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedMaskPtrA, const int * bsrSortedRowPtrA, const int * bsrSortedEndPtrA, const int * bsrSortedColIndA, int blockDim, const cuComplex * x, const cuComplex * beta, cuComplex * y) {
+    VGRE_SPARSE_CALL(cusparseCbsrxmv, handle, dirA, transA, sizeOfMask, mb, nb, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, blockDim, x,
+        vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrxmv<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(sizeOfMask), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedMaskPtrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedEndPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseCcsr2bsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, cuComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseCcsr2bsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        blockDim, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     return vgre_spl::csr2bsr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC));
 }
 cusparseStatus_t cusparseCcsr2csr_compress(cusparseHandle_t handle, int m, int n, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedColIndA, const int * csrSortedRowPtrA, int nnzA, const int * nnzPerRow, cuComplex * csrSortedValC, int * csrSortedColIndC, int * csrSortedRowPtrC, cuComplex tol) {
+    VGRE_SPARSE_CALL(cusparseCcsr2csr_compress, handle, m, n, descrA, csrSortedValA, csrSortedColIndA,
+        csrSortedRowPtrA, nnzA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedColIndA, csrSortedRowPtrA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC);
     return vgre_spl::csr2csr_compress<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseCcsr2csru(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, cuComplex * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsr2csru, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csr2csru<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCcsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrC, cuComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDim, int colBlockDim, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsr2gebsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, rowBlockDim, colBlockDim,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::csr2gebsr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBuffer));
 }
@@ -113,10 +148,15 @@ cusparseStatus_t cusparseCcsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cuspa
     return vgre_spl::csr2gebsr_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCcsrcolor(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const float * fractionToColor, int * ncolors, int * coloring, int * reordering, const cusparseColorInfo_t info) {
+    VGRE_SPARSE_CALL(cusparseCcsrcolor, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        vgre::api::number(fractionToColor), ncolors, coloring, reordering, info);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, fractionToColor, ncolors, coloring, reordering);
     return vgre_spl::csrcolor<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(fractionToColor), vgre_spl::sc(ncolors), vgre_spl::sc(coloring), vgre_spl::sc(reordering), vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseCcsrgeam2(cusparseHandle_t handle, int m, int n, const cuComplex * alpha, const cusparseMatDescr_t descrA, int nnzA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cuComplex * beta, const cusparseMatDescr_t descrB, int nnzB, const cuComplex * csrSortedValB, const int * csrSortedRowPtrB, const int * csrSortedColIndB, const cusparseMatDescr_t descrC, cuComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsrgeam2, handle, m, n, vgre::api::number(alpha), descrA, nnzA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, vgre::api::number(beta), descrB, nnzB, csrSortedValB, csrSortedRowPtrB,
+        csrSortedColIndB, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(alpha, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, beta, csrSortedValB, csrSortedRowPtrB, csrSortedColIndB, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::csrgeam2<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
@@ -125,10 +165,14 @@ cusparseStatus_t cusparseCcsrgeam2_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrgeam2_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseCcsric02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, cuComplex * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsric02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCcsric02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsric02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -141,10 +185,14 @@ cusparseStatus_t cusparseCcsric02_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::csric02_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCcsrilu02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, cuComplex * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsrilu02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCcsrilu02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsrilu02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02_analysis<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -157,10 +205,13 @@ cusparseStatus_t cusparseCcsrilu02_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrilu02_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCcsrilu02_numericBoost(cusparseHandle_t handle, csrilu02Info_t info, int enable_boost, double * tol, cuComplex * boost_val) {
+    VGRE_SPARSE_CALL(cusparseCcsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::csrilu02_numericBoost<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseCcsru2csr(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, cuComplex * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCcsru2csr, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csru2csr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -169,10 +220,14 @@ cusparseStatus_t cusparseCcsru2csr_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csru2csr_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseCgebsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDim, int colBlockDim, const cusparseMatDescr_t descrC, cuComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseCgebsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDim, colBlockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::gebsr2csr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseCgebsr2gebsc(cusparseHandle_t handle, int mb, int nb, int nnzb, const cuComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int rowBlockDim, int colBlockDim, cuComplex * bscVal, int * bscRowInd, int * bscColPtr, cusparseAction_t copyValues, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgebsr2gebsc, handle, mb, nb, nnzb, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd,
+        rowBlockDim, colBlockDim, bscVal, bscRowInd, bscColPtr, copyValues, idxBase, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, bscVal, bscRowInd, bscColPtr, pBuffer);
     return vgre_spl::gebsr2gebsc<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(bscVal), vgre_spl::sc(bscRowInd), vgre_spl::sc(bscColPtr), vgre_spl::sc(copyValues), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -185,6 +240,9 @@ cusparseStatus_t cusparseCgebsr2gebsc_bufferSizeExt(cusparseHandle_t handle, int
     return vgre_spl::gebsr2gebsc_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCgebsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, int nnzb, const cusparseMatDescr_t descrA, const cuComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDimA, int colBlockDimA, const cusparseMatDescr_t descrC, cuComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDimC, int colBlockDimC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgebsr2gebsr, handle, dirA, mb, nb, nnzb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDimA, colBlockDimA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC,
+        rowBlockDimC, colBlockDimC, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::gebsr2gebsr<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBuffer));
 }
@@ -197,6 +255,8 @@ cusparseStatus_t cusparseCgebsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cus
     return vgre_spl::gebsr2gebsr_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCgemvi(cusparseHandle_t handle, cusparseOperation_t transA, int m, int n, const cuComplex * alpha, const cuComplex * A, int lda, int nnz, const cuComplex * xVal, const int * xInd, const cuComplex * beta, cuComplex * y, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgemvi, handle, transA, m, n, vgre::api::number(alpha), A, lda, nnz, xVal, xInd,
+        vgre::api::number(beta), y, idxBase, pBuffer);
     VGRE_HOST_ARGS(alpha, A, xVal, xInd, beta, y, pBuffer);
     return vgre_spl::gemvi<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnz), vgre_spl::sc(xVal), vgre_spl::sc(xInd), vgre_spl::sc(beta), vgre_spl::sc(y), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -205,6 +265,7 @@ cusparseStatus_t cusparseCgemvi_bufferSize(cusparseHandle_t handle, cusparseOper
     return vgre_spl::gemvi_bufferSize<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseCgpsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, cuComplex * ds, cuComplex * dl, cuComplex * d, cuComplex * du, cuComplex * dw, cuComplex * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgpsvInterleavedBatch, handle, algo, m, ds, dl, d, du, dw, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(ds, dl, d, du, dw, x, pBuffer);
     return vgre_spl::gpsvInterleavedBatch<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -213,10 +274,12 @@ cusparseStatus_t cusparseCgpsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gpsvInterleavedBatch_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseCgtsv2(cusparseHandle_t handle, int m, int n, const cuComplex * dl, const cuComplex * d, const cuComplex * du, cuComplex * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgtsv2, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseCgtsv2StridedBatch(cusparseHandle_t handle, int m, const cuComplex * dl, const cuComplex * d, const cuComplex * du, cuComplex * x, int batchCount, int batchStride, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgtsv2StridedBatch, handle, m, dl, d, du, x, batchCount, batchStride, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsv2StridedBatch<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(batchStride), vgre_spl::sc(pBuffer));
 }
@@ -229,6 +292,7 @@ cusparseStatus_t cusparseCgtsv2_bufferSizeExt(cusparseHandle_t handle, int m, in
     return vgre_spl::gtsv2_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseCgtsv2_nopivot(cusparseHandle_t handle, int m, int n, const cuComplex * dl, const cuComplex * d, const cuComplex * du, cuComplex * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgtsv2_nopivot, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2_nopivot<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
@@ -237,6 +301,7 @@ cusparseStatus_t cusparseCgtsv2_nopivot_bufferSizeExt(cusparseHandle_t handle, i
     return vgre_spl::gtsv2_nopivot_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseCgtsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, cuComplex * dl, cuComplex * d, cuComplex * du, cuComplex * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseCgtsvInterleavedBatch, handle, algo, m, dl, d, du, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsvInterleavedBatch<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -245,10 +310,12 @@ cusparseStatus_t cusparseCgtsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gtsvInterleavedBatch_bufferSizeExt<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseCnnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuComplex * A, int lda, int * nnzPerRowCol, int * nnzTotalDevHostPtr) {
+    VGRE_SPARSE_CALL(cusparseCnnz, handle, dirA, m, n, descrA, A, lda, nnzPerRowCol, nnzTotalDevHostPtr);
     VGRE_HOST_ARGS(A, nnzPerRowCol, nnzTotalDevHostPtr);
     return vgre_spl::nnz<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnzPerRowCol), vgre_spl::sc(nnzTotalDevHostPtr));
 }
 cusparseStatus_t cusparseCnnz_compress(cusparseHandle_t handle, int m, const cusparseMatDescr_t descr, const cuComplex * csrSortedValA, const int * csrSortedRowPtrA, int * nnzPerRow, int * nnzC, cuComplex tol) {
+    VGRE_SPARSE_CALL(cusparseCnnz_compress, handle, m, descr, csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC);
     return vgre_spl::nnz_compress<vgre_spl::cf>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(descr), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(nnzC), vgre_spl::sc(tol));
 }
@@ -285,6 +352,7 @@ cusparseStatus_t cusparseCreateCsru2csrInfo(csru2csrInfo_t * info) {
     return vgre_spl::CreateCsru2csrInfo(vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseCreateIdentityPermutation(cusparseHandle_t handle, int n, int * p) {
+    VGRE_SPARSE_CALL(cusparseCreateIdentityPermutation, handle, n, p);
     VGRE_HOST_ARGS(p);
     return vgre_spl::CreateIdentityPermutation(vgre_spl::sc(handle), vgre_spl::sc(n), vgre_spl::sc(p));
 }
@@ -293,14 +361,20 @@ cusparseStatus_t cusparseCreatePruneInfo(pruneInfo_t * info) {
     return vgre_spl::CreatePruneInfo(vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseDbsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, double * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseDbsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, blockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::bsr2csr<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseDbsric02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsric02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsric02<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDbsric02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, const double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pInputBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsric02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pInputBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pInputBuffer);
     return vgre_spl::bsric02_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pInputBuffer));
 }
@@ -313,10 +387,14 @@ cusparseStatus_t cusparseDbsric02_bufferSizeExt(cusparseHandle_t handle, cuspars
     return vgre_spl::bsric02_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDbsrilu02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrilu02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDbsrilu02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrilu02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -329,18 +407,26 @@ cusparseStatus_t cusparseDbsrilu02_bufferSizeExt(cusparseHandle_t handle, cuspar
     return vgre_spl::bsrilu02_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDbsrilu02_numericBoost(cusparseHandle_t handle, bsrilu02Info_t info, int enable_boost, double * tol, double * boost_val) {
+    VGRE_SPARSE_CALL(cusparseDbsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::bsrilu02_numericBoost<double>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseDbsrmm(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transB, int mb, int n, int kb, int nnzb, const double * alpha, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, const int blockSize, const double * B, const int ldb, const double * beta, double * C, int ldc) {
+    VGRE_SPARSE_CALL(cusparseDbsrmm, handle, dirA, transA, transB, mb, n, kb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockSize, B, ldb, vgre::api::number(beta), C, ldc);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, B, beta, C);
     return vgre_spl::bsrmm<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(kb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(beta), vgre_spl::sc(C), vgre_spl::sc(ldc));
 }
 cusparseStatus_t cusparseDbsrmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nb, int nnzb, const double * alpha, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const double * x, const double * beta, double * y) {
+    VGRE_SPARSE_CALL(cusparseDbsrmv, handle, dirA, transA, mb, nb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, x, vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrmv<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseDbsrsm2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cusparseMatDescr_t descrA, const double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrsm2_analysis, handle, dirA, transA, transXY, mb, n, nnzb, descrA, bsrSortedVal,
+        bsrSortedRowPtr, bsrSortedColInd, blockSize, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrsm2_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -353,10 +439,14 @@ cusparseStatus_t cusparseDbsrsm2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsm2_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDbsrsm2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const double * alpha, const cusparseMatDescr_t descrA, const double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, const double * B, int ldb, double * X, int ldx, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrsm2_solve, handle, dirA, transA, transXY, mb, n, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, blockSize, info, B, ldb, X, ldx, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, B, X, pBuffer);
     return vgre_spl::bsrsm2_solve<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(X), vgre_spl::sc(ldx), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDbsrsv2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrsv2_analysis, handle, dirA, transA, mb, nnzb, descrA, bsrSortedValA,
+        bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, pBuffer);
     return vgre_spl::bsrsv2_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -369,26 +459,39 @@ cusparseStatus_t cusparseDbsrsv2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsv2_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDbsrsv2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const double * alpha, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, const double * f, double * x, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDbsrsv2_solve, handle, dirA, transA, mb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, f, x, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, f, x, pBuffer);
     return vgre_spl::bsrsv2_solve<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(f), vgre_spl::sc(x), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDbsrxmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int sizeOfMask, int mb, int nb, int nnzb, const double * alpha, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedMaskPtrA, const int * bsrSortedRowPtrA, const int * bsrSortedEndPtrA, const int * bsrSortedColIndA, int blockDim, const double * x, const double * beta, double * y) {
+    VGRE_SPARSE_CALL(cusparseDbsrxmv, handle, dirA, transA, sizeOfMask, mb, nb, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, blockDim, x,
+        vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrxmv<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(sizeOfMask), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedMaskPtrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedEndPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseDcsr2bsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, double * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseDcsr2bsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        blockDim, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     return vgre_spl::csr2bsr<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC));
 }
 cusparseStatus_t cusparseDcsr2csr_compress(cusparseHandle_t handle, int m, int n, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedColIndA, const int * csrSortedRowPtrA, int nnzA, const int * nnzPerRow, double * csrSortedValC, int * csrSortedColIndC, int * csrSortedRowPtrC, double tol) {
+    VGRE_SPARSE_CALL(cusparseDcsr2csr_compress, handle, m, n, descrA, csrSortedValA, csrSortedColIndA,
+        csrSortedRowPtrA, nnzA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedColIndA, csrSortedRowPtrA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC);
     return vgre_spl::csr2csr_compress<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseDcsr2csru(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, double * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsr2csru, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csr2csru<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDcsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrC, double * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDim, int colBlockDim, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsr2gebsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, rowBlockDim, colBlockDim,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::csr2gebsr<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBuffer));
 }
@@ -401,10 +504,15 @@ cusparseStatus_t cusparseDcsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cuspa
     return vgre_spl::csr2gebsr_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDcsrcolor(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const double * fractionToColor, int * ncolors, int * coloring, int * reordering, const cusparseColorInfo_t info) {
+    VGRE_SPARSE_CALL(cusparseDcsrcolor, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        vgre::api::number(fractionToColor), ncolors, coloring, reordering, info);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, fractionToColor, ncolors, coloring, reordering);
     return vgre_spl::csrcolor<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(fractionToColor), vgre_spl::sc(ncolors), vgre_spl::sc(coloring), vgre_spl::sc(reordering), vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseDcsrgeam2(cusparseHandle_t handle, int m, int n, const double * alpha, const cusparseMatDescr_t descrA, int nnzA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const double * beta, const cusparseMatDescr_t descrB, int nnzB, const double * csrSortedValB, const int * csrSortedRowPtrB, const int * csrSortedColIndB, const cusparseMatDescr_t descrC, double * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsrgeam2, handle, m, n, vgre::api::number(alpha), descrA, nnzA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, vgre::api::number(beta), descrB, nnzB, csrSortedValB, csrSortedRowPtrB,
+        csrSortedColIndB, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(alpha, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, beta, csrSortedValB, csrSortedRowPtrB, csrSortedColIndB, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::csrgeam2<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
@@ -413,10 +521,14 @@ cusparseStatus_t cusparseDcsrgeam2_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrgeam2_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDcsric02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, double * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsric02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDcsric02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsric02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -429,10 +541,14 @@ cusparseStatus_t cusparseDcsric02_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::csric02_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDcsrilu02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, double * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsrilu02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDcsrilu02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsrilu02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02_analysis<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -445,10 +561,13 @@ cusparseStatus_t cusparseDcsrilu02_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrilu02_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDcsrilu02_numericBoost(cusparseHandle_t handle, csrilu02Info_t info, int enable_boost, double * tol, double * boost_val) {
+    VGRE_SPARSE_CALL(cusparseDcsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::csrilu02_numericBoost<double>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseDcsru2csr(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, double * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDcsru2csr, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csru2csr<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -493,10 +612,14 @@ cusparseStatus_t cusparseDestroyPruneInfo(pruneInfo_t info) {
     return vgre_spl::DestroyPruneInfo(vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseDgebsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDim, int colBlockDim, const cusparseMatDescr_t descrC, double * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseDgebsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDim, colBlockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::gebsr2csr<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseDgebsr2gebsc(cusparseHandle_t handle, int mb, int nb, int nnzb, const double * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int rowBlockDim, int colBlockDim, double * bscVal, int * bscRowInd, int * bscColPtr, cusparseAction_t copyValues, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgebsr2gebsc, handle, mb, nb, nnzb, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd,
+        rowBlockDim, colBlockDim, bscVal, bscRowInd, bscColPtr, copyValues, idxBase, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, bscVal, bscRowInd, bscColPtr, pBuffer);
     return vgre_spl::gebsr2gebsc<double>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(bscVal), vgre_spl::sc(bscRowInd), vgre_spl::sc(bscColPtr), vgre_spl::sc(copyValues), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -509,6 +632,9 @@ cusparseStatus_t cusparseDgebsr2gebsc_bufferSizeExt(cusparseHandle_t handle, int
     return vgre_spl::gebsr2gebsc_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDgebsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, int nnzb, const cusparseMatDescr_t descrA, const double * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDimA, int colBlockDimA, const cusparseMatDescr_t descrC, double * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDimC, int colBlockDimC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgebsr2gebsr, handle, dirA, mb, nb, nnzb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDimA, colBlockDimA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC,
+        rowBlockDimC, colBlockDimC, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::gebsr2gebsr<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBuffer));
 }
@@ -521,6 +647,8 @@ cusparseStatus_t cusparseDgebsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cus
     return vgre_spl::gebsr2gebsr_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDgemvi(cusparseHandle_t handle, cusparseOperation_t transA, int m, int n, const double * alpha, const double * A, int lda, int nnz, const double * xVal, const int * xInd, const double * beta, double * y, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgemvi, handle, transA, m, n, vgre::api::number(alpha), A, lda, nnz, xVal, xInd,
+        vgre::api::number(beta), y, idxBase, pBuffer);
     VGRE_HOST_ARGS(alpha, A, xVal, xInd, beta, y, pBuffer);
     return vgre_spl::gemvi<double>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnz), vgre_spl::sc(xVal), vgre_spl::sc(xInd), vgre_spl::sc(beta), vgre_spl::sc(y), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -529,6 +657,7 @@ cusparseStatus_t cusparseDgemvi_bufferSize(cusparseHandle_t handle, cusparseOper
     return vgre_spl::gemvi_bufferSize<double>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseDgpsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, double * ds, double * dl, double * d, double * du, double * dw, double * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgpsvInterleavedBatch, handle, algo, m, ds, dl, d, du, dw, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(ds, dl, d, du, dw, x, pBuffer);
     return vgre_spl::gpsvInterleavedBatch<double>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -537,10 +666,12 @@ cusparseStatus_t cusparseDgpsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gpsvInterleavedBatch_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDgtsv2(cusparseHandle_t handle, int m, int n, const double * dl, const double * d, const double * du, double * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgtsv2, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDgtsv2StridedBatch(cusparseHandle_t handle, int m, const double * dl, const double * d, const double * du, double * x, int batchCount, int batchStride, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgtsv2StridedBatch, handle, m, dl, d, du, x, batchCount, batchStride, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsv2StridedBatch<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(batchStride), vgre_spl::sc(pBuffer));
 }
@@ -553,6 +684,7 @@ cusparseStatus_t cusparseDgtsv2_bufferSizeExt(cusparseHandle_t handle, int m, in
     return vgre_spl::gtsv2_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseDgtsv2_nopivot(cusparseHandle_t handle, int m, int n, const double * dl, const double * d, const double * du, double * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgtsv2_nopivot, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2_nopivot<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
@@ -561,6 +693,7 @@ cusparseStatus_t cusparseDgtsv2_nopivot_bufferSizeExt(cusparseHandle_t handle, i
     return vgre_spl::gtsv2_nopivot_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseDgtsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, double * dl, double * d, double * du, double * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDgtsvInterleavedBatch, handle, algo, m, dl, d, du, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsvInterleavedBatch<double>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -569,18 +702,25 @@ cusparseStatus_t cusparseDgtsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gtsvInterleavedBatch_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDnnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const double * A, int lda, int * nnzPerRowCol, int * nnzTotalDevHostPtr) {
+    VGRE_SPARSE_CALL(cusparseDnnz, handle, dirA, m, n, descrA, A, lda, nnzPerRowCol, nnzTotalDevHostPtr);
     VGRE_HOST_ARGS(A, nnzPerRowCol, nnzTotalDevHostPtr);
     return vgre_spl::nnz<double>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnzPerRowCol), vgre_spl::sc(nnzTotalDevHostPtr));
 }
 cusparseStatus_t cusparseDnnz_compress(cusparseHandle_t handle, int m, const cusparseMatDescr_t descr, const double * csrSortedValA, const int * csrSortedRowPtrA, int * nnzPerRow, int * nnzC, double tol) {
+    VGRE_SPARSE_CALL(cusparseDnnz_compress, handle, m, descr, csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC);
     return vgre_spl::nnz_compress<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(descr), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(nnzC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseDpruneCsr2csr(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const double * threshold, const cusparseMatDescr_t descrC, double * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneCsr2csr, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csr<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDpruneCsr2csrByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, double * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneCsr2csrByPercentage, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, percentage, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csrByPercentage<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -589,10 +729,14 @@ cusparseStatus_t cusparseDpruneCsr2csrByPercentage_bufferSizeExt(cusparseHandle_
     return vgre_spl::pruneCsr2csrByPercentage_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDpruneCsr2csrNnz(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const double * threshold, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneCsr2csrNnz, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnz<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDpruneCsr2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const double * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneCsr2csrNnzByPercentage, handle, m, n, nnzA, descrA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, percentage, descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnzByPercentage<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -601,10 +745,14 @@ cusparseStatus_t cusparseDpruneCsr2csr_bufferSizeExt(cusparseHandle_t handle, in
     return vgre_spl::pruneCsr2csr_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDpruneDense2csr(cusparseHandle_t handle, int m, int n, const double * A, int lda, const double * threshold, const cusparseMatDescr_t descrC, double * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneDense2csr, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csr<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDpruneDense2csrByPercentage(cusparseHandle_t handle, int m, int n, const double * A, int lda, float percentage, const cusparseMatDescr_t descrC, double * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneDense2csrByPercentage, handle, m, n, A, lda, percentage, descrC, csrSortedValC,
+        csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(A, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csrByPercentage<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -613,10 +761,14 @@ cusparseStatus_t cusparseDpruneDense2csrByPercentage_bufferSizeExt(cusparseHandl
     return vgre_spl::pruneDense2csrByPercentage_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseDpruneDense2csrNnz(cusparseHandle_t handle, int m, int n, const double * A, int lda, const double * threshold, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneDense2csrNnz, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnz<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseDpruneDense2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, const double * A, int lda, float percentage, const cusparseMatDescr_t descrC, int * csrRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseDpruneDense2csrNnzByPercentage, handle, m, n, A, lda, percentage, descrC, csrRowPtrC,
+        nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(A, csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnzByPercentage<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -625,10 +777,15 @@ cusparseStatus_t cusparseDpruneDense2csr_bufferSizeExt(cusparseHandle_t handle, 
     return vgre_spl::pruneDense2csr_bufferSizeExt<double>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseHpruneCsr2csr(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const __half * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const __half * threshold, const cusparseMatDescr_t descrC, __half * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneCsr2csr, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csr<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseHpruneCsr2csrByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const __half * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, __half * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneCsr2csrByPercentage, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, percentage, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csrByPercentage<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -637,10 +794,14 @@ cusparseStatus_t cusparseHpruneCsr2csrByPercentage_bufferSizeExt(cusparseHandle_
     return vgre_spl::pruneCsr2csrByPercentage_bufferSizeExt<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseHpruneCsr2csrNnz(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const __half * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const __half * threshold, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneCsr2csrNnz, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnz<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseHpruneCsr2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const __half * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneCsr2csrNnzByPercentage, handle, m, n, nnzA, descrA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, percentage, descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnzByPercentage<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -649,10 +810,14 @@ cusparseStatus_t cusparseHpruneCsr2csr_bufferSizeExt(cusparseHandle_t handle, in
     return vgre_spl::pruneCsr2csr_bufferSizeExt<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseHpruneDense2csr(cusparseHandle_t handle, int m, int n, const __half * A, int lda, const __half * threshold, const cusparseMatDescr_t descrC, __half * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneDense2csr, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csr<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseHpruneDense2csrByPercentage(cusparseHandle_t handle, int m, int n, const __half * A, int lda, float percentage, const cusparseMatDescr_t descrC, __half * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneDense2csrByPercentage, handle, m, n, A, lda, percentage, descrC, csrSortedValC,
+        csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(A, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csrByPercentage<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -661,10 +826,14 @@ cusparseStatus_t cusparseHpruneDense2csrByPercentage_bufferSizeExt(cusparseHandl
     return vgre_spl::pruneDense2csrByPercentage_bufferSizeExt<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseHpruneDense2csrNnz(cusparseHandle_t handle, int m, int n, const __half * A, int lda, const __half * threshold, const cusparseMatDescr_t descrC, int * csrRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneDense2csrNnz, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnz<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseHpruneDense2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, const __half * A, int lda, float percentage, const cusparseMatDescr_t descrC, int * csrRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseHpruneDense2csrNnzByPercentage, handle, m, n, A, lda, percentage, descrC, csrRowPtrC,
+        nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(A, csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnzByPercentage<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -673,14 +842,20 @@ cusparseStatus_t cusparseHpruneDense2csr_bufferSizeExt(cusparseHandle_t handle, 
     return vgre_spl::pruneDense2csr_bufferSizeExt<__half>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSbsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, float * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseSbsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, blockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::bsr2csr<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseSbsric02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsric02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsric02<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSbsric02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, const float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pInputBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsric02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pInputBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pInputBuffer);
     return vgre_spl::bsric02_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pInputBuffer));
 }
@@ -693,10 +868,14 @@ cusparseStatus_t cusparseSbsric02_bufferSizeExt(cusparseHandle_t handle, cuspars
     return vgre_spl::bsric02_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSbsrilu02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrilu02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSbsrilu02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrilu02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -709,18 +888,26 @@ cusparseStatus_t cusparseSbsrilu02_bufferSizeExt(cusparseHandle_t handle, cuspar
     return vgre_spl::bsrilu02_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSbsrilu02_numericBoost(cusparseHandle_t handle, bsrilu02Info_t info, int enable_boost, double * tol, float * boost_val) {
+    VGRE_SPARSE_CALL(cusparseSbsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::bsrilu02_numericBoost<float>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseSbsrmm(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transB, int mb, int n, int kb, int nnzb, const float * alpha, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, const int blockSize, const float * B, const int ldb, const float * beta, float * C, int ldc) {
+    VGRE_SPARSE_CALL(cusparseSbsrmm, handle, dirA, transA, transB, mb, n, kb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockSize, B, ldb, vgre::api::number(beta), C, ldc);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, B, beta, C);
     return vgre_spl::bsrmm<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(kb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(beta), vgre_spl::sc(C), vgre_spl::sc(ldc));
 }
 cusparseStatus_t cusparseSbsrmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nb, int nnzb, const float * alpha, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const float * x, const float * beta, float * y) {
+    VGRE_SPARSE_CALL(cusparseSbsrmv, handle, dirA, transA, mb, nb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, x, vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrmv<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseSbsrsm2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cusparseMatDescr_t descrA, const float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrsm2_analysis, handle, dirA, transA, transXY, mb, n, nnzb, descrA, bsrSortedVal,
+        bsrSortedRowPtr, bsrSortedColInd, blockSize, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrsm2_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -733,10 +920,14 @@ cusparseStatus_t cusparseSbsrsm2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsm2_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSbsrsm2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const float * alpha, const cusparseMatDescr_t descrA, const float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, const float * B, int ldb, float * X, int ldx, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrsm2_solve, handle, dirA, transA, transXY, mb, n, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, blockSize, info, B, ldb, X, ldx, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, B, X, pBuffer);
     return vgre_spl::bsrsm2_solve<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(X), vgre_spl::sc(ldx), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSbsrsv2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrsv2_analysis, handle, dirA, transA, mb, nnzb, descrA, bsrSortedValA,
+        bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, pBuffer);
     return vgre_spl::bsrsv2_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -749,26 +940,39 @@ cusparseStatus_t cusparseSbsrsv2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsv2_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSbsrsv2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const float * alpha, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, const float * f, float * x, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSbsrsv2_solve, handle, dirA, transA, mb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, f, x, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, f, x, pBuffer);
     return vgre_spl::bsrsv2_solve<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(f), vgre_spl::sc(x), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSbsrxmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int sizeOfMask, int mb, int nb, int nnzb, const float * alpha, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedMaskPtrA, const int * bsrSortedRowPtrA, const int * bsrSortedEndPtrA, const int * bsrSortedColIndA, int blockDim, const float * x, const float * beta, float * y) {
+    VGRE_SPARSE_CALL(cusparseSbsrxmv, handle, dirA, transA, sizeOfMask, mb, nb, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, blockDim, x,
+        vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrxmv<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(sizeOfMask), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedMaskPtrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedEndPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseScsr2bsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, float * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseScsr2bsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        blockDim, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     return vgre_spl::csr2bsr<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC));
 }
 cusparseStatus_t cusparseScsr2csr_compress(cusparseHandle_t handle, int m, int n, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedColIndA, const int * csrSortedRowPtrA, int nnzA, const int * nnzPerRow, float * csrSortedValC, int * csrSortedColIndC, int * csrSortedRowPtrC, float tol) {
+    VGRE_SPARSE_CALL(cusparseScsr2csr_compress, handle, m, n, descrA, csrSortedValA, csrSortedColIndA,
+        csrSortedRowPtrA, nnzA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedColIndA, csrSortedRowPtrA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC);
     return vgre_spl::csr2csr_compress<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseScsr2csru(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, float * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsr2csru, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csr2csru<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseScsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrC, float * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDim, int colBlockDim, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsr2gebsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, rowBlockDim, colBlockDim,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::csr2gebsr<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBuffer));
 }
@@ -781,10 +985,15 @@ cusparseStatus_t cusparseScsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cuspa
     return vgre_spl::csr2gebsr_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseScsrcolor(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const float * fractionToColor, int * ncolors, int * coloring, int * reordering, const cusparseColorInfo_t info) {
+    VGRE_SPARSE_CALL(cusparseScsrcolor, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        vgre::api::number(fractionToColor), ncolors, coloring, reordering, info);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, fractionToColor, ncolors, coloring, reordering);
     return vgre_spl::csrcolor<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(fractionToColor), vgre_spl::sc(ncolors), vgre_spl::sc(coloring), vgre_spl::sc(reordering), vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseScsrgeam2(cusparseHandle_t handle, int m, int n, const float * alpha, const cusparseMatDescr_t descrA, int nnzA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const float * beta, const cusparseMatDescr_t descrB, int nnzB, const float * csrSortedValB, const int * csrSortedRowPtrB, const int * csrSortedColIndB, const cusparseMatDescr_t descrC, float * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsrgeam2, handle, m, n, vgre::api::number(alpha), descrA, nnzA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, vgre::api::number(beta), descrB, nnzB, csrSortedValB, csrSortedRowPtrB,
+        csrSortedColIndB, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(alpha, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, beta, csrSortedValB, csrSortedRowPtrB, csrSortedColIndB, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::csrgeam2<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
@@ -793,10 +1002,14 @@ cusparseStatus_t cusparseScsrgeam2_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrgeam2_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseScsric02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, float * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsric02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseScsric02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsric02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -809,10 +1022,14 @@ cusparseStatus_t cusparseScsric02_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::csric02_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseScsrilu02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, float * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsrilu02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseScsrilu02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsrilu02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02_analysis<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -825,10 +1042,13 @@ cusparseStatus_t cusparseScsrilu02_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrilu02_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseScsrilu02_numericBoost(cusparseHandle_t handle, csrilu02Info_t info, int enable_boost, double * tol, float * boost_val) {
+    VGRE_SPARSE_CALL(cusparseScsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::csrilu02_numericBoost<float>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseScsru2csr(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, float * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseScsru2csr, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csru2csr<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -837,10 +1057,14 @@ cusparseStatus_t cusparseScsru2csr_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csru2csr_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSgebsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDim, int colBlockDim, const cusparseMatDescr_t descrC, float * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseSgebsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDim, colBlockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::gebsr2csr<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseSgebsr2gebsc(cusparseHandle_t handle, int mb, int nb, int nnzb, const float * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int rowBlockDim, int colBlockDim, float * bscVal, int * bscRowInd, int * bscColPtr, cusparseAction_t copyValues, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgebsr2gebsc, handle, mb, nb, nnzb, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd,
+        rowBlockDim, colBlockDim, bscVal, bscRowInd, bscColPtr, copyValues, idxBase, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, bscVal, bscRowInd, bscColPtr, pBuffer);
     return vgre_spl::gebsr2gebsc<float>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(bscVal), vgre_spl::sc(bscRowInd), vgre_spl::sc(bscColPtr), vgre_spl::sc(copyValues), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -853,6 +1077,9 @@ cusparseStatus_t cusparseSgebsr2gebsc_bufferSizeExt(cusparseHandle_t handle, int
     return vgre_spl::gebsr2gebsc_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSgebsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, int nnzb, const cusparseMatDescr_t descrA, const float * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDimA, int colBlockDimA, const cusparseMatDescr_t descrC, float * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDimC, int colBlockDimC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgebsr2gebsr, handle, dirA, mb, nb, nnzb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDimA, colBlockDimA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC,
+        rowBlockDimC, colBlockDimC, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::gebsr2gebsr<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBuffer));
 }
@@ -865,6 +1092,8 @@ cusparseStatus_t cusparseSgebsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cus
     return vgre_spl::gebsr2gebsr_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSgemvi(cusparseHandle_t handle, cusparseOperation_t transA, int m, int n, const float * alpha, const float * A, int lda, int nnz, const float * xVal, const int * xInd, const float * beta, float * y, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgemvi, handle, transA, m, n, vgre::api::number(alpha), A, lda, nnz, xVal, xInd,
+        vgre::api::number(beta), y, idxBase, pBuffer);
     VGRE_HOST_ARGS(alpha, A, xVal, xInd, beta, y, pBuffer);
     return vgre_spl::gemvi<float>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnz), vgre_spl::sc(xVal), vgre_spl::sc(xInd), vgre_spl::sc(beta), vgre_spl::sc(y), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -873,6 +1102,7 @@ cusparseStatus_t cusparseSgemvi_bufferSize(cusparseHandle_t handle, cusparseOper
     return vgre_spl::gemvi_bufferSize<float>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseSgpsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, float * ds, float * dl, float * d, float * du, float * dw, float * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgpsvInterleavedBatch, handle, algo, m, ds, dl, d, du, dw, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(ds, dl, d, du, dw, x, pBuffer);
     return vgre_spl::gpsvInterleavedBatch<float>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -881,10 +1111,12 @@ cusparseStatus_t cusparseSgpsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gpsvInterleavedBatch_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSgtsv2(cusparseHandle_t handle, int m, int n, const float * dl, const float * d, const float * du, float * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgtsv2, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSgtsv2StridedBatch(cusparseHandle_t handle, int m, const float * dl, const float * d, const float * du, float * x, int batchCount, int batchStride, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgtsv2StridedBatch, handle, m, dl, d, du, x, batchCount, batchStride, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsv2StridedBatch<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(batchStride), vgre_spl::sc(pBuffer));
 }
@@ -897,6 +1129,7 @@ cusparseStatus_t cusparseSgtsv2_bufferSizeExt(cusparseHandle_t handle, int m, in
     return vgre_spl::gtsv2_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseSgtsv2_nopivot(cusparseHandle_t handle, int m, int n, const float * dl, const float * d, const float * du, float * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgtsv2_nopivot, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2_nopivot<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
@@ -905,6 +1138,7 @@ cusparseStatus_t cusparseSgtsv2_nopivot_bufferSizeExt(cusparseHandle_t handle, i
     return vgre_spl::gtsv2_nopivot_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseSgtsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, float * dl, float * d, float * du, float * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSgtsvInterleavedBatch, handle, algo, m, dl, d, du, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsvInterleavedBatch<float>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -913,18 +1147,25 @@ cusparseStatus_t cusparseSgtsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gtsvInterleavedBatch_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSnnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const float * A, int lda, int * nnzPerRowCol, int * nnzTotalDevHostPtr) {
+    VGRE_SPARSE_CALL(cusparseSnnz, handle, dirA, m, n, descrA, A, lda, nnzPerRowCol, nnzTotalDevHostPtr);
     VGRE_HOST_ARGS(A, nnzPerRowCol, nnzTotalDevHostPtr);
     return vgre_spl::nnz<float>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnzPerRowCol), vgre_spl::sc(nnzTotalDevHostPtr));
 }
 cusparseStatus_t cusparseSnnz_compress(cusparseHandle_t handle, int m, const cusparseMatDescr_t descr, const float * csrSortedValA, const int * csrSortedRowPtrA, int * nnzPerRow, int * nnzC, float tol) {
+    VGRE_SPARSE_CALL(cusparseSnnz_compress, handle, m, descr, csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC);
     return vgre_spl::nnz_compress<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(descr), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(nnzC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseSpruneCsr2csr(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const float * threshold, const cusparseMatDescr_t descrC, float * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneCsr2csr, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csr<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSpruneCsr2csrByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, float * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneCsr2csrByPercentage, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, percentage, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneCsr2csrByPercentage<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -933,10 +1174,14 @@ cusparseStatus_t cusparseSpruneCsr2csrByPercentage_bufferSizeExt(cusparseHandle_
     return vgre_spl::pruneCsr2csrByPercentage_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSpruneCsr2csrNnz(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const float * threshold, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneCsr2csrNnz, handle, m, n, nnzA, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, vgre::api::number(threshold), descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, threshold, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnz<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSpruneCsr2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, int nnzA, const cusparseMatDescr_t descrA, const float * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, float percentage, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneCsr2csrNnzByPercentage, handle, m, n, nnzA, descrA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, percentage, descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, csrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneCsr2csrNnzByPercentage<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -945,10 +1190,14 @@ cusparseStatus_t cusparseSpruneCsr2csr_bufferSizeExt(cusparseHandle_t handle, in
     return vgre_spl::pruneCsr2csr_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnzA), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSpruneDense2csr(cusparseHandle_t handle, int m, int n, const float * A, int lda, const float * threshold, const cusparseMatDescr_t descrC, float * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneDense2csr, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csr<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSpruneDense2csrByPercentage(cusparseHandle_t handle, int m, int n, const float * A, int lda, float percentage, const cusparseMatDescr_t descrC, float * csrSortedValC, const int * csrSortedRowPtrC, int * csrSortedColIndC, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneDense2csrByPercentage, handle, m, n, A, lda, percentage, descrC, csrSortedValC,
+        csrSortedRowPtrC, csrSortedColIndC, info, pBuffer);
     VGRE_HOST_ARGS(A, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::pruneDense2csrByPercentage<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -957,10 +1206,14 @@ cusparseStatus_t cusparseSpruneDense2csrByPercentage_bufferSizeExt(cusparseHandl
     return vgre_spl::pruneDense2csrByPercentage_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseSpruneDense2csrNnz(cusparseHandle_t handle, int m, int n, const float * A, int lda, const float * threshold, const cusparseMatDescr_t descrC, int * csrRowPtrC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneDense2csrNnz, handle, m, n, A, lda, vgre::api::number(threshold), descrC,
+        csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(A, threshold, csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnz<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseSpruneDense2csrNnzByPercentage(cusparseHandle_t handle, int m, int n, const float * A, int lda, float percentage, const cusparseMatDescr_t descrC, int * csrRowPtrC, int * nnzTotalDevHostPtr, pruneInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseSpruneDense2csrNnzByPercentage, handle, m, n, A, lda, percentage, descrC, csrRowPtrC,
+        nnzTotalDevHostPtr, info, pBuffer);
     VGRE_HOST_ARGS(A, csrRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::pruneDense2csrNnzByPercentage<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(percentage), vgre_spl::sc(descrC), vgre_spl::sc(csrRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -969,30 +1222,37 @@ cusparseStatus_t cusparseSpruneDense2csr_bufferSizeExt(cusparseHandle_t handle, 
     return vgre_spl::pruneDense2csr_bufferSizeExt<float>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(threshold), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseXbsric02_zeroPivot(cusparseHandle_t handle, bsric02Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXbsric02_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::bsric02_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXbsrilu02_zeroPivot(cusparseHandle_t handle, bsrilu02Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXbsrilu02_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::bsrilu02_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXbsrsm2_zeroPivot(cusparseHandle_t handle, bsrsm2Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXbsrsm2_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::bsrsm2_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXbsrsv2_zeroPivot(cusparseHandle_t handle, bsrsv2Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXbsrsv2_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::bsrsv2_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXcoo2csr(cusparseHandle_t handle, const int * cooRowInd, int nnz, int m, int * csrSortedRowPtr, cusparseIndexBase_t idxBase) {
+    VGRE_SPARSE_CALL(cusparseXcoo2csr, handle, cooRowInd, nnz, m, csrSortedRowPtr, idxBase);
     VGRE_HOST_ARGS(cooRowInd, csrSortedRowPtr);
     return vgre_spl::coo2csr(vgre_spl::sc(handle), vgre_spl::sc(cooRowInd), vgre_spl::sc(nnz), vgre_spl::sc(m), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(idxBase));
 }
 cusparseStatus_t cusparseXcoosortByColumn(cusparseHandle_t handle, int m, int n, int nnz, int * cooRowsA, int * cooColsA, int * P, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXcoosortByColumn, handle, m, n, nnz, cooRowsA, cooColsA, P, pBuffer);
     VGRE_HOST_ARGS(cooRowsA, cooColsA, P, pBuffer);
     return vgre_spl::coosortByColumn(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(cooRowsA), vgre_spl::sc(cooColsA), vgre_spl::sc(P), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseXcoosortByRow(cusparseHandle_t handle, int m, int n, int nnz, int * cooRowsA, int * cooColsA, int * P, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXcoosortByRow, handle, m, n, nnz, cooRowsA, cooColsA, P, pBuffer);
     VGRE_HOST_ARGS(cooRowsA, cooColsA, P, pBuffer);
     return vgre_spl::coosortByRow(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(cooRowsA), vgre_spl::sc(cooColsA), vgre_spl::sc(P), vgre_spl::sc(pBuffer));
 }
@@ -1001,6 +1261,7 @@ cusparseStatus_t cusparseXcoosort_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::coosort_bufferSizeExt(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(cooRowsA), vgre_spl::sc(cooColsA), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseXcscsort(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, const int * cscColPtrA, int * cscRowIndA, int * P, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXcscsort, handle, m, n, nnz, descrA, cscColPtrA, cscRowIndA, P, pBuffer);
     VGRE_HOST_ARGS(cscColPtrA, cscRowIndA, P, pBuffer);
     return vgre_spl::cscsort(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(cscColPtrA), vgre_spl::sc(cscRowIndA), vgre_spl::sc(P), vgre_spl::sc(pBuffer));
 }
@@ -1009,30 +1270,40 @@ cusparseStatus_t cusparseXcscsort_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::cscsort_bufferSizeExt(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(cscColPtrA), vgre_spl::sc(cscRowIndA), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseXcsr2bsrNnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, int * bsrSortedRowPtrC, int * nnzTotalDevHostPtr) {
+    VGRE_SPARSE_CALL(cusparseXcsr2bsrNnz, handle, dirA, m, n, descrA, csrSortedRowPtrA, csrSortedColIndA, blockDim,
+        descrC, bsrSortedRowPtrC, nnzTotalDevHostPtr);
     VGRE_HOST_ARGS(csrSortedRowPtrA, csrSortedColIndA, bsrSortedRowPtrC, nnzTotalDevHostPtr);
     return vgre_spl::csr2bsrNnz(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr));
 }
 cusparseStatus_t cusparseXcsr2coo(cusparseHandle_t handle, const int * csrSortedRowPtr, int nnz, int m, int * cooRowInd, cusparseIndexBase_t idxBase) {
+    VGRE_SPARSE_CALL(cusparseXcsr2coo, handle, csrSortedRowPtr, nnz, m, cooRowInd, idxBase);
     VGRE_HOST_ARGS(csrSortedRowPtr, cooRowInd);
     return vgre_spl::csr2coo(vgre_spl::sc(handle), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(nnz), vgre_spl::sc(m), vgre_spl::sc(cooRowInd), vgre_spl::sc(idxBase));
 }
 cusparseStatus_t cusparseXcsr2gebsrNnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrC, int * bsrSortedRowPtrC, int rowBlockDim, int colBlockDim, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXcsr2gebsrNnz, handle, dirA, m, n, descrA, csrSortedRowPtrA, csrSortedColIndA, descrC,
+        bsrSortedRowPtrC, rowBlockDim, colBlockDim, nnzTotalDevHostPtr, pBuffer);
     VGRE_HOST_ARGS(csrSortedRowPtrA, csrSortedColIndA, bsrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::csr2gebsrNnz(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseXcsrgeam2Nnz(cusparseHandle_t handle, int m, int n, const cusparseMatDescr_t descrA, int nnzA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrB, int nnzB, const int * csrSortedRowPtrB, const int * csrSortedColIndB, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * nnzTotalDevHostPtr, void * workspace) {
+    VGRE_SPARSE_CALL(cusparseXcsrgeam2Nnz, handle, m, n, descrA, nnzA, csrSortedRowPtrA, csrSortedColIndA, descrB,
+        nnzB, csrSortedRowPtrB, csrSortedColIndB, descrC, csrSortedRowPtrC, nnzTotalDevHostPtr, workspace);
     VGRE_HOST_ARGS(csrSortedRowPtrA, csrSortedColIndA, csrSortedRowPtrB, csrSortedColIndB, csrSortedRowPtrC, nnzTotalDevHostPtr, workspace);
     return vgre_spl::csrgeam2Nnz(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(workspace));
 }
 cusparseStatus_t cusparseXcsric02_zeroPivot(cusparseHandle_t handle, csric02Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXcsric02_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::csric02_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXcsrilu02_zeroPivot(cusparseHandle_t handle, csrilu02Info_t info, int * position) {
+    VGRE_SPARSE_CALL(cusparseXcsrilu02_zeroPivot, handle, info, position);
     VGRE_HOST_ARGS(position);
     return vgre_spl::csrilu02_zeroPivot(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(position));
 }
 cusparseStatus_t cusparseXcsrsort(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, const int * csrRowPtrA, int * csrColIndA, int * P, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXcsrsort, handle, m, n, nnz, descrA, csrRowPtrA, csrColIndA, P, pBuffer);
     VGRE_HOST_ARGS(csrRowPtrA, csrColIndA, P, pBuffer);
     return vgre_spl::csrsort(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrRowPtrA), vgre_spl::sc(csrColIndA), vgre_spl::sc(P), vgre_spl::sc(pBuffer));
 }
@@ -1041,22 +1312,33 @@ cusparseStatus_t cusparseXcsrsort_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::csrsort_bufferSizeExt(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(csrRowPtrA), vgre_spl::sc(csrColIndA), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseXgebsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDim, int colBlockDim, const cusparseMatDescr_t descrC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseXgebsr2csr, handle, dirA, mb, nb, descrA, bsrSortedRowPtrA, bsrSortedColIndA,
+        rowBlockDim, colBlockDim, descrC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedRowPtrA, bsrSortedColIndA, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::gebsr2csr(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseXgebsr2gebsrNnz(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, int nnzb, const cusparseMatDescr_t descrA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDimA, int colBlockDimA, const cusparseMatDescr_t descrC, int * bsrSortedRowPtrC, int rowBlockDimC, int colBlockDimC, int * nnzTotalDevHostPtr, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseXgebsr2gebsrNnz, handle, dirA, mb, nb, nnzb, descrA, bsrSortedRowPtrA, bsrSortedColIndA,
+        rowBlockDimA, colBlockDimA, descrC, bsrSortedRowPtrC, rowBlockDimC, colBlockDimC, nnzTotalDevHostPtr,
+        pBuffer);
     VGRE_HOST_ARGS(bsrSortedRowPtrA, bsrSortedColIndA, bsrSortedRowPtrC, nnzTotalDevHostPtr, pBuffer);
     return vgre_spl::gebsr2gebsrNnz(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(nnzTotalDevHostPtr), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZbsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, cuDoubleComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseZbsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, blockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::bsr2csr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseZbsric02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsric02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsric02<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZbsric02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsric02Info_t info, cusparseSolvePolicy_t policy, void * pInputBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsric02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pInputBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pInputBuffer);
     return vgre_spl::bsric02_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pInputBuffer));
 }
@@ -1069,10 +1351,14 @@ cusparseStatus_t cusparseZbsric02_bufferSizeExt(cusparseHandle_t handle, cuspars
     return vgre_spl::bsric02_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZbsrilu02(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrilu02, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZbsrilu02_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nnzb, const cusparseMatDescr_t descrA, cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockDim, bsrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrilu02_analysis, handle, dirA, mb, nnzb, descrA, bsrSortedVal, bsrSortedRowPtr,
+        bsrSortedColInd, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrilu02_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -1085,18 +1371,26 @@ cusparseStatus_t cusparseZbsrilu02_bufferSizeExt(cusparseHandle_t handle, cuspar
     return vgre_spl::bsrilu02_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZbsrilu02_numericBoost(cusparseHandle_t handle, bsrilu02Info_t info, int enable_boost, double * tol, cuDoubleComplex * boost_val) {
+    VGRE_SPARSE_CALL(cusparseZbsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::bsrilu02_numericBoost<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseZbsrmm(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transB, int mb, int n, int kb, int nnzb, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, const int blockSize, const cuDoubleComplex * B, const int ldb, const cuDoubleComplex * beta, cuDoubleComplex * C, int ldc) {
+    VGRE_SPARSE_CALL(cusparseZbsrmm, handle, dirA, transA, transB, mb, n, kb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockSize, B, ldb, vgre::api::number(beta), C, ldc);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, B, beta, C);
     return vgre_spl::bsrmm<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(kb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(beta), vgre_spl::sc(C), vgre_spl::sc(ldc));
 }
 cusparseStatus_t cusparseZbsrmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nb, int nnzb, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, const cuDoubleComplex * x, const cuDoubleComplex * beta, cuDoubleComplex * y) {
+    VGRE_SPARSE_CALL(cusparseZbsrmv, handle, dirA, transA, mb, nb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, x, vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrmv<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseZbsrsm2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrsm2_analysis, handle, dirA, transA, transXY, mb, n, nnzb, descrA, bsrSortedVal,
+        bsrSortedRowPtr, bsrSortedColInd, blockSize, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, pBuffer);
     return vgre_spl::bsrsm2_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -1109,10 +1403,14 @@ cusparseStatus_t cusparseZbsrsm2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsm2_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transB), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZbsrsm2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, cusparseOperation_t transXY, int mb, int n, int nnzb, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int blockSize, bsrsm2Info_t info, const cuDoubleComplex * B, int ldb, cuDoubleComplex * X, int ldx, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrsm2_solve, handle, dirA, transA, transXY, mb, n, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, blockSize, info, B, ldb, X, ldx, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, B, X, pBuffer);
     return vgre_spl::bsrsm2_solve<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(transXY), vgre_spl::sc(mb), vgre_spl::sc(n), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(X), vgre_spl::sc(ldx), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZbsrsv2_analysis(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrsv2_analysis, handle, dirA, transA, mb, nnzb, descrA, bsrSortedValA,
+        bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, policy, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, pBuffer);
     return vgre_spl::bsrsv2_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -1125,26 +1423,39 @@ cusparseStatus_t cusparseZbsrsv2_bufferSizeExt(cusparseHandle_t handle, cusparse
     return vgre_spl::bsrsv2_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockSize), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZbsrsv2_solve(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int mb, int nnzb, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int blockDim, bsrsv2Info_t info, const cuDoubleComplex * f, cuDoubleComplex * x, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZbsrsv2_solve, handle, dirA, transA, mb, nnzb, vgre::api::number(alpha), descrA,
+        bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, blockDim, info, f, x, policy, pBuffer);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, f, x, pBuffer);
     return vgre_spl::bsrsv2_solve<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(mb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(info), vgre_spl::sc(f), vgre_spl::sc(x), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZbsrxmv(cusparseHandle_t handle, cusparseDirection_t dirA, cusparseOperation_t transA, int sizeOfMask, int mb, int nb, int nnzb, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedMaskPtrA, const int * bsrSortedRowPtrA, const int * bsrSortedEndPtrA, const int * bsrSortedColIndA, int blockDim, const cuDoubleComplex * x, const cuDoubleComplex * beta, cuDoubleComplex * y) {
+    VGRE_SPARSE_CALL(cusparseZbsrxmv, handle, dirA, transA, sizeOfMask, mb, nb, nnzb, vgre::api::number(alpha),
+        descrA, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, blockDim, x,
+        vgre::api::number(beta), y);
     VGRE_HOST_ARGS(alpha, bsrSortedValA, bsrSortedMaskPtrA, bsrSortedRowPtrA, bsrSortedEndPtrA, bsrSortedColIndA, x, beta, y);
     return vgre_spl::bsrxmv<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(transA), vgre_spl::sc(sizeOfMask), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedMaskPtrA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedEndPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(x), vgre_spl::sc(beta), vgre_spl::sc(y));
 }
 cusparseStatus_t cusparseZcsr2bsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, int blockDim, const cusparseMatDescr_t descrC, cuDoubleComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseZcsr2bsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        blockDim, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC);
     return vgre_spl::csr2bsr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(blockDim), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC));
 }
 cusparseStatus_t cusparseZcsr2csr_compress(cusparseHandle_t handle, int m, int n, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedColIndA, const int * csrSortedRowPtrA, int nnzA, const int * nnzPerRow, cuDoubleComplex * csrSortedValC, int * csrSortedColIndC, int * csrSortedRowPtrC, cuDoubleComplex tol) {
+    VGRE_SPARSE_CALL(cusparseZcsr2csr_compress, handle, m, n, descrA, csrSortedValA, csrSortedColIndA,
+        csrSortedRowPtrA, nnzA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedColIndA, csrSortedRowPtrA, nnzPerRow, csrSortedValC, csrSortedColIndC, csrSortedRowPtrC);
     return vgre_spl::csr2csr_compress<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(tol));
 }
 cusparseStatus_t cusparseZcsr2csru(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, cuDoubleComplex * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsr2csru, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csr2csru<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZcsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cusparseMatDescr_t descrC, cuDoubleComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDim, int colBlockDim, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsr2gebsr, handle, dirA, m, n, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, rowBlockDim, colBlockDim,
+        pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::csr2gebsr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBuffer));
 }
@@ -1157,10 +1468,15 @@ cusparseStatus_t cusparseZcsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cuspa
     return vgre_spl::csr2gebsr_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZcsrcolor(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const double * fractionToColor, int * ncolors, int * coloring, int * reordering, const cusparseColorInfo_t info) {
+    VGRE_SPARSE_CALL(cusparseZcsrcolor, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA,
+        vgre::api::number(fractionToColor), ncolors, coloring, reordering, info);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, fractionToColor, ncolors, coloring, reordering);
     return vgre_spl::csrcolor<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(fractionToColor), vgre_spl::sc(ncolors), vgre_spl::sc(coloring), vgre_spl::sc(reordering), vgre_spl::sc(info));
 }
 cusparseStatus_t cusparseZcsrgeam2(cusparseHandle_t handle, int m, int n, const cuDoubleComplex * alpha, const cusparseMatDescr_t descrA, int nnzA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, const cuDoubleComplex * beta, const cusparseMatDescr_t descrB, int nnzB, const cuDoubleComplex * csrSortedValB, const int * csrSortedRowPtrB, const int * csrSortedColIndB, const cusparseMatDescr_t descrC, cuDoubleComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsrgeam2, handle, m, n, vgre::api::number(alpha), descrA, nnzA, csrSortedValA,
+        csrSortedRowPtrA, csrSortedColIndA, vgre::api::number(beta), descrB, nnzB, csrSortedValB, csrSortedRowPtrB,
+        csrSortedColIndB, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     VGRE_HOST_ARGS(alpha, csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, beta, csrSortedValB, csrSortedRowPtrB, csrSortedColIndB, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC, pBuffer);
     return vgre_spl::csrgeam2<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBuffer));
 }
@@ -1169,10 +1485,14 @@ cusparseStatus_t cusparseZcsrgeam2_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrgeam2_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(descrA), vgre_spl::sc(nnzA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(beta), vgre_spl::sc(descrB), vgre_spl::sc(nnzB), vgre_spl::sc(csrSortedValB), vgre_spl::sc(csrSortedRowPtrB), vgre_spl::sc(csrSortedColIndB), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseZcsric02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, cuDoubleComplex * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsric02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZcsric02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csric02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsric02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csric02_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -1185,10 +1505,14 @@ cusparseStatus_t cusparseZcsric02_bufferSizeExt(cusparseHandle_t handle, int m, 
     return vgre_spl::csric02_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZcsrilu02(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, cuDoubleComplex * csrSortedValA_valM, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsrilu02, handle, m, nnz, descrA, csrSortedValA_valM, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA_valM, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA_valM), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZcsrilu02_analysis(cusparseHandle_t handle, int m, int nnz, const cusparseMatDescr_t descrA, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, const int * csrSortedColIndA, csrilu02Info_t info, cusparseSolvePolicy_t policy, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsrilu02_analysis, handle, m, nnz, descrA, csrSortedValA, csrSortedRowPtrA,
+        csrSortedColIndA, info, policy, pBuffer);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, csrSortedColIndA, pBuffer);
     return vgre_spl::csrilu02_analysis<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(csrSortedColIndA), vgre_spl::sc(info), vgre_spl::sc(policy), vgre_spl::sc(pBuffer));
 }
@@ -1201,10 +1525,13 @@ cusparseStatus_t cusparseZcsrilu02_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csrilu02_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrSortedVal), vgre_spl::sc(csrSortedRowPtr), vgre_spl::sc(csrSortedColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZcsrilu02_numericBoost(cusparseHandle_t handle, csrilu02Info_t info, int enable_boost, double * tol, cuDoubleComplex * boost_val) {
+    VGRE_SPARSE_CALL(cusparseZcsrilu02_numericBoost, handle, info, enable_boost, vgre::api::input(tol),
+        vgre::api::input(boost_val));
     VGRE_HOST_ARGS(tol, boost_val);
     return vgre_spl::csrilu02_numericBoost<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(info), vgre_spl::sc(enable_boost), vgre_spl::sc(tol), vgre_spl::sc(boost_val));
 }
 cusparseStatus_t cusparseZcsru2csr(cusparseHandle_t handle, int m, int n, int nnz, const cusparseMatDescr_t descrA, cuDoubleComplex * csrVal, const int * csrRowPtr, int * csrColInd, csru2csrInfo_t info, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZcsru2csr, handle, m, n, nnz, descrA, csrVal, csrRowPtr, csrColInd, info, pBuffer);
     VGRE_HOST_ARGS(csrVal, csrRowPtr, csrColInd, pBuffer);
     return vgre_spl::csru2csr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(descrA), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBuffer));
 }
@@ -1213,10 +1540,14 @@ cusparseStatus_t cusparseZcsru2csr_bufferSizeExt(cusparseHandle_t handle, int m,
     return vgre_spl::csru2csr_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(csrVal), vgre_spl::sc(csrRowPtr), vgre_spl::sc(csrColInd), vgre_spl::sc(info), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseZgebsr2csr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDim, int colBlockDim, const cusparseMatDescr_t descrC, cuDoubleComplex * csrSortedValC, int * csrSortedRowPtrC, int * csrSortedColIndC) {
+    VGRE_SPARSE_CALL(cusparseZgebsr2csr, handle, dirA, mb, nb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDim, colBlockDim, descrC, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, csrSortedValC, csrSortedRowPtrC, csrSortedColIndC);
     return vgre_spl::gebsr2csr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(descrC), vgre_spl::sc(csrSortedValC), vgre_spl::sc(csrSortedRowPtrC), vgre_spl::sc(csrSortedColIndC));
 }
 cusparseStatus_t cusparseZgebsr2gebsc(cusparseHandle_t handle, int mb, int nb, int nnzb, const cuDoubleComplex * bsrSortedVal, const int * bsrSortedRowPtr, const int * bsrSortedColInd, int rowBlockDim, int colBlockDim, cuDoubleComplex * bscVal, int * bscRowInd, int * bscColPtr, cusparseAction_t copyValues, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgebsr2gebsc, handle, mb, nb, nnzb, bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd,
+        rowBlockDim, colBlockDim, bscVal, bscRowInd, bscColPtr, copyValues, idxBase, pBuffer);
     VGRE_HOST_ARGS(bsrSortedVal, bsrSortedRowPtr, bsrSortedColInd, bscVal, bscRowInd, bscColPtr, pBuffer);
     return vgre_spl::gebsr2gebsc<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(bscVal), vgre_spl::sc(bscRowInd), vgre_spl::sc(bscColPtr), vgre_spl::sc(copyValues), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -1229,6 +1560,9 @@ cusparseStatus_t cusparseZgebsr2gebsc_bufferSizeExt(cusparseHandle_t handle, int
     return vgre_spl::gebsr2gebsc_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(bsrSortedVal), vgre_spl::sc(bsrSortedRowPtr), vgre_spl::sc(bsrSortedColInd), vgre_spl::sc(rowBlockDim), vgre_spl::sc(colBlockDim), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZgebsr2gebsr(cusparseHandle_t handle, cusparseDirection_t dirA, int mb, int nb, int nnzb, const cusparseMatDescr_t descrA, const cuDoubleComplex * bsrSortedValA, const int * bsrSortedRowPtrA, const int * bsrSortedColIndA, int rowBlockDimA, int colBlockDimA, const cusparseMatDescr_t descrC, cuDoubleComplex * bsrSortedValC, int * bsrSortedRowPtrC, int * bsrSortedColIndC, int rowBlockDimC, int colBlockDimC, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgebsr2gebsr, handle, dirA, mb, nb, nnzb, descrA, bsrSortedValA, bsrSortedRowPtrA,
+        bsrSortedColIndA, rowBlockDimA, colBlockDimA, descrC, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC,
+        rowBlockDimC, colBlockDimC, pBuffer);
     VGRE_HOST_ARGS(bsrSortedValA, bsrSortedRowPtrA, bsrSortedColIndA, bsrSortedValC, bsrSortedRowPtrC, bsrSortedColIndC, pBuffer);
     return vgre_spl::gebsr2gebsr<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(descrC), vgre_spl::sc(bsrSortedValC), vgre_spl::sc(bsrSortedRowPtrC), vgre_spl::sc(bsrSortedColIndC), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBuffer));
 }
@@ -1241,6 +1575,8 @@ cusparseStatus_t cusparseZgebsr2gebsr_bufferSizeExt(cusparseHandle_t handle, cus
     return vgre_spl::gebsr2gebsr_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(mb), vgre_spl::sc(nb), vgre_spl::sc(nnzb), vgre_spl::sc(descrA), vgre_spl::sc(bsrSortedValA), vgre_spl::sc(bsrSortedRowPtrA), vgre_spl::sc(bsrSortedColIndA), vgre_spl::sc(rowBlockDimA), vgre_spl::sc(colBlockDimA), vgre_spl::sc(rowBlockDimC), vgre_spl::sc(colBlockDimC), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZgemvi(cusparseHandle_t handle, cusparseOperation_t transA, int m, int n, const cuDoubleComplex * alpha, const cuDoubleComplex * A, int lda, int nnz, const cuDoubleComplex * xVal, const int * xInd, const cuDoubleComplex * beta, cuDoubleComplex * y, cusparseIndexBase_t idxBase, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgemvi, handle, transA, m, n, vgre::api::number(alpha), A, lda, nnz, xVal, xInd,
+        vgre::api::number(beta), y, idxBase, pBuffer);
     VGRE_HOST_ARGS(alpha, A, xVal, xInd, beta, y, pBuffer);
     return vgre_spl::gemvi<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(alpha), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnz), vgre_spl::sc(xVal), vgre_spl::sc(xInd), vgre_spl::sc(beta), vgre_spl::sc(y), vgre_spl::sc(idxBase), vgre_spl::sc(pBuffer));
 }
@@ -1249,6 +1585,7 @@ cusparseStatus_t cusparseZgemvi_bufferSize(cusparseHandle_t handle, cusparseOper
     return vgre_spl::gemvi_bufferSize<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(transA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(nnz), vgre_spl::sc(pBufferSize));
 }
 cusparseStatus_t cusparseZgpsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, cuDoubleComplex * ds, cuDoubleComplex * dl, cuDoubleComplex * d, cuDoubleComplex * du, cuDoubleComplex * dw, cuDoubleComplex * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgpsvInterleavedBatch, handle, algo, m, ds, dl, d, du, dw, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(ds, dl, d, du, dw, x, pBuffer);
     return vgre_spl::gpsvInterleavedBatch<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -1257,10 +1594,12 @@ cusparseStatus_t cusparseZgpsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gpsvInterleavedBatch_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(ds), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(dw), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseZgtsv2(cusparseHandle_t handle, int m, int n, const cuDoubleComplex * dl, const cuDoubleComplex * d, const cuDoubleComplex * du, cuDoubleComplex * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgtsv2, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
 cusparseStatus_t cusparseZgtsv2StridedBatch(cusparseHandle_t handle, int m, const cuDoubleComplex * dl, const cuDoubleComplex * d, const cuDoubleComplex * du, cuDoubleComplex * x, int batchCount, int batchStride, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgtsv2StridedBatch, handle, m, dl, d, du, x, batchCount, batchStride, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsv2StridedBatch<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(batchStride), vgre_spl::sc(pBuffer));
 }
@@ -1273,6 +1612,7 @@ cusparseStatus_t cusparseZgtsv2_bufferSizeExt(cusparseHandle_t handle, int m, in
     return vgre_spl::gtsv2_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseZgtsv2_nopivot(cusparseHandle_t handle, int m, int n, const cuDoubleComplex * dl, const cuDoubleComplex * d, const cuDoubleComplex * du, cuDoubleComplex * B, int ldb, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgtsv2_nopivot, handle, m, n, dl, d, du, B, ldb, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, B, pBuffer);
     return vgre_spl::gtsv2_nopivot<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(pBuffer));
 }
@@ -1281,6 +1621,7 @@ cusparseStatus_t cusparseZgtsv2_nopivot_bufferSizeExt(cusparseHandle_t handle, i
     return vgre_spl::gtsv2_nopivot_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(B), vgre_spl::sc(ldb), vgre_spl::sc(bufferSizeInBytes));
 }
 cusparseStatus_t cusparseZgtsvInterleavedBatch(cusparseHandle_t handle, int algo, int m, cuDoubleComplex * dl, cuDoubleComplex * d, cuDoubleComplex * du, cuDoubleComplex * x, int batchCount, void * pBuffer) {
+    VGRE_SPARSE_CALL(cusparseZgtsvInterleavedBatch, handle, algo, m, dl, d, du, x, batchCount, pBuffer);
     VGRE_HOST_ARGS(dl, d, du, x, pBuffer);
     return vgre_spl::gtsvInterleavedBatch<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBuffer));
 }
@@ -1289,10 +1630,12 @@ cusparseStatus_t cusparseZgtsvInterleavedBatch_bufferSizeExt(cusparseHandle_t ha
     return vgre_spl::gtsvInterleavedBatch_bufferSizeExt<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(algo), vgre_spl::sc(m), vgre_spl::sc(dl), vgre_spl::sc(d), vgre_spl::sc(du), vgre_spl::sc(x), vgre_spl::sc(batchCount), vgre_spl::sc(pBufferSizeInBytes));
 }
 cusparseStatus_t cusparseZnnz(cusparseHandle_t handle, cusparseDirection_t dirA, int m, int n, const cusparseMatDescr_t descrA, const cuDoubleComplex * A, int lda, int * nnzPerRowCol, int * nnzTotalDevHostPtr) {
+    VGRE_SPARSE_CALL(cusparseZnnz, handle, dirA, m, n, descrA, A, lda, nnzPerRowCol, nnzTotalDevHostPtr);
     VGRE_HOST_ARGS(A, nnzPerRowCol, nnzTotalDevHostPtr);
     return vgre_spl::nnz<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(dirA), vgre_spl::sc(m), vgre_spl::sc(n), vgre_spl::sc(descrA), vgre_spl::sc(A), vgre_spl::sc(lda), vgre_spl::sc(nnzPerRowCol), vgre_spl::sc(nnzTotalDevHostPtr));
 }
 cusparseStatus_t cusparseZnnz_compress(cusparseHandle_t handle, int m, const cusparseMatDescr_t descr, const cuDoubleComplex * csrSortedValA, const int * csrSortedRowPtrA, int * nnzPerRow, int * nnzC, cuDoubleComplex tol) {
+    VGRE_SPARSE_CALL(cusparseZnnz_compress, handle, m, descr, csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC, tol);
     VGRE_HOST_ARGS(csrSortedValA, csrSortedRowPtrA, nnzPerRow, nnzC);
     return vgre_spl::nnz_compress<vgre_spl::cz>(vgre_spl::sc(handle), vgre_spl::sc(m), vgre_spl::sc(descr), vgre_spl::sc(csrSortedValA), vgre_spl::sc(csrSortedRowPtrA), vgre_spl::sc(nnzPerRow), vgre_spl::sc(nnzC), vgre_spl::sc(tol));
 }

@@ -203,8 +203,12 @@ public:
   // Synchronization
   VGREResult synchronize();
   VGREResult streamSynchronize(StreamId stream);
+  /// Until no device has work left: before memory is freed. On a worker thread it does nothing.
+  void waitDevices();
   /// The schedulers forget a destroyed stream; work already submitted to it still runs.
   void releaseStream(StreamId stream);
+  /// A new stream that stream 0 does not wait for, nor it for stream 0 (cudaStreamNonBlocking).
+  void independentStream(StreamId stream);
 
   // Unified Virtual Memory
   VGREResult malloc(size_t size, MemoryHandle &outHandle);

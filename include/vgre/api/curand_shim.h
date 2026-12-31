@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 
+struct CUstream_st;
+typedef struct CUstream_st *cudaStream_t;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -68,6 +71,8 @@ typedef struct curandGenerator_st *curandGenerator_t;
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 curandStatus_t curandCreateGenerator(curandGenerator_t *generator, curandRngType_t rng_type);
 curandStatus_t curandDestroyGenerator(curandGenerator_t generator);
+// The generator's calls follow the work queued on this stream, or become nodes of its capture.
+curandStatus_t curandSetStream(curandGenerator_t generator, cudaStream_t stream);
 
 // ── Seeding / offset ───────────────────────────────────────────────────────
 curandStatus_t curandSetPseudoRandomGeneratorSeed(curandGenerator_t generator, unsigned long long seed);

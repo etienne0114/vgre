@@ -226,6 +226,9 @@ cudnnStatus_t cudnnOpTensor(cudnnHandle_t handle, const cudnnOpTensorDescriptor_
     const cudnnTensorDescriptor_t aDesc, const void* A, const void* alpha2, const cudnnTensorDescriptor_t bDesc, const void* B,
     const void* beta, const cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_DNN_CALL(cudnnOpTensor, handle, opTensorDesc, vgre::api::scalar(alpha1, vgre_dnn::scaleBytes(aDesc)), aDesc,
+      A, vgre::api::scalar(alpha2, vgre_dnn::scaleBytes(bDesc)), bDesc, B, vgre::api::scalar(beta,
+      vgre_dnn::scaleBytes(cDesc)), cDesc, C);
   VGRE_HOST_ARGS(alpha1, A, alpha2, B, beta, C);
     if (!handle || !opTensorDesc || !alpha1 || !beta || !valid(aDesc) || !A || !valid(cDesc) || !C) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const cudnnOpTensorOp_t op = opTensorDesc->op;
@@ -256,6 +259,8 @@ cudnnStatus_t cudnnOpTensor(cudnnHandle_t handle, const cudnnOpTensorDescriptor_
 cudnnStatus_t cudnnAddTensor(cudnnHandle_t handle, const void* alpha, const cudnnTensorDescriptor_t aDesc, const void* A,
     const void* beta, const cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_DNN_CALL(cudnnAddTensor, handle, vgre::api::scalar(alpha, vgre_dnn::scaleBytes(aDesc)), aDesc, A,
+      vgre::api::scalar(beta, vgre_dnn::scaleBytes(cDesc)), cDesc, C);
   VGRE_HOST_ARGS(alpha, A, beta, C);
     if (!handle || !alpha || !beta || !valid(aDesc) || !A || !valid(cDesc) || !C) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Values a = valuesOf(aDesc), c = valuesOf(cDesc);
@@ -268,6 +273,7 @@ cudnnStatus_t cudnnAddTensor(cudnnHandle_t handle, const void* alpha, const cudn
 
 cudnnStatus_t cudnnScaleTensor(cudnnHandle_t handle, const cudnnTensorDescriptor_t yDesc, void* y, const void* alpha)
 {
+  VGRE_DNN_CALL(cudnnScaleTensor, handle, yDesc, y, vgre::api::scalar(alpha, vgre_dnn::scaleBytes(yDesc)));
   VGRE_HOST_ARGS(y, alpha);
     if (!handle || !valid(yDesc) || !y || !alpha) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Values t = valuesOf(yDesc);
@@ -279,6 +285,7 @@ cudnnStatus_t cudnnScaleTensor(cudnnHandle_t handle, const cudnnTensorDescriptor
 // valuePtr: a value of y's type (a float for half and bfloat16 tensors).
 cudnnStatus_t cudnnSetTensor(cudnnHandle_t handle, const cudnnTensorDescriptor_t yDesc, void* y, const void* valuePtr)
 {
+  VGRE_DNN_CALL(cudnnSetTensor, handle, yDesc, y, valuePtr);
   VGRE_HOST_ARGS(y, valuePtr);
     if (!handle || !valid(yDesc) || !y || !valuePtr) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Values t = valuesOf(yDesc);
@@ -329,9 +336,12 @@ cudnnStatus_t cudnnGetReductionIndicesSize(cudnnHandle_t handle, const cudnnRedu
 // position within the reduced dims, row-major. NaNs: with CUDNN_PROPAGATE_NAN the first one is
 // the extreme, otherwise MIN, MAX and AMAX skip them.
 cudnnStatus_t cudnnReduceTensor(cudnnHandle_t handle, const cudnnReduceTensorDescriptor_t reduceTensorDesc, void* indices,
-    size_t indicesSizeInBytes, void* workspace, size_t /*workspaceSizeInBytes*/, const void* alpha,
+    size_t indicesSizeInBytes, void* workspace, size_t workspaceSizeInBytes, const void* alpha,
     const cudnnTensorDescriptor_t aDesc, const void* A, const void* beta, const cudnnTensorDescriptor_t cDesc, void* C)
 {
+  VGRE_DNN_CALL(cudnnReduceTensor, handle, reduceTensorDesc, indices, indicesSizeInBytes, workspace,
+      workspaceSizeInBytes, vgre::api::scalar(alpha, vgre_dnn::scaleBytes(aDesc)), aDesc, A, vgre::api::scalar(beta,
+      vgre_dnn::scaleBytes(cDesc)), cDesc, C);
   VGRE_HOST_ARGS(indices, workspace, alpha, A, beta, C);
     if (!handle || !reduceTensorDesc || !alpha || !beta || !valid(aDesc) || !A || !valid(cDesc) || !C) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Values a = valuesOf(aDesc), c = valuesOf(cDesc);
@@ -400,6 +410,8 @@ cudnnStatus_t cudnnReduceTensor(cudnnHandle_t handle, const cudnnReduceTensorDes
 cudnnStatus_t cudnnTransformTensor(cudnnHandle_t handle, const void* alpha, const cudnnTensorDescriptor_t xDesc, const void* x,
     const void* beta, const cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_DNN_CALL(cudnnTransformTensor, handle, vgre::api::scalar(alpha, vgre_dnn::scaleBytes(xDesc)), xDesc, x,
+      vgre::api::scalar(beta, vgre_dnn::scaleBytes(yDesc)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, beta, y);
     if (!handle || !alpha || !beta || !valid(xDesc) || !x || !valid(yDesc) || !y) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const Plain s = plainOf(xDesc), d = plainOf(yDesc);
@@ -432,6 +444,8 @@ cudnnStatus_t cudnnTransformTensorEx(cudnnHandle_t handle, const cudnnTensorTran
     const cudnnTensorDescriptor_t srcDesc, const void* srcData, const void* beta, const cudnnTensorDescriptor_t destDesc,
     void* destData)
 {
+  VGRE_DNN_CALL(cudnnTransformTensorEx, handle, transDesc, vgre::api::scalar(alpha, vgre_dnn::scaleBytes(srcDesc)),
+      srcDesc, srcData, vgre::api::scalar(beta, vgre_dnn::scaleBytes(destDesc)), destDesc, destData);
   VGRE_HOST_ARGS(alpha, srcData, beta, destData);
     if (!handle || !transDesc || !alpha || !beta || !valid(srcDesc) || !srcData || !valid(destDesc) || !destData)
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
@@ -442,6 +456,8 @@ cudnnStatus_t cudnnTransformFilter(cudnnHandle_t handle, const cudnnTensorTransf
     const cudnnFilterDescriptor_t srcDesc, const void* srcData, const void* beta, const cudnnFilterDescriptor_t destDesc,
     void* destData)
 {
+  VGRE_DNN_CALL(cudnnTransformFilter, handle, transDesc, vgre::api::scalar(alpha, sizeof(float)), srcDesc, srcData,
+      vgre::api::scalar(beta, sizeof(float)), destDesc, destData);
   VGRE_HOST_ARGS(alpha, srcData, beta, destData);
     if (!handle || !transDesc || !alpha || !beta || !srcDesc || !srcData || !destDesc || !destData ||
         dnnTypeSize(srcDesc->dtype) == 0 || dnnTypeSize(destDesc->dtype) == 0)

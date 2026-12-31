@@ -418,61 +418,73 @@ cufftResult_t runPlan(const CufftPlan& p, const void* in, void* out, int directi
 extern "C" {
 
 cufftResult_t cufftExecC2C(cufftHandle plan, void *idata, void *odata, int direction) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecC2C, plan, idata, odata, direction);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, direction, CUFFT_C2C);
 }
 
 cufftResult_t cufftExecZ2Z(cufftHandle plan, void *idata, void *odata, int direction) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecZ2Z, plan, idata, odata, direction);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, direction, CUFFT_Z2Z);
 }
 
 cufftResult_t cufftExecR2C(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecR2C, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_FORWARD, CUFFT_R2C);
 }
 
 cufftResult_t cufftExecC2R(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecC2R, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_INVERSE, CUFFT_C2R);
 }
 
 cufftResult_t cufftExecD2Z(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecD2Z, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_FORWARD, CUFFT_D2Z);
 }
 
 cufftResult_t cufftExecZ2D(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecZ2D, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_INVERSE, CUFFT_Z2D);
 }
 
 cufftResult_t cufftExecR16C(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecR16C, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_FORWARD, CUFFT_R16C);
 }
 
 cufftResult_t cufftExecC16R(cufftHandle plan, void *idata, void *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecC16R, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, CUFFT_INVERSE, CUFFT_C16R);
 }
 
 cufftResult_t cufftExecC16C(cufftHandle plan, void *idata, void *odata, int direction) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecC16C, plan, idata, odata, direction);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, direction, CUFFT_C16C);
 }
 
 cufftResult_t cufftExecC16BFC(cufftHandle plan, void *idata, void *odata, int direction) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecC16BFC, plan, idata, odata, direction);
   VGRE_HOST_ARGS(idata, odata);
     return run(plan, idata, odata, direction, CUFFT_C16BFC);
 }
 
 cufftResult_t cufftXtExec(cufftHandle plan, void *input, void *output, int direction) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftXtExec, plan, input, output, direction);
   VGRE_HOST_ARGS(input, output);
     return run(plan, input, output, direction, -1);
 }
 
 cufftResult_t cufftExecDCT2(cufftHandle plan, float *idata, float *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecDCT2, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;
@@ -484,6 +496,7 @@ cufftResult_t cufftExecDCT2(cufftHandle plan, float *idata, float *odata) {
 }
 
 cufftResult_t cufftExecDCT3(cufftHandle plan, float *idata, float *odata) {
+  VGRE_LIBRARY_CALL(vgre_fft::streamOf(plan), CUFFT_INTERNAL_ERROR, cufftExecDCT3, plan, idata, odata);
   VGRE_HOST_ARGS(idata, odata);
     CufftPlan p;
     if (!lookupPlan(plan, p)) return CUFFT_INVALID_PLAN;

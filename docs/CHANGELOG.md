@@ -4,6 +4,31 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-31 — Every call in its place on its stream
+
+Library calls overtook the work queued on their stream, and the null stream synchronized with
+nothing. Both could compute with old data. Checked by `StreamOrder`; `ApiHostAccessHooks` now also
+fails on a library function that works on device memory without taking its turn.
+
+- **Null stream.** Its work follows all earlier work of the other streams and they follow its work,
+  except streams made with `cudaStreamNonBlocking`. `cudaMemcpy`, `cudaMemset` and the pitched
+  copies and fills take their place there, and `cudaFree` waits for the device. During a capture
+  they give `cudaErrorStreamCaptureImplicit`, as every use of the null stream does.
+- **Libraries.** cuBLAS (its first interface included), cuBLASLt, cuDNN, cuFFT, cuRAND, cuSOLVER,
+  cuSPARSE and NCCL compute after the work queued on their stream.
+- **Library calls in a capture** become nodes (`include/vgre/api/library_call.h`). A node keeps
+  copies of the handle, the descriptors and the numbers behind host pointers, so the program may
+  change or destroy them afterwards. A call that writes a result into the program's memory cannot be
+  captured: it fails and invalidates the capture. The same holds for cuSPARSE's SpGEMM, cuSolverRF,
+  cuSolverMG, cuDNN's algorithm searches, `curandGenerateSeeds`, cufftXt's multi-GPU transforms and
+  NCCL groups.
+- **Asynchronous copies** return before they are done. They always waited. A copy out of pageable
+  memory takes the bytes first; one into pageable memory still waits.
+- `cudaMemcpyPeerAsync` and the batch copy can be captured, and the batch no longer reads the
+  caller's arrays after the call returned.
+- An unknown copy direction gives `cudaErrorInvalidMemcpyDirection` everywhere.
+- New calls: `curandSetStream`, `cudaMallocHost`.
+
 ## 2026-12-31 — Graphs and stream capture as CUDA defines them
 
 The graph calls of the runtime and driver APIs take NVIDIA's structs, argument order and numbers

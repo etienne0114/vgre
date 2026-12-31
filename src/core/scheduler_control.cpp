@@ -21,20 +21,26 @@ VGREResult Scheduler::waitStream(StreamId stream) {
   stream = resolveStream(stream);
   VGRE_LOG_DEBUG("Scheduler", "Waiting for stream " + std::to_string(stream));
   std::shared_ptr<StreamQueue> sq;
+  bool own = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = streamQueues_.find(stream);
-    if (it == streamQueues_.end())
-      return VGREResult::SUCCESS;
-    sq = it->second;
+    if (const auto it = streamQueues_.find(stream); it != streamQueues_.end()) sq = it->second;
+    own = t_streamQueue && sq.get() == t_streamQueue;
+    if (stream == 0)   // which waits for the others too
+      for (const auto &entry : streamQueues_) own = own || (entry.second.get() == t_streamQueue && !entry.second->independent);
   }
-  if (sq.get() == t_streamQueue) {
+  if (own) {
     VGRE_LOG_ERROR("Scheduler", "A task of stream " + std::to_string(stream) +
                                     " tried to wait for its own stream");
     return VGREResult::ERR_BUSY;
   }
+  // What the program waits for on stream 0 is all it has to follow.
+  std::vector<std::shared_future<void>> before;
+  if (stream == 0) before = others(stream);
   // mutex_ is released first: submitting takes streamMutex, then mutex_.
-  blockOn([&sq]() {
+  blockOn([&sq, &before]() {
+    for (const auto &end : before) end.wait();
+    if (!sq) return;
     std::unique_lock<std::mutex> lock(sq->streamMutex);
     sq->idle.wait(lock, [&sq]() { return !sq->isProcessing && sq->pendingTasks.empty(); });
   });
@@ -42,13 +48,40 @@ VGREResult Scheduler::waitStream(StreamId stream) {
   return VGREResult::SUCCESS;
 }
 
-void Scheduler::releaseStream(StreamId stream) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  streamQueues_.erase(stream);
+void Scheduler::waitTurn(StreamId stream) {
+  if (onWorkerThread() || pending_.load(std::memory_order_acquire) == 0) return;
+  stream = resolveStream(stream);
+  for (const auto &end : others(stream)) end.wait();
+  (void)waitStream(stream);
 }
 
-bool Scheduler::isStreamIdle(StreamId stream) const {
+void Scheduler::releaseStream(StreamId stream) {
+  const auto idle = [](const std::shared_ptr<StreamQueue> &queue) {
+    std::lock_guard<std::mutex> lock(queue->streamMutex);
+    return !queue->isProcessing && queue->pendingTasks.empty();
+  };
+  std::shared_ptr<StreamQueue> queue;
+  std::vector<std::shared_ptr<StreamQueue>> released;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (const auto it = streamQueues_.find(stream); it != streamQueues_.end()) {
+      if (!it->second->independent) queue = it->second;
+      streamQueues_.erase(it);
+    }
+    if (queue) released_.push_back(queue);   // before it is looked at: stream 0 must not miss it
+    released = released_;
+  }
+  // streamMutex is never taken inside mutex_.
+  released.erase(std::remove_if(released.begin(), released.end(), [&](const auto &q) { return !idle(q); }), released.end());
+  std::lock_guard<std::mutex> lock(mutex_);
+  released_.erase(std::remove_if(released_.begin(), released_.end(),
+                                 [&](const auto &q) { return std::find(released.begin(), released.end(), q) != released.end(); }),
+                  released_.end());
+}
+
+bool Scheduler::isStreamIdle(StreamId stream) {
   stream = resolveStream(stream);
+  if (stream == 0 && !others(stream).empty()) return false;
   std::shared_ptr<StreamQueue> sq;
   {
     std::lock_guard<std::mutex> lock(mutex_);

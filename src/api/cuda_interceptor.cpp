@@ -481,9 +481,6 @@ cudaError_t CUDAInterceptor::streamQuery(cudaStream_t stream) {
   if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapture(stream))) return err;
   auto &sched = core::RuntimeEngine::instance().getScheduler();
   stream = core::resolveStream(stream);
-  if (stream == 0) {
-    return sched.getPendingTasks() == 0 ? cudaSuccess : cudaErrorNotReady;
-  }
   return sched.isStreamIdle(stream) ? cudaSuccess : cudaErrorNotReady;
 }
 

@@ -12,6 +12,7 @@
 // syevd's IA = JA = 1, tile sizes above 512 / 1024), the type combinations it lists, the grid
 // agreeing with the handle's DeviceSelect, and lwork against the _bufferSize answer.
 
+#include "vgre/api/library_call.h"
 #include "vgre/core/device_residency.h"
 #include "vgre/api/cusolver_shim.h"
 #include "vgre/api/cuda_interceptor.h"
@@ -337,6 +338,7 @@ cusolverStatus_t cusolverMgPotrf_bufferSize(cusolverMgHandle_t handle, cublasFil
 cusolverStatus_t cusolverMgPotrf(cusolverMgHandle_t handle, cublasFillMode_t uplo, int N, void** array_d_A, int IA, int JA,
                                  cudaLibMgMatrixDesc_t descrA, cudaDataType computeType, void** array_d_work, int64_t lwork,
                                  int* h_info) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(array_d_A, gridOf(descrA)), VGRE_PTR_ARRAY(array_d_work, gridOf(descrA)), h_info);
     return chol(handle, 0, uplo, N, array_d_A, IA, JA, descrA, computeType, array_d_work, lwork, h_info);
 }
@@ -351,6 +353,7 @@ cusolverStatus_t cusolverMgPotri_bufferSize(cusolverMgHandle_t handle, cublasFil
 cusolverStatus_t cusolverMgPotri(cusolverMgHandle_t handle, cublasFillMode_t uplo, int N, void** array_d_A, int IA, int JA,
                                  cudaLibMgMatrixDesc_t descrA, cudaDataType computeType, void** array_d_work, int64_t lwork,
                                  int* h_info) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(array_d_A, gridOf(descrA)), VGRE_PTR_ARRAY(array_d_work, gridOf(descrA)), h_info);
     return chol(handle, 1, uplo, N, array_d_A, IA, JA, descrA, computeType, array_d_work, lwork, h_info);
 }
@@ -372,6 +375,7 @@ cusolverStatus_t cusolverMgPotrs(cusolverMgHandle_t handle, cublasFillMode_t upl
                                  int JA, cudaLibMgMatrixDesc_t descrA, void** array_d_B, int IB, int JB,
                                  cudaLibMgMatrixDesc_t descrB, cudaDataType computeType, void** array_d_work, int64_t lwork,
                                  int* h_info) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(array_d_A, gridOf(descrA)), VGRE_PTR_ARRAY(array_d_B, gridOf(descrB)),
                    VGRE_PTR_ARRAY(array_d_work, gridOf(descrA)), h_info);
     if (!handle) return CUSOLVER_STATUS_NOT_INITIALIZED;
@@ -472,6 +476,7 @@ cusolverStatus_t cusolverMgSyevd(cusolverMgHandle_t handle, cusolverEigMode_t jo
                                  void** array_d_A, int IA, int JA, cudaLibMgMatrixDesc_t descrA, void* W,
                                  cudaDataType dataTypeW, cudaDataType computeType, void** array_d_work, int64_t lwork,
                                  int* info) {
+    VGRE_LIBRARY_TURN(nullptr, CUSOLVER_STATUS_INTERNAL_ERROR);
     VGRE_HOST_ARGS(VGRE_PTR_ARRAY(array_d_A, gridOf(descrA)), W, VGRE_PTR_ARRAY(array_d_work, gridOf(descrA)), info);
     if (!handle) return CUSOLVER_STATUS_NOT_INITIALIZED;
     if (const int bad = syevdBad(handle, jobz, uplo, N, array_d_A, IA, JA, descrA, W, dataTypeW, computeType))

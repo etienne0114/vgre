@@ -2,6 +2,7 @@
 #pragma once
 
 #include "vgre/advanced/adaptive_execution_engine.h"
+#include "vgre/api/library_call.h"
 #include "vgre/advanced/runtime_profiler.h"
 #include "vgre/common/logger.h"
 #include "vgre/common/error_codes.h"
@@ -149,6 +150,12 @@ struct cublasContext {
     int                fixedPointEmulationMantissaBitOffset   = 0;
     int*               fixedPointEmulationMantissaBitCountPointer = nullptr;
 };
+
+VGRE_COPIED_ARGUMENT(cublasContext);
+// The first statement of a function with a handle (vgre/api/library_call.h).
+#define VGRE_BLAS_CALL(function, handle, ...)                                                             \
+    VGRE_LIBRARY_CALL(handle ? static_cast<cublasContext*>(handle)->stream : nullptr,                     \
+                      CUBLAS_STATUS_INTERNAL_ERROR, function, static_cast<cublasContext*>(handle), __VA_ARGS__)
 
 #if HAVE_CBLAS
 static CBLAS_UPLO cublasToCblasUplo(cublasFillMode_t uplo) {

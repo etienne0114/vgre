@@ -192,6 +192,9 @@ cudnnStatus_t cudnnNormalizationForwardInference(cudnnHandle_t handle, cudnnNorm
     const cudnnTensorDescriptor_t zDesc, const void* z, cudnnActivationDescriptor_t activationDesc,
     const cudnnTensorDescriptor_t yDesc, void* y, double epsilon, int groupCnt)
 {
+  VGRE_DNN_CALL(cudnnNormalizationForwardInference, handle, mode, normOps, algo, vgre::api::scalar(alpha,
+      sizeof(float)), vgre::api::scalar(beta, sizeof(float)), xDesc, x, normScaleBiasDesc, normScale, normBias,
+      normMeanVarDesc, estimatedMean, estimatedVariance, zDesc, z, activationDesc, yDesc, y, epsilon, groupCnt);
   VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, estimatedMean, estimatedVariance, z, y);
     if (cudnnStatus_t e = check(handle, mode, normOps, algo, groupCnt)) return vgre_dnn::done(__func__, e);
     if (perSample(mode))
@@ -210,6 +213,11 @@ cudnnStatus_t cudnnNormalizationForwardTraining(cudnnHandle_t handle, cudnnNormM
     const cudnnTensorDescriptor_t zDesc, const void* z, const cudnnTensorDescriptor_t yDesc, void* y, void* workspace,
     size_t workSpaceSizeInBytes, void* reserveSpace, size_t reserveSpaceSizeInBytes, int groupCnt)
 {
+  VGRE_DNN_CALL(cudnnNormalizationForwardTraining, handle, mode, normOps, algo, vgre::api::scalar(alpha,
+      sizeof(float)), vgre::api::scalar(beta, sizeof(float)), xDesc, x, normScaleBiasDesc, normScale, normBias,
+      exponentialAverageFactor, normMeanVarDesc, resultRunningMean, resultRunningVariance, epsilon, resultSaveMean,
+      resultSaveInvVariance, activationDesc, zDesc, z, yDesc, y, workspace, workSpaceSizeInBytes, reserveSpace,
+      reserveSpaceSizeInBytes, groupCnt);
   VGRE_HOST_ARGS(alpha, beta, x, normScale, normBias, resultRunningMean, resultRunningVariance, resultSaveMean,
                  resultSaveInvVariance, z, y, workspace, reserveSpace);
     if (cudnnStatus_t e = check(handle, mode, normOps, algo, groupCnt)) return vgre_dnn::done(__func__, e);
@@ -232,6 +240,12 @@ cudnnStatus_t cudnnNormalizationBackward(cudnnHandle_t handle, cudnnNormMode_t m
     const void* savedMean, const void* savedInvVariance, cudnnActivationDescriptor_t activationDesc, void* workSpace,
     size_t workSpaceSizeInBytes, void* reserveSpace, size_t reserveSpaceSizeInBytes, int groupCnt)
 {
+  VGRE_DNN_CALL(cudnnNormalizationBackward, handle, mode, normOps, algo, vgre::api::scalar(alphaDataDiff,
+      sizeof(float)), vgre::api::scalar(betaDataDiff, sizeof(float)), vgre::api::scalar(alphaParamDiff,
+      sizeof(float)), vgre::api::scalar(betaParamDiff, sizeof(float)), xDesc, x, yDesc, y, dyDesc, dy, dzDesc, dz,
+      dxDesc, dx, dNormScaleBiasDesc, normScale, normBias, dNormScale, dNormBias, epsilon, normMeanVarDesc,
+      savedMean, savedInvVariance, activationDesc, workSpace, workSpaceSizeInBytes, reserveSpace,
+      reserveSpaceSizeInBytes, groupCnt);
   VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, normScale, normBias, dNormScale,
                  dNormBias, savedMean, savedInvVariance, workSpace, reserveSpace);
     if (cudnnStatus_t e = check(handle, mode, normOps, algo, groupCnt)) return vgre_dnn::done(__func__, e);

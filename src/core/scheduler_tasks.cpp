@@ -39,16 +39,21 @@ Scheduler::submitStreamTask(StreamId stream, std::function<void()> taskFn,
       node->promise.set_value(VGREResult::ERR_NOT_INITIALIZED);
       return future;
     }
-    sq = streamQueues_[stream];
-    if (!sq) {
-      sq = std::make_shared<StreamQueue>();
-      streamQueues_[stream] = sq;
-    }
+    sq = queueOf(stream);
   }
+  if (auto before = others(stream); !before.empty())
+    node->task = [this, before = std::move(before), task = std::move(node->task)]() mutable {
+      blockOn([&] {   // a scheduler that shuts down runs what is left in any order
+        for (const auto &end : before)
+          while (!shutdown_ && end.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {}
+      });
+      task();
+    };
 
   {
     std::lock_guard<std::mutex> sqLock(sq->streamMutex);
     sq->streamPriority = priority;
+    sq->last = node->end;
     sq->pendingTasks.push(node);
     pending_++;
     if (!sq->isProcessing) {
@@ -60,6 +65,39 @@ Scheduler::submitStreamTask(StreamId stream, std::function<void()> taskFn,
 
   VGRE_LOG_DEBUG("Scheduler", "Task submitted to stream " + std::to_string(stream));
   return future;
+}
+
+std::shared_ptr<Scheduler::StreamQueue> Scheduler::queueOf(StreamId stream) {
+  auto &queue = streamQueues_[stream];
+  if (!queue) queue = std::make_shared<StreamQueue>();
+  return queue;
+}
+
+// A task only ever follows tasks submitted before it, so they cannot wait for each other in a circle.
+std::vector<std::shared_future<void>> Scheduler::others(StreamId stream) {
+  std::vector<std::shared_ptr<StreamQueue>> queues;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stream == 0) {
+      for (const auto &[id, queue] : streamQueues_)
+        if (id != 0 && queue && !queue->independent) queues.push_back(queue);
+      queues.insert(queues.end(), released_.begin(), released_.end());
+    } else if (const auto it = streamQueues_.find(0); it != streamQueues_.end()) {
+      const auto own = streamQueues_.find(stream);
+      if (own == streamQueues_.end() || !own->second->independent) queues.push_back(it->second);
+    }
+  }
+  std::vector<std::shared_future<void>> ends;
+  for (const auto &queue : queues) {
+    std::lock_guard<std::mutex> lock(queue->streamMutex);
+    if (queue->isProcessing || !queue->pendingTasks.empty()) ends.push_back(queue->last);
+  }
+  return ends;
+}
+
+void Scheduler::independentStream(StreamId stream) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  queueOf(stream)->independent = true;
 }
 
 void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId stream) {
@@ -97,6 +135,7 @@ void Scheduler::tryProcessStream(std::shared_ptr<StreamQueue> sq, StreamId strea
     }
 
     t_streamQueue = outer;
+    node->ended.set_value();
     {
       std::lock_guard<std::mutex> sqLock(sq->streamMutex);
       if (sq->pendingTasks.empty()) {

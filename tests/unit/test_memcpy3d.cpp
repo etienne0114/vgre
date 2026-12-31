@@ -12,6 +12,7 @@
 
 #include "vgre/api/cuda_interceptor.h"
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstring>
@@ -391,16 +392,22 @@ void test_memcpy3d_order() {
   ASSERT_EQ(ci.memcpy3DAsync(&out, s), cudaSuccess, "queued");
   ASSERT_EQ(ci.streamSynchronize(s), cudaSuccess, "ran");
   ASSERT_TRUE(dst == src, "the second copy saw the first");
-  // work queued before the copy is done before it
+  // work queued before the copy is done before it (page-locked memory: a copy out of the program's
+  // own memory may take the bytes when it is called)
+  void *pinned = nullptr;
+  ASSERT_EQ(ci.hostAlloc(&pinned, sizeof(int) * 8, 0), cudaSuccess, "page-locked memory");
+  std::copy(src.begin(), src.end(), static_cast<int *>(pinned));
+  in.srcPtr.ptr = pinned;
   ASSERT_EQ(ci.launchHostFunc(s, [](void *v) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     static_cast<int *>(v)[0] = 77;
-  }, src.data()), cudaSuccess, "host function");
+  }, pinned), cudaSuccess, "host function");
   ASSERT_EQ(ci.memcpy3DAsync(&in, s), cudaSuccess, "queued");
   ASSERT_EQ(ci.memcpy3DAsync(&out, s), cudaSuccess, "queued");
   ASSERT_EQ(ci.streamSynchronize(s), cudaSuccess, "ran");
   ASSERT_EQ(dst[0], 77, "the copy waited for the host function");
-  src[0] = 1;
+  ASSERT_EQ(ci.freeHost(pinned), cudaSuccess, "page-locked memory");
+  in.srcPtr.ptr = src.data();
   dst[0] = 1;
 
   cudaGraph_t g{};

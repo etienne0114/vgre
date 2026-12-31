@@ -12,6 +12,8 @@
 #include <thread>
 #include <vector>
 #if !defined(_WIN32)
+#include <execinfo.h>
+#include <exception>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -486,6 +488,13 @@ static void sharing(const char *program) {
 }
 
 int main(int argc, char **argv) {
+#if !defined(_WIN32)
+    std::set_terminate([] {   // says where: an exception at exit has no other witness
+        void *frames[64];
+        backtrace_symbols_fd(frames, backtrace(frames, 64), 2);
+        abort();
+    });
+#endif
     if (argc > 1) return otherProcess(argc, argv);
     int count = 0;
     CHECK(cudaGetDeviceCount(&count) == 0 && count >= 1);

@@ -69,6 +69,8 @@ CUresult cuMipmappedArrayDestroy(CUmipmappedArray);
 CUresult cuMemcpy2D_v2(const Memcpy2D *);
 CUresult cuMemcpy2DAsync_v2(const Memcpy2D *, CUstream);
 CUresult cuMemcpy3D_v2(const Memcpy3D *);
+CUresult cuMemHostAlloc(void **, size_t, unsigned int);
+CUresult cuMemFreeHost(void *);
 CUresult cuMemcpy3DAsync_v2(const Memcpy3D *, CUstream);
 CUresult cuMemcpyHtoA_v2(CUarray, size_t, const void *, size_t);
 CUresult cuMemcpyAtoH_v2(void *, CUarray, size_t, size_t);
@@ -228,7 +230,8 @@ static void copies() {
         for (int x = 0; x < 4; ++x)
             assert(out[y * 4 + x] == (y < 2 && x < 3 ? host[2 * 30 + (y + 2) * 5 + x + 2] : -1.0f));
     // from the second slice of host memory, after the stream's earlier work
-    static float first[32];
+    static float *first;   // page-locked: the copy reads it in its turn
+    assert(cuMemHostAlloc(reinterpret_cast<void **>(&first), 32 * sizeof(float), 0) == SUCCESS);
     for (int i = 0; i < 32; ++i) first[i] = float(100 + i);
     Memcpy3D h{};
     h.srcType = 1; h.srcHost = first; h.srcPitch = 16; h.srcHeight = 4; h.srcZ = 1;
@@ -240,6 +243,7 @@ static void copies() {
     assert(cuMemcpy3DAsync_v2(&h, s) == SUCCESS && cuStreamSynchronize(s) == SUCCESS);
     float line[8];
     assert(cuMemcpyAtoH_v2(line, a, 0, 32) == SUCCESS && line[4] == 116 && line[5] == -8 && line[7] == 119);
+    assert(cuMemFreeHost(first) == SUCCESS);
 
     c.srcZ = 3;
     assert(cuMemcpy3D_v2(&c) == INVALID_VALUE);

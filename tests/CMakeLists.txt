@@ -469,6 +469,10 @@ add_executable(test_launch_host_func api/test_launch_host_func.cpp)
 target_link_libraries(test_launch_host_func PRIVATE vgre_cudart)
 add_test(NAME LaunchHostFunc COMMAND test_launch_host_func)
 
+add_executable(test_stream_order api/test_stream_order.cpp)
+target_link_libraries(test_stream_order PRIVATE vgre_cudart)
+add_test(NAME StreamOrder COMMAND test_stream_order)
+
 add_executable(test_error_name_string api/test_error_name_string.cpp)
 target_link_libraries(test_error_name_string PRIVATE vgre_cudart)
 add_test(NAME ErrorNameString COMMAND test_error_name_string)

@@ -561,7 +561,7 @@ bool VirtualGPUDevice::hasStream(StreamId id) const {
 
 VGREResult VirtualGPUDevice::createStream(StreamId &outId, int priority,
                                           unsigned int flags) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  std::unique_lock<std::recursive_mutex> lock(mutex_);
   if (!contextActive_) {
     return VGREResult::ERR_NOT_INITIALIZED;
   }
@@ -573,6 +573,8 @@ VGREResult VirtualGPUDevice::createStream(StreamId &outId, int priority,
   s.state = StreamState::IDLE;
   streams_[id] = s;
   outId = id;
+  lock.unlock();  // the engine's lock is taken before a device's, never after it
+  if (flags & 1) RuntimeEngine::instance().independentStream(id);   // cudaStreamNonBlocking
   VGRE_LOG_DEBUG("VirtualGPUDevice",
                  "Stream " + std::to_string(id) + " created");
   return VGREResult::SUCCESS;

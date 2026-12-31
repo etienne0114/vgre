@@ -56,6 +56,7 @@ std::string gLastError;
 }  // namespace
 
 namespace vgre_nccl {
+bool inGroup() { return gDepth > 0; }
 ncclResult_t err(ncclComm* c, ncclResult_t r, const std::string& msg) {
     if (r == ncclSuccess || r == ncclInProgress) return r;
     {

@@ -45,6 +45,7 @@ cudnnStatus_t cudnnDropoutForward(cudnnHandle_t handle, const cudnnDropoutDescri
     const cudnnTensorDescriptor_t xdesc, const void* x, const cudnnTensorDescriptor_t ydesc, void* y, void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
+  VGRE_DNN_CALL(cudnnDropoutForward, handle, dropoutDesc, xdesc, x, ydesc, y, reserveSpace, reserveSpaceSizeInBytes);
   VGRE_DNN_OPERANDS(vgre_dnn::dropout(dropoutDesc), x, y, reserveSpace);
     if (!handle || !dropoutDesc || !matches(xdesc, ydesc) || !x || !y || !reserveSpace || reserveSpaceSizeInBytes < count(xdesc))
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
@@ -57,6 +58,8 @@ cudnnStatus_t cudnnDropoutBackward(cudnnHandle_t handle, const cudnnDropoutDescr
     const cudnnTensorDescriptor_t dydesc, const void* dy, const cudnnTensorDescriptor_t dxdesc, void* dx, void* reserveSpace,
     size_t reserveSpaceSizeInBytes)
 {
+  VGRE_DNN_CALL(cudnnDropoutBackward, handle, dropoutDesc, dydesc, dy, dxdesc, dx, reserveSpace,
+      reserveSpaceSizeInBytes);
   VGRE_DNN_OPERANDS(vgre_dnn::dropout(dropoutDesc), dy, dx, reserveSpace);
     if (!handle || !dropoutDesc || !matches(dydesc, dxdesc) || !dy || !dx || !reserveSpace || reserveSpaceSizeInBytes < count(dydesc))
         return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);

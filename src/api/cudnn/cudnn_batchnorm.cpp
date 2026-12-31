@@ -234,6 +234,9 @@ cudnnStatus_t cudnnBatchNormalizationForwardInference(
     const void* x, const cudnnTensorDescriptor_t yDesc, void* y, const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc,
     const void* bnScale, const void* bnBias, const void* estimatedMean, const void* estimatedVariance, double epsilon)
 {
+  VGRE_DNN_CALL(cudnnBatchNormalizationForwardInference, handle, mode, vgre::api::scalar(alpha, sizeof(float)),
+      vgre::api::scalar(beta, sizeof(float)), xDesc, x, yDesc, y, bnScaleBiasMeanVarDesc, bnScale, bnBias,
+      estimatedMean, estimatedVariance, epsilon);
   VGRE_HOST_ARGS(alpha, beta, x, y, bnScale, bnBias, estimatedMean, estimatedVariance);
     if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     return vgre_dnn::done(__func__, dnnBatchNormInference(mode, CUDNN_BATCHNORM_OPS_BN, alpha, beta, xDesc, x, nullptr, nullptr, yDesc, y,
@@ -247,6 +250,10 @@ cudnnStatus_t cudnnBatchNormalizationForwardTraining(
     const void* bnScale, const void* bnBias, double exponentialAverageFactor, void* resultRunningMean,
     void* resultRunningVariance, double epsilon, void* resultSaveMean, void* resultSaveInvVariance)
 {
+  VGRE_DNN_CALL(cudnnBatchNormalizationForwardTraining, handle, mode, vgre::api::scalar(alpha, sizeof(float)),
+      vgre::api::scalar(beta, sizeof(float)), xDesc, x, yDesc, y, bnScaleBiasMeanVarDesc, bnScale, bnBias,
+      exponentialAverageFactor, resultRunningMean, resultRunningVariance, epsilon, resultSaveMean,
+      resultSaveInvVariance);
   VGRE_HOST_ARGS(alpha, beta, x, y, bnScale, bnBias, resultRunningMean, resultRunningVariance, resultSaveMean,
                  resultSaveInvVariance);
     if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
@@ -262,6 +269,10 @@ cudnnStatus_t cudnnBatchNormalizationBackward(
     const cudnnTensorDescriptor_t dBnScaleBiasDesc, const void* bnScale, void* dBnScaleResult, void* dBnBiasResult,
     double epsilon, const void* savedMean, const void* savedInvVariance)
 {
+  VGRE_DNN_CALL(cudnnBatchNormalizationBackward, handle, mode, vgre::api::scalar(alphaDataDiff, sizeof(float)),
+      vgre::api::scalar(betaDataDiff, sizeof(float)), vgre::api::scalar(alphaParamDiff, sizeof(float)),
+      vgre::api::scalar(betaParamDiff, sizeof(float)), xDesc, x, dyDesc, dy, dxDesc, dx, dBnScaleBiasDesc, bnScale,
+      dBnScaleResult, dBnBiasResult, epsilon, savedMean, savedInvVariance);
   VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, dy, dx, bnScale, dBnScaleResult, dBnBiasResult,
                  savedMean, savedInvVariance);
     if (!handle) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
@@ -317,8 +328,12 @@ cudnnStatus_t cudnnBatchNormalizationForwardTrainingEx(
     const cudnnTensorDescriptor_t yDesc, void* y, const cudnnTensorDescriptor_t bnScaleBiasMeanVarDesc, const void* bnScale,
     const void* bnBias, double exponentialAverageFactor, void* resultRunningMean, void* resultRunningVariance, double epsilon,
     void* resultSaveMean, void* resultSaveInvVariance, cudnnActivationDescriptor_t activationDesc, void* workspace,
-    size_t /*workSpaceSizeInBytes*/, void* reserveSpace, size_t /*reserveSpaceSizeInBytes*/)
+    size_t workSpaceSizeInBytes, void* reserveSpace, size_t reserveSpaceSizeInBytes)
 {
+  VGRE_DNN_CALL(cudnnBatchNormalizationForwardTrainingEx, handle, mode, bnOps, vgre::api::scalar(alpha,
+      sizeof(float)), vgre::api::scalar(beta, sizeof(float)), xDesc, x, zDesc, z, yDesc, y, bnScaleBiasMeanVarDesc,
+      bnScale, bnBias, exponentialAverageFactor, resultRunningMean, resultRunningVariance, epsilon, resultSaveMean,
+      resultSaveInvVariance, activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes);
   VGRE_HOST_ARGS(alpha, beta, x, z, y, bnScale, bnBias, resultRunningMean, resultRunningVariance, resultSaveMean,
                  resultSaveInvVariance, workspace, reserveSpace);
     Fused f;
@@ -336,8 +351,13 @@ cudnnStatus_t cudnnBatchNormalizationBackwardEx(
     const cudnnTensorDescriptor_t dzDesc, void* dz, const cudnnTensorDescriptor_t dxDesc, void* dx,
     const cudnnTensorDescriptor_t dBnScaleBiasDesc, const void* bnScale, const void* bnBias, void* dBnScale, void* dBnBias,
     double epsilon, const void* savedMean, const void* savedInvVariance, cudnnActivationDescriptor_t activationDesc,
-    void* workspace, size_t /*workSpaceSizeInBytes*/, void* reserveSpace, size_t /*reserveSpaceSizeInBytes*/)
+    void* workspace, size_t workSpaceSizeInBytes, void* reserveSpace, size_t reserveSpaceSizeInBytes)
 {
+  VGRE_DNN_CALL(cudnnBatchNormalizationBackwardEx, handle, mode, bnOps, vgre::api::scalar(alphaDataDiff,
+      sizeof(float)), vgre::api::scalar(betaDataDiff, sizeof(float)), vgre::api::scalar(alphaParamDiff,
+      sizeof(float)), vgre::api::scalar(betaParamDiff, sizeof(float)), xDesc, x, yDesc, y, dyDesc, dy, dzDesc, dz,
+      dxDesc, dx, dBnScaleBiasDesc, bnScale, bnBias, dBnScale, dBnBias, epsilon, savedMean, savedInvVariance,
+      activationDesc, workspace, workSpaceSizeInBytes, reserveSpace, reserveSpaceSizeInBytes);
   VGRE_HOST_ARGS(alphaDataDiff, betaDataDiff, alphaParamDiff, betaParamDiff, x, y, dy, dz, dx, bnScale, bnBias, dBnScale, dBnBias,
                  savedMean, savedInvVariance, workspace, reserveSpace);
     Fused f;

@@ -5,6 +5,7 @@
 // operands. Never included from a public header.
 #pragma once
 
+#include "vgre/api/library_call.h"
 #include "vgre/api/cusparse_shim.h"
 #include "vgre/core/device_residency.h"
 #include "vgre/xla/half.h"
@@ -332,3 +333,27 @@ using vgre_sps::out;
 }  // namespace vgre_sp
 
 #define VGRE_SPARSE_OPERANDS(...) ::vgre_sps::hostOperands(__VA_ARGS__)
+
+// ── the place of a call on its handle's stream (vgre/api/library_call.h) ─────
+VGRE_COPIED_ARGUMENT(cusparseContext);
+VGRE_COPIED_ARGUMENT(cusparseMatDescr);
+VGRE_COPIED_ARGUMENT(cusparseDnVecDescr);
+VGRE_COPIED_ARGUMENT(cusparseSpVecDescr);
+VGRE_COPIED_ARGUMENT(cusparseDnMatDescr);
+VGRE_COPIED_ARGUMENT(cusparseSpMatDescr);
+VGRE_SHARED_ARGUMENT(cusparseSpSVDescr);   // what an analysis leaves for the solves
+VGRE_SHARED_ARGUMENT(cusparseSpSMDescr);
+VGRE_SHARED_ARGUMENT(bsrsv2Info);
+VGRE_SHARED_ARGUMENT(bsrsm2Info);
+VGRE_SHARED_ARGUMENT(csric02Info);
+VGRE_SHARED_ARGUMENT(bsric02Info);
+VGRE_SHARED_ARGUMENT(csrilu02Info);
+VGRE_SHARED_ARGUMENT(bsrilu02Info);
+VGRE_SHARED_ARGUMENT(csru2csrInfo);
+VGRE_SHARED_ARGUMENT(cusparseColorInfo);
+VGRE_SHARED_ARGUMENT(pruneInfo);
+namespace vgre_sps {
+inline size_t valueBytes(int type) { return type == CUDA_C_64F ? 16 : type == CUDA_R_64F || type == CUDA_C_32F ? 8 : type == CUDA_R_16F || type == CUDA_R_16BF ? 2 : 4; }
+}  // namespace vgre_sps
+#define VGRE_SPARSE_CALL(function, handle, ...)                                                           \
+    VGRE_LIBRARY_CALL(handle ? handle->stream : nullptr, CUSPARSE_STATUS_INTERNAL_ERROR, function, handle, __VA_ARGS__)

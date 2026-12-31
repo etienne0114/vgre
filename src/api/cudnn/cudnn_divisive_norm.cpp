@@ -83,6 +83,8 @@ cudnnStatus_t cudnnDivisiveNormalizationForward(
     const cudnnTensorDescriptor_t xDesc, const void* x, const void* means, void* temp, void* temp2, const void* beta,
     const cudnnTensorDescriptor_t yDesc, void* y)
 {
+  VGRE_DNN_CALL(cudnnDivisiveNormalizationForward, handle, normDesc, mode, vgre::api::scalar(alpha, sizeof(float)),
+      xDesc, x, means, temp, temp2, vgre::api::scalar(beta, sizeof(float)), yDesc, y);
   VGRE_HOST_ARGS(alpha, x, means, temp, temp2, beta, y);
     if (!handle || !normDesc || mode != CUDNN_DIVNORM_PRECOMPUTED_MEANS || !alpha || !beta || !xDesc || !yDesc || !x || !y ||
         !sameShape(xDesc, yDesc))
@@ -117,6 +119,8 @@ cudnnStatus_t cudnnDivisiveNormalizationBackward(
     const cudnnTensorDescriptor_t xDesc, const void* x, const void* means, const void* dy, void* temp, void* temp2,
     const void* beta, const cudnnTensorDescriptor_t dXdMeansDesc, void* dx, void* dMeans)
 {
+  VGRE_DNN_CALL(cudnnDivisiveNormalizationBackward, handle, normDesc, mode, vgre::api::scalar(alpha, sizeof(float)),
+      xDesc, x, means, dy, temp, temp2, vgre::api::scalar(beta, sizeof(float)), dXdMeansDesc, dx, dMeans);
   VGRE_HOST_ARGS(alpha, x, means, dy, temp, temp2, beta, dx, dMeans);
     if (!handle || !normDesc || mode != CUDNN_DIVNORM_PRECOMPUTED_MEANS || !alpha || !beta || !xDesc || !dXdMeansDesc || !x ||
         !dy || !dx || !sameShape(xDesc, dXdMeansDesc))

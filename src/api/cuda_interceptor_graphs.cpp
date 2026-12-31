@@ -1,5 +1,7 @@
 #include "vgre/api/cuda_interceptor.h"
+#include "vgre/api/library_call.h"
 #include "vgre/api/vgre_c_api.h"
+#include "vgre/common/logger.h"
 #include "vgre/common/platform.h"
 #include "vgre/core/memory_manager.h"
 #include "vgre/core/runtime_engine.h"
@@ -667,6 +669,55 @@ cudaError_t CUDAInterceptor::captureOrRun(cudaStream_t stream, GraphNode node, s
   (void)engine.getDevice().getStreamPriority(stream, priority);
   (void)engine.getScheduler().submitStreamTask(stream, std::move(work), priority);
   return cudaSuccess;
+}
+
+// ── Library calls ───────────────────────────────────────────────────────────
+
+static StreamId streamId(const void *stream) { return static_cast<StreamId>(reinterpret_cast<uintptr_t>(stream)); }
+
+LibraryTurn libraryTurn(const void *stream) {
+  // A node of a graph calls the library on a worker thread, as a stream callback can.
+  if (core::Scheduler::onWorkerThread()) return LibraryTurn::Run;
+  auto &engine = core::RuntimeEngine::instance();
+  if (!engine.isInitialized()) return LibraryTurn::Run;
+  if (engine.isStreamCapturing(streamId(stream))) return LibraryTurn::Record;
+  if (engine.refuseCapture(streamId(stream)) != VGREResult::SUCCESS) return LibraryTurn::Refused;   // the legacy stream, during a capture
+  engine.getScheduler().waitTurn(streamId(stream));
+  return LibraryTurn::Run;
+}
+
+bool libraryTurnOnly(const void *stream) {
+  const auto turn = libraryTurn(stream);
+  return turn == LibraryTurn::Run || (turn == LibraryTurn::Record && refuseLibraryCall(stream, "a library call"));
+}
+
+bool refuseLibraryCall(const void *stream, const char *name) {
+  VGRE_LOG_ERROR("CUDAInterceptor", std::string(name) + " cannot be captured: it returns results to the program");
+  (void)core::RuntimeEngine::instance().refuseCapture(streamId(stream));
+  return false;
+}
+
+bool deviceMemory(const void *p) {
+  CUDAInterceptor::PointerInfo info;
+  return CUDAInterceptor::instance().pointerInfo(p, info);
+}
+
+bool recordLibraryCall(const void *stream, const char *name, std::function<bool()> call) {
+  struct Call {
+    std::string name;
+    std::function<bool()> run;
+  };
+  auto owner = std::make_shared<Call>(Call{name, std::move(call)});
+  core::GraphNode node;
+  node.type = core::GraphNodeType::HOST;
+  node.hostFn = [](void *p) {
+    const auto &c = *static_cast<const Call *>(p);
+    if (!c.run()) VGRE_LOG_ERROR("CUDAInterceptor", c.name + " failed in a graph");
+  };
+  node.hostUserData = owner.get();
+  node.hostOwner = owner;
+  bool captured = false;
+  return core::RuntimeEngine::instance().captureNode(streamId(stream), std::move(node), captured) == VGREResult::SUCCESS && captured;
 }
 
 // ── Nodes of external semaphores ────────────────────────────────────────────
