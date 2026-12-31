@@ -1,155 +1,70 @@
-/**
- * VGRE CUDART Shim — Stream Capture Introspection
- *
- * P1.19: cudaStreamIsCapturing, cudaStreamGetCaptureInfo,
- *         cudaStreamGetCaptureInfo_v2, cudaThreadExchangeStreamCaptureMode,
- *         cudaStreamUpdateCaptureDependencies, cudaStreamCopyAttributes
- *
- * Capture state is maintained by RuntimeEngine::captureState_ and
- * captureSeedDeps_.  These APIs expose that state to the caller without
- * mutating it (except ThreadExchangeStreamCaptureMode which swaps a
- * per-thread capture mode flag).
- */
+// CUDA runtime API — stream capture.
 
-#include "vgre/api/cuda_interceptor.h"
-#include "vgre/core/runtime_engine.h"
-#include "vgre/common/logger.h"
+#include "cudart_graph_internal.h"
 
-#include <atomic>
-#include <mutex>
-#include <unordered_map>
+// cudaStreamCaptureMode: 0 global, 1 thread-local, 2 relaxed.
+// cudaStreamCaptureStatus: 0 none, 1 active, 2 invalidated.
 
-using namespace vgre::api;
+extern "C" {
 
-// ── Per-thread capture mode (cudaStreamCaptureMode) ──────────────────────────
-
-// cudaStreamCaptureModeGlobal   = 0
-// cudaStreamCaptureModeThreadLocal = 1  (most restrictive)
-// cudaStreamCaptureModeRelaxed  = 2  (least restrictive)
-
-namespace {
-
-thread_local int t_captureMode = 0;  // cudaStreamCaptureModeGlobal
-
-} // namespace
-
-// ── cudaStreamIsCapturing ─────────────────────────────────────────────────────
-
-extern "C" cudaError_t cudaStreamIsCapturing(
-        cudaStream_t stream, unsigned int *pCaptureStatus) {
-    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
-    auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    // cudaStreamCaptureStatusNone    = 0
-    // cudaStreamCaptureStatusActive  = 1
-    // cudaStreamCaptureStatusInvalidated = 2
-    bool capturing = re.isStreamCapturing(
-        static_cast<vgre::StreamId>(stream));
-    *pCaptureStatus = capturing ? 1u : 0u;
-    return cudaSuccess;
+VGRE_PUBLIC_API
+cudaError_t cudaStreamBeginCapture(cudaStream_t stream, int mode) {
+  return recordError(api().streamBeginCapture(stream, mode));
 }
 
-// ── cudaStreamGetCaptureInfo ──────────────────────────────────────────────────
-
-extern "C" cudaError_t cudaStreamGetCaptureInfo(
-        cudaStream_t stream,
-        unsigned int *pCaptureStatus,
-        unsigned long long *pId) {
-    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
-    auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    vgre::GraphId captureGraphId = 0;
-    bool capturing = re.getStreamCaptureInfo(
-        static_cast<vgre::StreamId>(stream), captureGraphId);
-
-    *pCaptureStatus = capturing ? 1u : 0u;
-    if (pId) *pId = static_cast<unsigned long long>(captureGraphId);
-    return cudaSuccess;
+VGRE_PUBLIC_API
+cudaError_t cudaStreamBeginCaptureToGraph(cudaStream_t stream, cudaGraph_t graph, const cudaGraphNode_t *dependencies,
+                                          const cudaGraphEdgeData *dependencyData, size_t numDependencies, int mode) {
+  return recordError(api().streamBeginCaptureToGraph(stream, graph, dependencies, dependencyData, numDependencies, mode));
 }
 
-// ── cudaStreamGetCaptureInfo_v2 ───────────────────────────────────────────────
-// v2 additionally returns the current capture dependency set and the
-// capture mode that was in effect when capture began.
-
-extern "C" cudaError_t cudaStreamGetCaptureInfo_v2(
-        cudaStream_t stream,
-        unsigned int *pCaptureStatus,
-        unsigned long long *pId,
-        cudaGraph_t *pGraph,
-        const unsigned long long **pDependencies,
-        size_t *pNumDependencies) {
-    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
-    auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    vgre::GraphId captureGraphId = 0;
-    std::vector<uint64_t> captureDeps;
-    bool capturing = re.getStreamCaptureInfoV2(
-        static_cast<vgre::StreamId>(stream),
-        captureGraphId, captureDeps);
-
-    *pCaptureStatus = capturing ? 1u : 0u;
-    if (pId)    *pId    = static_cast<unsigned long long>(captureGraphId);
-    if (pGraph) *pGraph = static_cast<cudaGraph_t>(captureGraphId);
-
-    // Return the frontier dependency IDs. We store them in thread-local
-    // storage that remains valid until the next call from this thread.
-    thread_local std::vector<unsigned long long> t_depBuffer;
-    t_depBuffer.clear();
-    for (auto d : captureDeps)
-        t_depBuffer.push_back(static_cast<unsigned long long>(d));
-
-    if (pDependencies)    *pDependencies    = t_depBuffer.data();
-    if (pNumDependencies) *pNumDependencies = t_depBuffer.size();
-    return cudaSuccess;
+VGRE_PUBLIC_API
+cudaError_t cudaStreamEndCapture(cudaStream_t stream, cudaGraph_t *pGraph) {
+  return recordError(api().streamEndCapture(stream, pGraph));
 }
 
-// ── cudaThreadExchangeStreamCaptureMode ───────────────────────────────────────
-
-extern "C" cudaError_t cudaThreadExchangeStreamCaptureMode(
-        unsigned int *mode) {
-    if (!mode) return recordError(cudaErrorInvalidValue);
-    // Swap the caller's value with the thread-local capture mode.
-    int prev = t_captureMode;
-    int next = static_cast<int>(*mode);
-    if (next < 0 || next > 2) return recordError(cudaErrorInvalidValue);
-    t_captureMode = next;
-    *mode = static_cast<unsigned int>(prev);
-    return cudaSuccess;
+VGRE_PUBLIC_API
+cudaError_t cudaStreamIsCapturing(cudaStream_t stream, int *pCaptureStatus) {
+  return recordError(api().streamCaptureInfo(stream, pCaptureStatus));
 }
 
-// ── cudaStreamUpdateCaptureDependencies ───────────────────────────────────────
-
-extern "C" cudaError_t cudaStreamUpdateCaptureDependencies(
-        cudaStream_t stream,
-        uint64_t *dependencies, size_t numDependencies,
-        unsigned int flags) {
-    if (!dependencies && numDependencies > 0) return recordError(cudaErrorInvalidValue);
-    auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    // flags: 0 = add deps to frontier; 1 = replace frontier with deps.
-    std::vector<uint64_t> deps(dependencies, dependencies + numDependencies);
-    bool replace = (flags == 1u);
-    auto r = re.streamUpdateCaptureDependencies(
-        static_cast<vgre::StreamId>(stream), deps, replace);
-    return recordError((r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue);
+VGRE_PUBLIC_API
+cudaError_t cudaStreamGetCaptureInfo(cudaStream_t stream, int *captureStatus_out, unsigned long long *id_out,
+                                     cudaGraph_t *graph_out, const cudaGraphNode_t **dependencies_out,
+                                     const cudaGraphEdgeData **edgeData_out, size_t *numDependencies_out) {
+  return recordError(api().streamCaptureInfo(stream, captureStatus_out, id_out, graph_out, dependencies_out, edgeData_out,
+                                             numDependencies_out));
 }
 
-// ── cudaStreamCopyAttributes ──────────────────────────────────────────────────
-// Copy stream attributes (priority, sync policy, access-window policy) from
-// source to destination stream.  VGRE tracks these in cudart_shim_stream.cpp's
-// g_streamMeta map; we expose a shim that copies the metadata.
-
-extern "C" cudaError_t cudaStreamCopyAttributes(
-        cudaStream_t dst, cudaStream_t src) {
-    auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
-    // Delegate to RuntimeEngine stream attribute copy.
-    auto r = re.streamCopyAttributes(
-        static_cast<vgre::StreamId>(dst),
-        static_cast<vgre::StreamId>(src));
-    return recordError((r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue);
+// CUDA 12's
+VGRE_PUBLIC_API
+cudaError_t cudaStreamGetCaptureInfo_v2(cudaStream_t stream, int *captureStatus_out, unsigned long long *id_out,
+                                        cudaGraph_t *graph_out, const cudaGraphNode_t **dependencies_out,
+                                        size_t *numDependencies_out) {
+  return recordError(api().streamCaptureInfo(stream, captureStatus_out, id_out, graph_out, dependencies_out, nullptr,
+                                             numDependencies_out));
 }
+VGRE_PUBLIC_API
+cudaError_t cudaStreamGetCaptureInfo_v3(cudaStream_t stream, int *captureStatus_out, unsigned long long *id_out,
+                                        cudaGraph_t *graph_out, const cudaGraphNode_t **dependencies_out,
+                                        const cudaGraphEdgeData **edgeData_out, size_t *numDependencies_out) {
+  return cudaStreamGetCaptureInfo(stream, captureStatus_out, id_out, graph_out, dependencies_out, edgeData_out, numDependencies_out);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaStreamUpdateCaptureDependencies(cudaStream_t stream, cudaGraphNode_t *dependencies,
+                                                const cudaGraphEdgeData *dependencyData, size_t numDependencies,
+                                                unsigned int flags) {
+  return recordError(api().streamUpdateCaptureDependencies(stream, dependencies, dependencyData, numDependencies, flags));
+}
+VGRE_PUBLIC_API
+cudaError_t cudaStreamUpdateCaptureDependencies_v2(cudaStream_t stream, cudaGraphNode_t *dependencies,
+                                                   const cudaGraphEdgeData *dependencyData, size_t numDependencies,
+                                                   unsigned int flags) {
+  return cudaStreamUpdateCaptureDependencies(stream, dependencies, dependencyData, numDependencies, flags);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaThreadExchangeStreamCaptureMode(int *mode) { return recordError(api().exchangeCaptureMode(mode)); }
+
+} // extern "C"

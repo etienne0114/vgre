@@ -31,43 +31,32 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
         return VGREResult::ERR_INVALID_VALUE;
     }
     
-    // Prefix with "Local\\" for local session scope
-    std::string fullName = "Local\\vgre_shm_" + mappingName;
-    
-    DWORD dwCreationDisposition = create ? CREATE_ALWAYS : OPEN_EXISTING;
-    DWORD flProtect = PAGE_READWRITE;
-    DWORD dwDesiredAccess = FILE_MAP_ALL_ACCESS;
-    
-    // Create or open file mapping
-    HANDLE hMapFile = CreateFileMappingA(
-        INVALID_HANDLE_VALUE,    // Use paging file
-        NULL,                    // Default security
-        flProtect,               // Read/write access
-        static_cast<DWORD>(static_cast<uint64_t>(size) >> 32), // High-order DWORD of size
-        static_cast<DWORD>(size), // Low-order DWORD of size
-        fullName.c_str()         // Name of mapping object
-    );
-    
+    // "Local": of this session. getName() gives the whole name, which open() takes too.
+    static const std::string prefix = "Local\\vgre_shm_";
+    const std::string fullName = mappingName.compare(0, prefix.size(), prefix) == 0 ? mappingName : prefix + mappingName;
+
+    HANDLE hMapFile = create ? CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE,
+                                                  static_cast<DWORD>(static_cast<uint64_t>(size) >> 32),
+                                                  static_cast<DWORD>(size), fullName.c_str())
+                             : OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, fullName.c_str());
     if (hMapFile == NULL) {
         DWORD err = GetLastError();
         if (!create && err == ERROR_FILE_NOT_FOUND) {
             VGRE_LOG_ERROR("ShmManager", "Shared memory segment not found: " + fullName);
             return VGREResult::ERR_NOT_FOUND;
         }
-        VGRE_LOG_ERROR("ShmManager", "CreateFileMapping failed for " + fullName + 
-                       " (error: " + std::to_string(err) + ")");
+        VGRE_LOG_ERROR("ShmManager", std::string(create ? "Creating " : "Opening ") + fullName +
+                       " failed (error: " + std::to_string(err) + ")");
         return VGREResult::ERR_IO;
     }
-    
-    // Check if we opened an existing mapping when we wanted to create
     if (create && GetLastError() == ERROR_ALREADY_EXISTS) {
         VGRE_LOG_WARN("ShmManager", "Shared memory segment already exists: " + fullName);
     }
-    
+
     // Map view of file
     void* pBuf = MapViewOfFile(
         hMapFile,           // Handle to map object
-        dwDesiredAccess,    // Read/write permission
+        FILE_MAP_ALL_ACCESS, // Read/write permission
         0,                  // High-order DWORD of offset
         0,                  // Low-order DWORD of offset
         size                // Number of bytes to map

@@ -2,6 +2,7 @@
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/common/logger.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -406,8 +407,17 @@ VGREResult ResourceLedger::load() {
 // ── Singleton ──────────────────────────────────────────────────────────────
 
 ResourceLedger &ResourceLedger::instance() {
-  static ResourceLedger inst;
-  return inst;
+  // Never destroyed: worker threads and the engine's exit handler can outlive static destruction.
+  static ResourceLedger *inst = [] {
+    auto *ledger = new ResourceLedger();
+    std::atexit([] {   // what the destructor would do
+      ResourceLedger &all = instance();
+      std::lock_guard<std::recursive_mutex> lock(all.mutex_);
+      if (!all.entries_.empty()) all.persist();
+    });
+    return ledger;
+  }();
+  return *inst;
 }
 
 } // namespace advanced

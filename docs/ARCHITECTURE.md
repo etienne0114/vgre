@@ -333,7 +333,9 @@ is refused with CUDA's "no kernel image" error.
   3-level TLB for address translation and background migration.
 - **Streams, events, graphs** (`src/core`): ordered per-stream work with lock-free SPSC
   rings, cross-stream events, and CUDA graphs (capture, instantiate, update, all node types)
-  with dependency tracking and optimization. Every wait lasts as long as the work; a worker that
+  with dependency tracking and optimization. `GraphManager` holds graphs for both APIs:
+  `CUDAInterceptor` turns either API's structs into its nodes, and an executable graph is a plan
+  the engine runs in stream order. Every wait lasts as long as the work; a worker that
   has to wait for other work is replaced by a spare thread (`Scheduler::blockOn`).
 - **Threading:** an in-tree work-stealing thread pool (`src/xla/thread_pool.cpp`); OpenMP is an
   optional accelerator. Blocks are distributed across cores; NUMA-aware placement where the OS

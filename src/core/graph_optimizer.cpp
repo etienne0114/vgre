@@ -1,5 +1,6 @@
 #include "vgre/core/graph_optimizer.h"
 #include "vgre/core/graph_manager.h"
+#include "vgre/core/memory_manager.h"
 #include "vgre/core/runtime_engine.h"
 #include "vgre/common/cpu_features.h"  // vgre::cpu::supports — runtime ISA estimate
 #include "vgre/common/logger.h"
@@ -10,17 +11,16 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <functional>
 #include <queue>
-#include <map>
+#include <regex>
 #include <vector>
 
 namespace vgre {
 namespace core {
 
 VGREResult GraphOptimizer::optimize(Graph& graph) {
-    if (graph.nodes.empty()) return VGREResult::SUCCESS;
-
-    VGRE_LOG_INFO("GraphOptimizer", "Starting optimization pass on graph " + std::to_string(graph.id));
+    if (graph.nodes.size() < 2) return VGREResult::SUCCESS;
 
     bool changed = true;
     int fusionCount = 0;
@@ -68,213 +68,99 @@ VGREResult GraphOptimizer::optimize(Graph& graph) {
 }
 
 VGREResult GraphOptimizer::sortTopologically(Graph& graph) {
-    if (graph.nodes.empty()) return VGREResult::SUCCESS;
-
-    std::unordered_map<uint64_t, size_t> inDegree;
-    std::unordered_map<uint64_t, std::vector<uint64_t>> adj;
-    std::unordered_map<uint64_t, const GraphNode*> nodeMap;
-
-    for (const auto& node : graph.nodes) {
-        nodeMap[node.nodeId] = &node;
-        if (inDegree.find(node.nodeId) == inDegree.end()) {
-            inDegree[node.nodeId] = 0;
+    const size_t n = graph.nodes.size();
+    graph.reindex();
+    std::vector<size_t> waitsFor(n, 0);
+    std::vector<std::vector<size_t>> dependents(n);
+    for (size_t i = 0; i < n; ++i)
+        for (uint64_t dep : graph.nodes[i].deps) {
+            const auto it = graph.nodeIndex.find(dep);
+            if (it == graph.nodeIndex.end()) return VGREResult::ERR_INVALID_VALUE;
+            dependents[it->second].push_back(i);
+            ++waitsFor[i];
         }
-        for (uint64_t dep : node.deps) {
-            adj[dep].push_back(node.nodeId);
-            inDegree[node.nodeId]++;
-        }
+    std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> ready;
+    for (size_t i = 0; i < n; ++i)
+        if (waitsFor[i] == 0) ready.push(i);
+    std::vector<GraphNode> sorted;
+    sorted.reserve(n);
+    while (!ready.empty()) {
+        const size_t at = ready.top();
+        ready.pop();
+        sorted.push_back(graph.nodes[at]);
+        for (size_t next : dependents[at])
+            if (--waitsFor[next] == 0) ready.push(next);
     }
-
-    std::queue<uint64_t> q;
-    for (auto const& [id, degree] : inDegree) {
-        if (degree == 0) {
-            q.push(id);
-        }
-    }
-
-    std::vector<GraphNode> sortedNodes;
-    while (!q.empty()) {
-        uint64_t u = q.front();
-        q.pop();
-
-        sortedNodes.push_back(*nodeMap[u]);
-
-        for (uint64_t v : adj[u]) {
-            if (--inDegree[v] == 0) {
-                q.push(v);
-            }
-        }
-    }
-
-    if (sortedNodes.size() != graph.nodes.size()) {
-        VGRE_LOG_ERROR("GraphOptimizer", "Topological sort failed: Cycle detected in graph " + std::to_string(graph.id));
+    if (sorted.size() != n) {
+        VGRE_LOG_ERROR("GraphOptimizer", "Graph " + std::to_string(graph.id) + " has a dependency cycle");
         return VGREResult::ERR_INVALID_VALUE;
     }
-
-    graph.nodes = std::move(sortedNodes);
-
-    // The node vector was reordered, so the O(1) nodeId→index map is stale.
-    // Rebuild it — otherwise dependency resolution / execution that indexes via
-    // nodeIndex would read the wrong (pre-sort) slots.
-    graph.nodeIndex.clear();
-    for (size_t i = 0; i < graph.nodes.size(); ++i)
-        graph.nodeIndex[graph.nodes[i].nodeId] = i;
-
+    graph.nodes = std::move(sorted);
+    graph.reindex();
     return VGREResult::SUCCESS;
 }
 
+// The allocations a kernel's arguments lead to: pointers, addresses in integers, and those in
+// the fields of structs. False if memory it uses could be missed.
+static bool allocationsOf(const GraphNode& node, const KernelIR& ir, std::unordered_set<void*>& bases) {
+    if (node.capturedArgs.size() != ir.argTypes.size()) return false;
+    auto& engine = RuntimeEngine::instance();
+    for (size_t i = 0; i < ir.argTypes.size(); ++i) {
+        const ArgType type = ir.argTypes[i];
+        const auto& bytes = node.capturedArgs[i];
+        if (type == ArgType::POINTER) {
+            // What it points to must hold no pointers: numbers, that is.
+            static const std::regex numbers(
+                R"(\s*((const|volatile|unsigned|signed|char|short|int|long|float|double|bool|size_t|u?int(8|16|32|64)_t|u?(char|short|int|long)[1-4]|(float|double|longlong|ulonglong)[1-4])\s*)+\*\s*(const|volatile|__restrict__|__restrict|restrict|\s)*)");
+            if (i >= ir.argTypeNames.size() || !std::regex_match(ir.argTypeNames[i], numbers)) return false;
+        } else if (type != ArgType::INT64 && type != ArgType::UINT64 && type != ArgType::STRUCT) {
+            continue;
+        }
+        for (size_t at = 0; at + sizeof(void*) <= bytes.size(); at += sizeof(void*)) {
+            void *ptr = nullptr, *base = nullptr;
+            size_t size = 0;
+            std::memcpy(&ptr, bytes.data() + at, sizeof ptr);
+            if (!ptr) continue;
+            if (engine.memoryManagerForHandle(ptr).findAllocationRange(ptr, base, size)) bases.insert(base);
+            else if (type == ArgType::POINTER) return false;   // memory the engine does not know
+        }
+    }
+    return true;
+}
+
+// Variables of the module are memory no argument shows.
+static bool usesModuleVariables(const std::string& source) {
+    for (const char* word : {"__constant__", "__managed__", "__device__"})
+        for (size_t at = source.find(word); at != std::string::npos; at = source.find(word, at + 1)) {
+            const size_t end = source.find_first_of("(;={", at);
+            if (end != std::string::npos && source[end] != '(') return true;
+        }
+    return false;
+}
 
 bool GraphOptimizer::areFusible(const GraphNode& a, const GraphNode& b) {
-    // 0. Stream-boundary check: only fuse nodes captured on the same stream.
-    //    Nodes from different streams execute independently and may run
-    //    concurrently; fusing them into one kernel would introduce an implicit
-    //    serialisation that the original CUDA program did not intend.
-    //    StreamId 0 (default stream) is treated as its own stream.
-    if (a.streamId != b.streamId) {
-        VGRE_LOG_DEBUG("GraphOptimizer",
-            "Fusion blocked: stream-boundary — node " + std::to_string(a.nodeId) +
-            " (stream " + std::to_string(a.streamId) + ") vs node " +
-            std::to_string(b.nodeId) + " (stream " + std::to_string(b.streamId) + ")");
+    // 0. Kernels of one stream, with nothing but the grid between their blocks.
+    if (a.streamId != b.streamId || a.cooperative || b.cooperative || a.clusterDim.total() > 1 ||
+        b.clusterDim.total() > 1 || a.sharedMemBytes || b.sharedMemBytes)
         return false;
-    }
 
-    // 1. Dimensions: identical grid+block OR compatible element count.
-    // Identical dims: always fusible (pointwise fusion).
-    bool identicalDims = (a.gridDim.x == b.gridDim.x && a.gridDim.y == b.gridDim.y &&
-                          a.gridDim.z == b.gridDim.z &&
-                          a.blockDim.x == b.blockDim.x && a.blockDim.y == b.blockDim.y &&
-                          a.blockDim.z == b.blockDim.z);
-    if (!identicalDims) {
-        // Compatible element count: total threads (grid × block) must match.
-        // Allows fusing kernels with different tile shapes over the same element count.
-        uint64_t threadsA = static_cast<uint64_t>(a.gridDim.x) * a.gridDim.y * a.gridDim.z *
-                            static_cast<uint64_t>(a.blockDim.x) * a.blockDim.y * a.blockDim.z;
-        uint64_t threadsB = static_cast<uint64_t>(b.gridDim.x) * b.gridDim.y * b.gridDim.z *
-                            static_cast<uint64_t>(b.blockDim.x) * b.blockDim.y * b.blockDim.z;
-        if (threadsA == 0 || threadsA != threadsB) return false;
-        // Use A's launch geometry for the fused kernel (fused body iterates all elements)
-    }
+    // 1. The same threads.
+    if (a.gridDim.x != b.gridDim.x || a.gridDim.y != b.gridDim.y || a.gridDim.z != b.gridDim.z ||
+        a.blockDim.x != b.blockDim.x || a.blockDim.y != b.blockDim.y || a.blockDim.z != b.blockDim.z)
+        return false;
 
-    VGRE_LOG_INFO("GraphOptimizer", "areFusible check: NodeA=" + std::to_string(a.nodeId) + " (KernelID " + std::to_string(a.kernelId) + "), NodeB=" + std::to_string(b.nodeId) + " (KernelID " + std::to_string(b.kernelId) + ")");
     const auto* irA = RuntimeEngine::instance().getKernelIR(a.kernelId);
     const auto* irB = RuntimeEngine::instance().getKernelIR(b.kernelId);
-    if (!irA || !irB) {
-        VGRE_LOG_WARN("GraphOptimizer", "areFusible failed: Missing IR for IDs " + std::to_string(a.kernelId) + " or " + std::to_string(b.kernelId));
-        return false;
-    }
+    if (!irA || !irB) return false;
 
-    // ── Populate GraphNode cost fields from KernelIR ──────────────────────────
-    // KernelIR carries staticFlopCount (from LLVM IR analysis) and estimated
-    // instruction count. Use these to populate the DAG weight fields so the
-    // roofline cost-benefit check below has real data to work with.
-    {
-        auto& mA = const_cast<GraphNode&>(a);
-        auto& mB = const_cast<GraphNode&>(b);
-
-        // FLOPs: staticFlopCount × threads gives total floating-point operations.
-        // Use per-block estimate scaled by total thread count.
-        uint64_t threadsA = static_cast<uint64_t>(a.gridDim.x) * a.gridDim.y * a.gridDim.z *
-                            static_cast<uint64_t>(a.blockDim.x) * a.blockDim.y * a.blockDim.z;
-        uint64_t threadsB = static_cast<uint64_t>(b.gridDim.x) * b.gridDim.y * b.gridDim.z *
-                            static_cast<uint64_t>(b.blockDim.x) * b.blockDim.y * b.blockDim.z;
-
-        if (mA.computeFlops == 0.f && irA->staticFlopCount > 0)
-            mA.computeFlops = static_cast<float>(irA->staticFlopCount * threadsA);
-
-        if (mB.computeFlops == 0.f && irB->staticFlopCount > 0)
-            mB.computeFlops = static_cast<float>(irB->staticFlopCount * threadsB);
-
-        // Memory bandwidth: estimate from argument sizes × thread count.
-        // Each pointer arg is read once and written once per thread (conservative).
-        auto argBytesEstimate = [](const KernelIR* ir, uint64_t threads) -> float {
-            size_t ptrArgBytes = 0;
-            for (size_t i = 0; i < ir->argTypes.size(); ++i) {
-                if (ir->argTypes[i] == ArgType::POINTER) {
-                    size_t sz = (i < ir->argSizes.size()) ? ir->argSizes[i] : 8;
-                    // Assume each thread accesses sz bytes from each pointer arg
-                    ptrArgBytes += sz;
-                }
-            }
-            // Total bytes = pointer args × element size × threads
-            return static_cast<float>(ptrArgBytes * threads) / 1e9f; // GB
-        };
-
-        if (mA.memoryBandwidthGB == 0.f)
-            mA.memoryBandwidthGB = argBytesEstimate(irA, threadsA);
-        if (mB.memoryBandwidthGB == 0.f)
-            mB.memoryBandwidthGB = argBytesEstimate(irB, threadsB);
-
-        // Intermediate bytes: the output of A consumed by B (the RAW link).
-        // Estimate as A's write-pointer argument size × thread count.
-        if (mA.intermediateBytes == 0.f && !a.capturedWritePtrs.empty()) {
-            // Each write pointer carries one output element per thread.
-            // Use 4 bytes (float) as the default element size.
-            size_t writeArgBytes = 4; // default float element
-            for (size_t i = 0; i < irA->argTypes.size(); ++i) {
-                if (irA->argTypes[i] == ArgType::POINTER && i < irA->argSizes.size()) {
-                    writeArgBytes = irA->argSizes[i];
-                    break;
-                }
-            }
-            mA.intermediateBytes = static_cast<float>(writeArgBytes * threadsA) / 1e9f; // GB
-        }
-
-        // Arithmetic intensity for roofline classification
-        if (mA.arithmeticIntensity == 0.f && mA.memoryBandwidthGB > 0.f)
-            mA.arithmeticIntensity = mA.computeFlops / (mA.memoryBandwidthGB * 1e9f);
-        if (mB.arithmeticIntensity == 0.f && mB.memoryBandwidthGB > 0.f)
-            mB.arithmeticIntensity = mB.computeFlops / (mB.memoryBandwidthGB * 1e9f);
-    }
-
-    // 2. Output-output hazard detection: if both kernels write to the same pointer,
-    //    fusing them would create a WAW (write-after-write) race condition.
-    //    `capturedWritePtrs` holds all pointer-type args (conservative: any pointer
-    //    could be a write target).  Block fusion when A and B share a write target.
-    // Build index sets for pointer hazard analysis.
-    std::unordered_set<void*> writesA(a.capturedWritePtrs.begin(),
-                                      a.capturedWritePtrs.end());
-    std::unordered_set<void*> writesB(b.capturedWritePtrs.begin(),
-                                      b.capturedWritePtrs.end());
-    std::unordered_set<void*> readsA(a.capturedReadPtrs.begin(),
-                                     a.capturedReadPtrs.end());
-    std::unordered_set<void*> readsB(b.capturedReadPtrs.begin(),
-                                     b.capturedReadPtrs.end());
-
-    // WAW hazard: both kernels write the same buffer — fusing creates a race.
-    for (void* p : writesB) {
-        if (p != nullptr && writesA.count(p)) {
-            VGRE_LOG_INFO("GraphOptimizer",
-                "Fusion blocked: WAW hazard — nodes " +
-                std::to_string(a.nodeId) + " and " + std::to_string(b.nodeId) +
-                " share write target " + std::to_string(reinterpret_cast<uintptr_t>(p)));
-            return false;
-        }
-    }
-
-    // WAR hazard: A reads a buffer that B writes — fusing risks B overwriting
-    // the value before A's fused thread reads it (within the fused kernel body).
-    for (void* p : writesB) {
-        if (p != nullptr && readsA.count(p)) {
-            VGRE_LOG_INFO("GraphOptimizer",
-                "Fusion blocked: WAR hazard — node " + std::to_string(b.nodeId) +
-                " writes a buffer read by node " + std::to_string(a.nodeId) +
-                " at " + std::to_string(reinterpret_cast<uintptr_t>(p)));
-            return false;
-        }
-    }
-
-    // Producer-consumer (RAW): A writes X, B reads X — fusion is BENEFICIAL
-    // (the intermediate buffer is eliminated).  Log and allow.
-    for (void* p : writesA) {
-        if (p != nullptr && readsB.count(p)) {
-            VGRE_LOG_DEBUG("GraphOptimizer",
-                "RAW producer-consumer link detected: node " + std::to_string(a.nodeId) +
-                " → node " + std::to_string(b.nodeId) +
-                " via ptr " + std::to_string(reinterpret_cast<uintptr_t>(p)) +
-                " — fusion eliminates intermediate buffer");
-            break; // at least one RAW edge: fusion is known-beneficial
-        }
-    }
+    // 2. No memory in common. A thread of the fused kernel is in the second one while others
+    //    are still in the first, so what they share, the second could see too early or change
+    //    too soon.
+    std::unordered_set<void*> memoryA, memoryB;
+    if (!allocationsOf(a, *irA, memoryA) || !allocationsOf(b, *irB, memoryB)) return false;
+    for (void* base : memoryB)
+        if (memoryA.count(base)) return false;
+    if (usesModuleVariables(irA->source) || usesModuleVariables(irB->source)) return false;
 
     // 3. Shared memory check (authoritative hardware limit).
     DeviceProperties props;
@@ -339,16 +225,8 @@ bool GraphOptimizer::areFusible(const GraphNode& a, const GraphNode& b) {
         return false;
     }
 
-    // 5. Cost-Benefit Kernel Fusion — roofline-based ROI.
-    // Compute the estimated speedup from fusion by comparing:
-    //   time_separate = T_A + T_intermediate_write + T_B
-    //   time_fused    = T_fused (no intermediate write/read)
-    //
-    // Uses the Roofline model:
-    //   T = max(FLOPs / peak_compute_GFLOPs_s,  memory_bytes / bandwidth_GB_s)
-    //
-    // Intermediate bytes eliminated = a.intermediateBytes (set by caller).
-    // Only proceed if fusion_speedup > 1.05 (5% minimum benefit threshold).
+    // 5. Whether it pays, by the roofline model: a kernel takes the longer of the time for its
+    //    operations and the time for its memory. Fused, one limit can hide behind the other.
     {
         // Compute peak GFLOP/s: cores × FMAs/cycle × FP32/FMA-width × GHz.
         // AVX2 FMA: 2 × 256-bit (8 FP32) per cycle = 16 FP32 FMAs/core/cycle.
@@ -391,28 +269,18 @@ bool GraphOptimizer::areFusible(const GraphNode& a, const GraphNode& b) {
             return std::max(t_compute, t_memory);
         };
 
-        float bytesA    = a.memoryBandwidthGB * 1e9f;
-        float bytesB    = b.memoryBandwidthGB * 1e9f;
-        float intermed  = a.intermediateBytes;
-
-        if (a.computeFlops > 0.f || bytesA > 0.f) {
-            float t_sep = rooflineMs(a.computeFlops, bytesA)
-                        + rooflineMs(0.f, intermed)      // write intermediate
-                        + rooflineMs(b.computeFlops, bytesB);
-            float t_fused = rooflineMs(a.computeFlops + b.computeFlops,
-                                       bytesA + bytesB - intermed);
-            if (t_sep > 0.f) {
-                float speedup = t_sep / std::max(1e-6f, t_fused);
-                const_cast<GraphNode&>(b).fusionBenefit = speedup;
-                if (speedup < 1.05f) {
-                    VGRE_LOG_DEBUG("GraphOptimizer",
-                        "Fusion ROI too low: speedup=" + std::to_string(speedup) +
-                        " for nodes " + std::to_string(a.nodeId) + "/" +
-                        std::to_string(b.nodeId) + " (need >1.05)");
-                    return false;
-                }
-            }
-        }
+        const float threads = static_cast<float>(a.gridDim.total()) * static_cast<float>(a.blockDim.total());
+        const auto bytesOf = [&](const KernelIR* ir) {   // one element of each buffer for a thread
+            size_t bytes = 0;
+            for (size_t i = 0; i < ir->argTypes.size(); ++i)
+                if (ir->argTypes[i] == ArgType::POINTER) bytes += i < ir->argSizes.size() ? ir->argSizes[i] : 8;
+            return static_cast<float>(bytes) * threads;
+        };
+        const float flopsA = static_cast<float>(irA->staticFlopCount) * threads, bytesA = bytesOf(irA);
+        const float flopsB = static_cast<float>(irB->staticFlopCount) * threads, bytesB = bytesOf(irB);
+        const float separate = rooflineMs(flopsA, bytesA) + rooflineMs(flopsB, bytesB);
+        const float fused = rooflineMs(flopsA + flopsB, bytesA + bytesB);
+        if (separate > 0.f && separate < 1.05f * fused) return false;
     }
 
     return true;
@@ -431,7 +299,8 @@ VGREResult GraphOptimizer::fuseNodes(Graph& graph, size_t idxA, size_t idxB) {
     // Create a new fused node
     GraphNode fused;
     fused.type = GraphNodeType::KERNEL;
-    fused.nodeId = graph.nextNodeId++;
+    fused.nodeId = GraphManager::newNodeId();
+    fused.streamId = nodeA.streamId;
     fused.kernelId = fusedId;
     fused.kernelName = fusedName;
     fused.gridDim = nodeA.gridDim;
@@ -469,7 +338,8 @@ VGREResult GraphOptimizer::fuseNodes(Graph& graph, size_t idxA, size_t idxB) {
             if (d == idA || d == idB) { d = idFused; touched = true; }
         }
         if (touched) {
-            // deps is a predecessor *set* — order is irrelevant, so dedup in place.
+            // Every edge orders whole nodes, so one for each predecessor is enough.
+            n.edges.clear();
             std::sort(n.deps.begin(), n.deps.end());
             n.deps.erase(std::unique(n.deps.begin(), n.deps.end()), n.deps.end());
             n.deps.erase(std::remove(n.deps.begin(), n.deps.end(), n.nodeId),
@@ -483,13 +353,7 @@ VGREResult GraphOptimizer::fuseNodes(Graph& graph, size_t idxA, size_t idxB) {
     graph.nodes.erase(graph.nodes.begin() + std::max(idxA, idxB));
     graph.nodes.erase(graph.nodes.begin() + std::min(idxA, idxB));
 
-    // The node vector was reordered, so the O(1) nodeId→index map is now stale.
-    // Rebuild it; otherwise downstream dependency resolution / execution would
-    // index shifted or erased slots.
-    graph.nodeIndex.clear();
-    for (size_t i = 0; i < graph.nodes.size(); ++i)
-        graph.nodeIndex[graph.nodes[i].nodeId] = i;
-
+    graph.reindex();
     return VGREResult::SUCCESS;
 }
 

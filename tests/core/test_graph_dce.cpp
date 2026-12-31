@@ -76,7 +76,6 @@ int main() {
     g.nodes.push_back(mk(4, GraphNodeType::KERNEL, {1}));   // D → A (the fork)
     g.nodes.push_back(mk(2, GraphNodeType::KERNEL, {1}));   // B → A
     g.nodes.push_back(mk(1, GraphNodeType::KERNEL, {}));    // A (root)
-    g.nextNodeId = 5;
     g.nodeIndex.clear();
     for (size_t i = 0; i < g.nodes.size(); ++i)
         g.nodeIndex[g.nodes[i].nodeId] = i;

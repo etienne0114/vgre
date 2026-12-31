@@ -1,260 +1,292 @@
-/**
- * VGRE Graph Manager — Executable Graph Mutation APIs
- *
- * Implements in-place parameter updates on a launched executable graph
- * (GraphExec) without reinstantiating it.  All mutations operate on
- * GraphExec::sourceGraph's working copy so subsequent calls to
- * RuntimeEngine::graphLaunch pick up the updated parameters.
- *
- * Design: GraphExec::sourceGraph is a shared_ptr<Graph> created by
- * instantiate() as a deep-clone of the template graph.  Mutations here
- * write directly into that cloned Graph so the template is unaffected.
- */
+// Executable graphs: instantiating, updating and launching them.
 
 #include "vgre/core/graph_manager.h"
-#include "vgre/core/memory_manager.h"
-#include "vgre/core/runtime_engine.h"
 #include "vgre/common/logger.h"
-
-#include <cstring>
+#include "vgre/core/graph_optimizer.h"
+#include "vgre/core/runtime_engine.h"
+#include <algorithm>
+#include <functional>
 
 namespace vgre {
 namespace core {
 
-// ── Helper: locate a mutable node in an exec's working graph ─────────────────
-
-GraphNode *GraphManager::findExecNode(GraphExecId execId, uint64_t nodeId) {
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end() || !eit->second) return nullptr;
-    auto &graph = eit->second->sourceGraph;
-    if (!graph) return nullptr;
-    auto nit = graph->nodeIndex.find(nodeId);
-    if (nit == graph->nodeIndex.end()) return nullptr;
-    return &graph->nodes[nit->second];
+static bool memoryNode(const GraphNode &n) {
+  return n.type == GraphNodeType::MEMALLOC || n.type == GraphNodeType::MEMFREE;
 }
 
-// ── Exec kernel node parameter update ────────────────────────────────────────
+std::shared_ptr<GraphExec> GraphManager::execOf(GraphExecId id) const {
+  const auto it = executables_.find(id);
+  return it == executables_.end() ? nullptr : it->second;
+}
 
-VGREResult GraphManager::execKernelNodeSetParams(
-        GraphExecId execId, uint64_t nodeId,
-        void **args, const std::vector<ArgType> &argTypes) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::KERNEL)
-        return VGREResult::ERR_INVALID_VALUE;
+GraphNode *GraphManager::execNode(Graph &graph, uint64_t nodeId) {
+  if (GraphNode *node = graph.find(nodeId)) return node;
+  for (auto &node : graph.nodes)
+    for (auto &body : node.bodies)
+      if (GraphNode *inside = execNode(*body, nodeId)) return inside;
+  return nullptr;
+}
 
-    n->capturedArgs.clear();
-    n->capturedWritePtrs.clear();
-    n->capturedReadPtrs.clear();
+VGREResult GraphManager::instantiate(GraphId id, GraphExecId &outExecId, uint64_t flags, GraphInstantiateInfo *info) {
+  GraphInstantiateInfo unused;
+  GraphInstantiateInfo &why = info ? *info : unused;
+  why = {};
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const GraphPtr graph = graphOf(id);
+  const auto fail = [&](GraphInstantiateResult result, VGREResult r, uint64_t node = 0) {
+    why.result = result;
+    why.errorNode = node;
+    return r;
+  };
+  if (!graph) return fail(GraphInstantiateResult::Error, VGREResult::ERR_INVALID_VALUE);
+  if (flags & ~(kGraphAutoFreeOnLaunch | kGraphUpload | kGraphDeviceLaunch | kGraphUseNodePriority))
+    return fail(GraphInstantiateResult::Error, VGREResult::ERR_INVALID_VALUE);
+  // Kernels have no cudaGraphLaunch to call here.
+  if (flags & kGraphDeviceLaunch)
+    return fail(GraphInstantiateResult::NodeOperationNotSupported,
+                flags & kGraphAutoFreeOnLaunch ? VGREResult::ERR_INVALID_VALUE : VGREResult::ERR_NOT_SUPPORTED);
+  // The memory of a graph is there once, so it can be used by one executable graph at a time.
+  if (runs(*graph, memoryNode))
+    for (const auto &[execId, other] : executables_)
+      if (other->source == id) return fail(GraphInstantiateResult::Error, VGREResult::ERR_INVALID_VALUE);
+  for (const auto &condition : graph->conditions)
+    if (!condition->used)
+      return fail(GraphInstantiateResult::HandleUnused, VGREResult::ERR_INVALID_VALUE);
 
-    for (size_t i = 0; i < argTypes.size(); ++i) {
-        size_t sz = 0;
-        switch (argTypes[i]) {
-        case ArgType::INT32: case ArgType::UINT32: case ArgType::FLOAT32:
-            sz = 4; break;
-        case ArgType::POINTER: case ArgType::INT64: case ArgType::UINT64:
-        case ArgType::FLOAT64: case ArgType::STRUCT: default:
-            sz = 8; break;
-        }
-
-        // For STRUCT, attempt size from KernelIR.
-        if (argTypes[i] == ArgType::STRUCT) {
-            const auto *ir = RuntimeEngine::instance().getKernelIR(n->kernelId);
-            if (ir && i < ir->argSizes.size() && ir->argSizes[i] > 0)
-                sz = ir->argSizes[i];
-        }
-
-        std::vector<uint8_t> buf(sz, 0);
-        if (args && args[i] && sz > 0)
-            memcpy(buf.data(), args[i], sz);
-
-        if (argTypes[i] == ArgType::POINTER && buf.size() >= sizeof(void *)) {
-            void *p = nullptr;
-            memcpy(&p, buf.data(), sizeof(void *));
-            if (p) {
-                n->capturedWritePtrs.push_back(p);
-                n->capturedReadPtrs.push_back(p);
-            }
-        }
-        n->capturedArgs.push_back(std::move(buf));
+  auto exec = std::make_shared<GraphExec>();
+  exec->graph = copyGraph(*graph, false);
+  // A graph that another node still shares with the program can have got a cycle meanwhile.
+  std::function<bool(const Graph &)> valid = [&](const Graph &g) {
+    Graph sorted;
+    sorted.id = g.id;
+    sorted.nodes = g.nodes;
+    if (GraphOptimizer::sortTopologically(sorted) != VGREResult::SUCCESS) {
+      fail(GraphInstantiateResult::InvalidStructure, VGREResult::ERR_INVALID_VALUE);
+      return false;
     }
-
-    VGRE_LOG_INFO("GraphManager",
-                  "execKernelNodeSetParams: exec=" + std::to_string(execId) +
-                  " node=" + std::to_string(nodeId));
-    return VGREResult::SUCCESS;
+    for (const auto &node : g.nodes) {
+      if (validateNode(node) != VGREResult::SUCCESS) {
+        fail(GraphInstantiateResult::InvalidStructure, VGREResult::ERR_INVALID_VALUE, node.nodeId);
+        return false;
+      }
+      for (const auto &body : node.bodies)
+        if (!valid(*body)) return false;
+    }
+    return true;
+  };
+  if (!valid(*exec->graph)) return VGREResult::ERR_INVALID_VALUE;
+  exec->source = id;
+  exec->flags = flags;
+  outExecId = exec->id = nextExecId_++;
+  executables_.emplace(outExecId, std::move(exec));
+  return VGREResult::SUCCESS;
 }
 
-// ── Exec memcpy node parameter update ────────────────────────────────────────
-
-VGREResult GraphManager::execMemcpyNodeSetParams(GraphExecId execId,
-                                                  uint64_t nodeId,
-                                                  void *dst, void *src,
-                                                  size_t count, int kind,
-                                                  const GraphCopy &pitched) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::MEMCPY)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (!dst || !src || count == 0)
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->dst   = dst;
-    n->src   = src;
-    n->count = count;
-    n->kind  = kind;
-    n->pitched = pitched;
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::destroyGraphExec(GraphExecId id) {
+  std::shared_ptr<GraphExec> exec;   // freed without the lock; a launch that runs keeps its own
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  exec = execOf(id);
+  if (!exec) return VGREResult::ERR_INVALID_VALUE;
+  executables_.erase(id);
+  return VGREResult::SUCCESS;
 }
 
-// ── Exec memset node parameter update ────────────────────────────────────────
+// ── Updates ─────────────────────────────────────────────────────────────────
 
-VGREResult GraphManager::execMemsetNodeSetParams(GraphExecId execId,
-                                                  uint64_t nodeId,
-                                                  void *dst, int value,
-                                                  size_t pitch, size_t width,
-                                                  size_t height, size_t depth) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::MEMSET)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (!dst || width == 0 || height == 0 || depth == 0 || pitch < width)
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->dst          = dst;
-    n->memsetValue  = value;
-    n->memsetPitch  = pitch;
-    n->memsetWidth  = width;
-    n->memsetHeight = height;
-    n->memsetDepth  = depth;
-    return VGREResult::SUCCESS;
+static size_t rowsOf(const GraphNode &n) {
+  return n.pitched.copy ? n.pitched.copy->height * n.pitched.copy->depth : 1;
 }
 
-// ── Exec host node parameter update ──────────────────────────────────────────
-
-VGREResult GraphManager::execHostNodeSetParams(GraphExecId execId,
-                                               uint64_t nodeId,
-                                               void (*fn)(void *),
-                                               void *userData) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::HOST)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (!fn)
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->hostFn       = fn;
-    n->hostUserData = userData;
-    n->hostOwner    = nullptr;   // the caller owns the new data
-    return VGREResult::SUCCESS;
+// Whether an executable graph's node can take over the parameters of `from`, of the same type.
+static bool updatable(const GraphNode &node, const GraphNode &from) {
+  switch (node.type) {
+  case GraphNodeType::MEMCPY:   // runs of bytes only
+    if (rowsOf(node) == 1 && rowsOf(from) == 1) return true;
+    return rowsOf(node) > 1 && rowsOf(from) > 1 && node.pitched.copy->sameAs(*from.pitched.copy);
+  case GraphNodeType::MEMSET:
+    if (node.memsetHeight != from.memsetHeight || node.memsetDepth != from.memsetDepth) return false;
+    return node.memsetHeight * node.memsetDepth == 1 ||
+           (node.memsetWidth == from.memsetWidth && node.memsetPitch == from.memsetPitch &&
+            node.memsetSlice == from.memsetSlice &&
+            node.memsetElement == from.memsetElement);
+  case GraphNodeType::MEMALLOC:
+  case GraphNodeType::MEMFREE:
+    return node.memory == from.memory;
+  case GraphNodeType::CONDITIONAL:
+    return node.condition == from.condition && node.condType == from.condType &&
+           node.bodies.size() == from.bodies.size();
+  default:
+    return true;
+  }
 }
 
-// ── Exec child graph node parameter update ────────────────────────────────────
-
-VGREResult GraphManager::execChildGraphNodeSetParams(GraphExecId execId,
-                                                     uint64_t nodeId,
-                                                     GraphId newChildGraph) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::CHILD)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (graphs_.find(newChildGraph) == graphs_.end())
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->bodyGraphId = newChildGraph;
-    return VGREResult::SUCCESS;
+bool GraphManager::sameShape(const Graph &graph, const Graph &from, GraphUpdateInfo &info) {
+  const auto differ = [&](GraphUpdateResult why, uint64_t node = 0, uint64_t dep = 0) {
+    info.result = why;
+    info.errorNode = node;
+    info.errorFromNode = dep;
+    return false;
+  };
+  if (graph.nodes.size() != from.nodes.size()) return differ(GraphUpdateResult::TopologyChanged);
+  for (size_t i = 0; i < graph.nodes.size(); ++i) {
+    const GraphNode &a = graph.nodes[i], &b = from.nodes[i];
+    if (a.type != b.type) return differ(GraphUpdateResult::NodeTypeChanged, b.nodeId);
+    if (a.deps.size() != b.deps.size()) return differ(GraphUpdateResult::TopologyChanged, b.nodeId);
+    for (size_t d = 0; d < b.deps.size(); ++d) {
+      const size_t position = from.nodeIndex.at(b.deps[d]);
+      bool same = false;
+      for (size_t e = 0; e < a.deps.size() && !same; ++e)
+        same = graph.nodeIndex.at(a.deps[e]) == position && a.edge(e) == b.edge(d);
+      if (!same) return differ(GraphUpdateResult::TopologyChanged, b.nodeId, b.deps[d]);
+    }
+    if (!updatable(a, b))
+      return differ(memoryNode(a) ? GraphUpdateResult::NotSupported : GraphUpdateResult::ParametersChanged, b.nodeId);
+    if (a.bodies.size() != b.bodies.size()) return differ(GraphUpdateResult::TopologyChanged, b.nodeId);
+    for (size_t j = 0; j < a.bodies.size(); ++j)
+      if (!sameShape(*a.bodies[j], *b.bodies[j], info)) return false;
+  }
+  return true;
 }
 
-// ── Exec event record/wait node event update ──────────────────────────────────
-
-VGREResult GraphManager::execEventRecordNodeSetEvent(GraphExecId execId,
-                                                      uint64_t nodeId,
-                                                      void *event) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::EVENT_RECORD)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (!event)
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->eventHandle = event;
-    return VGREResult::SUCCESS;
+void GraphManager::takeGraph(Graph &graph, const Graph &from) {
+  for (size_t i = 0; i < graph.nodes.size(); ++i) {
+    GraphNode &node = graph.nodes[i];
+    auto bodies = node.bodies;
+    for (size_t j = 0; j < bodies.size(); ++j) takeGraph(*bodies[j], *from.nodes[i].bodies[j]);
+    takeParams(node, from.nodes[i]);
+    node.attributes = from.nodes[i].attributes;
+    node.cooperative = from.nodes[i].cooperative;
+    node.clusterDim = from.nodes[i].clusterDim;
+    node.bodies = std::move(bodies);
+  }
 }
 
-VGREResult GraphManager::execEventWaitNodeSetEvent(GraphExecId execId,
-                                                    uint64_t nodeId,
-                                                    void *event) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    GraphNode *n = findExecNode(execId, nodeId);
-    if (!n || n->type != GraphNodeType::EVENT_WAIT)
-        return VGREResult::ERR_INVALID_VALUE;
-    if (!event)
-        return VGREResult::ERR_INVALID_VALUE;
-
-    n->eventHandle = event;
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::updateExec(GraphExecId execId, GraphId graph, GraphUpdateInfo &info) {
+  std::map<uint64_t, Graph::Held> released;   // freed without the lock
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  info = {};
+  const auto exec = execOf(execId);
+  const GraphPtr from = graphOf(graph);
+  if (!exec || !from) {
+    info.result = GraphUpdateResult::Error;
+    return VGREResult::ERR_INVALID_VALUE;
+  }
+  if (!sameShape(*exec->graph, *from, info)) return VGREResult::ERR_INVALID_VALUE;
+  takeGraph(*exec->graph, *from);
+  released = std::move(exec->graph->userObjects);
+  exec->graph->userObjects = from->userObjects;
+  exec->plan = nullptr;
+  ++exec->changes;
+  return VGREResult::SUCCESS;
 }
 
-// ── Exec node enable/disable ──────────────────────────────────────────────────
-
-VGREResult GraphManager::nodeSetEnabled(GraphExecId execId, uint64_t nodeId,
-                                         bool enabled) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end()) return VGREResult::ERR_INVALID_VALUE;
-    auto &graph = eit->second->sourceGraph;
-    if (!graph || graph->nodeIndex.find(nodeId) == graph->nodeIndex.end())
-        return VGREResult::ERR_INVALID_VALUE;
-
-    eit->second->nodeEnabled[nodeId] = enabled;
-    VGRE_LOG_INFO("GraphManager",
-                  "nodeSetEnabled: exec=" + std::to_string(execId) +
-                  " node=" + std::to_string(nodeId) +
-                  " enabled=" + (enabled ? "true" : "false"));
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::execSetNode(GraphExecId execId, uint64_t nodeId, const GraphNode &params) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto exec = execOf(execId);
+  GraphNode *node = exec ? execNode(*exec->graph, nodeId) : nullptr;
+  if (!node || node->type != params.type) return VGREResult::ERR_INVALID_VALUE;
+  if (memoryNode(*node) || node->type == GraphNodeType::CONDITIONAL) return VGREResult::ERR_NOT_SUPPORTED;
+  if (auto r = validateNode(params); r != VGREResult::SUCCESS) return r;
+  if (!updatable(*node, params)) return VGREResult::ERR_INVALID_VALUE;
+  if (node->type == GraphNodeType::CHILD) {
+    GraphUpdateInfo info;
+    if (!sameShape(*node->bodies[0], *params.bodies[0], info)) return VGREResult::ERR_INVALID_VALUE;
+    takeGraph(*node->bodies[0], *params.bodies[0]);
+  } else {
+    takeParams(*node, params);
+  }
+  exec->plan = nullptr;
+  ++exec->changes;
+  return VGREResult::SUCCESS;
 }
 
-VGREResult GraphManager::nodeGetEnabled(GraphExecId execId, uint64_t nodeId,
-                                         bool &outEnabled) const {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end()) return VGREResult::ERR_INVALID_VALUE;
-
-    auto nit = eit->second->nodeEnabled.find(nodeId);
-    outEnabled = (nit == eit->second->nodeEnabled.end()) ? true : nit->second;
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::execGetNode(GraphExecId execId, uint64_t nodeId, GraphNode &out) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto exec = execOf(execId);
+  const GraphNode *node = exec ? execNode(*exec->graph, nodeId) : nullptr;
+  if (!node) return VGREResult::ERR_INVALID_VALUE;
+  out = *node;
+  return VGREResult::SUCCESS;
 }
 
-// ── Exec flags introspection ──────────────────────────────────────────────────
-
-VGREResult GraphManager::getExecFlags(GraphExecId execId,
-                                       unsigned int &outFlags) const {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end()) return VGREResult::ERR_INVALID_VALUE;
-    outFlags = eit->second->flags;
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::nodeSetEnabled(GraphExecId execId, uint64_t nodeId, bool enabled) {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto exec = execOf(execId);
+  const GraphNode *node = exec ? execNode(*exec->graph, nodeId) : nullptr;
+  if (!node || (node->type != GraphNodeType::KERNEL && node->type != GraphNodeType::MEMCPY &&
+                node->type != GraphNodeType::MEMSET))
+    return VGREResult::ERR_INVALID_VALUE;
+  exec->nodeEnabled[nodeId] = enabled;
+  exec->plan = nullptr;
+  ++exec->changes;
+  return VGREResult::SUCCESS;
 }
 
-VGREResult GraphManager::setExecFlags(GraphExecId execId, unsigned int flags) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end()) return VGREResult::ERR_INVALID_VALUE;
-    eit->second->flags = flags;
-    return VGREResult::SUCCESS;
+VGREResult GraphManager::nodeGetEnabled(GraphExecId execId, uint64_t nodeId, bool &outEnabled) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto exec = execOf(execId);
+  if (!exec || !execNode(*exec->graph, nodeId)) return VGREResult::ERR_INVALID_VALUE;
+  const auto it = exec->nodeEnabled.find(nodeId);
+  outEnabled = it == exec->nodeEnabled.end() || it->second;
+  return VGREResult::SUCCESS;
 }
 
-VGREResult GraphManager::getExecNodeType(GraphExecId execId, uint64_t nodeId,
-                                          GraphNodeType &outType) const {
+VGREResult GraphManager::getExecFlags(GraphExecId execId, uint64_t &outFlags) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const auto exec = execOf(execId);
+  if (!exec) return VGREResult::ERR_INVALID_VALUE;
+  outFlags = exec->flags & ~kGraphUpload;   // that one is not kept
+  return VGREResult::SUCCESS;
+}
+
+// ── Launch ──────────────────────────────────────────────────────────────────
+
+static VGREResult preparePlan(Graph &graph, const std::unordered_map<uint64_t, bool> &enabled) {
+  for (auto &node : graph.nodes) {
+    const auto it = enabled.find(node.nodeId);
+    if (it != enabled.end() && !it->second) node.type = GraphNodeType::EMPTY;
+    for (auto &body : node.bodies)
+      if (auto r = preparePlan(*body, enabled); r != VGREResult::SUCCESS) return r;
+  }
+  if (auto r = GraphOptimizer::optimize(graph); r != VGREResult::SUCCESS) return r;
+  return GraphOptimizer::sortTopologically(graph);
+}
+
+VGREResult GraphManager::planOf(GraphExec &exec, std::shared_ptr<const Graph> &plan) {
+  GraphPtr copy;
+  std::unordered_map<uint64_t, bool> enabled;
+  uint64_t changes = 0;
+  {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto eit = executables_.find(execId);
-    if (eit == executables_.end()) return VGREResult::ERR_INVALID_VALUE;
-    const auto &graph = eit->second->sourceGraph;
-    if (!graph) return VGREResult::ERR_INVALID_VALUE;
-    auto nit = graph->nodeIndex.find(nodeId);
-    if (nit == graph->nodeIndex.end()) return VGREResult::ERR_INVALID_VALUE;
-    outType = graph->nodes[nit->second].type;
-    return VGREResult::SUCCESS;
+    if ((plan = exec.plan)) return VGREResult::SUCCESS;
+    copy = copyGraph(*exec.graph, false);
+    enabled = exec.nodeEnabled;
+    changes = exec.changes;
+  }
+  // The optimizer asks the engine about kernels: not under this lock, which the engine takes
+  // while it holds its own.
+  if (auto r = preparePlan(*copy, enabled); r != VGREResult::SUCCESS) return r;
+  plan = std::move(copy);
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  if (exec.changes == changes) exec.plan = plan;
+  return VGREResult::SUCCESS;
+}
+
+VGREResult GraphManager::launch(GraphExecId execId, StreamId stream) {
+  std::shared_ptr<GraphExec> exec;
+  {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    exec = execOf(execId);
+  }
+  if (!exec) return VGREResult::ERR_INVALID_VALUE;
+  std::lock_guard<std::mutex> one(exec->launchMutex);
+  std::shared_ptr<const Graph> plan;
+  if (auto r = planOf(*exec, plan); r != VGREResult::SUCCESS) return r;
+  std::vector<std::shared_ptr<GraphMemory>> memory;
+  if (auto r = allocateForLaunch(*exec, *plan, memory); r != VGREResult::SUCCESS) return r;
+  const VGREResult result = RuntimeEngine::instance().dispatchGraph(exec, plan, memory, stream);
+  if (result != VGREResult::SUCCESS) releaseLaunch(memory);
+  return result;
 }
 
 } // namespace core

@@ -27,8 +27,9 @@ namespace vgre {
 namespace compiler {
 
 KernelCache &KernelCache::instance() {
-  static KernelCache inst;
-  return inst;
+  // Never destroyed: worker threads and the engine's exit handler can outlive static destruction.
+  static KernelCache *inst = new KernelCache();
+  return *inst;
 }
 
 VGREResult KernelCache::initialize(const std::string& cacheDir) {

@@ -1,540 +1,258 @@
+// The nodes of graphs: adding, removing, reading and changing them.
+
 #include "vgre/core/graph_manager.h"
 #include "vgre/common/logger.h"
-#include "vgre/core/runtime_engine.h"
-#include "vgre/core/graph_optimizer.h"
 #include <algorithm>
 #include <cstring>
-#include <queue>
-#include <sstream>
-#include <unordered_set>
 
 namespace vgre {
 namespace core {
 
-
-vgre::VGREResult GraphManager::addKernelNode(
-    GraphId id, KernelId kernelId, const std::string &name, const dim3 &grid,
-    const dim3 &block, void **args, const std::vector<ArgType> &argTypes) {
-  return addKernelNodeWithDeps(id, kernelId, name, grid, block, args, argTypes,
-                                {});
+VGREResult GraphManager::validateNode(const GraphNode &n) {
+  const auto bad = VGREResult::ERR_INVALID_VALUE;
+  switch (n.type) {
+  case GraphNodeType::KERNEL:
+    if (n.gridDim.x == 0 || n.gridDim.y == 0 || n.gridDim.z == 0 || n.blockDim.x == 0 || n.blockDim.y == 0 ||
+        n.blockDim.z == 0)
+      return bad;
+    break;
+  case GraphNodeType::MEMCPY:
+    if (n.pitched.copy) break;
+    if (!n.dst || !n.src || n.count == 0) return bad;
+    if (n.kind != VGRE_MEMCPY_HOST_TO_DEVICE && n.kind != VGRE_MEMCPY_DEVICE_TO_HOST &&
+        n.kind != VGRE_MEMCPY_DEVICE_TO_DEVICE)
+      return bad;
+    break;
+  case GraphNodeType::MEMSET:
+    if (!n.dst || n.memsetWidth == 0 || n.memsetHeight == 0 || n.memsetDepth == 0) return bad;
+    if (n.memsetElement != 1 && n.memsetElement != 2 && n.memsetElement != 4) return bad;
+    if (n.memsetElement < 4 && n.memsetValue >> (8 * n.memsetElement)) return bad;
+    if (reinterpret_cast<uintptr_t>(n.dst) % n.memsetElement) return bad;
+    if (n.memsetHeight * n.memsetDepth > 1 &&
+        (n.memsetPitch % n.memsetElement || n.memsetPitch / n.memsetElement < n.memsetWidth ||
+         n.memsetSlice % n.memsetElement))
+      return bad;
+    break;
+  case GraphNodeType::HOST:
+    if (!n.hostFn) return bad;
+    break;
+  case GraphNodeType::EVENT_RECORD:
+  case GraphNodeType::EVENT_WAIT:
+    if (!n.eventHandle) return bad;
+    break;
+  case GraphNodeType::CHILD:
+    if (n.bodies.size() != 1 || !n.bodies[0]) return bad;
+    break;
+  case GraphNodeType::CONDITIONAL:
+    if (!n.condition == !n.condFn || n.bodies.empty()) return bad;
+    if (n.condType == GraphCondType::WHILE && n.bodies.size() != 1) return bad;
+    if (n.condType == GraphCondType::IF && n.bodies.size() > 2) return bad;
+    if (n.condType > GraphCondType::SWITCH || (n.condFn && !n.bodies[0])) return bad;
+    break;
+  case GraphNodeType::MEMALLOC:
+    if (!n.memory) return bad;
+    break;
+  case GraphNodeType::MEMFREE:
+    if (!n.dst) return bad;
+    break;
+  case GraphNodeType::SEMAPHORE_SIGNAL:
+  case GraphNodeType::SEMAPHORE_WAIT:
+  case GraphNodeType::BATCH_MEM_OP:
+    if (!n.action) return bad;
+    break;
+  case GraphNodeType::EMPTY:
+    break;
+  }
+  return VGREResult::SUCCESS;
 }
 
-vgre::VGREResult GraphManager::addKernelNodeWithDeps(
-    GraphId id, KernelId kernelId, const std::string &name, const dim3 &grid,
-    const dim3 &block, void **args, const std::vector<ArgType> &argTypes,
-    const std::vector<uint64_t> &deps) {
-  uint64_t ignored = 0;
-  return addKernelNodeWithDepsOut(id, kernelId, name, grid, block, args,
-                                  argTypes, deps, ignored);
+static bool contains(const Graph &graph, const Graph &other) {
+  if (&graph == &other) return true;
+  for (const auto &node : graph.nodes)
+    for (const auto &body : node.bodies)
+      if (contains(*body, other)) return true;
+  return false;
 }
 
-vgre::VGREResult GraphManager::addKernelNodeWithDepsOut(
-    GraphId id, KernelId kernelId, const std::string &name, const dim3 &grid,
-    const dim3 &block, void **args, const std::vector<ArgType> &argTypes,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId) {
+static bool memoryNode(const GraphNode &n) {
+  return n.type == GraphNodeType::MEMALLOC || n.type == GraphNodeType::MEMFREE;
+}
+
+VGREResult GraphManager::addNode(GraphId id, GraphNode node, uint64_t &outNodeId, bool moveBody) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (grid.x == 0 || block.x == 0)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
+  const GraphPtr graph = graphOf(id);
+  if (!graph) return VGREResult::ERR_INVALID_VALUE;
 
-  GraphNode node;
-  node.type = GraphNodeType::KERNEL;
-  node.nodeId = it->second->nextNodeId++;
-  node.deps = deps;
-  node.kernelId = kernelId;
-  node.streamId = g_capture_stream_id;  // set by RuntimeEngine before this call
-  VGRE_LOG_INFO("GraphManager", "Adding kernel node: " + name + " (ID " + std::to_string(kernelId) + ") to graph " + std::to_string(id));
-  node.kernelName = name;
-  node.gridDim = grid;
-  node.blockDim = block;
+  if (node.edges.size() > node.deps.size()) return VGREResult::ERR_INVALID_VALUE;
+  for (size_t i = 0; i < node.deps.size(); ++i) {
+    if (!graph->find(node.deps[i])) return VGREResult::ERR_INVALID_VALUE;
+    // The same node twice is an error, unless other ports are meant.
+    for (size_t j = 0; j < i; ++j)
+      if (node.deps[j] == node.deps[i] && node.edge(j) == node.edge(i)) return VGREResult::ERR_INVALID_VALUE;
+  }
 
-  // Capture arguments by value
-  for (size_t i = 0; i < argTypes.size(); ++i) {
-    size_t size = 0;
-    switch (argTypes[i]) {
-    case ArgType::POINTER:
-    case ArgType::INT64:
-    case ArgType::UINT64:
-    case ArgType::FLOAT64:
-      size = 8;
-      break;
-    case ArgType::INT32:
-    case ArgType::UINT32:
-    case ArgType::FLOAT32:
-      size = 4;
-      break;
-    case ArgType::FLOAT16:
-    case ArgType::BFLOAT16:
-      size = 2;
-      break;
-    case ArgType::STRUCT: {
-      const auto *ir = RuntimeEngine::instance().getKernelIR(kernelId);
-      if (ir && i < ir->argSizes.size()) {
-        size = ir->argSizes[i];
-      } else {
-        VGRE_LOG_ERROR("GraphManager",
-                       "Cannot capture STRUCT at index " + std::to_string(i) +
-                           ": Metadata missing or JIT failed");
-        size = 0;
+  // A conditional node by handle comes with empty graphs for the program to fill.
+  const bool conditional = node.type == GraphNodeType::CONDITIONAL && node.condition;
+  if (conditional) {
+    if (node.condition->used) return VGREResult::ERR_INVALID_VALUE;
+    bool above = false;   // the handle's graph is this one, or runs this one
+    for (GraphPtr g = graph; g && !above; g = graphOf(g->parent)) above = g->id == node.condition->graph;
+    if (!above) return VGREResult::ERR_INVALID_VALUE;
+  }
+  if (auto r = validateNode(node); r != VGREResult::SUCCESS) return r;
+
+  if (memoryNode(node) && graph->parent) return VGREResult::ERR_INVALID_VALUE;
+  if (node.type == GraphNodeType::MEMFREE) {
+    const auto known = memory_.find(node.dst);
+    const auto memory = known == memory_.end() ? nullptr : known->second.lock();
+    if (!memory) return VGREResult::ERR_INVALID_VALUE;   // not the address of an allocation node
+    // Once in a graph; and in the graph that allocates it, or in others, not both.
+    for (GraphId by : memory->freedBy)
+      if (by == id || by == memory->owner || id == memory->owner) return VGREResult::ERR_INVALID_VALUE;
+    memory->freedBy.push_back(id);
+    node.memory = memory;
+  }
+
+  if (!conditional)
+    for (const auto &body : node.bodies)
+      for (GraphPtr g = graph; g; g = graphOf(g->parent))
+        if (contains(*body, *g)) return VGREResult::ERR_INVALID_VALUE;   // it would run itself
+
+  if (node.type == GraphNodeType::CHILD) {
+    const GraphPtr body = node.bodies[0];
+    if (moveBody) {
+      if (body->parent || graphOf(body->id) != body) return VGREResult::ERR_INVALID_VALUE;
+    } else {
+      if (runs(*body, [](const GraphNode &n) { return memoryNode(n) || n.condition != nullptr; }))
+        return VGREResult::ERR_NOT_SUPPORTED;
+      node.bodies[0] = copyGraph(*body, true);
+    }
+  } else if (conditional) {
+    for (auto &body : node.bodies) {
+      body = std::make_shared<Graph>();
+      body->id = nextGraphId_++;
+    }
+    node.condition->used = true;
+  }
+  if (node.type == GraphNodeType::CHILD || conditional)
+    for (auto &body : node.bodies) {
+      body->parent = id;
+      enter(body);
+    }
+
+  outNodeId = node.nodeId = newNodeId();
+  if (node.type == GraphNodeType::MEMALLOC) node.memory->owner = id;
+  graph->nodeIndex[outNodeId] = graph->nodes.size();
+  graph->nodes.push_back(std::move(node));
+  nodeGraph_[outNodeId] = id;
+  return VGREResult::SUCCESS;
+}
+
+VGREResult GraphManager::removeNode(uint64_t nodeId) {
+  GraphNode removed;   // freed without the lock
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  GraphPtr graph;
+  if (!nodeOf(nodeId, &graph)) return VGREResult::ERR_INVALID_VALUE;
+  if (runs(*graph, memoryNode)) return VGREResult::ERR_NOT_SUPPORTED;
+  const size_t at = graph->nodeIndex.at(nodeId);
+  removed = std::move(graph->nodes[at]);
+  graph->nodes.erase(graph->nodes.begin() + static_cast<std::ptrdiff_t>(at));
+  for (auto &node : graph->nodes)
+    for (size_t i = node.deps.size(); i-- > 0;)
+      if (node.deps[i] == nodeId) {
+        node.deps.erase(node.deps.begin() + static_cast<std::ptrdiff_t>(i));
+        if (i < node.edges.size()) node.edges.erase(node.edges.begin() + static_cast<std::ptrdiff_t>(i));
       }
-      break;
-    }
-    }
-
-    // Reject implausibly large sizes — a corrupted KernelIR argSizes entry
-    // could cause a massive heap allocation or an out-of-bounds read.
-    static constexpr size_t kMaxArgSize = 64 * 1024; // 64 KB per argument
-    if (size > kMaxArgSize) {
-      VGRE_LOG_ERROR("GraphManager",
-          "Arg " + std::to_string(i) + " claims size=" + std::to_string(size) +
-          " — exceeds maximum; rejecting");
-      return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    std::vector<uint8_t> buf(size, 0);
-    if (size > 0 && args && args[i]) {
-      memcpy(buf.data(), args[i], size);
-    } else if (size > 0) {
-      return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    node.capturedArgs.push_back(buf);
-
-    // Track pointer args for fusion hazard analysis.
-    // All POINTER args are conservatively treated as both read and write targets.
-    // STRUCT args may embed nested pointers — scan the first sizeof(void*) bytes
-    // of each 8-byte-aligned slot to detect embedded pointer fields.
-    if (argTypes[i] == ArgType::POINTER && buf.size() >= sizeof(void *)) {
-      void *p = nullptr;
-      memcpy(&p, buf.data(), sizeof(void *));
-      if (p != nullptr) {
-        node.capturedWritePtrs.push_back(p);
-        node.capturedReadPtrs.push_back(p);
-      }
-    } else if (argTypes[i] == ArgType::STRUCT && buf.size() >= sizeof(void *)) {
-      // Scan struct fields for embedded pointers (nested struct pointer detection).
-      // Walk 8-byte-aligned slots; any value in the VM address range is treated
-      // as a potential pointer read source (conservative — can't determine direction).
-      static constexpr uintptr_t kPtrLo = 0x1000ULL;
-      static constexpr uintptr_t kPtrHi = 0x0000'7FFF'FFFF'FFFFull; // user space
-      for (size_t off = 0; off + sizeof(void *) <= buf.size(); off += sizeof(void *)) {
-        void *candidate = nullptr;
-        memcpy(&candidate, buf.data() + off, sizeof(void *));
-        uintptr_t addr = reinterpret_cast<uintptr_t>(candidate);
-        if (addr >= kPtrLo && addr <= kPtrHi) {
-          node.capturedReadPtrs.push_back(candidate);
-        }
-      }
-    }
-  }
-
-  outNodeId = node.nodeId;
-  it->second->nodes.push_back(std::move(node));
-  // Update node index map for O(1) lookup
-  it->second->nodeIndex[outNodeId] = it->second->nodes.size() - 1;
-  return vgre::VGREResult::SUCCESS;
+  graph->reindex();
+  nodeGraph_.erase(nodeId);
+  if (removed.condition) removed.condition->used = false;
+  for (const auto &body : removed.bodies)
+    if (body->parent == graph->id) forget(body);
+  return VGREResult::SUCCESS;
 }
 
-vgre::VGREResult GraphManager::addMemcpyNode(GraphId id, void *dst, void *src,
-                                             size_t count, int kind) {
-  return addMemcpyNodeWithDeps(id, dst, src, count, kind, {});
-}
-
-vgre::VGREResult GraphManager::addMemcpyNodeWithDeps(
-    GraphId id, void *dst, void *src, size_t count, int kind,
-    const std::vector<uint64_t> &deps) {
-  uint64_t ignored = 0;
-  return addMemcpyNodeWithDepsOut(id, dst, src, count, kind, deps, ignored);
-}
-
-vgre::VGREResult GraphManager::addMemcpyNodeWithDepsOut(
-    GraphId id, void *dst, void *src, size_t count, int kind,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId, const GraphCopy &pitched) {
+VGREResult GraphManager::getNode(uint64_t nodeId, GraphNode &out, GraphId *graph) const {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  if (!dst || !src || count == 0)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  if (kind != VGRE_MEMCPY_HOST_TO_DEVICE && kind != VGRE_MEMCPY_DEVICE_TO_HOST &&
-      kind != VGRE_MEMCPY_DEVICE_TO_DEVICE) {
-    return vgre::VGREResult::ERR_INVALID_VALUE;
+  GraphPtr of;
+  const GraphNode *node = nodeOf(nodeId, &of);
+  if (!node) return VGREResult::ERR_INVALID_VALUE;
+  out = *node;
+  if (graph) *graph = of->id;
+  return VGREResult::SUCCESS;
+}
+
+// Everything but what makes it this node of this graph.
+void GraphManager::takeParams(GraphNode &node, const GraphNode &params) {
+  GraphNode taken = params;
+  taken.nodeId = node.nodeId;
+  taken.deps = std::move(node.deps);
+  taken.edges = std::move(node.edges);
+  taken.streamId = node.streamId;
+  taken.attributes = std::move(node.attributes);   // have calls of their own
+  if (node.type == GraphNodeType::KERNEL) {
+    taken.cooperative = node.cooperative;
+    taken.clusterDim = node.clusterDim;
   }
-
-  GraphNode node;
-  node.type = GraphNodeType::MEMCPY;
-  node.nodeId = it->second->nextNodeId++;
-  node.deps = deps;
-  node.dst = dst;
-  node.src = src;
-  node.count = count;
-  node.kind = kind;
-  node.pitched = pitched;
-
-  outNodeId = node.nodeId;
-  it->second->nodes.push_back(std::move(node));
-  // Update node index map for O(1) lookup
-  it->second->nodeIndex[outNodeId] = it->second->nodes.size() - 1;
-  return vgre::VGREResult::SUCCESS;
+  node = std::move(taken);
 }
 
-vgre::VGREResult GraphManager::addConditionalNode(GraphId id, int (*condFn)(void *),
-                                                  void *condCtx, GraphId bodyGraphId,
-                                                  GraphCondType condType,
-                                                  unsigned int maxIterations) {
-  return addConditionalNodeWithDeps(id, condFn, condCtx, bodyGraphId, condType,
-                                    maxIterations, {});
-}
-
-vgre::VGREResult GraphManager::addConditionalNodeWithDeps(
-    GraphId id, int (*condFn)(void *), void *condCtx, GraphId bodyGraphId,
-    GraphCondType condType, unsigned int maxIterations,
-    const std::vector<uint64_t> &deps) {
-  uint64_t ignored = 0;
-  return addConditionalNodeWithDepsOut(id, condFn, condCtx, bodyGraphId,
-                                       condType, maxIterations, deps, ignored);
-}
-
-vgre::VGREResult GraphManager::addConditionalNodeWithDepsOut(
-    GraphId id, int (*condFn)(void *), void *condCtx, GraphId bodyGraphId,
-    GraphCondType condType, unsigned int maxIterations,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId) {
+VGREResult GraphManager::setNode(uint64_t nodeId, const GraphNode &params) {
+  GraphPtr was;   // freed without the lock
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  // Body graph must exist (or be 0 for a deferred body).
-  if (bodyGraphId != 0 && graphs_.find(bodyGraphId) == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  if (!condFn)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  GraphNode node;
-  node.type = GraphNodeType::CONDITIONAL;
-  node.nodeId = it->second->nextNodeId++;
-  node.deps = deps;
-  node.condFn = condFn;
-  node.condCtx = condCtx;
-  node.bodyGraphId = bodyGraphId;
-  node.condType = condType;
-  node.maxIterations = maxIterations;
-
-  outNodeId = node.nodeId;
-  it->second->nodes.push_back(std::move(node));
-  // Update node index map for O(1) lookup
-  it->second->nodeIndex[outNodeId] = it->second->nodes.size() - 1;
-  VGRE_LOG_INFO("GraphManager",
-                "Added CONDITIONAL node " + std::to_string(outNodeId) +
-                    " (type=" +
-                    (condType == GraphCondType::IF ? "IF" :
-                     (condType == GraphCondType::WHILE ? "WHILE" : "SWITCH")) +
-                    ", bodyGraph=" + std::to_string(bodyGraphId) + ")");
-  return vgre::VGREResult::SUCCESS;
+  GraphPtr graph;
+  if (!nodeOf(nodeId, &graph)) return VGREResult::ERR_INVALID_VALUE;
+  GraphNode &node = *graph->find(nodeId);
+  if (node.type != params.type) return VGREResult::ERR_INVALID_VALUE;
+  if (memoryNode(node) || node.type == GraphNodeType::CONDITIONAL) return VGREResult::ERR_NOT_SUPPORTED;
+  if (auto r = validateNode(params); r != VGREResult::SUCCESS) return r;
+  if (node.type != GraphNodeType::CHILD) {
+    takeParams(node, params);
+    return VGREResult::SUCCESS;
+  }
+  const GraphPtr from = params.bodies[0];
+  for (GraphPtr g = graph; g; g = graphOf(g->parent))
+    if (contains(*from, *g)) return VGREResult::ERR_INVALID_VALUE;
+  if (runs(*from, [](const GraphNode &n) { return memoryNode(n) || n.condition != nullptr; }))
+    return VGREResult::ERR_NOT_SUPPORTED;
+  was = node.bodies[0];
+  forget(was);
+  node.bodies[0] = copyGraph(*from, true);
+  node.bodies[0]->parent = graph->id;
+  enter(node.bodies[0]);
+  return VGREResult::SUCCESS;
 }
 
-vgre::VGREResult GraphManager::getGraphNodes(GraphId id,
-                                              std::vector<GraphNode> &outNodes) const {
+VGREResult GraphManager::setAttribute(uint64_t nodeId, int attribute, const std::array<uint8_t, 64> &value) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  outNodes = it->second->nodes;
-  return vgre::VGREResult::SUCCESS;
+  GraphPtr graph;
+  if (!nodeOf(nodeId, &graph)) return VGREResult::ERR_INVALID_VALUE;
+  GraphNode &node = *graph->find(nodeId);
+  if (node.type != GraphNodeType::KERNEL) return VGREResult::ERR_INVALID_VALUE;
+  uint32_t v[3];
+  std::memcpy(v, value.data(), sizeof v);
+  if (attribute == 2) node.cooperative = v[0] != 0;
+  if (attribute == 4) {
+    const dim3 cluster(std::max(v[0], 1u), std::max(v[1], 1u), std::max(v[2], 1u));
+    if (node.gridDim.x % cluster.x || node.gridDim.y % cluster.y || node.gridDim.z % cluster.z)
+      return VGREResult::ERR_INVALID_VALUE;
+    node.clusterDim = cluster;
+  }
+  node.attributes[attribute] = value;
+  return VGREResult::SUCCESS;
 }
 
-vgre::VGREResult GraphManager::addDependency(GraphId id, uint64_t nodeId,
-                                             uint64_t dependsOn) {
+VGREResult GraphManager::copyAttributes(uint64_t to, uint64_t from) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  // Use nodeIndex map for O(1) lookup instead of O(n) linear search
-  auto nodeIt = it->second->nodeIndex.find(nodeId);
-  auto depIt = it->second->nodeIndex.find(dependsOn);
-  if (nodeIt == it->second->nodeIndex.end() || depIt == it->second->nodeIndex.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  GraphNode *node = &it->second->nodes[nodeIt->second];
-
-  for (auto d : node->deps) {
-    if (d == dependsOn) {
-      return vgre::VGREResult::SUCCESS;
-    }
-  }
-  node->deps.push_back(dependsOn);
-  return vgre::VGREResult::SUCCESS;
+  GraphPtr toGraph, fromGraph;
+  if (!nodeOf(to, &toGraph) || !nodeOf(from, &fromGraph)) return VGREResult::ERR_INVALID_VALUE;
+  GraphNode &a = *toGraph->find(to);
+  const GraphNode &b = *fromGraph->find(from);
+  if (a.type != GraphNodeType::KERNEL || b.type != GraphNodeType::KERNEL) return VGREResult::ERR_INVALID_VALUE;
+  a.attributes = b.attributes;
+  a.cooperative = b.cooperative;
+  a.clusterDim = b.clusterDim;
+  return VGREResult::SUCCESS;
 }
-
-vgre::VGREResult GraphManager::updateKernelNodeArgs(
-    GraphId id, uint64_t nodeId, void **args,
-    const std::vector<ArgType> &argTypes) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  // Use nodeIndex map for O(1) lookup instead of O(n) linear search
-  auto nodeIt = it->second->nodeIndex.find(nodeId);
-  if (nodeIt == it->second->nodeIndex.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  GraphNode *node = &it->second->nodes[nodeIt->second];
-  if (node->type != GraphNodeType::KERNEL)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  node->capturedArgs.clear();
-  for (size_t i = 0; i < argTypes.size(); ++i) {
-    size_t size = 0;
-    switch (argTypes[i]) {
-    case ArgType::POINTER:
-    case ArgType::INT64:
-    case ArgType::UINT64:
-    case ArgType::FLOAT64:
-      size = 8;
-      break;
-    case ArgType::INT32:
-    case ArgType::UINT32:
-    case ArgType::FLOAT32:
-      size = 4;
-      break;
-    case ArgType::FLOAT16:
-    case ArgType::BFLOAT16:
-      size = 2;
-      break;
-    case ArgType::STRUCT: {
-      const auto *ir = RuntimeEngine::instance().getKernelIR(node->kernelId);
-      if (ir && i < ir->argSizes.size()) {
-        size = ir->argSizes[i];
-      } else {
-        VGRE_LOG_ERROR("GraphManager",
-                       "Cannot update STRUCT at index " + std::to_string(i) +
-                           ": Metadata missing");
-        size = 0;
-      }
-      break;
-    }
-    }
-
-    std::vector<uint8_t> buf(size, 0);
-    if (size > 0 && args && args[i]) {
-      memcpy(buf.data(), args[i], size);
-    } else if (size > 0) {
-      return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    node->capturedArgs.push_back(std::move(buf));
-  }
-  return vgre::VGREResult::SUCCESS;
-}
-
-vgre::VGREResult GraphManager::updateMemcpyNode(GraphId id, uint64_t nodeId,
-                                                void *dst, void *src,
-                                                size_t count, int kind,
-                                                const GraphCopy &pitched) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  // Use nodeIndex map for O(1) lookup instead of O(n) linear search
-  auto nodeIt = it->second->nodeIndex.find(nodeId);
-  if (nodeIt == it->second->nodeIndex.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  GraphNode *node = &it->second->nodes[nodeIt->second];
-  if (node->type != GraphNodeType::MEMCPY)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  if (!dst || !src || count == 0)
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  if (kind != VGRE_MEMCPY_HOST_TO_DEVICE && kind != VGRE_MEMCPY_DEVICE_TO_HOST &&
-      kind != VGRE_MEMCPY_DEVICE_TO_DEVICE) {
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  }
-
-  node->dst = dst;
-  node->src = src;
-  node->count = count;
-  node->kind = kind;
-  node->pitched = pitched;
-  return vgre::VGREResult::SUCCESS;
-}
-
-vgre::VGREResult GraphManager::instantiate(GraphId id, GraphExecId &outExecId) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = graphs_.find(id);
-  if (it == graphs_.end())
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  const auto &nodes = it->second->nodes;
-  if (nodes.empty()) {
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  }
-
-  // Phase 9: Dynamic JIT Fusion
-  // Optimize the graph before instantiation to merge kernels.
-  GraphOptimizer::optimize(*it->second);
-
-  // Topological sort for cycle detection
-  std::unordered_map<uint64_t, size_t> nodeIndex;
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    nodeIndex[nodes[i].nodeId] = i;
-  }
-
-  std::vector<int> indegree(nodes.size(), 0);
-  std::vector<std::vector<size_t>> adj(nodes.size());
-  for (size_t i = 0; i < nodes.size(); ++i) {
-    for (auto depId : nodes[i].deps) {
-      auto depIt = nodeIndex.find(depId);
-      if (depIt == nodeIndex.end()) {
-        VGRE_LOG_ERROR("GraphManager", "Node " + std::to_string(nodes[i].nodeId) + 
-                       " has invalid dependency " + std::to_string(depId));
-        return vgre::VGREResult::ERR_INVALID_VALUE;
-      }
-      adj[depIt->second].push_back(i);
-      indegree[i]++;
-    }
-  }
-
-  std::queue<size_t> ready;
-  for (size_t i = 0; i < indegree.size(); ++i) {
-    if (indegree[i] == 0) ready.push(i);
-  }
-
-  size_t count = 0;
-  while (!ready.empty()) {
-    size_t cur = ready.front();
-    ready.pop();
-    count++;
-    for (size_t nxt : adj[cur]) {
-      if (--indegree[nxt] == 0) ready.push(nxt);
-    }
-  }
-
-  if (count != nodes.size()) {
-    VGRE_LOG_ERROR("GraphManager", "Failed to instantiate graph " + std::to_string(id) + 
-                   ": Dependency cycle detected.");
-    return vgre::VGREResult::ERR_INVALID_VALUE;
-  }
-
-  // Deep-clone the template graph into a working copy owned by GraphExec.
-  // This ensures that exec-time mutations (execKernelNodeSetParams, etc.)
-  // do not pollute the template graph that may be re-instantiated later.
-  auto workingCopy = std::make_shared<Graph>();
-  workingCopy->id = it->second->id;
-  workingCopy->nextNodeId = it->second->nextNodeId;
-  workingCopy->nodes = it->second->nodes;       // value-copy (deep for vectors)
-  workingCopy->nodeIndex = it->second->nodeIndex;
-
-  auto exec = std::make_shared<GraphExec>();
-  exec->id = nextExecId_++;
-  exec->sourceGraph = workingCopy;
-
-  VGRE_LOG_INFO(
-      "GraphManager",
-      "Instantiated graph " + std::to_string(id) + " into native executable " +
-          std::to_string(exec->id));
-
-  executables_[exec->id] = exec;
-  outExecId = exec->id;
-
-  return vgre::VGREResult::SUCCESS;
-}
-
-vgre::VGREResult GraphManager::updateExec(GraphExecId execId, GraphId newGraphId) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto execIt = executables_.find(execId);
-  if (execIt == executables_.end()) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  auto graphIt = graphs_.find(newGraphId);
-  if (graphIt == graphs_.end()) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  const auto& oldGraph = execIt->second->sourceGraph;
-  const auto& newGraph = graphIt->second;
-
-  // Strict Topological Verification (Zero-Simulation, Authoritative Runtime Checking)
-  if (oldGraph->nodes.size() != newGraph->nodes.size()) {
-      VGRE_LOG_WARN("GraphManager", "updateExec topology mismatch: Node count changed.");
-      return vgre::VGREResult::ERR_INVALID_VALUE; // Topology changed
-  }
-  
-  for (size_t i = 0; i < oldGraph->nodes.size(); ++i) {
-      if (oldGraph->nodes[i].type != newGraph->nodes[i].type) {
-          VGRE_LOG_WARN("GraphManager", "updateExec topology mismatch: Node type changed at index " + std::to_string(i));
-          return vgre::VGREResult::ERR_INVALID_VALUE;
-      }
-      if (oldGraph->nodes[i].deps.size() != newGraph->nodes[i].deps.size()) {
-          VGRE_LOG_WARN("GraphManager", "updateExec topology mismatch: Dependency count changed at index " + std::to_string(i));
-          return vgre::VGREResult::ERR_INVALID_VALUE;
-      }
-  }
-
-  execIt->second->sourceGraph = newGraph;
-  VGRE_LOG_INFO(
-      "GraphManager",
-      "Successfully verified topology and updated Executable " + std::to_string(execId) + " with graph " +
-          std::to_string(newGraphId));
-  return vgre::VGREResult::SUCCESS;
-}
-
-vgre::VGREResult GraphManager::updateExecV2(GraphExecId execId, GraphId newGraphId,
-                                             const std::vector<uint64_t>& nodeIds) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto execIt = executables_.find(execId);
-  if (execIt == executables_.end()) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  auto graphIt = graphs_.find(newGraphId);
-  if (graphIt == graphs_.end()) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  auto& oldGraph = execIt->second->sourceGraph;
-  auto& newGraph = graphIt->second;
-  if (!oldGraph || !newGraph) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-  for (uint64_t nodeId : nodeIds) {
-    auto oldNit = oldGraph->nodeIndex.find(nodeId);
-    auto newNit = newGraph->nodeIndex.find(nodeId);
-    if (oldNit == oldGraph->nodeIndex.end() || newNit == newGraph->nodeIndex.end()) {
-        VGRE_LOG_WARN("GraphManager", "updateExecV2: nodeId " + std::to_string(nodeId) +
-                      " not found in old or new graph.");
-        return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    auto& oldNode = oldGraph->nodes[oldNit->second];
-    auto& newNode = newGraph->nodes[newNit->second];
-    if (oldNode.type != newNode.type) {
-        VGRE_LOG_WARN("GraphManager", "updateExecV2: node type mismatch for nodeId " +
-                      std::to_string(nodeId));
-        return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    if (oldNode.deps.size() != newNode.deps.size()) {
-        VGRE_LOG_WARN("GraphManager", "updateExecV2: dependency count mismatch for nodeId " +
-                      std::to_string(nodeId));
-        return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    // Copy mutable fields depending on node type
-    oldNode = newNode;
-  }
-
-  // Topology changed — invalidate any previously-computed fusion to force
-  // re-analysis on the next replay cycle.
-  auto& exec = execIt->second;
-  if (exec->fusionApplied) {
-    exec->fusionApplied = false;
-    exec->optimizedNodes.clear();
-    VGRE_LOG_INFO("GraphManager",
-        "updateExecV2: fusion invalidated for exec " + std::to_string(execId));
-  }
-
-  VGRE_LOG_INFO("GraphManager",
-      "updateExecV2: updated " + std::to_string(nodeIds.size()) + " nodes in exec " +
-      std::to_string(execId));
-  return vgre::VGREResult::SUCCESS;
-}
-
-vgre::VGREResult GraphManager::destroyGraphExec(GraphExecId id) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  executables_.erase(id);
-  return vgre::VGREResult::SUCCESS;
-}
-
 
 } // namespace core
 } // namespace vgre

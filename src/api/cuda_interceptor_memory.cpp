@@ -99,6 +99,18 @@ cudaError_t CUDAInterceptor::free(void *devPtr) {
   if (!devPtr)
     return cudaSuccess; // cudaFree(NULL) is valid
 
+  {   // of a launched graph, which left it to the program
+    auto &graphs = *core::RuntimeEngine::instance().graphs();
+    std::shared_ptr<core::GraphMemory> held;
+    VGREResult r = VGREResult::SUCCESS;
+    if (graphs.freeMemory(devPtr, r, held)) {
+      if (r != VGREResult::SUCCESS) return convertResult(r);
+      const auto err = deviceSynchronize();
+      graphs.finishLaunch({held});
+      return err == cudaErrorNotPermitted ? cudaSuccess : err;
+    }
+  }
+
   if (memPoolOf(devPtr)) {   // back to its pool, once the device is done with it
     const auto err = deviceSynchronize();
     return err && err != cudaErrorNotPermitted ? err : freeAsync(devPtr, 0);
@@ -193,13 +205,10 @@ cudaError_t CUDAInterceptor::memcpyAsync(void *dst, const void *src,
 
   // Check if this stream is currently capturing a graph
   if (core::RuntimeEngine::instance().isStreamCapturing(stream)) {
-    PinnedMemory pinned;
-    if (kind == cudaMemcpyHostToHost || kind == cudaMemcpyDefault || pinnedMemory(dst, pinned) || pinnedMemory(src, pinned))
-      return memcpy2DAsync(dst, count, src, count, count, 1, kind, stream);
-    auto r = core::RuntimeEngine::instance().recordMemcpyToGraph(
-        stream, dst, src, count, static_cast<int>(kind));
-    cudaError_t err = convertResult(r);
-    return err;
+    GraphNode node;
+    bool captured = false;
+    if (auto err = copyNode(dst, src, count, kind, node)) return err;
+    return convertResult(core::RuntimeEngine::instance().captureNode(stream, std::move(node), captured));
   }
 
   // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
@@ -381,10 +390,15 @@ cudaError_t CUDAInterceptor::copyAsync(const core::PitchedCopy &c, cudaStream_t 
   if (c.bytes() == 0) return cudaSuccess;
   auto &engine = core::RuntimeEngine::instance();
   if (engine.isStreamCapturing(stream)) {
-    core::GraphCopy node;
-    node.copy = std::make_shared<core::PitchedCopy>(c);
-    if (params) node.params.assign(reinterpret_cast<const uint8_t *>(params), reinterpret_cast<const uint8_t *>(params + 1));
-    return convertResult(engine.recordMemcpyToGraph(stream, c.dst, c.src, c.bytes(), cudaMemcpyDefault, node));
+    GraphNode node;
+    bool captured = false;
+    node.type = GraphNodeType::MEMCPY;
+    node.pitched.copy = std::make_shared<core::PitchedCopy>(c);
+    if (params) node.pitched.params = *params;
+    node.dst = c.dst;
+    node.src = const_cast<uint8_t *>(c.src);
+    node.count = c.bytes();
+    return convertResult(engine.captureNode(stream, std::move(node), captured));
   }
   // In a stream callback the stream cannot get to the copy before the callback returns: copy now.
   if (core::Scheduler::onWorkerThread()) return copy(c);
@@ -531,15 +545,17 @@ cudaError_t CUDAInterceptor::fill(const Fill &f, bool async, cudaStream_t stream
     write();
     return cudaSuccess;
   }
-  auto &engine = core::RuntimeEngine::instance();
-  if (engine.isStreamCapturing(stream)) {
-    if (f.height > 1 || f.depth > 1 || f.elementSize > 1) return cudaErrorStreamCaptureUnsupported;
-    return convertResult(engine.recordMemsetToGraph(stream, f.ptr, static_cast<int>(f.value), f.width));
-  }
-  int priority = 0;
-  (void)engine.getDevice().getStreamPriority(stream, priority);
-  (void)engine.getScheduler().submitStreamTask(stream, write, priority);
-  return cudaSuccess;
+  GraphNode node;
+  node.type = GraphNodeType::MEMSET;
+  node.dst = f.ptr;
+  node.memsetValue = f.value;
+  node.memsetElement = static_cast<unsigned int>(f.elementSize);
+  node.memsetPitch = f.pitch;
+  node.memsetWidth = f.width;
+  node.memsetHeight = f.height;
+  node.memsetDepth = f.depth;
+  node.memsetSlice = f.slice;
+  return captureOrRun(stream, std::move(node), write);
 }
 
 cudaError_t CUDAInterceptor::memset(void *devPtr, int value, size_t count) {

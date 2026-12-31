@@ -671,6 +671,14 @@ cudnnStatus_t graphCall(cudnnHandle_t handle, cudnnBackendDescriptor_t plan, cud
     return bindPlan(*c->graph, *vp, true, c->binding);
 }
 vgre::core::RuntimeEngine& engine() { return vgre::core::RuntimeEngine::instance(); }
+vgre::core::GraphNode callNode(const std::shared_ptr<GraphCall>& c) {
+    vgre::core::GraphNode node;
+    node.type = vgre::core::GraphNodeType::HOST;
+    node.hostFn = runGraphCall;
+    node.hostUserData = c.get();
+    node.hostOwner = c;
+    return node;
+}
 cudnnStatus_t addNode(vgre::GraphId graph, const std::vector<uint64_t>& deps, const std::shared_ptr<GraphCall>& c, uint64_t& node) {
     return engine().graphAddHostNode(graph, runGraphCall, c.get(), deps, node, c) == vgre::VGREResult::SUCCESS ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_BAD_PARAM;
 }
@@ -792,12 +800,8 @@ cudnnStatus_t cudnnBackendExecute(cudnnHandle_t handle, cudnnBackendDescriptor_t
         // recorded after what the stream captured so far
         std::shared_ptr<GraphCall> c;
         if (cudnnStatus_t e = graphCall(handle, executionPlan, variantPack, c)) return vgre_dnn::done(__func__, e);
-        vgre::GraphId graph = 0;
-        std::vector<uint64_t> deps;
-        uint64_t node = 0;
-        if (!engine().getStreamCaptureInfoV2(stream, graph, deps)) return vgre_dnn::done(__func__, CUDNN_STATUS_EXECUTION_FAILED_CUDART);
-        if (cudnnStatus_t e = addNode(graph, deps, c, node)) return vgre_dnn::done(__func__, e);
-        return vgre_dnn::done(__func__, engine().streamUpdateCaptureDependencies(stream, {node}, true) == vgre::VGREResult::SUCCESS ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_EXECUTION_FAILED_CUDART);
+        bool captured = false;
+        return vgre_dnn::done(__func__, engine().captureNode(stream, callNode(c), captured) == vgre::VGREResult::SUCCESS ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_EXECUTION_FAILED_CUDART);
     }
     std::shared_ptr<const GraphPlan> graph;
     NodePtr vp;
@@ -822,7 +826,8 @@ cudnnStatus_t cudnnBackendUpdateCudaGraph(cudnnHandle_t handle, cudnnBackendDesc
     std::shared_ptr<GraphCall> c;
     if (cudnnStatus_t e = graphCall(handle, executionPlan, variantPack, c)) return vgre_dnn::done(__func__, e);
     std::vector<vgre::core::GraphNode> nodes;
-    if (engine().graphGetNodes(graphId(graph), nodes) != vgre::VGREResult::SUCCESS) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
+    vgre::core::GraphManager* graphs = engine().graphs();
+    if (!graphs || graphs->getGraphNodes(graphId(graph), nodes) != vgre::VGREResult::SUCCESS) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM);
     const vgre::core::GraphNode* found = nullptr;
     for (const auto& n : nodes) {
         if (n.hostFn != runGraphCall) continue;
@@ -830,7 +835,7 @@ cudnnStatus_t cudnnBackendUpdateCudaGraph(cudnnHandle_t handle, cudnnBackendDesc
         found = &n;
     }
     if (!found || static_cast<const GraphCall*>(found->hostUserData)->graph->key != c->graph->key) return vgre_dnn::done(__func__, CUDNN_STATUS_BAD_PARAM_CUDA_GRAPH_MISMATCH);
-    return vgre_dnn::done(__func__, engine().graphHostNodeSetParams(graphId(graph), found->nodeId, runGraphCall, c.get(), c) == vgre::VGREResult::SUCCESS ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_BAD_PARAM);
+    return vgre_dnn::done(__func__, graphs->setNode(found->nodeId, callNode(c)) == vgre::VGREResult::SUCCESS ? CUDNN_STATUS_SUCCESS : CUDNN_STATUS_BAD_PARAM);
 }
 
 }  // extern "C"

@@ -4,6 +4,39 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-31 — Graphs and stream capture as CUDA defines them
+
+The graph calls of the runtime and driver APIs take NVIDIA's structs, argument order and numbers
+(the signatures of CUDA 13, with the `_v2` names CUDA 12 programs call), and one graph manager is
+behind both. Checked by `CudaGraphApi`, on the PTX interpreter and each CPU tier.
+
+- **Nodes.** Every type: kernels (parameter arrays and `extra` blocks), 1-D to 3-D and array
+  copies, fills, host functions, child graphs (copied or moved), events, external semaphores,
+  allocations and frees, batches of memory operations and conditional nodes (`if`/`else`, `while`,
+  `switch`). Each can be asked for its parameters and changed, in the graph or in an executable one.
+- **Conditions.** `cudaGraphSetConditional` works in PTX and in kernels compiled from source.
+- **Memory of graphs.** Allocations keep their address over launches; `cudaMallocAsync` and
+  `cudaFreeAsync` on a capturing stream become nodes; freeing outside the graph, automatic frees,
+  the memory attributes and `cudaDeviceGraphMemTrim` follow CUDA's rules.
+- **Capture** spreads over streams through events and has to be joined again; the errors 900 to 908
+  are CUDA's. A call that cannot be captured (a synchronization, a query, the launch of a graph)
+  fails and invalidates the capture. Fills, pitched copies, `cuStreamWaitValue`, `WriteValue` and
+  semaphores are captured; they were refused or ran at once.
+- **Updates.** `cudaGraphExecUpdate` compares the topology first and changes everything or nothing.
+- **Edges** can carry port data, and queries that would lose it say so. An edge that closes a cycle
+  is refused when it is added; before, instantiation failed later.
+- **User objects** are counted references that graphs, clones and executable graphs hold.
+- **External semaphores** are real: event descriptors and DRM sync objects (binary and timeline) on
+  Linux, events and Direct3D fences on Windows; not supported on macOS. They run in stream order.
+- Streams have attributes, and `cudaStreamCopyAttributes` copies them.
+- Calls NVIDIA does not have, such as `cudaGraphAddConditionalNode` and
+  `cudaExternalSemaphoreGetSignalNodeParams`, are gone.
+- **Fixed on the way:** opening an interprocess event from another process on Windows.
+- **Process exit.** The texture manager, the kernel cache, the credit ledger, the adaptive engine and
+  the parser's cache are no longer destroyed while worker threads or the exit handler can still use
+  them. A test on the macOS runner aborted at exit with a destroyed mutex; it did not reproduce on
+  Linux, so whether this was its cause is for the macOS runs to show.
+
 ## 2026-12-31 — Contexts, memory pools, IPC and stock PyTorch on the driver API
 
 An unmodified PyTorch 2.11 (`+cu130`, `LD_PRELOAD` of `libvgre_cudart.so`, also as `libcuda.so.1`)

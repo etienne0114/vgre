@@ -55,6 +55,9 @@ public:
   AdaptiveExecutionEngine();
   ~AdaptiveExecutionEngine();
 
+  // Ends the calibration that runs in the background and waits for it.
+  void stopCalibration();
+
   // Record an execution and analyze performance
   void recordExecution(const std::string &kernelName, int threadsUsed,
                        int vectorWidth, double executionMs,

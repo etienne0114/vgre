@@ -262,6 +262,22 @@ cudaError_t CUDAInterceptor::mallocAsync(void **ptr, size_t size, cudaMemPool_t 
   auto &engine = core::RuntimeEngine::instance();
   if (!pool)
     if (auto err = deviceGetMemPool(&pool, engine.getDeviceId())) return err;
+  if (engine.isStreamCapturing(stream)) {
+    GraphAllocation params{};
+    {
+      std::lock_guard<std::mutex> lock(poolMutex_);
+      if (!isPool(pools_, pool) || pool->imported) return cudaErrorInvalidValue;
+      params.poolProps = pool->props;
+    }
+    params.poolProps.handleTypes = 0;
+    params.bytesize = size;
+    GraphNode node;
+    bool captured = false;
+    if (auto err = allocationNode(&params, node)) return err;
+    if (auto err = convertResult(engine.captureNode(stream, std::move(node), captured))) return err;
+    *ptr = params.dptr;
+    return cudaSuccess;
+  }
   stream = core::resolveStream(stream);
 
   std::lock_guard<std::mutex> lock(poolMutex_);
@@ -323,8 +339,22 @@ cudaError_t CUDAInterceptor::freeAsync(void *ptr, cudaStream_t stream) {
   auto &engine = core::RuntimeEngine::instance();
   int priority = 0;
   (void)engine.getDevice().getStreamPriority(stream, priority);
-  if (engine.isStreamCapturing(stream))
-    return memPoolOf(ptr) ? cudaSuccess : cudaErrorInvalidValue;   // the graph uses it whenever it runs: it stays
+  if (engine.isStreamCapturing(stream)) {   // only what a captured graph allocates
+    GraphNode node;
+    bool captured = false;
+    node.type = GraphNodeType::MEMFREE;
+    node.dst = ptr;
+    return convertResult(engine.captureNode(stream, std::move(node), captured));
+  }
+  std::shared_ptr<core::GraphMemory> held;
+  VGREResult freed = VGREResult::SUCCESS;
+  if (engine.graphs()->freeMemory(ptr, freed, held)) {
+    if (freed == VGREResult::SUCCESS)
+      (void)engine.getScheduler().submitStreamTask(stream, [&engine, held] {
+        if (auto *graphs = engine.graphs()) graphs->finishLaunch({held});
+      }, priority);
+    return convertResult(freed);
+  }
 
   const cudaMemPool_t pool = memPoolOf(ptr);
   if (!pool) {   // cudaMalloc's: freed when the stream gets there

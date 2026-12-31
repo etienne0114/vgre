@@ -8,7 +8,9 @@
 #include "vgre/core/virtual_gpu_device.h"
 #include <atomic>
 #include <chrono>
+#include <any>
 #include <functional>
+#include <memory>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -112,43 +114,18 @@ CUresult cuLaunchHostFunc(CUstream hStream, void (*fn)(void *), void *userData) 
 
 CUresult cuStreamDestroy_v2(CUstream hStream) { return cuStreamDestroy(hStream); }
 
-CUresult cuStreamIsCapturing(CUstream hStream, int *captureStatus) {
-  if (!captureStatus) return CUDA_ERROR_INVALID_VALUE;
-  bool capturing = vgre::core::RuntimeEngine::instance().isStreamCapturing(hStream);
-  *captureStatus = capturing ? 1 : 0; // 1 = CU_STREAM_CAPTURE_STATUS_ACTIVE
-  return CUDA_SUCCESS;
+CUresult cuStreamGetAttribute(CUstream hStream, int attr, void *value_out) {
+  if (!value_out) return CUDA_ERROR_INVALID_VALUE;
+  return toCU(vgre::api::CUDAInterceptor::instance().streamAttribute(hStream, attr, nullptr, value_out));
 }
 
-CUresult cuStreamGetCaptureInfo(CUstream hStream, int *captureStatus,
-                                uint64_t *id_out, void *graph_out) {
-  if (!captureStatus) return CUDA_ERROR_INVALID_VALUE;
-  vgre::GraphId gid = 0;
-  bool hasInfo = vgre::core::RuntimeEngine::instance().getStreamCaptureInfo(hStream, gid);
-  if (hasInfo && gid != 0) {
-    *captureStatus = 1; // CU_STREAM_CAPTURE_STATUS_ACTIVE
-    if (id_out) *id_out = 0;
-    if (graph_out) *static_cast<uint64_t*>(graph_out) = gid;
-  } else {
-    *captureStatus = 0; // CU_STREAM_CAPTURE_STATUS_NONE
-    if (id_out) *id_out = 0;
-    if (graph_out) *static_cast<uint64_t*>(graph_out) = 0;
-  }
-  return CUDA_SUCCESS;
+CUresult cuStreamSetAttribute(CUstream hStream, int attr, const void *value) {
+  if (!value) return CUDA_ERROR_INVALID_VALUE;
+  return toCU(vgre::api::CUDAInterceptor::instance().streamAttribute(hStream, attr, value, nullptr));
 }
 
-CUresult cuStreamUpdateCaptureDependencies(CUstream hStream, void *dependencies,
-                                           size_t numDependencies,
-                                           unsigned int flags) {
-  (void)flags;
-  if (numDependencies > 0 && !dependencies) return CUDA_ERROR_INVALID_VALUE;
-  std::vector<uint64_t> deps;
-  if (numDependencies > 0 && dependencies) {
-    deps.assign(static_cast<uint64_t*>(dependencies),
-                static_cast<uint64_t*>(dependencies) + numDependencies);
-  }
-  auto r = vgre::core::RuntimeEngine::instance().streamUpdateCaptureDependencies(
-      hStream, deps, (flags & 0x01) != 0); // CU_STREAM_CAPTURE_UPDATE_MODE_REPLACE = 1
-  return (r == vgre::VGREResult::SUCCESS) ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+CUresult cuStreamCopyAttributes(CUstream dst, CUstream src) {
+  return toCU(vgre::api::CUDAInterceptor::instance().streamCopyAttributes(dst, src));
 }
 
 VGRE_PUBLIC_API
@@ -190,7 +167,7 @@ CUresult cuEventDestroy_v2(CUevent hEvent) { return cuEventDestroy(hEvent); }
 CUresult cuEventElapsedTime_v2(float *ms, CUevent hStart, CUevent hEnd) { return cuEventElapsedTime(ms, hStart, hEnd); }
 
 CUresult cuEventRecordWithFlags(CUevent hEvent, CUstream hStream, unsigned int flags) {
-  return flags & ~1u ? CUDA_ERROR_INVALID_VALUE : cuEventRecord(hEvent, hStream);   // 1: external to a captured graph
+  return toCU(vgre::api::CUDAInterceptor::instance().eventRecord(hEvent, hStream, flags));
 }
 
 } // extern "C"
@@ -233,67 +210,30 @@ static void writeValue(CUdeviceptr addr, T value) {
   *static_cast<volatile T *>(addr) = value;
 }
 
-static CUresult onStream(CUstream stream, std::function<void()> work) {
-  auto &api = vgre::api::CUDAInterceptor::instance();
-  if (auto err = api.ensureInitialized()) return toCU(err);
-  auto &engine = vgre::core::RuntimeEngine::instance();
-  if (engine.isStreamCapturing(stream)) return CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED;
-  int priority = 0;
-  (void)engine.getDevice().getStreamPriority(stream, priority);
-  (void)engine.getScheduler().submitStreamTask(stream, std::move(work), priority);
-  return CUDA_SUCCESS;
-}
-
-template <typename T>
-static CUresult streamValue(CUstream stream, CUdeviceptr addr, T value, unsigned int flags, bool wait) {
-  if (!addr || reinterpret_cast<uintptr_t>(addr) % sizeof(T)) return CUDA_ERROR_INVALID_VALUE;
-  if (flags & ~(wait ? 0x3u | CU_STREAM_WAIT_VALUE_FLUSH : 0x1u)) return CUDA_ERROR_INVALID_VALUE;   // 1: no barrier
-  if (wait) return onStream(stream, [=] { waitForValue<T>(addr, value, flags); });
-  return onStream(stream, [=] { writeValue<T>(addr, value); });
-}
-
-// CUstreamBatchMemOpParams
-union CUstreamBatchMemOpParams {
-  int operation;   // 1, 4: wait for 32, 64 bits; 2, 5: write them; 3: flush remote writes; 6: barrier
-  struct {
-    int operation;
-    CUdeviceptr address;
-    union { cuuint32_t value; cuuint64_t value64; };
-    unsigned int flags;
-    CUdeviceptr alias;
-  } value;
-  cuuint64_t pad[6];
+namespace {
+struct NodeBatch {
+  CUcontext ctx;
+  std::vector<CUstreamBatchMemOpParams> ops;
 };
-static_assert(sizeof(CUstreamBatchMemOpParams) == 48, "cuda.h's union");
+} // namespace
 
-extern "C" {
-
-CUresult cuStreamWaitValue32(CUstream hStream, CUdeviceptr addr, cuuint32_t value, unsigned int flags) {
-  return streamValue<uint32_t>(hStream, addr, value, flags, true);
-}
-CUresult cuStreamWaitValue64(CUstream hStream, CUdeviceptr addr, cuuint64_t value, unsigned int flags) {
-  return streamValue<uint64_t>(hStream, addr, value, flags, true);
-}
-CUresult cuStreamWriteValue32(CUstream hStream, CUdeviceptr addr, cuuint32_t value, unsigned int flags) {
-  return streamValue<uint32_t>(hStream, addr, value, flags, false);
-}
-CUresult cuStreamWriteValue64(CUstream hStream, CUdeviceptr addr, cuuint64_t value, unsigned int flags) {
-  return streamValue<uint64_t>(hStream, addr, value, flags, false);
-}
-
-CUresult cuStreamBatchMemOp(CUstream stream, unsigned int count, CUstreamBatchMemOpParams *paramArray, unsigned int flags) {
-  if (count > 256 || (count && !paramArray) || flags) return CUDA_ERROR_INVALID_VALUE;
-  const std::vector<CUstreamBatchMemOpParams> ops(paramArray, paramArray + count);
-  for (const auto &op : ops) {      // all or nothing
+CUresult vgreBatchMemOpNode(const CUDA_BATCH_MEM_OP_NODE_PARAMS *p, vgre::core::GraphNode &out) {
+  if (!p || p->count > 256 || (p->count && !p->paramArray) || p->flags) return CUDA_ERROR_INVALID_VALUE;
+  auto batch = std::make_shared<NodeBatch>();
+  batch->ctx = p->ctx;
+  batch->ops.assign(p->paramArray, p->paramArray + p->count);
+  for (const auto &op : batch->ops) {
     const bool wide = op.operation == 4 || op.operation == 5, wait = op.operation == 1 || op.operation == 4;
     if (op.operation < 1 || op.operation > 6) return CUDA_ERROR_INVALID_VALUE;
     if (op.operation == 3 || op.operation == 6) continue;
     if (!op.value.address || reinterpret_cast<uintptr_t>(op.value.address) % (wide ? 8 : 4) ||
-        (op.value.flags & ~(wait ? 0x3u | CU_STREAM_WAIT_VALUE_FLUSH : 0x1u)))
+        (op.value.flags & ~(wait ? 0x3u | CU_STREAM_WAIT_VALUE_FLUSH : 0x1u)))   // a write's 1: no barrier
       return CUDA_ERROR_INVALID_VALUE;
   }
-  return onStream(stream, [ops] {
-    for (const auto &op : ops) {
+  out.type = vgre::core::GraphNodeType::BATCH_MEM_OP;
+  out.params = batch;
+  out.action = std::make_shared<const std::function<void()>>([batch] {
+    for (const auto &op : batch->ops) {
       const auto &v = op.value;
       switch (op.operation) {
       case 1: waitForValue<uint32_t>(v.address, v.value, v.flags); break;
@@ -304,7 +244,41 @@ CUresult cuStreamBatchMemOp(CUstream stream, unsigned int count, CUstreamBatchMe
       }
     }
   });
+  return CUDA_SUCCESS;
 }
+
+CUresult vgreBatchMemOpNodeParams(const vgre::core::GraphNode &node, CUDA_BATCH_MEM_OP_NODE_PARAMS &out) {
+  const auto *held = std::any_cast<std::shared_ptr<NodeBatch>>(&node.params);
+  if (!held) return CUDA_ERROR_INVALID_VALUE;
+  out = {(*held)->ctx, static_cast<unsigned int>((*held)->ops.size()), (*held)->ops.data(), 0};
+  return CUDA_SUCCESS;
+}
+
+extern "C" {
+
+CUresult cuStreamBatchMemOp(CUstream stream, unsigned int count, CUstreamBatchMemOpParams *paramArray, unsigned int flags) {
+  auto &api = vgre::api::CUDAInterceptor::instance();
+  const CUDA_BATCH_MEM_OP_NODE_PARAMS batch{api.currentContext(), count, paramArray, flags};
+  vgre::core::GraphNode node;
+  if (auto err = vgreBatchMemOpNode(&batch, node)) return err;
+  const auto action = node.action;
+  return toCU(api.captureOrRun(stream, std::move(node), [action] { (*action)(); }));
+}
+
+static CUresult streamValue(CUstream stream, int operation, CUdeviceptr addr, cuuint64_t value, unsigned int flags) {
+  CUstreamBatchMemOpParams op{};
+  op.value.operation = operation;
+  op.value.address = addr;
+  if (operation > 2) op.value.value64 = value;
+  else op.value.value = static_cast<cuuint32_t>(value);
+  op.value.flags = flags;
+  return cuStreamBatchMemOp(stream, 1, &op, 0);
+}
+
+CUresult cuStreamWaitValue32(CUstream s, CUdeviceptr a, cuuint32_t v, unsigned int f) { return streamValue(s, 1, a, v, f); }
+CUresult cuStreamWaitValue64(CUstream s, CUdeviceptr a, cuuint64_t v, unsigned int f) { return streamValue(s, 4, a, v, f); }
+CUresult cuStreamWriteValue32(CUstream s, CUdeviceptr a, cuuint32_t v, unsigned int f) { return streamValue(s, 2, a, v, f); }
+CUresult cuStreamWriteValue64(CUstream s, CUdeviceptr a, cuuint64_t v, unsigned int f) { return streamValue(s, 5, a, v, f); }
 
 // The names cuda.h gives them.
 CUresult cuStreamWaitValue32_v2(CUstream s, CUdeviceptr a, cuuint32_t v, unsigned int f) { return cuStreamWaitValue32(s, a, v, f); }

@@ -33,7 +33,6 @@ ConfigRegistry::ConfigRegistry() {
     registerInt("VGRE_TP_DEGREE", 0, 8, 0, "Tensor-parallel same-process rank count.");
     registerInt("VGRE_DEFAULT_MEMORY_GB", 1, 1048576, 0, "Memory of each virtual device (GB).");
     registerInt("VGRE_MAX_MEMORY_GB", 1, 1048576, 0, "Per-device virtual memory cap (GB).");
-    registerInt("VGRE_GRAPH_FUSION_THRESHOLD", 1, 1000000, 3, "Replays before dynamic graph fusion.");
     registerInt("VGRE_GRPC_PORT", 1, 65535, 0, "gRPC transport port.");
     registerInt("VGRE_SHM_RESULT_OFFSET", 0, 1099511627776LL, 0, "Cluster SHM result region offset (bytes).");
     registerEnum("VGRE_BENCHMARK", {"ON", "OFF"}, "ON", "Background hardware benchmarks.");

@@ -298,25 +298,9 @@ CUresult cuLaunchKernel(CUfunction f,
                         unsigned int sharedMemBytes, CUstream hStream,
                         void **kernelParams, void **extra) {
   if (f == 0) return CUDA_ERROR_INVALID_HANDLE;
-  if (kernelParams && extra) return CUDA_ERROR_INVALID_VALUE;
   auto &engine = vgre::core::RuntimeEngine::instance();
   std::vector<void *> packed;
-  if (extra) {
-    // The parameters in one buffer, laid out as the kernel's `.param` space.
-    auto *buffer = static_cast<uint8_t *>(nullptr);
-    size_t size = 0;
-    for (; *extra; extra += 2) {
-      if (*extra == reinterpret_cast<void *>(1)) buffer = static_cast<uint8_t *>(extra[1]);            // CU_LAUNCH_PARAM_BUFFER_POINTER
-      else if (*extra == reinterpret_cast<void *>(2)) size = *static_cast<const size_t *>(extra[1]);   // CU_LAUNCH_PARAM_BUFFER_SIZE
-      else return CUDA_ERROR_INVALID_VALUE;
-    }
-    std::vector<size_t> offsets;
-    size_t need = 0;
-    if (!engine.kernelParameterOffsets(static_cast<vgre::KernelId>(f), offsets, need)) return CUDA_ERROR_INVALID_HANDLE;
-    if (need > size || (need && !buffer)) return CUDA_ERROR_INVALID_VALUE;
-    for (size_t at : offsets) packed.push_back(buffer + at);
-    kernelParams = packed.data();
-  }
+  if (auto err = vgre::api::CUDAInterceptor::instance().kernelArguments(f, kernelParams, extra, packed)) return toCU(err);
   vgre::dim3 grid(gridDimX, gridDimY, gridDimZ);
   vgre::dim3 block(blockDimX, blockDimY, blockDimZ);
   vgre::advanced::ScopedProfileApi profileApi(vgre::advanced::ProfileApi::CudaDriver);

@@ -2123,6 +2123,15 @@ add_executable(test_curand_mtgp32 api/test_curand_mtgp32.cpp)
 target_link_libraries(test_curand_mtgp32 PRIVATE vgre_cudart)
 add_test(NAME CuRANDMTGP32Uniformity COMMAND test_curand_mtgp32)
 
+# every kind of graph node, capture, updates, conditions, graph memory, user objects, semaphores
+add_executable(test_cuda_graph_api api/test_cuda_graph_api.cpp)
+target_link_libraries(test_cuda_graph_api PRIVATE vgre_cudart)
+add_test(NAME CudaGraphApi COMMAND test_cuda_graph_api)
+foreach(_tier interp cp ssa)
+  add_test(NAME CudaGraphApi_${_tier} COMMAND test_cuda_graph_api)
+  set_tests_properties(CudaGraphApi_${_tier} PROPERTIES ENVIRONMENT "VGRE_EXEC_BACKEND=${_tier}")
+endforeach()
+
 add_executable(test_memset2d_graph_kernelnode api/test_memset2d_graph_kernelnode.cpp)
 target_link_libraries(test_memset2d_graph_kernelnode PRIVATE vgre_cudart)
 add_test(NAME Memset2DGraphKernelNode COMMAND test_memset2d_graph_kernelnode)

@@ -1,125 +1,107 @@
-/**
- * VGRE — Internal CUDART Graph Node types (shared by the graph shim files).
- *
- * This header is private to src/api/ and must NOT be installed.  It defines
- * the CUDA-compatible parameter structs and type aliases that all four graph
- * shim translation units need, preventing redefinition across files.
- */
-
+// The runtime API's description of graph nodes (driver_types.h), shared by the cudart_shim_graph_*
+// files. Private to src/api/.
 #pragma once
 
 #include "vgre/api/cuda_interceptor.h"
+#include "vgre/common/platform.h"
+#include "vgre/core/device_residency.h"
 #include "vgre/core/runtime_engine.h"
-#include "vgre/core/graph_manager.h"
-#include "vgre/core/memory_manager.h"
-#include "vgre/common/logger.h"
-#include "vgre/common/types.h"
 
-#include <algorithm>
-#include <atomic>
-#include <cstring>
-#include <functional>
-#include <memory>
-#include <mutex>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 using namespace vgre::api;
 
-// ── CUDA-compatible type aliases ──────────────────────────────────────────────
-
-using cudaGraphNode_t = CUDAInterceptor::cudaGraphNode_t;   // uint64_t
-using cudaGraph_t     = vgre::GraphId;                       // uint64_t
-using cudaGraphExec_t = vgre::GraphExecId;                   // uint64_t
-
-// ── cudaKernelNodeParams — matches CUDA 12.x layout ──────────────────────────
+using cudaGraphNode_t = CUDAInterceptor::cudaGraphNode_t;
+using cudaGraphEdgeData = CUDAInterceptor::GraphEdge;
+using cudaMemAllocNodeParams = CUDAInterceptor::GraphAllocation;
+using cudaExternalSemaphoreNodeParams = CUDAInterceptor::ExternalSemaphoreNodeParams;   // signal and wait
+using cudaGraphConditionalHandle = unsigned long long;
+using GraphNode = vgre::core::GraphNode;
+using GraphNodeType = vgre::core::GraphNodeType;
 
 struct cudaKernelNodeParams {
-    void *func;
-    struct { unsigned int x, y, z; } gridDim;
-    struct { unsigned int x, y, z; } blockDim;
-    unsigned int sharedMemBytes;
-    void **kernelParams;
-    void **extra;
+  const void *func;
+  struct { unsigned int x, y, z; } gridDim, blockDim;
+  unsigned int sharedMemBytes;
+  void **kernelParams;
+  void **extra;
 };
-
-// ── cudaMemsetParams ──────────────────────────────────────────────────────────
-
 struct cudaMemsetParams {
-    void        *dst;
-    size_t       pitch;
-    unsigned int value;    // low 8 bits = fill byte
-    size_t       width;
-    size_t       height;
+  void *dst;
+  size_t pitch;
+  unsigned int value;
+  unsigned int elementSize;
+  size_t width;
+  size_t height;
 };
-
-// ── cudaHostNodeParams ────────────────────────────────────────────────────────
-
 struct cudaHostNodeParams {
-    void (*fn)(void *);
-    void *userData;
+  void (*fn)(void *);
+  void *userData;
 };
 
-// ── cudaMemAllocNodeParams ────────────────────────────────────────────────────
-
-struct cudaMemAllocNodeParams {
-    void       *poolProps;       // reserved — unused (default pool)
-    const void *accessDescs;     // reserved — unused
-    size_t      accessDescCount;
-    size_t      bytesize;
-    void       *dptr;            // OUTPUT: allocated pointer written here
+enum cudaGraphNodeType : int {
+  cudaGraphNodeTypeKernel = 0, cudaGraphNodeTypeMemcpy = 1, cudaGraphNodeTypeMemset = 2, cudaGraphNodeTypeHost = 3,
+  cudaGraphNodeTypeGraph = 4, cudaGraphNodeTypeEmpty = 5, cudaGraphNodeTypeWaitEvent = 6, cudaGraphNodeTypeEventRecord = 7,
+  cudaGraphNodeTypeExtSemaphoreSignal = 8, cudaGraphNodeTypeExtSemaphoreWait = 9, cudaGraphNodeTypeMemAlloc = 10,
+  cudaGraphNodeTypeMemFree = 11, cudaGraphNodeTypeBatchMemOp = 12 /* the driver API's */, cudaGraphNodeTypeConditional = 13,
 };
 
-// ── cudaMemFreeNodeParams ─────────────────────────────────────────────────────
-
+struct cudaMemcpyNodeParams {
+  int flags;
+  int reserved[3];
+  cudaMemcpy3DParms copyParams;
+};
+struct cudaChildGraphNodeParams {
+  cudaGraph_t graph;
+  int ownership;   // 1: the graph becomes the node's
+};
+struct cudaEventNodeParams {
+  cudaEvent_t event;
+};
 struct cudaMemFreeNodeParams {
-    void *dptr;
+  void *dptr;
 };
-
-// ── cudaGraphNodeType enum ────────────────────────────────────────────────────
-
-enum cudaGraphNodeType {
-    cudaGraphNodeTypeKernel       = 0,
-    cudaGraphNodeTypeMemcpy       = 1,
-    cudaGraphNodeTypeMemset       = 2,
-    cudaGraphNodeTypeHost         = 3,
-    cudaGraphNodeTypeGraph        = 4,  // child graph
-    cudaGraphNodeTypeEmpty        = 5,
-    cudaGraphNodeTypeWaitEvent    = 6,
-    cudaGraphNodeTypeEventRecord  = 7,
-    cudaGraphNodeTypeExtSemSignal = 8,
-    cudaGraphNodeTypeExtSemWait   = 9,
-    cudaGraphNodeTypeMemAlloc     = 10,
-    cudaGraphNodeTypeMemFree      = 11,
+struct cudaConditionalNodeParams {
+  cudaGraphConditionalHandle handle;
+  int type;
+  unsigned int size;
+  cudaGraph_t *phGraph_out;
 };
+struct cudaGraphNodeParams {
+  cudaGraphNodeType type;
+  int reserved0[3];
+  union {
+    long long reserved1[29];
+    cudaKernelNodeParams kernel;
+    cudaMemcpyNodeParams memcpy;
+    cudaMemsetParams memset;
+    cudaHostNodeParams host;
+    cudaChildGraphNodeParams graph;
+    cudaEventNodeParams eventWait, eventRecord;
+    cudaExternalSemaphoreNodeParams extSemSignal, extSemWait;
+    cudaMemAllocNodeParams alloc;
+    cudaMemFreeNodeParams free;
+    cudaConditionalNodeParams conditional;
+  };
+  long long reserved2;
+};
+static_assert(sizeof(cudaGraphNodeParams) == 256, "driver_types.h's struct");
+static_assert(sizeof(cudaKernelNodeParams) == 56 && sizeof(cudaMemsetParams) == 40, "driver_types.h's structs");
 
-// ── Kernel name/source lookup — implemented in cudart_shim.cpp ───────────────
-// Plain C++ symbols exported from the same shared library (vgre_cudart.so).
+inline CUDAInterceptor &api() { return CUDAInterceptor::instance(); }
 
+// The kernels of the program's fat binaries (cudart_shim.cpp).
 std::string vgre_lookup_kernel_name(const void *hostFn);
 std::string vgre_lookup_kernel_source(const void *hostFn);
+extern "C" const void *vgre_lookup_host_function_by_name(const char *name);
 
-// ── RuntimeEngine singleton shorthand ────────────────────────────────────────
-
-inline vgre::core::RuntimeEngine &RE() {
-    return vgre::core::RuntimeEngine::instance();
-}
-
-// ── GraphNodeType → cudaGraphNodeType converter ───────────────────────────────
-
-inline cudaGraphNodeType toPublicNodeType(vgre::core::GraphNodeType t) {
-    switch (t) {
-    case vgre::core::GraphNodeType::KERNEL:       return cudaGraphNodeTypeKernel;
-    case vgre::core::GraphNodeType::MEMCPY:       return cudaGraphNodeTypeMemcpy;
-    case vgre::core::GraphNodeType::MEMSET:       return cudaGraphNodeTypeMemset;
-    case vgre::core::GraphNodeType::HOST:         return cudaGraphNodeTypeHost;
-    case vgre::core::GraphNodeType::CHILD:        return cudaGraphNodeTypeGraph;
-    case vgre::core::GraphNodeType::EMPTY:        return cudaGraphNodeTypeEmpty;
-    case vgre::core::GraphNodeType::EVENT_RECORD: return cudaGraphNodeTypeEventRecord;
-    case vgre::core::GraphNodeType::EVENT_WAIT:   return cudaGraphNodeTypeWaitEvent;
-    case vgre::core::GraphNodeType::MEMALLOC:     return cudaGraphNodeTypeMemAlloc;
-    case vgre::core::GraphNodeType::MEMFREE:      return cudaGraphNodeTypeMemFree;
-    default:                                       return cudaGraphNodeTypeEmpty;
-    }
-}
+// A node of the parameters (cudart_shim_graph_nodes.cpp).
+cudaError_t vgreKernelNode(const cudaKernelNodeParams *params, GraphNode &out);
+cudaError_t vgreMemsetNode(const cudaMemsetParams *params, GraphNode &out);
+cudaError_t vgreHostNode(const cudaHostNodeParams *params, GraphNode &out);
+cudaError_t vgreCopyToSymbolNode(const void *symbol, const void *src, size_t count, size_t offset, cudaMemcpyKind_t kind,
+                                 GraphNode &out);
+cudaError_t vgreCopyFromSymbolNode(void *dst, const void *symbol, size_t count, size_t offset, cudaMemcpyKind_t kind,
+                                   GraphNode &out);
+// Of any type but allocations and conditional nodes.
+cudaError_t vgreNodeOf(const cudaGraphNodeParams *params, GraphNode &out);

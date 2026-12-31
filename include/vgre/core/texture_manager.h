@@ -172,6 +172,10 @@ struct PitchedCopy {
   std::shared_ptr<const ArrayStorage> srcStorage, dstStorage;
 
   size_t bytes() const { return width * height * depth; }
+  bool sameAs(const PitchedCopy &o) const {
+    return src == o.src && dst == o.dst && srcPitch == o.srcPitch && srcSlice == o.srcSlice && dstPitch == o.dstPitch &&
+           dstSlice == o.dstSlice && width == o.width && height == o.height && depth == o.depth;
+  }
   void run() const;           // brings back what a GPU holds of the source, then copies
 };
 

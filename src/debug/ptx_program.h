@@ -113,7 +113,7 @@ struct PtxFunctionCode {
     int paramBytes = 0, localBytes = 0;
 };
 struct PtxCallSite {
-    enum Callee : int { Indirect = -1, Vprintf = -2, Malloc = -3, Free = -4, AssertFail = -5 };
+    enum Callee : int { Indirect = -1, Vprintf = -2, Malloc = -3, Free = -4, AssertFail = -5, SetConditional = -6 };
     int callee = Indirect;              // index of a function, or one of the above
     Operand through;
     std::vector<PtxFormal> args, returns;

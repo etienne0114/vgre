@@ -22,8 +22,9 @@ size_t TextureManager::getSurfaceCount() const {
 
 // ── Singleton ────────────────────────────────────────────────────────────────────
 TextureManager &TextureManager::instance() {
-  static TextureManager mgr;
-  return mgr;
+  // Never destroyed: worker threads and the engine's exit handler can outlive static destruction.
+  static TextureManager *mgr = new TextureManager();
+  return *mgr;
 }
 // ── 3D texture fetch ─────────────────────────────────────────────────────────
 float TextureManager::tex3D(TextureId id, float x, float y, float z) const {

@@ -30,6 +30,16 @@ enum class VGREResult : int {
     ERR_AUTH_RETRY          = 19,
     ERR_PLATFORM_SPECIFIC   = 20,
     ERR_UNKNOWN             = 99,
+    // What stream capture does not allow, with CUDA's numbers (cudaErrorStreamCapture...)
+    ERR_CAPTURE_UNSUPPORTED  = 900,
+    ERR_CAPTURE_INVALIDATED  = 901,
+    ERR_CAPTURE_MERGE        = 902,
+    ERR_CAPTURE_UNMATCHED    = 903,
+    ERR_CAPTURE_UNJOINED     = 904,
+    ERR_CAPTURE_ISOLATION    = 905,
+    ERR_CAPTURE_IMPLICIT     = 906,
+    ERR_CAPTURED_EVENT       = 907,
+    ERR_CAPTURE_WRONG_THREAD = 908,
     // NOTE: No ERROR_* aliases are defined here.
     // On Windows, <winerror.h> (pulled in via <winsock2.h>) defines many
     // ERROR_* names as preprocessor macros (e.g. ERROR_TIMEOUT = 1460).
@@ -62,6 +72,15 @@ inline const char* resultToString(VGREResult r) {
         case VGREResult::ERR_NOT_FOUND:       return "Not found";
         case VGREResult::ERR_AUTH_RETRY:        return "Authentication retry (deprecated)";
         case VGREResult::ERR_PLATFORM_SPECIFIC: return "Platform-specific constraint failure";
+        case VGREResult::ERR_CAPTURE_UNSUPPORTED:  return "Not permitted on a capturing stream";
+        case VGREResult::ERR_CAPTURE_INVALIDATED:  return "The stream capture failed earlier";
+        case VGREResult::ERR_CAPTURE_MERGE:        return "Would merge two stream captures";
+        case VGREResult::ERR_CAPTURE_UNMATCHED:    return "The capture did not begin on this stream";
+        case VGREResult::ERR_CAPTURE_UNJOINED:     return "A stream of the capture was not joined to it";
+        case VGREResult::ERR_CAPTURE_ISOLATION:    return "Would depend on work outside the stream capture";
+        case VGREResult::ERR_CAPTURE_IMPLICIT:     return "The legacy stream would depend on a stream capture";
+        case VGREResult::ERR_CAPTURED_EVENT:       return "Not permitted on an event of a stream capture";
+        case VGREResult::ERR_CAPTURE_WRONG_THREAD: return "The capture began on another thread";
         case VGREResult::ERR_UNKNOWN:           return "Unknown error";
         default:                                return "Unrecognized error code";
     }

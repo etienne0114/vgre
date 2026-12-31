@@ -37,9 +37,9 @@ int main() {
 
   // 2. Add Memcpy Node
   CUDAInterceptor::cudaGraphNode_t memcpyNode1;
-  // In our interceptor, cudaMemcpy3DParms is used for graphAddMemcpyNode, 
-  // but we added graphAddMemcpyNode1D as a helper.
-  CHECK_CUDA(cuda.graphAddMemcpyNode1D(&memcpyNode1, graph1, nullptr, 0, d_dst, d_src, bytes, cudaMemcpyDeviceToDevice));
+  vgre::core::GraphNode copy;
+  CHECK_CUDA(cuda.copyNode(d_dst, d_src, bytes, cudaMemcpyDeviceToDevice, copy));
+  CHECK_CUDA(cuda.graphAddNode(&memcpyNode1, graph1, nullptr, nullptr, 0, copy));
 
   // 3. Instantiate Executable Graph
   cudaGraphExec_t graphExec;
@@ -50,15 +50,15 @@ int main() {
   CHECK_CUDA(cuda.graphCreate(&graph2, 0));
   
   CUDAInterceptor::cudaGraphNode_t memcpyNode2;
-  CHECK_CUDA(cuda.graphAddMemcpyNode1D(&memcpyNode2, graph2, nullptr, 0, d_dst, d_src, bytes, cudaMemcpyDeviceToDevice));
+  CHECK_CUDA(cuda.graphAddNode(&memcpyNode2, graph2, nullptr, nullptr, 0, copy));
   
   // 5. Update Executable Graph
   // This should trigger the new rigorous topological verification in GraphManager::updateExec
   std::cout << "Triggering Graph Exec Update topological verification..." << std::endl;
-  CUDAInterceptor::cudaGraphExecUpdateResult updateResult;
-  CHECK_CUDA(cuda.graphExecUpdate(graphExec, graph2, nullptr, &updateResult));
+  vgre::core::GraphUpdateInfo update;
+  CHECK_CUDA(cuda.graphExecUpdate(graphExec, graph2, &update));
   
-  if (updateResult != CUDAInterceptor::cudaGraphExecUpdateSuccess) {
+  if (static_cast<int>(update.result) != 0) {
       std::cerr << "Graph execution update rejected topology mismatch incorrectly!" << std::endl;
       return 1;
   }

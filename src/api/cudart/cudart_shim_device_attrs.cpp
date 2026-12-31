@@ -134,8 +134,6 @@ enum : int { kMaxDynamicShared = 8, kCarveout, kClusterDimMustBeSet, kClusterWid
 std::unordered_map<const void *, std::map<int, int>> g_funcAttributes;
 
 // Per-device graph memory pool attribute: graph pool reserved memory (bytes).
-std::unordered_map<int, size_t> g_graphMemReserved;
-std::unordered_map<int, size_t> g_graphMemUsed;
 
 size_t *getLimitField(int device, int limit) {
     if (device < 0 || device >= 4) return nullptr;
@@ -480,61 +478,19 @@ extern "C" cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope)
     return cudaSuccess;
 }
 
-// ── cudaDeviceGetGraphMemAttribute / SetGraphMemAttribute ─────────────────────
+// ── Memory of graphs ──────────────────────────────────────────────────────────
 
-// cudaGraphMemAttr enum values
-constexpr int cudaGraphMemAttrUsedMemCurrent  = 0;
-constexpr int cudaGraphMemAttrUsedMemHigh     = 1;
-constexpr int cudaGraphMemAttrReservedMemCurrent = 2;
-constexpr int cudaGraphMemAttrReservedMemHigh = 3;
-
-extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(
-        int device, int attr, void *value) {
-    if (!value) return recordError(cudaErrorInvalidValue);
-    int count = 0;
-    CUDAInterceptor::instance().getDeviceCount(&count);
-    if (device < 0 || device >= count) return recordError(cudaErrorInvalidDevice);
-
-    std::lock_guard<std::mutex> lk(g_limitMu);
-    uint64_t v = 0;
-    switch (attr) {
-    case cudaGraphMemAttrUsedMemCurrent:
-    case cudaGraphMemAttrUsedMemHigh: {
-        auto it = g_graphMemUsed.find(device);
-        v = (it != g_graphMemUsed.end()) ? it->second : 0;
-        break;
-    }
-    case cudaGraphMemAttrReservedMemCurrent:
-    case cudaGraphMemAttrReservedMemHigh: {
-        auto it = g_graphMemReserved.find(device);
-        v = (it != g_graphMemReserved.end()) ? it->second : 0;
-        break;
-    }
-    default:
-        return recordError(cudaErrorInvalidValue);
-    }
-    *static_cast<uint64_t *>(value) = v;
-    return cudaSuccess;
+extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(int device, int attr, void *value) {
+    return recordError(CUDAInterceptor::instance().graphMemAttribute(device, attr, value, false));
 }
 
-extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(
-        int device, int attr, void *value) {
-    if (!value) return recordError(cudaErrorInvalidValue);
-    int count = 0;
-    CUDAInterceptor::instance().getDeviceCount(&count);
-    if (device < 0 || device >= count) return recordError(cudaErrorInvalidDevice);
+extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(int device, int attr, void *value) {
+    return recordError(CUDAInterceptor::instance().graphMemAttribute(device, attr, value, true));
+}
 
-    uint64_t v = *static_cast<uint64_t *>(value);
-    std::lock_guard<std::mutex> lk(g_limitMu);
-    switch (attr) {
-    case cudaGraphMemAttrReservedMemCurrent:
-    case cudaGraphMemAttrReservedMemHigh:
-        g_graphMemReserved[device] = v;
-        break;
-    default:
-        return recordError(cudaErrorInvalidValue);
-    }
-    return cudaSuccess;
+extern "C" cudaError_t cudaDeviceGraphMemTrim(int device) {
+  VGRE_HOST_ACCESS();
+  return recordError(CUDAInterceptor::instance().graphMemTrim(device));
 }
 
 // ── cudaLaunchKernelExC / cudaLaunchConfig ─────────────────────────────────────

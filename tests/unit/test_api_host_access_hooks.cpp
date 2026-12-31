@@ -57,7 +57,7 @@ static const std::regex kExempt(
     R"(|cuMemHost(?:Register|Unregister|GetFlags|GetDevicePointer)(?:_v2)?)"
     R"(|cuGraphLaunch|vgre_graphLaunch)"
     R"(|cudnn(?:Get(?:|MaxDevice|Cudart)Version|(?:Graph|Ops|Cnn|Adv)VersionCheck|GetErrorString))"
-    R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"
+    R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel|ThreadExchange)\w*)"
     R"(|cu(?:MemcpyHtoD|MemcpyDtoH|MemcpyDtoD|MemcpyHtoDAsync|MemcpyDtoHAsync|MemcpyDtoDAsync)(?:_v2)?)"
     R"(|vgre_(?:lookup_\w+|register_module_data|unregister_module_data|cuModuleLoadBitcode|jit_report_\w+|set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
     R"()$)");

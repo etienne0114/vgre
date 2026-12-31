@@ -118,28 +118,61 @@ CUresult vgreChannelDesc(CUarray_format format, unsigned int channels, vgre::api
 // Frees the texture and surface references cuModuleGetTexRef / cuModuleGetSurfRef made.
 void vgreReleaseModuleReferences(CUmodule module);
 
-// ── Graph node parameter structs (driver API) ────────────────────────────────
+// ── Copies ───────────────────────────────────────────────────────────────────
 
-struct CUDA_KERNEL_NODE_PARAMS {
-    CUfunction func;
-    unsigned int gridDimX;
-    unsigned int gridDimY;
-    unsigned int gridDimZ;
-    unsigned int blockDimX;
-    unsigned int blockDimY;
-    unsigned int blockDimZ;
-    unsigned int sharedMemBytes;
-    void **kernelParams;
-    void **extra;
+struct CUDA_MEMCPY3D {
+  size_t srcXInBytes, srcY, srcZ;
+  size_t srcLOD;
+  CUmemorytype srcMemoryType;
+  const void *srcHost;
+  CUdeviceptr srcDevice;
+  CUarray srcArray;
+  void *srcContext;         // CUDA_MEMCPY3D: reserved0; CUDA_MEMCPY3D_PEER: a CUcontext
+  size_t srcPitch;
+  size_t srcHeight;
+  size_t dstXInBytes, dstY, dstZ;
+  size_t dstLOD;
+  CUmemorytype dstMemoryType;
+  void *dstHost;
+  CUdeviceptr dstDevice;
+  CUarray dstArray;
+  void *dstContext;
+  size_t dstPitch;
+  size_t dstHeight;
+  size_t WidthInBytes;
+  size_t Height;
+  size_t Depth;
 };
-
-struct CUDA_MEMSET_NODE_PARAMS {
-    CUdeviceptr dst;
-    size_t pitch;
-    unsigned int value;
-    unsigned int elementSize;
-    size_t width;
-    size_t height;
-};
+using CUDA_MEMCPY3D_PEER = CUDA_MEMCPY3D;   // every context's memory is in one address space
+static_assert(sizeof(CUDA_MEMCPY3D) == 200, "cuda.h's struct");
 
 } // extern "C"
+
+// The runtime API's description of the same copy, and back.
+CUresult vgreRuntimeCopy(const CUDA_MEMCPY3D *p, vgre::api::cudaMemcpy3DParms &out);
+CUDA_MEMCPY3D vgreDriverCopy(const vgre::api::cudaMemcpy3DParms &p);
+
+// ── Memory operations of a stream ────────────────────────────────────────────
+
+union CUstreamBatchMemOpParams {
+  int operation;   // 1, 4: wait for 32, 64 bits; 2, 5: write them; 3: flush remote writes; 6: barrier
+  struct {
+    int operation;
+    CUdeviceptr address;
+    union { unsigned int value; unsigned long long value64; };
+    unsigned int flags;
+    CUdeviceptr alias;
+  } value;
+  unsigned long long pad[6];
+};
+static_assert(sizeof(CUstreamBatchMemOpParams) == 48, "cuda.h's union");
+
+struct CUDA_BATCH_MEM_OP_NODE_PARAMS {
+  CUcontext ctx;
+  unsigned int count;
+  CUstreamBatchMemOpParams *paramArray;
+  unsigned int flags;
+};
+// A graph node of them, which keeps a copy. All are checked before any is run.
+CUresult vgreBatchMemOpNode(const CUDA_BATCH_MEM_OP_NODE_PARAMS *params, vgre::core::GraphNode &out);
+CUresult vgreBatchMemOpNodeParams(const vgre::core::GraphNode &node, CUDA_BATCH_MEM_OP_NODE_PARAMS &out);

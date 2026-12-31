@@ -434,7 +434,7 @@ static int otherProcess(int argc, char **argv) {
         CHECK(cudaMemPoolImportPointer((void **)&p, pool, &h) == Success && cudaMallocFromPoolAsync(&no, 16, pool, 0) != Success);
         char v[2] = {};
         CHECK(cudaMemcpy(v, p + 69999, 1, 2) == Success && v[0] == 21 && cudaMemset(p, 22, 70000) == Success && cudaFree(p) == Success);
-        h.bytes[17] ^= 0x40;                                                            // more than the pool has
+        h.bytes[20] ^= 0x40;                                                            // more than the pool has
         CHECK(cudaMemPoolImportPointer((void **)&p, pool, &h) != Success);
     }
 #endif

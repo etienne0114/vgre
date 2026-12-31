@@ -40,21 +40,10 @@ using namespace vgre::common;
 
 namespace {
 
-struct StreamAccessPolicyWindow {
-  void *base_ptr = nullptr;
-  size_t num_bytes = 0;
-  float hitRatio = 0.0f;
-  int hitProp = 0;
-  int missProp = 0;
-};
-
 struct StreamMeta {
   uint64_t id = 0;
   unsigned int flags = 0;
   int device = 0;
-  int syncPolicy = 1; // cudaSyncPolicyAuto
-  bool hasAccessPolicy = false;
-  StreamAccessPolicyWindow accessPolicy{};
 };
 
 std::mutex g_streamMetaMu;
@@ -80,8 +69,6 @@ bool getStreamMeta(cudaStream_t stream, StreamMeta &out) {
     out.id = 0;
     out.flags = 0;
     out.device = 0;
-    out.syncPolicy = 1;
-    out.hasAccessPolicy = false;
     return true;
   }
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
@@ -95,26 +82,6 @@ void eraseStreamMeta(cudaStream_t stream) {
   if (stream == 0) return;
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
   g_streamMeta.erase(stream);
-}
-
-void setStreamSyncPolicyMeta(cudaStream_t stream, int syncPolicy) {
-  stream = vgre::core::resolveStream(stream);
-  if (stream == 0) return;
-  std::lock_guard<std::mutex> lk(g_streamMetaMu);
-  auto it = g_streamMeta.find(stream);
-  if (it != g_streamMeta.end()) it->second.syncPolicy = syncPolicy;
-}
-
-void setStreamAccessPolicyMeta(cudaStream_t stream,
-                               const StreamAccessPolicyWindow &window) {
-  stream = vgre::core::resolveStream(stream);
-  if (stream == 0) return;
-  std::lock_guard<std::mutex> lk(g_streamMetaMu);
-  auto it = g_streamMeta.find(stream);
-  if (it != g_streamMeta.end()) {
-    it->second.accessPolicy = window;
-    it->second.hasAccessPolicy = true;
-  }
 }
 
 } // namespace
@@ -416,7 +383,7 @@ cudaError_t cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
 }
 
 cudaError_t cudaEventRecordWithFlags(cudaEvent_t event, cudaStream_t stream, unsigned int flags) {
-  return recordError(flags & ~1u ? cudaErrorInvalidValue : cudaEventRecord(event, stream));   // 1: external to a captured graph
+  return recordError(vgre::api::CUDAInterceptor::instance().eventRecord(event, stream, flags));
 }
 
 cudaError_t cudaEventQuery(cudaEvent_t event) {
@@ -471,66 +438,19 @@ cudaError_t cudaStreamGetId(cudaStream_t stream, unsigned long long *streamId) {
   return cudaSuccess;
 }
 
-// cudaStreamAttrID values (mirror CUDA headers)
-enum vgre_cudaStreamAttrID {
-  cudaStreamAttributeAccessPolicyWindow = 1,
-  cudaStreamAttributeSynchronizationPolicy = 3,
-  cudaStreamAttributePriority = 8,
-};
-
-cudaError_t cudaStreamGetAttribute(cudaStream_t stream,
-                                    int attrID,
-                                    void *value) {
-  if (!value) return recordError(cudaErrorInvalidValue);
-  StreamMeta meta{};
-  if (!getStreamMeta(stream, meta)) {
-    // Best-effort defaults when stream metadata is unavailable.
-    meta.flags = vgre::api::CUDAInterceptor::instance().getStreamFlags(stream);
-    meta.syncPolicy = 1;
-  }
-  switch (attrID) {
-    case cudaStreamAttributeAccessPolicyWindow: {
-      auto *window = static_cast<StreamAccessPolicyWindow *>(value);
-      if (meta.hasAccessPolicy) {
-        *window = meta.accessPolicy;
-      } else {
-        *window = StreamAccessPolicyWindow{};
-      }
-      return cudaSuccess;
-    }
-    case cudaStreamAttributePriority: {
-      int* p = static_cast<int*>(value);
-      *p = vgre::api::CUDAInterceptor::instance().getStreamPriority(stream);
-      return cudaSuccess;
-    }
-    case cudaStreamAttributeSynchronizationPolicy:
-      *static_cast<int*>(value) = meta.syncPolicy;
-      return cudaSuccess;
-    default:
-      return recordError(cudaErrorInvalidValue);
-  }
+// cudaStreamAttrID and cudaStreamAttrValue are the launch attributes' numbers and 64-byte values.
+cudaError_t cudaStreamGetAttribute(cudaStream_t stream, int attr, void *value_out) {
+  return recordError(value_out ? vgre::api::CUDAInterceptor::instance().streamAttribute(stream, attr, nullptr, value_out)
+                               : cudaErrorInvalidValue);
 }
 
-cudaError_t cudaStreamSetAttribute(cudaStream_t stream,
-                                    int attrID,
-                                    const void *value) {
-  if (!value) return recordError(cudaErrorInvalidValue);
-  switch (attrID) {
-    case cudaStreamAttributeAccessPolicyWindow: {
-      setStreamAccessPolicyMeta(
-          stream, *static_cast<const StreamAccessPolicyWindow *>(value));
-      return cudaSuccess;
-    }
-    case cudaStreamAttributePriority: {
-      return recordError(vgre::api::CUDAInterceptor::instance().streamSetPriority(stream, *static_cast<const int *>(value)));
-    }
-    case cudaStreamAttributeSynchronizationPolicy: {
-      setStreamSyncPolicyMeta(stream, *static_cast<const int *>(value));
-      return cudaSuccess;
-    }
-    default:
-      return recordError(cudaErrorInvalidValue);
-  }
+cudaError_t cudaStreamSetAttribute(cudaStream_t stream, int attr, const void *value) {
+  return recordError(value ? vgre::api::CUDAInterceptor::instance().streamAttribute(stream, attr, value, nullptr)
+                           : cudaErrorInvalidValue);
+}
+
+cudaError_t cudaStreamCopyAttributes(cudaStream_t dst, cudaStream_t src) {
+  return recordError(vgre::api::CUDAInterceptor::instance().streamCopyAttributes(dst, src));
 }
 
 cudaError_t cudaStreamGetFlags(cudaStream_t stream, unsigned int *flags) {
@@ -619,22 +539,6 @@ cudaError_t cudaMemRangeGetAttributes(void **data, size_t *dataSizes,
     if (r != cudaSuccess) return recordError(r);
   }
   return cudaSuccess;
-}
-
-// ── cudaStreamBeginCaptureToGraph (CUDA 12.3+) ───────────────────────────────
-
-cudaError_t cudaStreamBeginCaptureToGraph(cudaStream_t stream,
-                                           uint64_t graph,
-                                           const uint64_t *dependencies,
-                                           const void * /*dependencyData*/,
-                                           size_t numDependencies,
-                                           unsigned int mode) {
-  std::vector<uint64_t> deps;
-  if (dependencies && numDependencies > 0) {
-    deps.assign(dependencies, dependencies + numDependencies);
-  }
-  return recordError(vgre::api::CUDAInterceptor::instance()
-      .streamBeginCaptureToGraph(stream, graph, deps, mode));
 }
 
 // ── Batch memcpy (CUDA 12.6+) ────────────────────────────────────────────────

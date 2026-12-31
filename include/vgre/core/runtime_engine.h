@@ -6,6 +6,7 @@
 #include "vgre/core/graph_manager.h"
 #include "vgre/core/robin_hood_hash_table.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -21,7 +22,7 @@ class KernelParser;
 class LLVMTranslationEngine;
 } // namespace compiler
 namespace core {
-struct GraphNode;
+class Event;
 class Scheduler;
 class MemoryManager;
 class VirtualGPUDevice;
@@ -113,19 +114,6 @@ public:
                           size_t sharedMem = 0, StreamId stream = 0,
                           const dim3 &gridOffset = dim3(0, 0, 0));
 
-  // Launch a registered backend kernel by name (the graph executor addresses
-  // kernels by name). ERR_INVALID_KERNEL if not a backend kernel. Backend kernels
-  // are every kernel in a build without LLVM, and raw-PTX kernels (run by the
-  // PTX interpreter) in every build. Public so the static graph-op executor can
-  // reach it.
-  VGREResult launchBackendByName(const std::string &name, const dim3 &gridDim,
-                                 const dim3 &blockDim, void **args, size_t sharedMem);
-  // Graph execution owns its completion profile event; this overload prevents
-  // the backend from recording a duplicate event for the same launch.
-  VGREResult launchBackendByName(const std::string &name, const dim3 &gridDim,
-                                 const dim3 &blockDim, void **args,
-                                 size_t sharedMem, bool recordProfile);
-
   // Which execution tier holds a registered backend kernel (for tests/diagnostics):
   //   5  Metal GPU   4  Vulkan GPU (forced)   3  Tier-2 SSA   2  native x86-64 JIT
   //   1  Tier-1 compiled   0  Tier-0 interpreter   -1 unknown.
@@ -201,8 +189,10 @@ public:
   VGREResult launchCooperativeKernelMultiDevice(
       const std::vector<CoopMultiLaunchParams> &launchList);
 
-  // Native Graph Dispatch
-  VGREResult dispatchGraphNodes(const std::vector<GraphNode>& nodes, StreamId stream);
+  // Runs what an executable graph's launch prepared, in the stream's order and after the
+  // graph's previous launch (GraphManager::launch calls it).
+  VGREResult dispatchGraph(const std::shared_ptr<GraphExec> &exec, const std::shared_ptr<const Graph> &plan,
+                           std::vector<std::shared_ptr<GraphMemory>> memory, StreamId stream);
 
   // Device management
   int getDeviceCount() const;
@@ -227,176 +217,77 @@ public:
   VGREResult deviceEnablePeerAccess(DeviceId peerDevice);
   VGREResult deviceDisablePeerAccess(DeviceId peerDevice);
 
-  // CUDA Graphs API
+  // ── Graphs ───────────────────────────────────────────────────────────────
+  // Everything about graphs but what needs the engine: null if it is not initialized.
+  GraphManager *graphs() const;
+
+  // Kernel nodes: the arguments are copied, by the kernel's parameter sizes. id 0: by `name`.
+  VGREResult makeKernelNode(KernelId id, const dim3 &grid, const dim3 &block, void **args, size_t sharedMem,
+                            GraphNode &out, const std::string &name = {});
+  // Allocation nodes: the memory is there from now on, at the address the program is told.
+  VGREResult makeMemoryNode(size_t bytes, DeviceId device, GraphNode &out);
+  // A condition for a node of the graph, or of one that it runs.
+  VGREResult makeCondition(GraphId graph, unsigned int defaultValue, bool assignDefault, uint64_t &outHandle);
+
   VGREResult graphCreate(GraphId &outGraph);
   VGREResult graphClone(GraphId srcGraph, GraphId &outCloneGraph);
-  VGREResult streamBeginCapture(StreamId stream);
-  VGREResult streamBeginCaptureToGraph(StreamId stream, uint64_t graphHandle,
-                                       const std::vector<uint64_t> &dependencies = {});
-  VGREResult streamEndCapture(StreamId stream, GraphId &outGraph);
   VGREResult graphInstantiate(GraphId graph, GraphExecId &outExec);
-  VGREResult graphUpdateExec(GraphExecId exec, GraphId graph);
-  // Phase 10: cudaGraphExecUpdate_v2 — targeted update of specific nodes only.
-  VGREResult graphUpdateExecV2(GraphExecId exec, GraphId graph,
-                              const std::vector<uint64_t> &nodeIds);
   VGREResult graphLaunch(GraphExecId exec, StreamId stream);
   VGREResult graphDestroy(GraphId graph);
   VGREResult graphExecDestroy(GraphExecId exec);
-  VGREResult graphAddKernelNode(GraphId graph, KernelId kernelId,
-                                const std::string &name, const dim3 &grid,
-                                const dim3 &block, void **args,
-                                const std::vector<ArgType> &argTypes,
-                                const std::vector<uint64_t> &deps,
-                                uint64_t &outNodeId);
-  VGREResult graphAddMemcpyNode(GraphId graph, void *dst, void *src,
-                                size_t count, int kind,
-                                const std::vector<uint64_t> &deps,
-                                uint64_t &outNodeId, const GraphCopy &pitched = {});
-  VGREResult graphAddConditionalNode(GraphId graph, int (*condFn)(void *),
-                                     void *condCtx, GraphId bodyGraph,
-                                     GraphCondType condType,
-                                     unsigned int maxIterations,
-                                     const std::vector<uint64_t> &deps,
-                                     uint64_t &outNodeId);
+  VGREResult graphAddKernelNode(GraphId graph, KernelId kernelId, const std::string &name, const dim3 &grid,
+                                const dim3 &block, void **args, const std::vector<ArgType> &argTypes,
+                                const std::vector<uint64_t> &deps, uint64_t &outNodeId);
+  VGREResult graphAddMemcpyNode(GraphId graph, void *dst, void *src, size_t count, int kind,
+                                const std::vector<uint64_t> &deps, uint64_t &outNodeId);
+  VGREResult graphAddMemsetNode(GraphId graph, void *dst, int value, size_t pitch, size_t width, size_t height,
+                                size_t depth, const std::vector<uint64_t> &deps, uint64_t &outNodeId);
+  VGREResult graphAddHostNode(GraphId graph, void (*fn)(void *), void *userData, const std::vector<uint64_t> &deps,
+                              uint64_t &outNodeId, std::shared_ptr<void> owner = nullptr);
+  // A conditional node that asks a host function, with a body that stays the program's own
+  // graph until the graph is instantiated.
+  VGREResult graphAddConditionalNode(GraphId graph, int (*condFn)(void *), void *condCtx, GraphId bodyGraph,
+                                     GraphCondType condType, unsigned int maxIterations,
+                                     const std::vector<uint64_t> &deps, uint64_t &outNodeId);
+  VGREResult graphAddDependency(GraphId graph, uint64_t nodeId, uint64_t dependsOn);
+  VGREResult graphUpdateKernelNode(GraphId graph, uint64_t nodeId, void **args, const std::vector<ArgType> &argTypes);
+  VGREResult graphUpdateMemcpyNode(GraphId graph, uint64_t nodeId, void *dst, void *src, size_t count, int kind);
 
-  // ── New node types (P1.11-1.16) ─────────────────────────────────────────
-  VGREResult graphAddMemsetNode(GraphId graph, void *dst, int value,
-                                size_t pitch, size_t width, size_t height,
-                                size_t depth,
-                                const std::vector<uint64_t> &deps,
-                                uint64_t &outNodeId);
-  VGREResult graphAddHostNode(GraphId graph, void (*fn)(void *),
-                              void *userData,
-                              const std::vector<uint64_t> &deps,
-                              uint64_t &outNodeId,
-                              std::shared_ptr<void> owner = nullptr);
-  VGREResult graphAddChildGraphNode(GraphId graph, GraphId childGraph,
-                                    const std::vector<uint64_t> &deps,
-                                    uint64_t &outNodeId);
-  VGREResult graphAddEmptyNode(GraphId graph,
-                               const std::vector<uint64_t> &deps,
-                               uint64_t &outNodeId);
-  VGREResult graphAddEventRecordNode(GraphId graph, void *event,
-                                     const std::vector<uint64_t> &deps,
-                                     uint64_t &outNodeId);
-  VGREResult graphAddEventWaitNode(GraphId graph, void *event,
-                                   const std::vector<uint64_t> &deps,
-                                   uint64_t &outNodeId);
-  VGREResult graphAddMemAllocNode(GraphId graph, size_t bytesize,
-                                  void **outDevPtr,
-                                  const std::vector<uint64_t> &deps,
-                                  uint64_t &outNodeId);
-  VGREResult graphAddMemFreeNode(GraphId graph, void *devPtr,
-                                 const std::vector<uint64_t> &deps,
-                                 uint64_t &outNodeId);
-
-  // ── Graph introspection (P1.17) ──────────────────────────────────────────
-  VGREResult graphGetNodes(GraphId graph,
-                           std::vector<GraphNode> &outNodes) const;
-  VGREResult graphGetRootNodes(GraphId graph,
-                               std::vector<uint64_t> &outRoots) const;
-  VGREResult graphGetEdges(GraphId graph,
-                           std::vector<uint64_t> &fromNodes,
-                           std::vector<uint64_t> &toNodes,
-                           size_t &outCount) const;
-  VGREResult graphNodeGetType(GraphId graph, uint64_t nodeId,
-                              GraphNodeType &outType) const;
-  VGREResult graphNodeGetDependencies(GraphId graph, uint64_t nodeId,
-                                      std::vector<uint64_t> &outDeps,
-                                      size_t &outCount) const;
-  VGREResult graphNodeGetDependentNodes(GraphId graph, uint64_t nodeId,
-                                        std::vector<uint64_t> &outDependents,
-                                        size_t &outCount) const;
-  VGREResult graphKernelNodeGetParams(GraphId graph, uint64_t nodeId,
-                                      KernelId &outKid, std::string &outName,
-                                      dim3 &outGrid, dim3 &outBlock,
-                                      std::vector<std::vector<uint8_t>> &outArgs) const;
-  VGREResult graphMemcpyNodeGetParams(GraphId graph, uint64_t nodeId,
-                                      void *&outDst, void *&outSrc,
-                                      size_t &outCount, int &outKind,
-                                      std::vector<uint8_t> *outParams = nullptr) const;
-  VGREResult graphMemsetNodeGetParams(GraphId graph, uint64_t nodeId,
-                                      void *&outDst, int &outValue,
-                                      size_t &outPitch, size_t &outWidth,
-                                      size_t &outHeight, size_t &outDepth) const;
-  VGREResult graphHostNodeGetParams(GraphId graph, uint64_t nodeId,
-                                    void (**outFn)(void *),
-                                    void *&outUserData) const;
-
-  // ── Exec mutation (P1.18) ────────────────────────────────────────────────
-  VGREResult graphKernelNodeSetParams(GraphId graph, uint64_t nodeId,
-                                      void **args,
-                                      const std::vector<ArgType> &argTypes);
-  VGREResult graphMemsetNodeSetParams(GraphId graph, uint64_t nodeId,
-                                      void *dst, int value,
-                                      size_t pitch, size_t width,
-                                      size_t height, size_t depth);
-  VGREResult graphHostNodeSetParams(GraphId graph, uint64_t nodeId,
-                                    void (*fn)(void *), void *userData,
-                                    std::shared_ptr<void> owner = nullptr);
-  VGREResult graphExecKernelNodeSetParams(GraphExecId execId, uint64_t nodeId,
-                                          void **args,
-                                          const std::vector<ArgType> &argTypes);
-  VGREResult graphExecMemcpyNodeSetParams(GraphExecId execId, uint64_t nodeId,
-                                          void *dst, void *src,
-                                          size_t count, int kind,
-                                          const GraphCopy &pitched = {});
-  VGREResult graphExecMemsetNodeSetParams(GraphExecId execId, uint64_t nodeId,
-                                          void *dst, int value,
-                                          size_t pitch, size_t width,
-                                          size_t height, size_t depth);
-  VGREResult graphExecHostNodeSetParams(GraphExecId execId, uint64_t nodeId,
-                                        void (*fn)(void *), void *userData);
-  VGREResult graphExecChildGraphNodeSetParams(GraphExecId execId,
-                                              uint64_t nodeId,
-                                              GraphId newChildGraph);
-  VGREResult graphExecEventRecordNodeSetEvent(GraphExecId execId,
-                                              uint64_t nodeId, void *event);
-  VGREResult graphExecEventWaitNodeSetEvent(GraphExecId execId,
-                                            uint64_t nodeId, void *event);
-  VGREResult graphNodeSetEnabled(GraphExecId execId, uint64_t nodeId,
-                                 bool enabled);
-  VGREResult graphNodeGetEnabled(GraphExecId execId, uint64_t nodeId,
-                                 bool &outEnabled) const;
-  VGREResult graphExecGetFlags(GraphExecId execId, unsigned int &outFlags) const;
-  VGREResult graphExecSetFlags(GraphExecId execId, unsigned int flags);
-  VGREResult graphExecGetNodeType(GraphExecId execId, uint64_t nodeId,
-                                  GraphNodeType &outType) const;
-
-  // ── Dependency editing (P1.22) ───────────────────────────────────────────
-  VGREResult graphAddDependency(GraphId graph, uint64_t nodeId,
-                                uint64_t dependsOn);
-  VGREResult graphAddDependencies(GraphId graph,
-                                  const uint64_t *fromNodes,
-                                  const uint64_t *toNodes, size_t numDeps);
-  VGREResult graphRemoveDependencies(GraphId graph,
-                                     const uint64_t *fromNodes,
-                                     const uint64_t *toNodes, size_t numDeps);
-  VGREResult graphNodeFindInClone(GraphId originalGraph,
-                                  uint64_t originalNodeId,
-                                  GraphId clonedGraph,
-                                  uint64_t &outClonedNodeId) const;
-  VGREResult graphDebugDotPrint(GraphId graph, const char *path,
-                                unsigned int flags) const;
-
-  VGREResult graphUpdateKernelNode(GraphId graph, uint64_t nodeId, void **args,
-                                   const std::vector<ArgType> &argTypes);
-  VGREResult graphUpdateMemcpyNode(GraphId graph, uint64_t nodeId, void *dst,
-                                   void *src, size_t count, int kind);
-
-  // ── Stream capture introspection (P1.19) ─────────────────────────────────
+  // ── Stream capture ───────────────────────────────────────────────────────
+  // What the next node captured on a stream depends on.
+  struct CaptureFrontier {
+    std::vector<uint64_t> nodes;
+    std::vector<GraphEdgeData> edges;   // of nodes[i]
+  };
+  enum class CaptureMode { Global = 0, ThreadLocal = 1, Relaxed = 2 };
+  enum class CaptureStatus { None = 0, Active = 1, Invalidated = 2 };
+  struct CaptureInfo {
+    CaptureStatus status = CaptureStatus::None;
+    uint64_t id = 0;
+    GraphId graph = 0;
+    CaptureFrontier frontier;
+  };
+  // Into a new graph, or, with `graph`, into that one after the nodes given.
+  VGREResult streamBeginCapture(StreamId stream, CaptureMode mode = CaptureMode::Global, GraphId graph = 0,
+                                CaptureFrontier after = {});
+  // outGraph 0: the capture had been invalidated.
+  VGREResult streamEndCapture(StreamId stream, GraphId &outGraph);
+  VGREResult streamCaptureInfo(StreamId stream, CaptureInfo &out) const;
   bool isStreamCapturing(StreamId stream) const;
-  bool getStreamCaptureInfo(StreamId stream, GraphId &outGraphId) const;
-  bool getStreamCaptureInfoV2(StreamId stream, GraphId &outGraphId,
-                              std::vector<uint64_t> &outDeps) const;
-  VGREResult streamUpdateCaptureDependencies(StreamId stream,
-                                             const std::vector<uint64_t> &deps,
-                                             bool replace);
-  VGREResult streamCopyAttributes(StreamId dst, StreamId src);
-
-  VGREResult recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind,
-                                 const GraphCopy &pitched = {});
-  VGREResult recordMemsetToGraph(StreamId stream, void *dst, int value, size_t count);
+  VGREResult streamUpdateCaptureDependencies(StreamId stream, const CaptureFrontier &nodes, bool replace);
+  // If the stream is capturing, the node joins the graph, after what the stream captured last,
+  // and `captured` is set. Otherwise the caller goes on; an error means that it may not.
+  VGREResult captureNode(StreamId stream, GraphNode node, bool &captured, uint64_t *outNodeId = nullptr);
+  // For what cannot be captured: ERR_CAPTURE_UNSUPPORTED on a capturing stream, which it invalidates.
+  VGREResult refuseCapture(StreamId stream);
+  VGREResult refuseAnyCapture();   // for what concerns all streams
+  // Events: a recording on a capturing stream stands for the nodes so far, and a wait for it
+  // makes the waiting stream part of the capture. `external`: nodes of their own instead.
+  VGREResult captureEventRecord(StreamId stream, Event *event, bool external, bool &captured);
+  VGREResult captureEventWait(StreamId stream, Event *event, bool external, bool &captured);
+  // ERR_CAPTURED_EVENT if the event was last recorded in a capture, which that invalidates.
+  VGREResult refuseCapturedEvent(const Event *event);
+  void forgetEvent(const Event *event);
 
   // Access sub-systems
   MemoryManager &getMemoryManager();
@@ -462,12 +353,41 @@ private:
   std::unique_ptr<runtime::VectorEngine> vectorEngine_;
   std::unique_ptr<GraphManager> graphManager_;
 
-  // Capture state: streamId -> graphId
-  std::unordered_map<StreamId, GraphId> captureState_;
-  std::unordered_map<StreamId, uint64_t> lastCapturedNodeId_;
-  // Initial dependency frontier used by cudaStreamBeginCaptureToGraph.
-  // Consumed by the first captured node on the stream, then cleared.
-  std::unordered_map<StreamId, std::vector<uint64_t>> captureSeedDeps_;
+  // ── Stream capture ──
+  struct StreamCapture {
+    uint64_t id = 0;
+    GraphId graph = 0;
+    StreamId origin = 0;
+    std::thread::id thread;
+    CaptureMode mode = CaptureMode::Global;
+    bool ownsGraph = false;
+    VGREResult error = VGREResult::SUCCESS;       // why it is invalid
+    std::map<StreamId, CaptureFrontier> streams;  // those in the capture
+  };
+  std::shared_ptr<StreamCapture> captureOf(StreamId stream) const;
+  std::shared_ptr<StreamCapture> blockingCapture() const;
+  // The legacy stream may not be used while one that it waits for is capturing.
+  VGREResult refuseImplicit(StreamId stream);
+  std::unordered_map<StreamId, std::shared_ptr<StreamCapture>> captures_;
+  struct CapturedEvent { std::weak_ptr<StreamCapture> capture; CaptureFrontier frontier; };
+  std::unordered_map<const Event *, CapturedEvent> capturedEvents_;
+  uint64_t nextCaptureId_ = 1;
+
+  // ── Launching ──
+  // A launch on a capturing stream becomes a node; the second value says whether it did.
+  std::pair<VGREResult, bool> captureKernel(KernelId id, const dim3 &grid, const dim3 &block, void **args, size_t sharedMem,
+                                            StreamId stream, bool cooperative = false, const dim3 &cluster = dim3(1, 1, 1));
+  // The kernel's code and description, once its compilation has finished. mutex_ is held.
+  VGREResult resolveKernel(KernelId id, KernelIR *&ir, CompiledKernelFn &fn);
+  // Copies of the arguments; a null one is an error, or zeros if `optional`.
+  static VGREResult copyKernelArgs(const KernelIR &ir, void **args, bool optional,
+                                   std::vector<std::vector<uint8_t>> &out);
+  static uint64_t kernelFlopsPerBlock(const KernelIR &ir, const dim3 &blockDim);
+  struct GraphOp;
+  using GraphOps = std::vector<GraphOp>;
+  VGREResult prepareGraph(const Graph &graph, GraphOps &ops);
+  void runGraph(const GraphOps &ops, MemoryManager &mm);
+  void runGraphKernel(const GraphOp &op);
 
   // Kernel caches
   std::unordered_map<KernelId, CompiledKernelFn> kernelCache_;

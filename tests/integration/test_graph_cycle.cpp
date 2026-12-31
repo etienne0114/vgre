@@ -1,3 +1,4 @@
+#undef NDEBUG
 #include "vgre/core/runtime_engine.h"
 #include <iostream>
 #include <cassert>
@@ -30,15 +31,15 @@ void test_graph_cycle() {
     assert(res == VGREResult::SUCCESS);
     std::cout << "  ✓ DAG instantiation passed (linear chain).\n";
 
-    // Now introduce the cycle: n1 depends on n2
-    engine.graphAddDependency(gid, n1, n2);
-    
-    // This should FAIL
-    res = engine.graphInstantiate(gid, execId);
-    if (res != VGREResult::SUCCESS) {
-        std::cout << "  ✓ Cycle detected and instantiation rejected as expected.\n";
-    } else {
+    // Now the edge that would close the cycle, n1 after n2: refused, and the graph is as before
+    res = engine.graphAddDependency(gid, n1, n2);
+    if (res != VGREResult::ERR_INVALID_VALUE || engine.graphAddDependency(gid, n1, n1) != VGREResult::ERR_INVALID_VALUE) {
         std::cout << "  ✗ FAILURE: Cycle was NOT detected!\n";
+        exit(1);
+    }
+    std::cout << "  ✓ Cycle detected and the edge rejected as expected.\n";
+    if (engine.graphInstantiate(gid, execId) != VGREResult::SUCCESS) {
+        std::cout << "  ✗ FAILURE: the rejected edge changed the graph\n";
         exit(1);
     }
 

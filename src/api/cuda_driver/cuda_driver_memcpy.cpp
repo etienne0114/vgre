@@ -85,31 +85,6 @@ struct CUDA_MEMCPY2D {
   size_t Height;
 };
 
-struct CUDA_MEMCPY3D {
-  size_t srcXInBytes, srcY, srcZ;
-  size_t srcLOD;
-  CUmemorytype srcMemoryType;
-  const void *srcHost;
-  CUdeviceptr srcDevice;
-  CUarray srcArray;
-  void *srcContext;         // CUDA_MEMCPY3D: reserved0; CUDA_MEMCPY3D_PEER: a CUcontext
-  size_t srcPitch;
-  size_t srcHeight;
-  size_t dstXInBytes, dstY, dstZ;
-  size_t dstLOD;
-  CUmemorytype dstMemoryType;
-  void *dstHost;
-  CUdeviceptr dstDevice;
-  CUarray dstArray;
-  void *dstContext;
-  size_t dstPitch;
-  size_t dstHeight;
-  size_t WidthInBytes;
-  size_t Height;
-  size_t Depth;
-};
-using CUDA_MEMCPY3D_PEER = CUDA_MEMCPY3D;   // every context's memory is in one address space
-
 using CopySide = vgre::api::CUDAInterceptor::CopySide;
 
 static bool copySide(CUmemorytype type, const void *host, CUdeviceptr device, CUarray array, size_t lod, CopySide &out) {
@@ -122,6 +97,71 @@ static bool copySide(CUmemorytype type, const void *host, CUdeviceptr device, CU
   }
   return lod == 0 && (out.array || out.ptr);
 }
+
+} // extern "C"
+
+// An array's position and width are in elements there, in bytes here.
+static size_t elementBytes(CUarray array) {
+  vgre::core::TextureManager::ArrayInfo info;
+  return array && vgre::core::TextureManager::instance().getCudaArrayInfo(array, info) ? info.elementSize : 1;
+}
+
+CUresult vgreRuntimeCopy(const CUDA_MEMCPY3D *p, vgre::api::cudaMemcpy3DParms &out) {
+  if (!p) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = vgre::api::CUDAInterceptor::instance().ensureInitialized()) return toCU(err);
+  CopySide src, dst;
+  if (!copySide(p->srcMemoryType, p->srcHost, p->srcDevice, p->srcArray, p->srcLOD, src) ||
+      !copySide(p->dstMemoryType, p->dstHost, p->dstDevice, p->dstArray, p->dstLOD, dst))
+    return CUDA_ERROR_INVALID_VALUE;
+  const size_t srcElement = elementBytes(src.array), dstElement = elementBytes(dst.array);
+  const size_t element = src.array ? srcElement : dstElement;
+  if (p->srcXInBytes % srcElement || p->dstXInBytes % dstElement || p->WidthInBytes % element) return CUDA_ERROR_INVALID_VALUE;
+  out = {};
+  out.srcArray = src.array;
+  out.srcPos = {p->srcXInBytes / srcElement, p->srcY, p->srcZ};
+  out.srcPtr = {src.ptr, p->srcPitch, p->WidthInBytes, p->srcHeight};
+  out.dstArray = dst.array;
+  out.dstPos = {p->dstXInBytes / dstElement, p->dstY, p->dstZ};
+  out.dstPtr = {dst.ptr, p->dstPitch, p->WidthInBytes, p->dstHeight};
+  out.extent = {p->WidthInBytes / element, p->Height, p->Depth};
+  const auto host = [](CUmemorytype t) { return t == CU_MEMORYTYPE_HOST; };
+  const auto device = [](CUmemorytype t) { return t == CU_MEMORYTYPE_DEVICE || t == CU_MEMORYTYPE_ARRAY; };
+  const CUmemorytype from = p->srcMemoryType, to = p->dstMemoryType;
+  out.kind = host(from) && host(to)       ? vgre::api::cudaMemcpyHostToHost
+             : host(from) && device(to)   ? vgre::api::cudaMemcpyHostToDevice
+             : device(from) && host(to)   ? vgre::api::cudaMemcpyDeviceToHost
+             : device(from) && device(to) ? vgre::api::cudaMemcpyDeviceToDevice
+                                          : vgre::api::cudaMemcpyDefault;   // the pointers say which
+  return CUDA_SUCCESS;
+}
+
+CUDA_MEMCPY3D vgreDriverCopy(const vgre::api::cudaMemcpy3DParms &p) {
+  using namespace vgre::api;
+  const size_t srcElement = elementBytes(p.srcArray), dstElement = elementBytes(p.dstArray);
+  const auto type = [&](CUarray array, bool host, bool device) {
+    return array ? CU_MEMORYTYPE_ARRAY : host ? CU_MEMORYTYPE_HOST : device ? CU_MEMORYTYPE_DEVICE : CU_MEMORYTYPE_UNIFIED;
+  };
+  const bool any = p.kind == cudaMemcpyDefault;
+  const bool fromHost = p.kind == cudaMemcpyHostToHost || p.kind == cudaMemcpyHostToDevice;
+  const bool toHost = p.kind == cudaMemcpyHostToHost || p.kind == cudaMemcpyDeviceToHost;
+  CUDA_MEMCPY3D q{};
+  q.srcXInBytes = p.srcPos.x * srcElement; q.srcY = p.srcPos.y; q.srcZ = p.srcPos.z;
+  q.srcMemoryType = type(p.srcArray, !any && fromHost, !any);
+  q.srcArray = p.srcArray;
+  if (q.srcMemoryType == CU_MEMORYTYPE_HOST) q.srcHost = p.srcPtr.ptr; else q.srcDevice = p.srcPtr.ptr;
+  q.srcPitch = p.srcPtr.pitch; q.srcHeight = p.srcPtr.ysize;
+  q.dstXInBytes = p.dstPos.x * dstElement; q.dstY = p.dstPos.y; q.dstZ = p.dstPos.z;
+  q.dstMemoryType = type(p.dstArray, !any && toHost, !any);
+  q.dstArray = p.dstArray;
+  if (q.dstMemoryType == CU_MEMORYTYPE_HOST) q.dstHost = p.dstPtr.ptr; else q.dstDevice = p.dstPtr.ptr;
+  q.dstPitch = p.dstPtr.pitch; q.dstHeight = p.dstPtr.ysize;
+  q.WidthInBytes = p.extent.width * (p.srcArray ? srcElement : dstElement);
+  q.Height = p.extent.height;
+  q.Depth = p.extent.depth;
+  return q;
+}
+
+extern "C" {
 
 static CUresult copy3D(const CUDA_MEMCPY3D *p, const CUstream *stream) {
   if (!p) return CUDA_ERROR_INVALID_VALUE;
@@ -136,7 +176,10 @@ static CUresult copy3D(const CUDA_MEMCPY3D *p, const CUstream *stream) {
   dst.x = p->dstXInBytes; dst.y = p->dstY; dst.z = p->dstZ; dst.pitch = p->dstPitch; dst.rows = p->dstHeight;
   vgre::core::PitchedCopy c;
   if (auto err = api.resolveCopy(dst, src, p->WidthInBytes, p->Height, p->Depth, c)) return toCU(err);
-  return toCU(stream ? api.copyAsync(c, *stream) : api.copy(c));
+  if (!stream) return toCU(api.copy(c));
+  vgre::api::cudaMemcpy3DParms params;   // for the node, if the stream is capturing
+  if (auto err = vgreRuntimeCopy(p, params)) return err;
+  return toCU(api.copyAsync(c, *stream, &params));
 }
 
 static CUresult copy2D(const CUDA_MEMCPY2D *p, const CUstream *stream) {

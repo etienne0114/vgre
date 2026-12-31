@@ -1,306 +1,224 @@
-/**
- * VGRE CUDART Shim — Graph Exec Mutation & Instantiation (P1.18)
- *
- * Template graph node param setters:
- *   cudaGraphKernelNodeSetParams, cudaGraphMemsetNodeSetParams,
- *   cudaGraphHostNodeSetParams
- *
- * Executable graph (exec) mutation — operates on the deep-cloned working copy
- * that GraphManager::instantiate() creates so the template graph is unchanged:
- *   cudaGraphExecKernelNodeSetParams, cudaGraphExecMemcpyNodeSetParams,
- *   cudaGraphExecMemsetNodeSetParams, cudaGraphExecHostNodeSetParams,
- *   cudaGraphExecChildGraphNodeSetParams,
- *   cudaGraphExecEventRecordNodeSetEvent, cudaGraphExecEventWaitNodeSetEvent
- *
- * Exec-level state:
- *   cudaGraphNodeSetEnabled / GetEnabled, cudaGraphExecGetFlags
- *   cudaGraphExecNodeSetParams (generic type-dispatch)
- *
- * Instantiation and upload:
- *   cudaGraphInstantiateWithFlags, cudaGraphUpload
- */
+// CUDA runtime API — changing the parameters of nodes, in graphs and in executable graphs.
 
-#include "vgre/core/device_residency.h"
 #include "cudart_graph_internal.h"
+
+static cudaError_t set(cudaError_t made, cudaGraphNode_t node, const GraphNode &params) {
+  return recordError(made ? made : api().graphSetNode(node, params));
+}
+static cudaError_t set(cudaError_t made, cudaGraphExec_t exec, cudaGraphNode_t node, const GraphNode &params) {
+  return recordError(made ? made : api().graphExecSetNode(exec, node, params));
+}
 
 extern "C" {
 
-// ── Template-graph node param setters ────────────────────────────────────────
+// ── Of graphs ───────────────────────────────────────────────────────────────
 
-cudaError_t cudaGraphKernelNodeSetParams(
-        cudaGraphNode_t node, cudaGraph_t graph,
-        const cudaKernelNodeParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphNodeSetParams(cudaGraphNode_t node, cudaGraphNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->func) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    std::string kname = vgre_lookup_kernel_name(pNodeParams->func);
-    std::string ksrc  = vgre_lookup_kernel_source(pNodeParams->func);
-    if (kname.empty()) return recordError(cudaErrorInvalidDeviceFunction);
-
-    vgre::KernelId kid = 0;
-    RE().registerKernel(kname, ksrc, kid);
-    std::vector<vgre::ArgType> argTypes;
-    RE().getKernelArgTypes(kid, argTypes);
-
-    return recordError(RE().graphKernelNodeSetParams(
-        static_cast<vgre::GraphId>(graph), node,
-        pNodeParams->kernelParams, argTypes)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreNodeOf(params, n), node, n);
 }
 
-cudaError_t cudaGraphMemsetNodeSetParams(
-        cudaGraphNode_t node, cudaGraph_t graph,
-        const cudaMemsetParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphKernelNodeSetParams(cudaGraphNode_t node, const cudaKernelNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->dst) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphMemsetNodeSetParams(
-        static_cast<vgre::GraphId>(graph), node,
-        pNodeParams->dst,
-        static_cast<int>(pNodeParams->value & 0xFF),
-        pNodeParams->pitch, pNodeParams->width, pNodeParams->height, 1)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreKernelNode(params, n), node, n);
 }
 
-cudaError_t cudaGraphHostNodeSetParams(
-        cudaGraphNode_t node, cudaGraph_t graph,
-        const cudaHostNodeParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphKernelNodeSetAttribute(cudaGraphNode_t node, int attr, const void *value) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->fn) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphHostNodeSetParams(
-        static_cast<vgre::GraphId>(graph), node,
-        pNodeParams->fn, pNodeParams->userData)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  return recordError(value ? api().kernelNodeAttribute(node, attr, value, nullptr) : cudaErrorInvalidValue);
 }
 
-// ── Exec-level kernel mutation ────────────────────────────────────────────────
-
-cudaError_t cudaGraphExecKernelNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        const cudaKernelNodeParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphKernelNodeCopyAttributes(cudaGraphNode_t hDst, cudaGraphNode_t hSrc) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->func) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    std::string kname = vgre_lookup_kernel_name(pNodeParams->func);
-    std::string ksrc  = vgre_lookup_kernel_source(pNodeParams->func);
-    if (kname.empty()) return recordError(cudaErrorInvalidDeviceFunction);
-
-    vgre::KernelId kid = 0;
-    RE().registerKernel(kname, ksrc, kid);
-    std::vector<vgre::ArgType> argTypes;
-    RE().getKernelArgTypes(kid, argTypes);
-
-    return recordError(RE().graphExecKernelNodeSetParams(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        pNodeParams->kernelParams, argTypes)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  return recordError(api().kernelNodeCopyAttributes(hDst, hSrc));
 }
 
-cudaError_t cudaGraphExecMemcpyNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        const cudaMemcpy3DParms *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphMemcpyNodeSetParams(cudaGraphNode_t node, const cudaMemcpy3DParms *params) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(CUDAInterceptor::instance().graphExecMemcpyNodeSetParams(graphExec, node, pNodeParams));
+  GraphNode n;
+  return set(api().copyNode(params, n), node, n);
 }
 
-cudaError_t cudaGraphExecMemsetNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        const cudaMemsetParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphMemcpyNodeSetParams1D(cudaGraphNode_t node, void *dst, const void *src, size_t count, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->dst) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphExecMemsetNodeSetParams(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        pNodeParams->dst,
-        static_cast<int>(pNodeParams->value & 0xFF),
-        pNodeParams->pitch, pNodeParams->width, pNodeParams->height, 1)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(api().copyNode(dst, src, count, kind, n), node, n);
 }
 
-cudaError_t cudaGraphExecHostNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        const cudaHostNodeParams *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphMemcpyNodeSetParamsToSymbol(cudaGraphNode_t node, const void *symbol, const void *src, size_t count,
+                                                 size_t offset, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams || !pNodeParams->fn) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphExecHostNodeSetParams(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        pNodeParams->fn, pNodeParams->userData)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreCopyToSymbolNode(symbol, src, count, offset, kind, n), node, n);
 }
 
-cudaError_t cudaGraphExecChildGraphNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        cudaGraph_t childGraph) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphMemcpyNodeSetParamsFromSymbol(cudaGraphNode_t node, void *dst, const void *symbol, size_t count,
+                                                   size_t offset, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
-    if (graphExec == 0 || childGraph == 0) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphExecChildGraphNodeSetParams(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        static_cast<vgre::GraphId>(childGraph))
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreCopyFromSymbolNode(dst, symbol, count, offset, kind, n), node, n);
 }
 
-cudaError_t cudaGraphExecEventRecordNodeSetEvent(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node, cudaEvent_t event) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphMemsetNodeSetParams(cudaGraphNode_t node, const cudaMemsetParams *params) {
   VGRE_HOST_ACCESS();
-    if (!event) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphExecEventRecordNodeSetEvent(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        static_cast<void *>(event))
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreMemsetNode(params, n), node, n);
 }
 
-cudaError_t cudaGraphExecEventWaitNodeSetEvent(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node, cudaEvent_t event) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphHostNodeSetParams(cudaGraphNode_t node, const cudaHostNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!event) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    return recordError(RE().graphExecEventWaitNodeSetEvent(
-        static_cast<vgre::GraphExecId>(graphExec), node,
-        static_cast<void *>(event))
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(vgreHostNode(params, n), node, n);
 }
 
-// ── Exec node enable/disable and flags ───────────────────────────────────────
-
-cudaError_t cudaGraphNodeSetEnabled(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        unsigned int isEnabled) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphEventRecordNodeSetEvent(cudaGraphNode_t node, cudaEvent_t event) {
   VGRE_HOST_ACCESS();
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-    return recordError(RE().graphNodeSetEnabled(
-        static_cast<vgre::GraphExecId>(graphExec), node, isEnabled != 0)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(api().eventNode(GraphNodeType::EVENT_RECORD, event, n), node, n);
 }
 
-cudaError_t cudaGraphNodeGetEnabled(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        unsigned int *isEnabled) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphEventWaitNodeSetEvent(cudaGraphNode_t node, cudaEvent_t event) {
   VGRE_HOST_ACCESS();
-    if (!isEnabled) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    bool en = true;
-    auto r = RE().graphNodeGetEnabled(
-        static_cast<vgre::GraphExecId>(graphExec), node, en);
-    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
-    *isEnabled = en ? 1u : 0u;
-    return cudaSuccess;
+  GraphNode n;
+  return set(api().eventNode(GraphNodeType::EVENT_WAIT, event, n), node, n);
 }
 
-cudaError_t cudaGraphExecGetFlags(
-        cudaGraphExec_t graphExec, unsigned int *flags) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExternalSemaphoresSignalNodeSetParams(cudaGraphNode_t node, const cudaExternalSemaphoreNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!flags) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-    return recordError(RE().graphExecGetFlags(
-        static_cast<vgre::GraphExecId>(graphExec), *flags)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
+  GraphNode n;
+  return set(api().semaphoreNode(GraphNodeType::SEMAPHORE_SIGNAL, params, n), node, n);
 }
 
-// ── cudaGraphInstantiateWithFlags ─────────────────────────────────────────────
-
-cudaError_t cudaGraphInstantiateWithFlags(
-        cudaGraphExec_t *pGraphExec, cudaGraph_t graph,
-        unsigned long long flags) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExternalSemaphoresWaitNodeSetParams(cudaGraphNode_t node, const cudaExternalSemaphoreNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!pGraphExec) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-
-    vgre::GraphExecId execId = 0;
-    auto r = RE().graphInstantiate(static_cast<vgre::GraphId>(graph), execId);
-    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
-
-    RE().graphExecSetFlags(execId, static_cast<unsigned int>(flags));
-    *pGraphExec = static_cast<cudaGraphExec_t>(execId);
-    return cudaSuccess;
+  GraphNode n;
+  return set(api().semaphoreNode(GraphNodeType::SEMAPHORE_WAIT, params, n), node, n);
 }
 
-// cudaGraphUpload: no DMA transfer needed in CPU emulation — graph is already
-// resident in host memory.  Return SUCCESS so call sequences that upload before
-// launch work unmodified.
-cudaError_t cudaGraphUpload(cudaGraphExec_t graphExec, cudaStream_t stream) {
+// ── Of executable graphs ────────────────────────────────────────────────────
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, cudaGraphNodeParams *params) {
   VGRE_HOST_ACCESS();
-    (void)graphExec; (void)stream;
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
-    return cudaSuccess;
+  GraphNode n;
+  return set(vgreNodeOf(params, n), exec, node, n);
 }
 
-// ── Missing node param structs (defined here for generic dispatcher) ─────────
-struct cudaEventRecordNodeParams { cudaEvent_t event; };
-struct cudaEventWaitNodeParams  { cudaEvent_t event; };
-
-// Forward declarations for external semaphore node params (defined in cudart_shim.cpp)
-struct cudaExternalSemaphoreSignalNodeParams;
-struct cudaExternalSemaphoreWaitNodeParams;
-extern "C" cudaError_t vgreGraphExtSemGetSignalNodeParams(
-        uint64_t node, cudaExternalSemaphoreSignalNodeParams *params_out);
-extern "C" cudaError_t vgreGraphExtSemGetWaitNodeParams(
-        uint64_t node, cudaExternalSemaphoreWaitNodeParams *params_out);
-
-// ── cudaGraphExecNodeSetParams (generic dispatcher) ───────────────────────────
-
-cudaError_t cudaGraphExecNodeSetParams(
-        cudaGraphExec_t graphExec, cudaGraphNode_t node,
-        const void *pNodeParams) {
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecKernelNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaKernelNodeParams *params) {
   VGRE_HOST_ACCESS();
-    if (!pNodeParams) return recordError(cudaErrorInvalidValue);
-    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
+  GraphNode n;
+  return set(vgreKernelNode(params, n), exec, node, n);
+}
 
-    vgre::core::GraphNodeType nodeType;
-    auto r = RE().graphExecGetNodeType(
-        static_cast<vgre::GraphExecId>(graphExec), node, nodeType);
-    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecMemcpyNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaMemcpy3DParms *params) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().copyNode(params, n), exec, node, n);
+}
 
-    switch (nodeType) {
-    case vgre::core::GraphNodeType::KERNEL:
-        return recordError(cudaGraphExecKernelNodeSetParams(
-            graphExec, node,
-            static_cast<const cudaKernelNodeParams *>(pNodeParams)));
-    case vgre::core::GraphNodeType::MEMCPY:
-        return recordError(cudaGraphExecMemcpyNodeSetParams(
-            graphExec, node,
-            static_cast<const cudaMemcpy3DParms *>(pNodeParams)));
-    case vgre::core::GraphNodeType::MEMSET:
-        return recordError(cudaGraphExecMemsetNodeSetParams(
-            graphExec, node,
-            static_cast<const cudaMemsetParams *>(pNodeParams)));
-    case vgre::core::GraphNodeType::HOST:
-        return recordError(cudaGraphExecHostNodeSetParams(
-            graphExec, node,
-            static_cast<const cudaHostNodeParams *>(pNodeParams)));
-    case vgre::core::GraphNodeType::CHILD:
-        return recordError(cudaGraphExecChildGraphNodeSetParams(
-            graphExec, node,
-            *static_cast<const cudaGraph_t *>(pNodeParams)));
-    case vgre::core::GraphNodeType::EVENT_RECORD: {
-        auto *pr = static_cast<const cudaEventRecordNodeParams *>(pNodeParams);
-        return recordError(cudaGraphExecEventRecordNodeSetEvent(graphExec, node, pr->event));
-    }
-    case vgre::core::GraphNodeType::EVENT_WAIT: {
-        auto *pw = static_cast<const cudaEventWaitNodeParams *>(pNodeParams);
-        return recordError(cudaGraphExecEventWaitNodeSetEvent(graphExec, node, pw->event));
-    }
-    case vgre::core::GraphNodeType::EMPTY:
-        return cudaSuccess;
-    default:
-        return recordError(cudaErrorNotSupported);
-    }
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecMemcpyNodeSetParams1D(cudaGraphExec_t exec, cudaGraphNode_t node, void *dst, const void *src,
+                                               size_t count, cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().copyNode(dst, src, count, kind, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecMemcpyNodeSetParamsToSymbol(cudaGraphExec_t exec, cudaGraphNode_t node, const void *symbol,
+                                                     const void *src, size_t count, size_t offset, cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(vgreCopyToSymbolNode(symbol, src, count, offset, kind, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecMemcpyNodeSetParamsFromSymbol(cudaGraphExec_t exec, cudaGraphNode_t node, void *dst,
+                                                       const void *symbol, size_t count, size_t offset, cudaMemcpyKind_t kind) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(vgreCopyFromSymbolNode(dst, symbol, count, offset, kind, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecMemsetNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaMemsetParams *params) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(vgreMemsetNode(params, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecHostNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaHostNodeParams *params) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(vgreHostNode(params, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecChildGraphNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, cudaGraph_t childGraph) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().childNode(childGraph, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecEventRecordNodeSetEvent(cudaGraphExec_t exec, cudaGraphNode_t node, cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().eventNode(GraphNodeType::EVENT_RECORD, event, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecEventWaitNodeSetEvent(cudaGraphExec_t exec, cudaGraphNode_t node, cudaEvent_t event) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().eventNode(GraphNodeType::EVENT_WAIT, event, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecExternalSemaphoresSignalNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node,
+                                                               const cudaExternalSemaphoreNodeParams *params) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().semaphoreNode(GraphNodeType::SEMAPHORE_SIGNAL, params, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphExecExternalSemaphoresWaitNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node,
+                                                             const cudaExternalSemaphoreNodeParams *params) {
+  VGRE_HOST_ACCESS();
+  GraphNode n;
+  return set(api().semaphoreNode(GraphNodeType::SEMAPHORE_WAIT, params, n), exec, node, n);
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphNodeSetEnabled(cudaGraphExec_t exec, cudaGraphNode_t node, unsigned int isEnabled) {
+  VGRE_HOST_ACCESS();
+  return recordError(api().graphNodeSetEnabled(exec, node, isEnabled));
+}
+
+VGRE_PUBLIC_API
+cudaError_t cudaGraphNodeGetEnabled(cudaGraphExec_t exec, cudaGraphNode_t node, unsigned int *isEnabled) {
+  VGRE_HOST_ACCESS();
+  return recordError(api().graphNodeGetEnabled(exec, node, isEnabled));
 }
 
 } // extern "C"

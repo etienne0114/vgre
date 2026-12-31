@@ -60,6 +60,22 @@ static void* resolveDriver(const char* symbol, int cudaVersion) {
     static const struct { const char* name; int since; const char* versioned; } kRenamed[] = {
         {"cuCtxCreate", 13000, "cuCtxCreate_v4"},
         {"cuGetProcAddress", 12000, "cuGetProcAddress_v2"},
+        {"cuStreamBeginCapture", 10010, "cuStreamBeginCapture_v2"},
+        {"cuGraphInstantiate", 12000, "cuGraphInstantiateWithFlags"},
+        {"cuGraphExecUpdate", 12000, "cuGraphExecUpdate_v2"},
+        {"cuGraphAddKernelNode", 12000, "cuGraphAddKernelNode_v2"},
+        {"cuGraphKernelNodeGetParams", 12000, "cuGraphKernelNodeGetParams_v2"},
+        {"cuGraphKernelNodeSetParams", 12000, "cuGraphKernelNodeSetParams_v2"},
+        {"cuGraphExecKernelNodeSetParams", 12000, "cuGraphExecKernelNodeSetParams_v2"},
+        {"cuStreamGetCaptureInfo", 13000, "cuStreamGetCaptureInfo_v3"},
+        {"cuStreamGetCaptureInfo", 11030, "cuStreamGetCaptureInfo_v2"},
+        {"cuStreamUpdateCaptureDependencies", 13000, "cuStreamUpdateCaptureDependencies_v2"},
+        {"cuGraphGetEdges", 13000, "cuGraphGetEdges_v2"},
+        {"cuGraphNodeGetDependencies", 13000, "cuGraphNodeGetDependencies_v2"},
+        {"cuGraphNodeGetDependentNodes", 13000, "cuGraphNodeGetDependentNodes_v2"},
+        {"cuGraphAddDependencies", 13000, "cuGraphAddDependencies_v2"},
+        {"cuGraphRemoveDependencies", 13000, "cuGraphRemoveDependencies_v2"},
+        {"cuGraphAddNode", 13000, "cuGraphAddNode_v2"},
     };
     for (const auto& r : kRenamed)
         if (cudaVersion >= r.since && !std::strcmp(symbol, r.name)) return vgre_resolve_symbol(r.versioned);

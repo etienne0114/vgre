@@ -124,6 +124,7 @@ an 8-worker pool, both bit-identical to the serial result.
 |---|---|
 | int/float literals (hex, suffixes) | ✅ |
 | **device `printf(fmt, …)`** | ✅ compiled tier and interpreter (the machine-code tiers decline such kernels, so they fall through). C/CUDA formatting: `%d %i %u %x %X %o %c %s %p %f %F %e %E %g %G %a %A %%`, flags, width, precision, `*`, `hh h l ll j z t L`; arguments promoted as C variadics (float→double, char/short→int); string-literal `%s` arguments; each call is written as one unit (`vgre::common::setDevicePrintfSink` redirects it). The format must be a string literal (adjacent literals concatenate). Returns the argument count, as CUDA does. |
+| `cudaGraphSetConditional(handle, value)`, `cudaGraphConditionalHandle` | ✅ every CPU tier, the LLVM JIT and PTX: the value a conditional graph node decides by; the GPU tiers leave such a kernel to the CPU |
 | character literals `'a'`, `'\n'`, `'\x41'`; `true` / `false` / `nullptr` | ✅ (char → its int value; `true`/`false` → 1/0; `nullptr` → null pointer constant) |
 | arithmetic `+ - * / %` | ✅ |
 | comparison `== != < <= > >=` | ✅ |

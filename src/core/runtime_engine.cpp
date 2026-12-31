@@ -305,6 +305,7 @@ VGREResult RuntimeEngine::shutdown(bool isProcessExit) {
     ownedDeviceSchedulers_[i].reset();
   }
   ownedDeviceSchedulers_.clear();
+  graphManager_.reset();   // its graphs give their memory back
   deviceMemManagers_.clear();
   executor_.reset();
   vectorEngine_.reset();
@@ -336,9 +337,8 @@ VGREResult RuntimeEngine::shutdown(bool isProcessExit) {
   kernelNames_.clear();
   kernelsBySource_.clear();
   warnedSyncthreads_.clear();
-  captureState_.clear();
-  lastCapturedNodeId_.clear();
-  captureSeedDeps_.clear();
+  captures_.clear();
+  capturedEvents_.clear();
   nextKernelId_ = 1;
   tlCurrentDeviceId_ = 0;
   initialized_ = false;
@@ -713,6 +713,16 @@ VGREResult RuntimeEngine::fuseKernels(const std::vector<KernelId> &ids,
       fusedName += "_" + c.name;
   }
 
+  // The same kernels again (a graph is prepared anew after every update): the same one.
+  if (const auto known = kernelNames_.find(fusedName); known != kernelNames_.end()) {
+      const auto ir = kernelIRCache_.find(known->second);
+      if (ir != kernelIRCache_.end() && ir->second.fusedFrom == flattenedIds) {
+          outFusedId = known->second;
+          if (outName) *outName = fusedName;
+          return VGREResult::SUCCESS;
+      }
+  }
+
   KernelIR fusedIR;
   VGREResult res = translator_->fuseKernels(flattenedComponents, fusedName, fusedIR);
   if (res != VGREResult::SUCCESS) {
@@ -835,6 +845,15 @@ VGREResult RuntimeEngine::streamSynchronize(StreamId stream) {
 void RuntimeEngine::releaseStream(StreamId stream) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   for (auto &scheduler : deviceSchedulers_) scheduler->releaseStream(stream);
+  // A capture ends with the stream it began on, and goes on without any other.
+  if (const auto capture = captureOf(stream)) {
+    if (capture->origin == stream) {
+      for (const auto &entry : capture->streams) captures_.erase(entry.first);
+      if (capture->ownsGraph) (void)graphManager_->destroyGraph(capture->graph);
+    } else {
+      captures_.erase(stream);
+    }
+  }
 }
 
 VGREResult RuntimeEngine::malloc(size_t size, MemoryHandle &outHandle) {
@@ -915,368 +934,6 @@ VGREResult RuntimeEngine::deviceDisablePeerAccess(DeviceId peerDevice) {
     mm = &currentMemoryManager();
   }
   return mm->disablePeerAccess(current, peerDevice);
-}
-
-// ── CUDA Graphs API ────────────────────────────────────────────────────────
-VGREResult RuntimeEngine::graphCreate(GraphId &outGraph) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->createGraph(outGraph);
-}
-
-VGREResult RuntimeEngine::graphClone(GraphId srcGraph, GraphId &outCloneGraph) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->cloneGraph(srcGraph, outCloneGraph);
-}
-
-VGREResult RuntimeEngine::streamBeginCapture(StreamId stream) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  if (captureState_.count(stream))
-    return VGREResult::ERR_INVALID_VALUE;
-
-  GraphId graph;
-  auto r = graphManager_->createGraph(graph);
-  if (r != VGREResult::SUCCESS)
-    return r;
-
-  captureState_[stream] = graph;
-  lastCapturedNodeId_[stream] = 0;
-  captureSeedDeps_.erase(stream);
-  VGRE_LOG_INFO("RuntimeEngine",
-                "Started capture on stream " + std::to_string(stream));
-  return VGREResult::SUCCESS;
-}
-
-VGREResult RuntimeEngine::streamBeginCaptureToGraph(
-    StreamId stream, uint64_t graphHandle,
-    const std::vector<uint64_t> &dependencies) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  if (captureState_.count(stream))
-    return VGREResult::ERR_INVALID_VALUE;
-
-  GraphId graph = static_cast<GraphId>(graphHandle);
-  if (!graphManager_->graphExists(graph)) {
-    // Provided graph handle is unknown; fall back to creating a new one
-    VGRE_LOG_WARN("RuntimeEngine",
-                  "streamBeginCaptureToGraph: graph " + std::to_string(graph) +
-                  " not found — allocating new graph");
-    auto r = graphManager_->createGraph(graph);
-    if (r != VGREResult::SUCCESS) return r;
-  }
-
-  captureState_[stream] = graph;
-  lastCapturedNodeId_[stream] = 0;
-  captureSeedDeps_[stream] = dependencies;
-  VGRE_LOG_INFO("RuntimeEngine",
-                "Started capture-to-graph on stream " + std::to_string(stream) +
-                " into graph " + std::to_string(graph) +
-                " (seed deps=" + std::to_string(dependencies.size()) + ")");
-  return VGREResult::SUCCESS;
-}
-
-VGREResult RuntimeEngine::streamEndCapture(StreamId stream, GraphId &outGraph) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  auto it = captureState_.find(stream);
-  if (it == captureState_.end())
-    return VGREResult::ERR_INVALID_VALUE;
-
-  outGraph = it->second;
-  captureState_.erase(it);
-  lastCapturedNodeId_.erase(stream);
-  captureSeedDeps_.erase(stream);
-  VGRE_LOG_INFO("RuntimeEngine", "Ended capture on stream " +
-                                     std::to_string(stream) + " -> Graph " +
-                                     std::to_string(outGraph));
-  return VGREResult::SUCCESS;
-}
-
-bool RuntimeEngine::isStreamCapturing(StreamId stream) const {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  return captureState_.count(stream) > 0;
-}
-
-bool RuntimeEngine::getStreamCaptureInfo(StreamId stream,
-                                          GraphId &outGraphId) const {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = captureState_.find(stream);
-  if (it == captureState_.end()) {
-    outGraphId = 0;
-    return false;
-  }
-  outGraphId = it->second;
-  return true;
-}
-
-bool RuntimeEngine::getStreamCaptureInfoV2(StreamId stream,
-                                            GraphId &outGraphId,
-                                            std::vector<uint64_t> &outDeps) const {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  auto it = captureState_.find(stream);
-  if (it == captureState_.end()) {
-    outGraphId = 0;
-    outDeps.clear();
-    return false;
-  }
-  outGraphId = it->second;
-
-  // Current capture dependency frontier = lastCapturedNodeId_ for this stream.
-  outDeps.clear();
-  auto nodeIt = lastCapturedNodeId_.find(stream);
-  if (nodeIt != lastCapturedNodeId_.end() && nodeIt->second != 0)
-    outDeps.push_back(nodeIt->second);
-
-  auto seedIt = captureSeedDeps_.find(stream);
-  if (seedIt != captureSeedDeps_.end())
-    for (auto d : seedIt->second)
-      outDeps.push_back(d);
-
-  return true;
-}
-
-VGREResult RuntimeEngine::streamUpdateCaptureDependencies(
-    StreamId stream, const std::vector<uint64_t> &deps, bool replace) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (captureState_.find(stream) == captureState_.end())
-    return VGREResult::ERR_INVALID_VALUE;
-
-  if (replace) {
-    captureSeedDeps_[stream] = deps;
-    lastCapturedNodeId_.erase(stream);
-  } else {
-    auto &existing = captureSeedDeps_[stream];
-    for (auto d : deps) existing.push_back(d);
-  }
-  return VGREResult::SUCCESS;
-}
-
-VGREResult RuntimeEngine::streamCopyAttributes(StreamId dst, StreamId src) {
-  // VGRE stream attributes (priority, flags) are stored in the CUDART shim's
-  // g_streamMeta table which is not accessible here.  The RuntimeEngine has
-  // no additional per-stream state beyond capture, so this is a no-op from
-  // the engine's perspective.  The CUDART shim layer handles the metadata copy.
-  (void)dst; (void)src;
-  if (!initialized_) return VGREResult::ERR_NOT_INITIALIZED;
-  return VGREResult::SUCCESS;
-}
-
-VGREResult RuntimeEngine::recordMemcpyToGraph(StreamId stream, void *dst, const void *src, size_t count, int kind,
-                                              const GraphCopy &pitched) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-
-  auto it = captureState_.find(stream);
-  if (it == captureState_.end())
-    return VGREResult::ERR_INVALID_VALUE;
-
-  VGRE_LOG_DEBUG("RuntimeEngine", "Capturing memcpy on stream " + std::to_string(stream));
-  std::vector<uint64_t> deps;
-  auto seedIt = captureSeedDeps_.find(stream);
-  if (seedIt != captureSeedDeps_.end() && !seedIt->second.empty()) {
-    deps = seedIt->second;
-    seedIt->second.clear();
-  } else {
-    auto lastNodeIt = lastCapturedNodeId_.find(stream);
-    if (lastNodeIt != lastCapturedNodeId_.end() && lastNodeIt->second != 0) {
-      deps.push_back(lastNodeIt->second);
-    }
-  }
-
-  // memcpyAsync passes the CUDA cudaMemcpyKind (1=H2D, 2=D2H, 3=D2D), but graph
-  // MEMCPY nodes execute against the VGRE_MEMCPY_* enum (0=H2D, 1=D2H, 2=D2D).
-  // Convert so the node replays the correct direction — otherwise a captured D2D
-  // (3) matches no branch and is skipped, and H2D/D2H replay as the wrong way.
-  int vkind;
-  switch (kind) {
-    case 1:  vkind = VGRE_MEMCPY_HOST_TO_DEVICE;   break;  // cudaMemcpyHostToDevice
-    case 2:  vkind = VGRE_MEMCPY_DEVICE_TO_HOST;   break;  // cudaMemcpyDeviceToHost
-    case 3:  vkind = VGRE_MEMCPY_DEVICE_TO_DEVICE; break;  // cudaMemcpyDeviceToDevice
-    default: vkind = VGRE_MEMCPY_DEVICE_TO_DEVICE; break;  // H2H/Default → resolve by pointer
-  }
-
-  uint64_t nodeId = 0;
-  auto r = graphManager_->addMemcpyNodeWithDepsOut(
-      it->second, dst, const_cast<void*>(src), count, vkind, deps, nodeId, pitched);
-  if (r == VGREResult::SUCCESS) {
-    lastCapturedNodeId_[stream] = nodeId;
-  }
-  return r;
-}
-
-// Capture a cudaMemsetAsync issued on a capturing stream as a MEMSET graph node,
-// so it is replayed on every graph launch (not executed once at capture time).
-// Uses the same implicit stream-serialization as memcpy/kernel capture: the node
-// depends on the previous node captured on this stream (or the seed deps after a
-// stream-wait-event), giving a faithful capture-from-stream dependency chain.
-VGREResult RuntimeEngine::recordMemsetToGraph(StreamId stream, void *dst, int value, size_t count) {
-  stream = resolveStream(stream);
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-
-  auto it = captureState_.find(stream);
-  if (it == captureState_.end())
-    return VGREResult::ERR_INVALID_VALUE;
-
-  VGRE_LOG_DEBUG("RuntimeEngine", "Capturing memset on stream " + std::to_string(stream));
-  std::vector<uint64_t> deps;
-  auto seedIt = captureSeedDeps_.find(stream);
-  if (seedIt != captureSeedDeps_.end() && !seedIt->second.empty()) {
-    deps = seedIt->second;
-    seedIt->second.clear();
-  } else {
-    auto lastNodeIt = lastCapturedNodeId_.find(stream);
-    if (lastNodeIt != lastCapturedNodeId_.end() && lastNodeIt->second != 0) {
-      deps.push_back(lastNodeIt->second);
-    }
-  }
-
-  uint64_t nodeId = 0;
-  // 1-D memset: pitch = width = count, height = depth = 1.
-  auto r = graphManager_->addMemsetNode(it->second, dst, value, count, count, 1, 1, deps, nodeId);
-  if (r == VGREResult::SUCCESS) {
-    lastCapturedNodeId_[stream] = nodeId;
-  }
-  return r;
-}
-
-VGREResult RuntimeEngine::graphInstantiate(GraphId graph,
-                                           GraphExecId &outExec) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->instantiate(graph, outExec);
-}
-
-VGREResult RuntimeEngine::graphUpdateExec(GraphExecId exec, GraphId graph) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->updateExec(exec, graph);
-}
-
-VGREResult RuntimeEngine::graphUpdateExecV2(GraphExecId exec, GraphId graph,
-                                            const std::vector<uint64_t>& nodeIds) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->updateExecV2(exec, graph, nodeIds);
-}
-
-VGREResult RuntimeEngine::graphLaunch(GraphExecId exec, StreamId stream) {
-  stream = resolveStream(stream);
-  // No hook here: the nodes run later, on the stream, and each syncs what it touches
-  // when it runs (executeOpsInline, runtime_engine_graph.cpp).
-  {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    if (!initialized_ || !graphManager_)
-      return VGREResult::ERR_NOT_INITIALIZED;
-  }
-  return graphManager_->launch(exec, stream);
-}
-
-VGREResult RuntimeEngine::graphDestroy(GraphId graph) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->destroyGraph(graph);
-}
-
-VGREResult RuntimeEngine::graphExecDestroy(GraphExecId exec) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->destroyGraphExec(exec);
-}
-
-VGREResult RuntimeEngine::graphAddKernelNode(
-    GraphId graph, KernelId kernelId, const std::string &name,
-    const dim3 &grid, const dim3 &block, void **args,
-    const std::vector<ArgType> &argTypes, const std::vector<uint64_t> &deps,
-    uint64_t &outNodeId) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-
-  KernelId actualId = kernelId;
-  if (actualId == 0) {
-    auto nameIt = kernelNames_.find(name);
-    if (nameIt != kernelNames_.end()) {
-      actualId = nameIt->second;
-    }
-  }
-
-  auto res = graphManager_->addKernelNodeWithDepsOut(
-      graph, actualId, name, grid, block, args, argTypes, deps, outNodeId);
-  if (res == VGREResult::SUCCESS && isStreamCapturing(0)) { // 0 is default stream
-      lastCapturedNodeId_[0] = outNodeId;
-  }
-  return res;
-}
-
-VGREResult RuntimeEngine::graphAddMemcpyNode(
-    GraphId graph, void *dst, void *src, size_t count, int kind,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId, const GraphCopy &pitched) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->addMemcpyNodeWithDepsOut(graph, dst, src, count, kind,
-                                                 deps, outNodeId, pitched);
-}
-
-VGREResult RuntimeEngine::graphAddConditionalNode(
-    GraphId graph, int (*condFn)(void *), void *condCtx, GraphId bodyGraph,
-    GraphCondType condType, unsigned int maxIterations,
-    const std::vector<uint64_t> &deps, uint64_t &outNodeId) {
-  // Release RuntimeEngine lock before calling graphManager to avoid ABBA
-  // deadlock (GraphManager::addKernelNodeWithDepsOut holds GM lock → RE lock).
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->addConditionalNodeWithDepsOut(
-      graph, condFn, condCtx, bodyGraph, condType, maxIterations, deps, outNodeId);
-}
-
-VGREResult RuntimeEngine::graphAddDependency(GraphId graph, uint64_t nodeId,
-                                             uint64_t dependsOn) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->addDependency(graph, nodeId, dependsOn);
-}
-
-VGREResult RuntimeEngine::graphUpdateKernelNode(
-    GraphId graph, uint64_t nodeId, void **args,
-    const std::vector<ArgType> &argTypes) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->updateKernelNodeArgs(graph, nodeId, args, argTypes);
-}
-
-VGREResult RuntimeEngine::graphUpdateMemcpyNode(GraphId graph, uint64_t nodeId,
-                                                void *dst, void *src,
-                                                size_t count, int kind) {
-  std::lock_guard<std::recursive_mutex> lock(mutex_);
-  if (!initialized_ || !graphManager_)
-    return VGREResult::ERR_NOT_INITIALIZED;
-  return graphManager_->updateMemcpyNode(graph, nodeId, dst, src, count, kind);
 }
 
 // ── Sub-system access ──────────────────────────────────────────────────────

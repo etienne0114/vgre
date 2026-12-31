@@ -536,28 +536,6 @@ VGREResult RuntimeEngine::launchBackendKernel(const std::shared_ptr<BackendKerne
     return result;
 }
 
-VGREResult RuntimeEngine::launchBackendByName(const std::string &name, const dim3 &gridDim,
-                                              const dim3 &blockDim, void **args, size_t sharedMem) {
-    return launchBackendByName(name, gridDim, blockDim, args, sharedMem, true);
-}
-
-VGREResult RuntimeEngine::launchBackendByName(const std::string &name, const dim3 &gridDim,
-                                              const dim3 &blockDim, void **args,
-                                              size_t sharedMem, bool recordProfile) {
-    std::shared_ptr<BackendKernel> bk;
-    {
-        std::lock_guard<std::recursive_mutex> lock(mutex_);
-        auto nit = kernelNames_.find(name);
-        if (nit != kernelNames_.end()) {
-            auto bit = backendKernels_.find(nit->second);
-            if (bit != backendKernels_.end()) bk = bit->second;
-        }
-    }
-    if (!bk) return VGREResult::ERR_INVALID_KERNEL;
-    return launchBackendKernel(bk, gridDim, blockDim, args, sharedMem, name,
-                               recordProfile);
-}
-
 bool RuntimeEngine::autoGpuSelection() { return autoGpu(); }
 bool RuntimeEngine::backendKernelHasAutoGpu(const std::shared_ptr<BackendKernel> &bk) {
     return bk && bk->vulkan && bk->autoSelect;

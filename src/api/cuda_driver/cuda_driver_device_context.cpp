@@ -405,22 +405,15 @@ CUresult cuDeviceGetP2PAttribute(int *value, int attrib, int srcDevice, int dstD
   return CUDA_SUCCESS;
 }
 
-CUresult cuDeviceGetGraphMemAttribute(int device, int attr, void *value) {
-  (void)device;
-  if (!value) return CUDA_ERROR_INVALID_VALUE;
-  // Return conservative defaults for graph memory pool attributes
-  switch (attr) {
-    case 0: *static_cast<size_t*>(value) = 256 * 1024 * 1024; break; // used
-    case 1: *static_cast<size_t*>(value) = 512 * 1024 * 1024; break; // reserved
-    default: *static_cast<size_t*>(value) = 0; break;
-  }
-  return CUDA_SUCCESS;
+CUresult cuDeviceGetGraphMemAttribute(CUdevice device, int attr, void *value) {
+  return toCU(vgre::api::CUDAInterceptor::instance().graphMemAttribute(device, attr, value, false));
 }
 
-CUresult cuDeviceSetGraphMemAttribute(int device, int attr, void *value) {
-  (void)device; (void)attr; (void)value;
-  return CUDA_SUCCESS; // No-op: CPU emulation doesn't pool graph memory
+CUresult cuDeviceSetGraphMemAttribute(CUdevice device, int attr, void *value) {
+  return toCU(vgre::api::CUDAInterceptor::instance().graphMemAttribute(device, attr, value, true));
 }
+
+CUresult cuDeviceGraphMemTrim(CUdevice device) { return toCU(vgre::api::CUDAInterceptor::instance().graphMemTrim(device)); }
 
 CUresult cuDeviceFlushGPUDirectRDMAWrites(int scope) {
   (void)scope;

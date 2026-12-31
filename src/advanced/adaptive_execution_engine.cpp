@@ -6,6 +6,7 @@
 #include "vgre/runtime/vector_engine.h"
 
 // System Headers
+#include <cstdlib>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -79,103 +80,6 @@ uint64_t PerfSampler::stop() {
 namespace vgre {
 namespace advanced {
 
-namespace {
-// UCB1 multi-armed bandit for thread-count exploration.
-// Each power-of-two arm tracks: sumReward (1/latency), pullCount.
-// UCB1 score = mean_reward + sqrt(2*ln(totalPulls) / armPulls).
-// On first call for a new kernel the arm with fewest pulls is chosen
-// (exploration); once all arms are pulled, UCB1 selects the best.
-// Returns -1 when no exploration is needed (caller uses the optimal value).
-int pickExplorationThreadCount(int maxCores) {
-  struct Arm {
-    int    threads;
-    double sumReward = 0.0;
-    int    pulls     = 0;
-  };
-
-  // Per-call-site static arm table, protected by a mutex.
-  static std::mutex s_mu;
-  static std::vector<Arm> s_arms;
-  static int s_totalPulls = 0;
-
-  std::lock_guard<std::mutex> lk(s_mu);
-
-  // Build the target arm set for the current maxCores.
-  // When maxCores changes (e.g. thermal throttle, cgroup adjustment), we
-  // reconstruct the arm list but CARRY OVER reward statistics from any arm
-  // whose thread count appears in both old and new lists.  This preserves
-  // the UCB1 learning history across configuration changes rather than
-  // resetting all knowledge to zero.
-  auto buildArms = [&](int n) -> std::vector<Arm> {
-    std::vector<Arm> a;
-    a.push_back({1, 0.0, 0});
-    for (int t = 2; t < n; t <<= 1) a.push_back({t, 0.0, 0});
-    if (n > 1) a.push_back({n, 0.0, 0});
-    return a;
-  };
-
-  bool rebuild = s_arms.empty();
-  if (!rebuild) {
-    // Check if the arm for maxCores already exists at the correct position.
-    bool hasMax = std::any_of(s_arms.begin(), s_arms.end(),
-                              [&](const Arm& a){ return a.threads == maxCores; });
-    // Rebuild if the range changed (new maxCores not covered by existing arms).
-    bool needsNewArm = !hasMax;
-    bool hasShrunk = s_arms.back().threads > maxCores;
-    rebuild = needsNewArm || hasShrunk;
-  }
-
-  if (rebuild) {
-    std::vector<Arm> newArms = buildArms(maxCores);
-    // Carry over statistics from matching arms (decay by 0.9 to discount
-    // stale measurements — rewards under old maxCores may not transfer
-    // perfectly to a machine with different thermal conditions).
-    constexpr double kDecay = 0.9;
-    for (auto &na : newArms) {
-      for (const auto &oa : s_arms) {
-        if (oa.threads == na.threads && oa.pulls > 0) {
-          na.sumReward = oa.sumReward * kDecay;
-          na.pulls     = static_cast<int>(oa.pulls * kDecay + 0.5);
-          break;
-        }
-      }
-    }
-    // Recompute total pulls from carried-over arm counts.
-    int carried = 0;
-    for (const auto &na : newArms) carried += na.pulls;
-    s_arms = std::move(newArms);
-    s_totalPulls = carried;
-  }
-
-  // If any arm is unvisited, pull it (forces systematic initial coverage).
-  for (auto& arm : s_arms) {
-    if (arm.pulls == 0) {
-      ++s_totalPulls;
-      ++arm.pulls;
-      return arm.threads;
-    }
-  }
-
-  // UCB1: select arm with highest upper confidence bound.
-  double logTotal = std::log(static_cast<double>(s_totalPulls));
-  int bestArm = 0;
-  double bestScore = -1.0;
-  for (int i = 0; i < static_cast<int>(s_arms.size()); ++i) {
-    double mean = s_arms[i].sumReward / s_arms[i].pulls;
-    double ucb  = mean + std::sqrt(2.0 * logTotal / s_arms[i].pulls);
-    if (ucb > bestScore) { bestScore = ucb; bestArm = i; }
-  }
-
-  ++s_totalPulls;
-  ++s_arms[bestArm].pulls;
-  // bestArm==last means "use maximum cores" which is the default;
-  // skip explicit exploration in that case.
-  if (s_arms[bestArm].threads == maxCores) return -1;
-  return s_arms[bestArm].threads;
-}
-} // namespace
-
-
 AdaptiveExecutionEngine::AdaptiveExecutionEngine()
     : maxCores_(static_cast<int>(std::thread::hardware_concurrency())),
       realFlopsAcct_(0),
@@ -216,7 +120,9 @@ AdaptiveExecutionEngine::AdaptiveExecutionEngine()
                 "movingAvgAlpha=" + std::to_string(movingAvgAlpha_));
 }
 
-AdaptiveExecutionEngine::~AdaptiveExecutionEngine() {
+AdaptiveExecutionEngine::~AdaptiveExecutionEngine() { stopCalibration(); }
+
+void AdaptiveExecutionEngine::stopCalibration() {
   // Signal runBenchmark() to exit its loops early, then join so we never
   // access members after they have been destroyed.
   shuttingDown_.store(true, std::memory_order_release);
@@ -512,8 +418,13 @@ double AdaptiveExecutionEngine::getMaxMemoryBandwidth() const {
 
 // ── Singleton ──────────────────────────────────────────────────────────────
 AdaptiveExecutionEngine &AdaptiveExecutionEngine::instance() {
-  static AdaptiveExecutionEngine inst;
-  return inst;
+  // Never destroyed: worker threads and the engine's exit handler can outlive static destruction.
+  static AdaptiveExecutionEngine *inst = [] {
+    auto *engine = new AdaptiveExecutionEngine();
+    std::atexit([] { instance().stopCalibration(); });
+    return engine;
+  }();
+  return *inst;
 }
 
 } // namespace advanced

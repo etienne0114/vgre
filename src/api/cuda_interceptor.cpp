@@ -204,7 +204,8 @@ cudaError_t CUDAInterceptor::deviceSynchronize() {
     if (err != cudaSuccess)
       return err;
   }
-  auto r = core::RuntimeEngine::instance().synchronize();
+  auto r = core::RuntimeEngine::instance().refuseAnyCapture();
+  if (r == VGREResult::SUCCESS) r = core::RuntimeEngine::instance().synchronize();
   if (r == VGREResult::SUCCESS) settle();
   return convertResult(r);
 }
@@ -378,6 +379,66 @@ cudaError_t CUDAInterceptor::streamSetPriority(cudaStream_t stream, int priority
   return convertResult(core::RuntimeEngine::instance().getDevice().setStreamPriority(stream, streamUrgency(priority)));
 }
 
+int CUDAInterceptor::getStreamPriority(cudaStream_t stream) const {
+  int priority = 0;
+  core::RuntimeEngine::instance().getDevice().getStreamPriority(stream, priority);
+  return -priority;   // the scheduler counts the other way
+}
+
+unsigned int CUDAInterceptor::getStreamFlags(cudaStream_t stream) const {
+  unsigned int flags = 0;
+  (void)core::RuntimeEngine::instance().getDevice().getStreamFlags(stream, flags);
+  return flags;
+}
+
+cudaError_t CUDAInterceptor::streamAttribute(cudaStream_t stream, int id, const void *value, void *out) {
+  constexpr int kAccessPolicyWindow = 1, kSyncPolicy = 3, kPriority = 8, kDomainMap = 9, kDomain = 10;
+  if (auto err = useDevice()) return err;
+  if (id != kAccessPolicyWindow && id != kSyncPolicy && id != kPriority && id != kDomainMap && id != kDomain)
+    return cudaErrorInvalidValue;
+  stream = core::resolveStream(stream);
+  if (stream && !core::RuntimeEngine::instance().getDevice().hasStream(stream)) return cudaErrorInvalidResourceHandle;
+  int number = 0;
+  if (value) std::memcpy(&number, value, sizeof number);
+  if (id == kPriority) {
+    if (value) return streamSetPriority(stream, number);
+    *static_cast<int *>(out) = getStreamPriority(stream);
+    return cudaSuccess;
+  }
+  if (value && id == kSyncPolicy && number != 1 && number != 2 && number != 4 && number != 8) return cudaErrorInvalidValue;
+  if (value && id == kDomain && number != 0 && number != 1) return cudaErrorInvalidValue;
+  std::lock_guard<std::mutex> lock(streamAttributesMutex_);
+  auto &known = streamAttributes_[stream];
+  if (value) {
+    std::memcpy(known[id].data(), value, 64);
+    return cudaSuccess;
+  }
+  const auto it = known.find(id);
+  if (it != known.end()) {
+    std::memcpy(out, it->second.data(), 64);
+    return cudaSuccess;
+  }
+  ::memset(out, 0, 64);
+  if (id == kSyncPolicy) *static_cast<int *>(out) = 1;               // cudaSyncPolicyAuto
+  if (id == kDomainMap) static_cast<unsigned char *>(out)[1] = 1;    // each domain is itself
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::streamCopyAttributes(cudaStream_t dst, cudaStream_t src) {
+  if (auto err = useDevice()) return err;
+  dst = core::resolveStream(dst);
+  src = core::resolveStream(src);
+  auto &device = core::RuntimeEngine::instance().getDevice();
+  if ((dst && !device.hasStream(dst)) || (src && !device.hasStream(src))) return cudaErrorInvalidResourceHandle;
+  if (dst == src) return cudaSuccess;
+  if (dst)
+    if (auto err = streamSetPriority(dst, getStreamPriority(src))) return err;
+  std::lock_guard<std::mutex> lock(streamAttributesMutex_);
+  const auto attributes = streamAttributes_[src];
+  streamAttributes_[dst] = attributes;
+  return cudaSuccess;
+}
+
 cudaError_t CUDAInterceptor::streamDestroy(cudaStream_t stream) {
   if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
     auto err = init();
@@ -385,6 +446,10 @@ cudaError_t CUDAInterceptor::streamDestroy(cudaStream_t stream) {
       return err;
   }
   auto r = core::RuntimeEngine::instance().getDevice().destroyStream(stream);
+  if (r == VGREResult::SUCCESS) {
+    std::lock_guard<std::mutex> lock(streamAttributesMutex_);
+    streamAttributes_.erase(stream);
+  }
   return convertResult(r);
 }
 
@@ -394,6 +459,7 @@ cudaError_t CUDAInterceptor::streamSynchronize(cudaStream_t stream) {
     if (err != cudaSuccess)
       return err;
   }
+  if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapture(stream))) return err;
   stream = core::resolveStream(stream);
   if (stream == 0) {
     auto r = core::RuntimeEngine::instance().streamSynchronize(stream);
@@ -412,6 +478,7 @@ cudaError_t CUDAInterceptor::streamQuery(cudaStream_t stream) {
     if (err != cudaSuccess)
       return err;
   }
+  if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapture(stream))) return err;
   auto &sched = core::RuntimeEngine::instance().getScheduler();
   stream = core::resolveStream(stream);
   if (stream == 0) {
@@ -423,14 +490,18 @@ cudaError_t CUDAInterceptor::streamQuery(cudaStream_t stream) {
 cudaError_t CUDAInterceptor::streamWaitEvent(cudaStream_t stream,
                                              cudaEvent_t event,
                                              unsigned int flags) {
-  (void)flags;
   if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
     auto err = init();
     if (err != cudaSuccess)
       return err;
   }
-  if (!event)
+  if (!event || (flags & ~1u))
     return cudaErrorInvalidValue;
+
+  // 1: cudaEventWaitExternal, a node of a captured graph
+  bool captured = false;
+  if (auto err = convertResult(core::RuntimeEngine::instance().captureEventWait(stream, event, flags == 1, captured))) return err;
+  if (captured) return cudaSuccess;
 
   // We submit a task to the stream that waits for the event to be resolved.
   // This ensures all subsequent tasks in this stream wait for the event.
@@ -455,14 +526,14 @@ cudaError_t CUDAInterceptor::streamAddCallback(
     cudaStream_t stream,
     void (*callback)(cudaStream_t, cudaError_t, void *),
     void *userData, unsigned int flags) {
-  (void)flags;
   if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
     auto err = init();
     if (err != cudaSuccess)
       return err;
   }
-  if (!callback)
+  if (!callback || flags)
     return cudaErrorInvalidValue;
+  if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapture(stream))) return err;
 
   int priority = 0;
   (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
@@ -489,20 +560,9 @@ cudaError_t CUDAInterceptor::launchHostFunc(cudaStream_t stream,
     if (err != cudaSuccess)
       return err;
   }
-  if (!fn)
-    return cudaErrorInvalidValue;
-
-  int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                       priority);
-
-  // Enqueue a host-function task that runs after all prior stream work.
-  (void)core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [fn, userData]() { fn(userData); },
-      priority);
-
-  return cudaSuccess;
+  GraphNode node;
+  if (auto err = hostNode(fn, userData, node)) return err;
+  return captureOrRun(stream, std::move(node), [fn, userData]() { fn(userData); });
 }
 
 cudaError_t CUDAInterceptor::deviceGetStreamPriorityRange(
@@ -546,16 +606,20 @@ cudaError_t CUDAInterceptor::eventCreateWithFlags(cudaEvent_t *event,
 }
 
 cudaError_t CUDAInterceptor::eventRecord(cudaEvent_t event,
-                                         cudaStream_t stream) {
+                                         cudaStream_t stream, unsigned int flags) {
   if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
     auto err = init();
     if (err != cudaSuccess)
       return err;
   }
-  if (!event)
+  if (!event || (flags & ~1u))
     return cudaErrorInvalidValue;
 
-  VGREResult r = event->record(stream);
+  // 1: cudaEventRecordExternal, a node of a captured graph
+  bool captured = false;
+  VGREResult r = core::RuntimeEngine::instance().captureEventRecord(stream, event, flags == 1, captured);
+  if (r != VGREResult::SUCCESS || captured) return convertResult(r);
+  r = event->record(stream);
   return convertResult(r);
 }
 
@@ -568,6 +632,7 @@ cudaError_t CUDAInterceptor::eventQuery(cudaEvent_t event) {
   if (!event)
     return cudaErrorInvalidValue;
 
+  if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapturedEvent(event))) return err;
   // an event that was never recorded stands for no work
   return !event->isRecorded() || event->isQueryReady() ? cudaSuccess : cudaErrorNotReady;
 }
@@ -581,6 +646,7 @@ cudaError_t CUDAInterceptor::eventSynchronize(cudaEvent_t event) {
   if (!event)
     return cudaErrorInvalidValue;
 
+  if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapturedEvent(event))) return err;
   if (!event->isRecorded()) return cudaSuccess;
   const VGREResult r = event->synchronize();
   if (r == VGREResult::SUCCESS) settle();
@@ -597,6 +663,8 @@ cudaError_t CUDAInterceptor::eventElapsedTime(float *ms, cudaEvent_t start,
   if (!ms || !start || !end)
     return cudaErrorInvalidValue;
 
+  for (cudaEvent_t event : {start, end})
+    if (auto err = convertResult(core::RuntimeEngine::instance().refuseCapturedEvent(event))) return err;
   if (!start->isRecorded() || !end->isRecorded() || !start->isTimed() || !end->isTimed())
     return cudaErrorInvalidResourceHandle;
   if (!start->isQueryReady() || !end->isQueryReady()) return cudaErrorNotReady;
@@ -613,6 +681,7 @@ cudaError_t CUDAInterceptor::eventDestroy(cudaEvent_t event) {
   if (!event)
     return cudaSuccess;
 
+  core::RuntimeEngine::instance().forgetEvent(event);
   delete event;
   return cudaSuccess;
 }
@@ -707,21 +776,18 @@ cudaError_t CUDAInterceptor::convertResult(VGREResult r) {
     return cudaErrorFileNotFound;
   case VGREResult::ERR_NOT_SUPPORTED:
     return cudaErrorNotSupported;
+  case VGREResult::ERR_CAPTURE_UNSUPPORTED:
+  case VGREResult::ERR_CAPTURE_INVALIDATED:
+  case VGREResult::ERR_CAPTURE_MERGE:
+  case VGREResult::ERR_CAPTURE_UNMATCHED:
+  case VGREResult::ERR_CAPTURE_UNJOINED:
+  case VGREResult::ERR_CAPTURE_ISOLATION:
+  case VGREResult::ERR_CAPTURE_IMPLICIT:
+  case VGREResult::ERR_CAPTURED_EVENT:
+  case VGREResult::ERR_CAPTURE_WRONG_THREAD:
+    return static_cast<cudaError_t>(r);   // CUDA's numbers
   default:
     return cudaErrorLaunchFailure;
-  }
-}
-
-int CUDAInterceptor::convertMemcpyKind(cudaMemcpyKind_t kind) {
-  switch (kind) {
-  case cudaMemcpyHostToDevice:
-    return VGRE_MEMCPY_HOST_TO_DEVICE;
-  case cudaMemcpyDeviceToHost:
-    return VGRE_MEMCPY_DEVICE_TO_HOST;
-  case cudaMemcpyDeviceToDevice:
-    return VGRE_MEMCPY_DEVICE_TO_DEVICE;
-  default:
-    return -1; // Invalid for graph node
   }
 }
 

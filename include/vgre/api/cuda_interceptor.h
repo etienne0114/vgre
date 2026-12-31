@@ -4,9 +4,12 @@
 #include "vgre/common/error_codes.h"
 #include "vgre/common/types.h"
 #include "vgre/core/event.h"
+#include "vgre/core/graph_manager.h"
 #include "vgre/core/texture_manager.h"
 #include <cstddef>
+#include <array>
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -467,7 +470,7 @@ public:
   // ── Event Management ───────────────────────────────────────────────────
   cudaError_t eventCreate(cudaEvent_t *event);
   cudaError_t eventCreateWithFlags(cudaEvent_t *event, unsigned int flags);
-  cudaError_t eventRecord(cudaEvent_t event, cudaStream_t stream);
+  cudaError_t eventRecord(cudaEvent_t event, cudaStream_t stream, unsigned int flags = 0);
   cudaError_t eventQuery(cudaEvent_t event);
   cudaError_t eventSynchronize(cudaEvent_t event);
   cudaError_t eventElapsedTime(float *ms, cudaEvent_t start, cudaEvent_t end);
@@ -618,21 +621,6 @@ public:
                                   const cudaResourceDesc *pResDesc);
   cudaError_t destroySurfaceObject(cudaSurfaceObject_t surfObject);
 
-  // ── CUDA Graphs API ────────────────────────────────────────────────────────
-  using cudaGraphNode_t = uint64_t;
-
-  enum cudaGraphExecUpdateResult {
-      cudaGraphExecUpdateSuccess = 0,
-      cudaGraphExecUpdateError = 1,
-      cudaGraphExecUpdateErrorTopologyChanged = 2,
-      cudaGraphExecUpdateErrorNodeTypeChanged = 3,
-      cudaGraphExecUpdateErrorFunctionChanged = 4,
-      cudaGraphExecUpdateErrorParametersChanged = 5,
-      cudaGraphExecUpdateErrorNotSupported = 6,
-      cudaGraphExecUpdateErrorUnsupportedFunctionChange = 7,
-      cudaGraphExecUpdateErrorAttributesChanged = 8
-  };
-
   // ── cudaArray Lifecycle (backed by TextureManager) ──────────────────────
   cudaError_t mallocArray(cudaArray_t *array, const cudaChannelFormatDesc *desc,
                           size_t width, size_t height, unsigned int flags);
@@ -678,37 +666,151 @@ public:
   cudaError_t memcpyFromArray(void *dst, cudaArray_t src, size_t wOffset,
                               size_t hOffset, size_t count, cudaMemcpyKind_t kind);
 
-  cudaError_t graphCreate(cudaGraph_t *graph, unsigned int flags);
-  cudaError_t graphClone(cudaGraph_t *pGraphClone, cudaGraph_t originalGraph);
-  cudaError_t streamBeginCapture(cudaStream_t stream);
-  cudaError_t streamBeginCaptureToGraph(cudaStream_t stream,
-                                         cudaGraph_t graph,
-                                         const std::vector<uint64_t> &dependencies,
-                                         unsigned int mode);
-  cudaError_t streamEndCapture(cudaStream_t stream, cudaGraph_t *graph);
   // Stream attribute queries
   int          getStreamPriority(cudaStream_t stream) const;
   unsigned int getStreamFlags(cudaStream_t stream) const;
-  cudaError_t graphInstantiate(cudaGraphExec_t *exec, cudaGraph_t graph);
-  cudaError_t graphLaunch(cudaGraphExec_t exec, cudaStream_t stream);
+  // cudaStreamAttrID's numbers and 64-byte values: sets it to `value`, or tells what it is.
+  cudaError_t streamAttribute(cudaStream_t stream, int id, const void *value, void *out);
+  cudaError_t streamCopyAttributes(cudaStream_t dst, cudaStream_t src);
+
+  // ── Graphs ────────────────────────────────────────────────────────────────
+  // The runtime and the driver API describe nodes by structs of their own; both make a
+  // core::GraphNode of them, whose parts that mean the same in both are made here. Whatever a
+  // query returns pointers into belongs to the node, and stays until the node is changed.
+  using cudaGraphNode_t = uint64_t;
+  using GraphNode = vgre::core::GraphNode;
+  using GraphNodeType = vgre::core::GraphNodeType;
+  using GraphEdge = vgre::core::GraphEdgeData;
+
+  cudaError_t graphCreate(cudaGraph_t *graph, unsigned int flags);
+  cudaError_t graphClone(cudaGraph_t *pGraphClone, cudaGraph_t originalGraph);
   cudaError_t graphDestroy(cudaGraph_t graph);
+  cudaError_t graphDebugDotPrint(cudaGraph_t graph, const char *path, unsigned int flags);
+  cudaError_t graphInstantiate(cudaGraphExec_t *exec, cudaGraph_t graph, unsigned long long flags = 0,
+                               vgre::core::GraphInstantiateInfo *info = nullptr);
+  // `info` may be null. cudaErrorGraphExecUpdateFailure: it tells why.
+  cudaError_t graphExecUpdate(cudaGraphExec_t exec, cudaGraph_t graph, vgre::core::GraphUpdateInfo *info);
+  cudaError_t graphExecGetFlags(cudaGraphExec_t exec, unsigned long long *flags);
+  cudaError_t graphUpload(cudaGraphExec_t exec, cudaStream_t stream);
+  cudaError_t graphLaunch(cudaGraphExec_t exec, cudaStream_t stream);
   cudaError_t graphExecDestroy(cudaGraphExec_t exec);
 
-  cudaError_t graphAddMemcpyNode(cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
-                                 const cudaGraphNode_t *pDependencies, size_t numDependencies,
-                                 const cudaMemcpy3DParms *pCopyParams);
-  cudaError_t graphExecMemcpyNodeSetParams(cudaGraphExec_t exec, cudaGraphNode_t node, const cudaMemcpy3DParms *p);
-  
-  cudaError_t graphAddMemcpyNode1D(cudaGraphNode_t *pGraphNode, cudaGraph_t graph,
-                                   const cudaGraphNode_t *pDependencies, size_t numDependencies,
-                                   void *dst, const void *src, size_t count, cudaMemcpyKind_t kind);
+  // Adds the node after others; `edges` may be null.
+  cudaError_t graphAddNode(cudaGraphNode_t *pNode, cudaGraph_t graph, const cudaGraphNode_t *deps, const GraphEdge *edges,
+                           size_t numDeps, GraphNode node, bool moveBody = false);
+  cudaError_t graphDestroyNode(cudaGraphNode_t node);
+  cudaError_t graphNode(cudaGraphNode_t node, GraphNode &out);
+  cudaError_t graphNode(cudaGraphNode_t node, GraphNodeType type, GraphNode &out);   // an error for other types
+  cudaError_t graphSetNode(cudaGraphNode_t node, const GraphNode &params);
+  cudaError_t graphExecSetNode(cudaGraphExec_t exec, cudaGraphNode_t node, const GraphNode &params);
+  cudaError_t graphNodeSetEnabled(cudaGraphExec_t exec, cudaGraphNode_t node, unsigned int enabled);
+  cudaError_t graphNodeGetEnabled(cudaGraphExec_t exec, cudaGraphNode_t node, unsigned int *enabled);
 
-  cudaError_t graphExecUpdate(cudaGraphExec_t hGraphExec, cudaGraph_t hGraph,
-                              cudaGraphNode_t *hErrorNode_out, cudaGraphExecUpdateResult *updateResult_out);
-  // Phase 10: cudaGraphExecUpdate_v2 — targeted update with node list.
-  cudaError_t graphExecUpdateV2(cudaGraphExec_t hGraphExec, cudaGraph_t hGraph,
-                                const cudaGraphNode_t *updateNodeList, size_t updateNodeListSize,
-                                cudaGraphNode_t *hErrorNode_out, cudaGraphExecUpdateResult *updateResult_out);
+  // Lists: without arrays the number, otherwise as many as asked for (the rest set to 0) and
+  // the number written. cudaErrorLossyQuery: there is edge data and nowhere to put it.
+  cudaError_t graphGetNodes(cudaGraph_t graph, cudaGraphNode_t *nodes, size_t *count, bool rootsOnly = false);
+  cudaError_t graphGetEdges(cudaGraph_t graph, cudaGraphNode_t *from, cudaGraphNode_t *to, GraphEdge *edges, size_t *count);
+  cudaError_t graphNodeGetDependencies(cudaGraphNode_t node, cudaGraphNode_t *nodes, GraphEdge *edges, size_t *count);
+  cudaError_t graphNodeGetDependentNodes(cudaGraphNode_t node, cudaGraphNode_t *nodes, GraphEdge *edges, size_t *count);
+  cudaError_t graphNodeFindInClone(cudaGraphNode_t *pNode, cudaGraphNode_t original, cudaGraph_t clone);
+  cudaError_t graphAddDependencies(cudaGraph_t graph, const cudaGraphNode_t *from, const cudaGraphNode_t *to,
+                                   const GraphEdge *edges, size_t count);
+  cudaError_t graphRemoveDependencies(cudaGraph_t graph, const cudaGraphNode_t *from, const cudaGraphNode_t *to,
+                                      const GraphEdge *edges, size_t count);
+
+  // A launch's arguments, given either way: `extra` is a list of CU_LAUNCH_PARAM_* and values,
+  // which name one buffer. `storage` holds what `params` then points to.
+  cudaError_t kernelArguments(KernelId kernel, void **&params, void **extra, std::vector<void *> &storage);
+  cudaError_t kernelNode(KernelId kernel, const vgre::dim3 &grid, const vgre::dim3 &block, size_t sharedMem, void **params,
+                         void **extra, GraphNode &out);
+  cudaError_t kernelNodeArguments(cudaGraphNode_t node, void **&params);
+  // cudaLaunchAttributeID's numbers and 64-byte values.
+  cudaError_t kernelNodeAttribute(cudaGraphNode_t node, int id, const void *value, void *out);
+  cudaError_t kernelNodeCopyAttributes(cudaGraphNode_t dst, cudaGraphNode_t src);
+  cudaError_t copyNode(const cudaMemcpy3DParms *params, GraphNode &out);
+  cudaError_t copyNode(void *dst, const void *src, size_t count, cudaMemcpyKind_t kind, GraphNode &out);
+  cudaMemcpy3DParms copyNodeParams(const GraphNode &node);   // of a node made by either API, or captured
+  cudaError_t memsetNode(void *dst, size_t pitch, unsigned int value, unsigned int elementSize, size_t width, size_t height,
+                         GraphNode &out);
+  cudaError_t hostNode(void (*fn)(void *), void *userData, GraphNode &out);
+  cudaError_t eventNode(GraphNodeType type, cudaEvent_t event, GraphNode &out);
+  cudaError_t childNode(cudaGraph_t child, GraphNode &out);
+
+  // cudaMemAllocNodeParams, which is CUDA_MEM_ALLOC_NODE_PARAMS
+  struct GraphAllocation {
+    cudaMemPoolProps poolProps;
+    const cudaMemAccessDesc *accessDescs;
+    size_t accessDescCount;
+    size_t bytesize;
+    void *dptr;
+  };
+  // The node allocates now; `params` gets the address.
+  cudaError_t allocationNode(GraphAllocation *params, GraphNode &out);
+  cudaError_t graphAddAllocation(cudaGraphNode_t *pNode, cudaGraph_t graph, const cudaGraphNode_t *deps,
+                                 const GraphEdge *edges, size_t numDeps, GraphAllocation *params);
+  cudaError_t graphAllocation(cudaGraphNode_t node, GraphAllocation *out);
+  cudaError_t graphAddFree(cudaGraphNode_t *pNode, cudaGraph_t graph, const cudaGraphNode_t *deps, const GraphEdge *edges,
+                           size_t numDeps, void *ptr);
+  // cudaGraphMemAttributeType; setting is only for the highs, to 0.
+  cudaError_t graphMemAttribute(int device, int attribute, void *value, bool set);
+  cudaError_t graphMemTrim(int device);
+
+  cudaError_t graphConditionalHandle(uint64_t *handle, cudaGraph_t graph, unsigned int defaultValue, unsigned int flags);
+  // `bodies` gets an array of `size` graphs.
+  cudaError_t graphAddConditional(cudaGraphNode_t *pNode, cudaGraph_t graph, const cudaGraphNode_t *deps,
+                                  const GraphEdge *edges, size_t numDeps, uint64_t handle, int type, unsigned int size,
+                                  cudaGraph_t **bodies);
+
+  cudaError_t userObjectCreate(uint64_t *object, void *ptr, void (*destroy)(void *), unsigned int count, unsigned int flags);
+  cudaError_t userObjectRetain(uint64_t object, unsigned int count);
+  cudaError_t userObjectRelease(uint64_t object, unsigned int count);
+  cudaError_t graphRetainUserObject(cudaGraph_t graph, uint64_t object, unsigned int count, unsigned int flags);
+  cudaError_t graphReleaseUserObject(cudaGraph_t graph, uint64_t object, unsigned int count);
+
+  // ── Stream capture ────────────────────────────────────────────────────────
+  cudaError_t streamBeginCapture(cudaStream_t stream, int mode = 0);
+  cudaError_t streamBeginCaptureToGraph(cudaStream_t stream, cudaGraph_t graph, const cudaGraphNode_t *deps,
+                                        const GraphEdge *edges, size_t numDeps, int mode);
+  cudaError_t streamEndCapture(cudaStream_t stream, cudaGraph_t *graph);
+  // Any out-parameter but `status` may be null. The arrays stay until the thread's next call.
+  cudaError_t streamCaptureInfo(cudaStream_t stream, int *status, unsigned long long *id = nullptr,
+                                cudaGraph_t *graph = nullptr, const cudaGraphNode_t **deps = nullptr,
+                                const GraphEdge **edges = nullptr, size_t *numDeps = nullptr);
+  cudaError_t streamUpdateCaptureDependencies(cudaStream_t stream, const cudaGraphNode_t *deps, const GraphEdge *edges,
+                                              size_t numDeps, unsigned int flags);
+  cudaError_t exchangeCaptureMode(int *mode);
+  // On a capturing stream the node joins the capture; otherwise its work is queued on the stream.
+  cudaError_t captureOrRun(cudaStream_t stream, GraphNode node, std::function<void()> work);
+
+  // ── Semaphores of other APIs and processes ────────────────────────────────
+  // cudaExternalSemaphoreSignalParams and ...WaitParams, which only differ in the keyed mutex's timeout.
+  struct ExternalSemaphoreParams {
+    struct {
+      struct { unsigned long long value; } fence;
+      union { void *fence; unsigned long long reserved; } nvSciSync;
+      struct { unsigned long long key; unsigned int timeoutMs; } keyedMutex;
+      unsigned int reserved[10];
+    } params;
+    unsigned int flags;
+    unsigned int reserved[16];
+  };
+  static_assert(sizeof(ExternalSemaphoreParams) == 144, "driver_types.h's structs");
+  // cudaExternalSemaphoreSignalNodeParams and ...WaitNodeParams
+  struct ExternalSemaphoreNodeParams {
+    const uint64_t *extSemArray;
+    const ExternalSemaphoreParams *paramsArray;
+    unsigned int numExtSems;
+  };
+  cudaError_t importExternalSemaphore(uint64_t *semaphore, int handleType, int fd, void *win32Handle, const void *win32Name,
+                                      unsigned int flags);
+  cudaError_t destroyExternalSemaphore(uint64_t semaphore);
+  // What signals the semaphores, or waits for them; it keeps them, destroyed or not.
+  cudaError_t semaphoreAction(GraphNodeType type, const std::vector<uint64_t> &semaphores,
+                              const std::vector<ExternalSemaphoreParams> &params, std::function<void()> &out);
+  cudaError_t semaphoreNode(GraphNodeType type, const ExternalSemaphoreNodeParams *params, GraphNode &out);
+  cudaError_t semaphoreNodeParams(cudaGraphNode_t node, GraphNodeType type, ExternalSemaphoreNodeParams *out);
+  cudaError_t externalSemaphoresAsync(GraphNodeType type, const uint64_t *semaphores, const ExternalSemaphoreParams *params,
+                                      unsigned int count, cudaStream_t stream);
 
   // Singleton
   static CUDAInterceptor &instance();
@@ -717,10 +819,12 @@ public:
   static cudaError_t convertResult(VGREResult r);
 
 private:
-  int convertMemcpyKind(cudaMemcpyKind_t kind);
   static bool viewFormat(CUresourceViewFormat format, vgre::core::TextureElementType &type, unsigned &channels);
 
   bool initialized_ = false;
+
+  std::mutex streamAttributesMutex_;
+  std::unordered_map<cudaStream_t, std::map<int, std::array<unsigned char, 64>>> streamAttributes_;   // but the priority
 
   cudaError_t releaseContextMemory(Context *context);
   mutable std::mutex contextMutex_;

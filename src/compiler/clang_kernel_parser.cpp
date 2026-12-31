@@ -168,6 +168,8 @@ template<typename T> T __ldg(const T*);
 void __threadfence(); void __threadfence_block(); void __threadfence_system();
 int  __syncthreads_count(int); int __syncthreads_and(int); int __syncthreads_or(int);
 void __nanosleep(unsigned); void __trap();
+typedef unsigned long long cudaGraphConditionalHandle;
+void cudaGraphSetConditional(cudaGraphConditionalHandle, unsigned);
 
 // Scalar/bit/integer intrinsics
 float __saturatef(float);
@@ -393,13 +395,13 @@ double2 curand_normal2_double(curandStateXORWOW*);
 // the same kernel within the same binary run.
 namespace {
 static std::recursive_mutex& getProcessCacheMutex() {
-    static std::recursive_mutex m;
-    return m;
+    static std::recursive_mutex *m = new std::recursive_mutex();   // never destroyed, like the caches
+    return *m;
 }
 
 static std::unordered_map<std::string, EnhancedKernelIR>& getEnhancedIRCache() {
-    static std::unordered_map<std::string, EnhancedKernelIR> cache;
-    return cache;
+    static auto *cache = new std::unordered_map<std::string, EnhancedKernelIR>();
+    return *cache;
 }
 
 // Return the vgre disk cache directory

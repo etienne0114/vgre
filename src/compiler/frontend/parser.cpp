@@ -225,6 +225,23 @@ struct Parser {
         call.str += "_sync";
     }
 
+    // cudaGraphSetConditional(handle, value) is *(unsigned int*)handle = value: a condition of a
+    // graph is a cell of device memory and the handle its address. As an assignment every tier has it.
+    void desugarSetConditional(ExprPtr& call) {
+        if (call->str != "cudaGraphSetConditional" || call->args.size() != 2) return;
+        auto cell = mkExpr(Expr::Cast);
+        cell->castType.base = Type::Int; cell->castType.isUnsigned = true; cell->castType.ptr = 1;
+        cell->args.push_back(std::move(call->args[0]));
+        auto target = mkExpr(Expr::Unary);
+        target->str = "*";
+        target->args.push_back(std::move(cell));
+        auto set = mkExpr(Expr::Assign);
+        set->str = "=";
+        set->args.push_back(std::move(target));
+        set->args.push_back(std::move(call->args[1]));
+        call = std::move(set);
+    }
+
     // ── Types ─────────────────────────────────────────────────────────────────
     // CUDA built-in vector types (float4, int2, uchar3, …) are just structs with
     // components x/y/z/w. Map `name` → (component type, lane count); false if not one.
@@ -283,9 +300,10 @@ struct Parser {
         if (kind() == TokenKind::Identifier && isCurTypeParam(cur().text)) {
             out = Type{}; out.tparam = advance().text; parsePtrQualifiers(out); return true;
         }
-        // Texture/surface object handles are opaque 64-bit ids (unsigned long long).
+        // Texture/surface objects and graph conditions are opaque 64-bit handles (unsigned long long).
         if (kind() == TokenKind::Identifier &&
-            (cur().text == "cudaTextureObject_t" || cur().text == "cudaSurfaceObject_t")) {
+            (cur().text == "cudaTextureObject_t" || cur().text == "cudaSurfaceObject_t" ||
+             cur().text == "cudaGraphConditionalHandle")) {
             out = Type{}; out.base = Type::Long; out.isUnsigned = true; advance();
             parsePtrQualifiers(out); return true;
         }
@@ -603,6 +621,7 @@ struct Parser {
                 }
                 expect(TokenKind::RParen, "')'");
                 desugarLegacyWarp(*node);
+                desugarSetConditional(node);
                 e = std::move(node);
             } else if (at(TokenKind::Inc) || at(TokenKind::Dec)) {   // postfix x++ / x--
                 auto node = mkExpr(Expr::Unary);

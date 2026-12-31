@@ -205,12 +205,12 @@ struct Decoder {
     // ── One function ────────────────────────────────────────────────────────────
     PtxFunctionCode* fn = nullptr;
     int fnIndex = 0;
-    std::map<std::string, PtxFormal> params;                         // `.param` names in scope
-    std::map<std::string, int> locals;
-    std::map<std::string, int> labels;
-    std::map<std::string, std::vector<std::string>> tableNames;      // .branchtargets
-    std::vector<std::pair<size_t, std::string>> fixups;              // branches to resolve
-    std::vector<std::pair<size_t, std::string>> tableFixups;
+    std::map<std::string, PtxFormal> params{};                         // `.param` names in scope
+    std::map<std::string, int> locals{};
+    std::map<std::string, int> labels{};
+    std::map<std::string, std::vector<std::string>> tableNames{};      // .branchtargets
+    std::vector<std::pair<size_t, std::string>> fixups{};              // branches to resolve
+    std::vector<std::pair<size_t, std::string>> tableFixups{};
 
     // `type` is the declaration's; a name without one tells by its prefix.
     int slotOf(const std::string& name, const std::string& type = "") {
@@ -233,8 +233,8 @@ struct Decoder {
         std::map<std::string, int> locals, labels;
         size_t fixups;
     };
-    std::vector<Block> blocks;
-    std::vector<int> freeSlots;
+    std::vector<Block> blocks{};
+    std::vector<int> freeSlots{};
 
     void declareRegister(const std::string& name, const std::string& type) {
         if (blocks.empty()) { slotOf(name, type); return; }
@@ -477,7 +477,7 @@ struct Decoder {
     }
     static int builtin(const std::string& name) {
         return name == "vprintf" ? PtxCallSite::Vprintf : name == "malloc" ? PtxCallSite::Malloc : name == "free" ? PtxCallSite::Free
-             : name == "__assertfail" ? PtxCallSite::AssertFail : PtxCallSite::Indirect;
+             : name == "__assertfail" ? PtxCallSite::AssertFail : name == "cudaGraphSetConditional" ? PtxCallSite::SetConditional : PtxCallSite::Indirect;
     }
 
     static bool comparison(const std::string& s, Cmp& c) {

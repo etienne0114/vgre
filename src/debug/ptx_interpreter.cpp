@@ -1078,7 +1078,7 @@ void PtxInterpreter::call(Thread& t, int tid, const PtxOp& op) {
         callee = it->second;
     }
     if (callee < 0) {
-        const size_t want = callee == PtxCallSite::Vprintf ? 2 : callee == PtxCallSite::AssertFail ? 5 : 1;
+        const size_t want = callee == PtxCallSite::Vprintf || callee == PtxCallSite::SetConditional ? 2 : callee == PtxCallSite::AssertFail ? 5 : 1;
         if (site.args.size() != want) return fault(t, "wrong number of arguments");
         if (callee == PtxCallSite::Vprintf) {
             const char* fmt = (const char*)(uintptr_t)arg(0, 8);
@@ -1086,6 +1086,11 @@ void PtxInterpreter::call(Thread& t, int tid, const PtxOp& op) {
             give((uint64_t)(uint32_t)::vgre::common::devicePrintfPacked(fmt, (const uint8_t*)(uintptr_t)arg(1, 8)));
         } else if (callee == PtxCallSite::Malloc) give((uint64_t)(uintptr_t)std::malloc((size_t)arg(0, 8)));
         else if (callee == PtxCallSite::Free) std::free((void*)(uintptr_t)arg(0, 8));
+        else if (callee == PtxCallSite::SetConditional) {            // the handle is the address of the value
+            auto* cell = (uint32_t*)(uintptr_t)arg(0, 8);
+            if (!cell) return fault(t, "cudaGraphSetConditional of no condition");
+            *cell = (uint32_t)arg(1, 4);
+        }
         else {                                                       // assert(): message, file, line, function
             auto text = [&](size_t i) { const char* s = (const char*)(uintptr_t)arg(i, 8); return std::string(s ? s : ""); };
             std::fprintf(stderr, "%s:%u: %s: block: [%d,%d,%d], thread: [%d,%d,%d] Assertion `%s` failed.\n", text(1).c_str(), (unsigned)arg(2, 4),

@@ -153,6 +153,12 @@ static inline void __nanosleep(unsigned ns) {
 }
 static inline void  __trap()  { std::abort(); }
 
+// The value a conditional node of a graph decides by: the handle is the cell's address.
+typedef unsigned long long cudaGraphConditionalHandle;
+static inline void cudaGraphSetConditional(cudaGraphConditionalHandle handle, unsigned value) {
+    *reinterpret_cast<volatile unsigned*>(static_cast<uintptr_t>(handle)) = value;
+}
+
 // ── Rounded arithmetic ──────────────────────────────────────────────────────
 // __fadd_rn / _rz / _ru / _rd and so on: correctly rounded to nearest-even, toward zero,
 // up or down. Kernels run with the host rounding to nearest, so _rn is the plain operation;

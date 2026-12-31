@@ -6,18 +6,16 @@
 namespace vgre {
 namespace core {
 
-struct Graph;
+class Graph;
 struct GraphNode;
 
-/**
- * @brief Performs optimization passes on VGRE Graphs.
- * 
- * The primary optimization is Dynamic JIT Fusion, which merges sequential
- * kernels with identical dimensions into a single execution unit.
- */
+// Makes one kernel of two that run one after the other on the same grid, where that changes no
+// result and the roofline model expects it to pay. For the copy of a graph a launch runs: the
+// nodes it leaves no longer correspond to the program's.
 class GraphOptimizer {
 public:
     static VGREResult optimize(Graph& graph);
+    // Nodes after the ones they depend on; otherwise in the order they were added.
     static VGREResult sortTopologically(Graph& graph);
 
 private:

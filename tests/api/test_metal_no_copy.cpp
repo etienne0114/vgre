@@ -13,11 +13,13 @@
 #undef NDEBUG
 #include "vgre/api/vgre_c_api.h"
 #include "vgre/compiler/frontend/metal_kernel.h"
+#include "vgre/core/memory_manager.h"
 #include "vgre/core/runtime_engine.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -89,20 +91,19 @@ int main() {
 
     std::vector<float> hx(N), hy(N);
     for (int i = 0; i < N; ++i) { hx[(size_t)i] = 0.25f * (float)(i % 97); hy[(size_t)i] = 3.0f - (float)(i % 13); }
-    // y, which the kernels write, starts inside a page (not 4 KiB aligned, so not aligned to
-    // any page size), so the launches exercise the offset of an allocation in its first page:
-    // where an allocation lands is up to the allocator, so take the first of a few that does.
+    // y, which the kernels write, starts inside a page, so the launches exercise the offset of an
+    // allocation in its first page: an allocation has pages of its own, but external memory is
+    // mapped at any offset, and this is how it becomes device memory.
     void *dx = nullptr, *dy = nullptr;
-    std::vector<void*> cand;
-    for (int t = 0; t < 16 && !dy; ++t) {
-        void* p = nullptr;
-        CHECK(vgre_malloc(&p, kBytes) == VGRE_SUCCESS, "malloc");
-        if (p && (uintptr_t)p % 4096 != 0) dy = p;
-        else if (p) cand.push_back(p);
+    {
+        std::shared_ptr<char> outside(new char[kBytes + 8192], std::default_delete<char[]>());
+        char* inside = outside.get();
+        while ((uintptr_t)inside % 4096 != 256) ++inside;
+        auto& engine = vgre::core::RuntimeEngine::instance();
+        CHECK(engine.getMemoryManager().adopt(std::shared_ptr<void>(outside, inside), kBytes, engine.getDeviceId()) ==
+                  vgre::VGREResult::SUCCESS, "memory that starts inside a page");
+        dy = inside;
     }
-    CHECK(dy != nullptr, "an allocation starts inside a page");
-    if (!dy && !cand.empty()) { dy = cand.back(); cand.pop_back(); }
-    for (void* p : cand) vgre_free(p);
     CHECK(vgre_malloc(&dx, kBytes) == VGRE_SUCCESS, "malloc");
     h2d(dx, hx);
     h2d(dy, hy);

@@ -360,6 +360,23 @@ inline std::uint64_t get_monotonic_time_ns() noexcept {
 
 
 // ─────────────────────────────────────────────────────────────────────────────
+// vgre::os::release_pages — give the memory of the whole pages in a range back; the
+// addresses stay valid, their contents are lost
+// ─────────────────────────────────────────────────────────────────────────────
+inline void release_pages(void* ptr, std::size_t size) noexcept {
+    const std::uintptr_t page = page_size(), at = reinterpret_cast<std::uintptr_t>(ptr);
+    const std::uintptr_t from = (at + page - 1) / page * page, to = (at + size) / page * page;
+    if (to <= from) return;
+#if defined(_WIN32)
+    ::VirtualAlloc(reinterpret_cast<void*>(from), to - from, MEM_RESET, PAGE_READWRITE);
+#elif defined(__APPLE__)
+    (void)::madvise(reinterpret_cast<void*>(from), to - from, MADV_FREE);
+#else
+    (void)::madvise(reinterpret_cast<void*>(from), to - from, MADV_DONTNEED);
+#endif
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // vgre::os::mlock_pages / munlock_pages — pin/unpin pages in RAM
 // Returns true on success (best-effort; may require elevated privileges).
 // ─────────────────────────────────────────────────────────────────────────────

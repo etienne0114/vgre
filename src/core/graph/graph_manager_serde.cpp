@@ -1,265 +1,214 @@
+// Graphs as JSON: the nodes' types, kernels, sizes and dependencies, with the graphs that child
+// and conditional nodes run. Addresses belong to one process and are not written.
+
 #include "vgre/core/graph_manager.h"
 #include "vgre/common/logger.h"
-#include "vgre/core/runtime_engine.h"
-#include "vgre/core/graph_optimizer.h"
-#include <algorithm>
-#include <cstring>
-#include <queue>
+#include <cctype>
+#include <cstdlib>
 #include <sstream>
-#include <unordered_set>
 
 namespace vgre {
 namespace core {
 
-
-// ── Graph Serialization ────────────────────────────────────────────────────
-// Produces a minimal JSON that captures the DAG topology (types, names,
-// grid/block dims, dependency edges). Process-specific pointers and live
-// memory are not serialized — they are re-registered after deserialization.
-
-static std::string jsonEscape(const std::string &s) {
-    std::string out;
-    out.reserve(s.size() + 4);
-    for (char c : s) {
-        if (c == '"')  out += "\\\"";
-        else if (c == '\\') out += "\\\\";
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else out += c;
-    }
-    return out;
-}
-
-vgre::VGREResult GraphManager::serializeGraph(GraphId id, std::string &outJson) const {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto it = graphs_.find(id);
-    if (it == graphs_.end()) {
-        return vgre::VGREResult::ERR_INVALID_VALUE;
-    }
-    const auto &g = *it->second;
-
-    std::ostringstream j;
-    j << "{\"id\":" << g.id
-      << ",\"nextNodeId\":" << g.nextNodeId
-      << ",\"nodes\":[";
-
-    for (size_t ni = 0; ni < g.nodes.size(); ++ni) {
-        const auto &n = g.nodes[ni];
-        if (ni > 0) j << ",";
-        const char *typeStr = (n.type == GraphNodeType::KERNEL)     ? "KERNEL"
-                             : (n.type == GraphNodeType::MEMCPY)     ? "MEMCPY"
-                                                                      : "CONDITIONAL";
-        j << "{\"nodeId\":" << n.nodeId
-          << ",\"type\":\"" << typeStr << "\""
-          << ",\"kernelId\":" << n.kernelId
-          << ",\"kernelName\":\"" << jsonEscape(n.kernelName) << "\""
-          << ",\"gridDim\":[" << n.gridDim.x << "," << n.gridDim.y << "," << n.gridDim.z << "]"
-          << ",\"blockDim\":[" << n.blockDim.x << "," << n.blockDim.y << "," << n.blockDim.z << "]"
-          << ",\"memcpyCount\":" << n.count
-          << ",\"memcpyKind\":" << n.kind
-          << ",\"condType\":" << static_cast<int>(n.condType)
-          << ",\"bodyGraphId\":" << n.bodyGraphId
-          << ",\"maxIterations\":" << n.maxIterations
-          << ",\"deps\":[";
-        for (size_t di = 0; di < n.deps.size(); ++di) {
-            if (di > 0) j << ",";
-            j << n.deps[di];
-        }
-        j << "]}";
-    }
-    j << "]}";
-
-    outJson = j.str();
-    VGRE_LOG_INFO("GraphManager", "Serialized graph " + std::to_string(id) +
-                  " (" + std::to_string(g.nodes.size()) + " nodes, " +
-                  std::to_string(outJson.size()) + " bytes)");
-    return vgre::VGREResult::SUCCESS;
-}
-
-// ── Graph Deserialization ──────────────────────────────────────────────────
-// Minimal JSON parser — no external dependency required.
-
 namespace {
 
-// Skip whitespace and return a reference to the next non-space char.
-static size_t skipWS(const std::string &s, size_t pos) {
-    while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' ||
-                               s[pos] == '\n' || s[pos] == '\r'))
-        ++pos;
-    return pos;
+std::string quoted(const std::string &s) {
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') (out += '\\') += c;
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else out += c;
+  }
+  return out + "\"";
 }
 
-// Expect a literal character; advance past it or return false.
-static bool expectChar(const std::string &s, size_t &pos, char c) {
-    pos = skipWS(s, pos);
-    if (pos >= s.size() || s[pos] != c) return false;
-    ++pos;
-    return true;
-}
+void write(std::ostream &j, const dim3 &d) { j << "[" << d.x << "," << d.y << "," << d.z << "]"; }
 
-// Parse a quoted JSON string; pos must point at the opening '"'.
-static bool parseString(const std::string &s, size_t &pos, std::string &out) {
-    pos = skipWS(s, pos);
-    if (pos >= s.size() || s[pos] != '"') return false;
-    ++pos;
-    out.clear();
-    while (pos < s.size() && s[pos] != '"') {
-        if (s[pos] == '\\' && pos + 1 < s.size()) {
-            ++pos;
-            switch (s[pos]) {
-                case '"':  out += '"';  break;
-                case '\\': out += '\\'; break;
-                case 'n':  out += '\n'; break;
-                case 'r':  out += '\r'; break;
-                case 't':  out += '\t'; break;
-                default:   out += s[pos]; break;
-            }
-        } else {
-            out += s[pos];
-        }
-        ++pos;
+void write(std::ostream &j, const Graph &graph) {
+  j << "{\"nodes\":[";
+  const char *comma = "";
+  for (const auto &n : graph.nodes) {
+    j << comma << "{\"id\":" << n.nodeId << ",\"type\":" << quoted(graphNodeTypeName(n.type)) << ",\"deps\":[";
+    comma = ",";
+    for (size_t i = 0; i < n.deps.size(); ++i) {
+      const GraphEdgeData e = n.edge(i);
+      j << (i ? "," : "") << "[" << n.deps[i] << "," << int(e.fromPort) << "," << int(e.toPort) << "," << int(e.type) << "]";
     }
-    if (pos >= s.size()) return false;
-    ++pos; // consume closing '"'
-    return true;
+    j << "]";
+    if (n.type == GraphNodeType::KERNEL) {
+      j << ",\"kernel\":" << quoted(n.kernelName) << ",\"grid\":";
+      write(j, n.gridDim);
+      j << ",\"block\":";
+      write(j, n.blockDim);
+      j << ",\"sharedBytes\":" << n.sharedMemBytes;
+    } else if (n.type == GraphNodeType::MEMCPY) {
+      j << ",\"bytes\":" << n.count << ",\"kind\":" << n.kind;
+    } else if (n.type == GraphNodeType::MEMSET) {
+      j << ",\"value\":" << n.memsetValue << ",\"element\":" << n.memsetElement << ",\"pitch\":" << n.memsetPitch
+        << ",\"width\":" << n.memsetWidth << ",\"height\":" << n.memsetHeight << ",\"depth\":" << n.memsetDepth
+        << ",\"slice\":" << n.memsetSlice;
+    } else if (n.type == GraphNodeType::CONDITIONAL) {
+      j << ",\"condition\":" << int(n.condType) << ",\"maxIterations\":" << n.maxIterations;
+    }
+    if (!n.bodies.empty()) {
+      j << ",\"graphs\":[";
+      for (size_t i = 0; i < n.bodies.size(); ++i) {
+        if (i) j << ",";
+        write(j, *n.bodies[i]);
+      }
+      j << "]";
+    }
+    j << "}";
+  }
+  j << "]}";
 }
 
-// Parse an integer (uint64_t); pos points at the first digit or '-'.
-static bool parseInt(const std::string &s, size_t &pos, uint64_t &out) {
-    pos = skipWS(s, pos);
-    if (pos >= s.size()) return false;
-    size_t start = pos;
-    while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
-    if (pos == start) return false;
-    out = std::stoull(s.substr(start, pos - start));
+struct Reader {
+  const std::string &s;
+  size_t at = 0;
+  int depth = 0;
+
+  bool take(char c) {
+    while (at < s.size() && std::isspace(static_cast<unsigned char>(s[at]))) ++at;
+    if (at >= s.size() || s[at] != c) return false;
+    ++at;
     return true;
-}
+  }
+  bool text(std::string &out) {
+    out.clear();
+    if (!take('"')) return false;
+    for (; at < s.size() && s[at] != '"'; ++at) {
+      if (s[at] != '\\') { out += s[at]; continue; }
+      if (++at >= s.size()) return false;
+      out += s[at] == 'n' ? '\n' : s[at] == 'r' ? '\r' : s[at] == 't' ? '\t' : s[at];
+    }
+    return at < s.size() && s[at++] == '"';
+  }
+  template <typename T> bool number(T &out) {
+    while (at < s.size() && std::isspace(static_cast<unsigned char>(s[at]))) ++at;
+    if (at >= s.size() || !std::isdigit(static_cast<unsigned char>(s[at]))) return false;
+    char *end = nullptr;
+    out = static_cast<T>(std::strtoull(s.c_str() + at, &end, 10));
+    at = static_cast<size_t>(end - s.c_str());
+    return true;
+  }
+  // '[' items ']' and '{' "key": items '}'
+  template <typename F> bool list(F item) {
+    if (!take('[')) return false;
+    if (take(']')) return true;
+    do if (!item()) return false; while (take(','));
+    return take(']');
+  }
+  template <typename F> bool object(F field) {
+    if (!take('{')) return false;
+    if (take('}')) return true;
+    do {
+      std::string key;
+      if (!text(key) || !take(':') || !field(key)) return false;
+    } while (take(','));
+    return take('}');
+  }
+  bool dims(dim3 &d) {
+    return take('[') && number(d.x) && take(',') && number(d.y) && take(',') && number(d.z) && take(']');
+  }
+
+  bool node(GraphNode &n) {
+    return object([&](const std::string &key) {
+      if (key == "id") return number(n.nodeId);
+      if (key == "type") {
+        std::string name;
+        if (!text(name)) return false;
+        for (int t = 0; t <= static_cast<int>(GraphNodeType::BATCH_MEM_OP); ++t)
+          if (name == graphNodeTypeName(static_cast<GraphNodeType>(t))) {
+            n.type = static_cast<GraphNodeType>(t);
+            return true;
+          }
+        return false;
+      }
+      if (key == "deps")
+        return list([&] {
+          uint64_t dep = 0;
+          GraphEdgeData e;
+          if (!(take('[') && number(dep) && take(',') && number(e.fromPort) && take(',') && number(e.toPort) && take(',') &&
+                number(e.type) && take(']')))
+            return false;
+          n.deps.push_back(dep);
+          n.edges.push_back(e);
+          return true;
+        });
+      if (key == "kernel") return text(n.kernelName);
+      if (key == "grid") return dims(n.gridDim);
+      if (key == "block") return dims(n.blockDim);
+      if (key == "sharedBytes") return number(n.sharedMemBytes);
+      if (key == "bytes") return number(n.count);
+      if (key == "kind") return number(n.kind);
+      if (key == "value") return number(n.memsetValue);
+      if (key == "element") return number(n.memsetElement);
+      if (key == "pitch") return number(n.memsetPitch);
+      if (key == "width") return number(n.memsetWidth);
+      if (key == "height") return number(n.memsetHeight);
+      if (key == "depth") return number(n.memsetDepth);
+      if (key == "slice") return number(n.memsetSlice);
+      if (key == "maxIterations") return number(n.maxIterations);
+      if (key == "condition") {
+        int type = 0;
+        if (!number(type) || type > 2) return false;
+        n.condType = static_cast<GraphCondType>(type);
+        return true;
+      }
+      if (key == "graphs")
+        return list([&] {
+          n.bodies.push_back(std::make_shared<Graph>());
+          return graph(*n.bodies.back());
+        });
+      return false;
+    });
+  }
+
+  bool graph(Graph &g) {
+    if (++depth > 64) return false;
+    const bool ok = object([&](const std::string &key) {
+      return key == "nodes" && list([&] {
+        g.nodes.emplace_back();
+        return node(g.nodes.back());
+      });
+    });
+    --depth;
+    if (!ok) return false;
+    g.reindex();
+    if (g.nodeIndex.size() != g.nodes.size()) return false;
+    for (const auto &n : g.nodes)
+      for (uint64_t dep : n.deps)
+        if (!g.find(dep)) return false;
+    return true;
+  }
+};
 
 } // namespace
 
-vgre::VGREResult GraphManager::deserializeGraph(const std::string &json, GraphId &outId) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-
-    size_t p = 0;
-    if (!expectChar(json, p, '{')) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-    auto newGraph = std::make_shared<Graph>();
-    newGraph->id = nextGraphId_++;
-
-    // Parse top-level fields until we hit the nodes array.
-    while (p < json.size() && json[p] != '}') {
-        std::string key;
-        if (!parseString(json, p, key)) return vgre::VGREResult::ERR_INVALID_VALUE;
-        if (!expectChar(json, p, ':'))  return vgre::VGREResult::ERR_INVALID_VALUE;
-
-        if (key == "nextNodeId") {
-            uint64_t v = 0;
-            if (!parseInt(json, p, v)) return vgre::VGREResult::ERR_INVALID_VALUE;
-            newGraph->nextNodeId = v;
-        } else if (key == "id") {
-            uint64_t v = 0; parseInt(json, p, v); // original id — ignored, we assign a new one
-        } else if (key == "nodes") {
-            // Parse array of node objects
-            if (!expectChar(json, p, '[')) return vgre::VGREResult::ERR_INVALID_VALUE;
-            p = skipWS(json, p);
-            while (p < json.size() && json[p] != ']') {
-                if (!expectChar(json, p, '{')) return vgre::VGREResult::ERR_INVALID_VALUE;
-
-                GraphNode node;
-                while (p < json.size() && json[p] != '}') {
-                    std::string nk;
-                    if (!parseString(json, p, nk)) return vgre::VGREResult::ERR_INVALID_VALUE;
-                    if (!expectChar(json, p, ':'))  return vgre::VGREResult::ERR_INVALID_VALUE;
-
-                    if (nk == "nodeId") {
-                        uint64_t v = 0; parseInt(json, p, v); node.nodeId = v;
-                    } else if (nk == "type") {
-                        std::string tv; parseString(json, p, tv);
-                        if (tv == "KERNEL") node.type = GraphNodeType::KERNEL;
-                        else if (tv == "CONDITIONAL") node.type = GraphNodeType::CONDITIONAL;
-                        else node.type = GraphNodeType::MEMCPY;
-                    } else if (nk == "kernelId") {
-                        uint64_t v = 0; parseInt(json, p, v); node.kernelId = static_cast<KernelId>(v);
-                    } else if (nk == "kernelName") {
-                        parseString(json, p, node.kernelName);
-                    } else if (nk == "gridDim" || nk == "blockDim") {
-                        // parse [x,y,z]
-                        if (!expectChar(json, p, '[')) return vgre::VGREResult::ERR_INVALID_VALUE;
-                        uint64_t x = 0, y = 0, z = 0;
-                        parseInt(json, p, x); expectChar(json, p, ',');
-                        parseInt(json, p, y); expectChar(json, p, ',');
-                        parseInt(json, p, z); expectChar(json, p, ']');
-                        if (nk == "gridDim")  node.gridDim  = {static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z)};
-                        else                   node.blockDim = {static_cast<uint32_t>(x), static_cast<uint32_t>(y), static_cast<uint32_t>(z)};
-                    } else if (nk == "memcpyCount") {
-                        uint64_t v = 0; parseInt(json, p, v); node.count = static_cast<size_t>(v);
-                    } else if (nk == "memcpyKind") {
-                        uint64_t v = 0; parseInt(json, p, v); node.kind = static_cast<int>(v);
-                    } else if (nk == "condType") {
-                        uint64_t v = 0; parseInt(json, p, v);
-                        if (v == 1) node.condType = GraphCondType::WHILE;
-                        else if (v == 2) node.condType = GraphCondType::SWITCH;
-                        else node.condType = GraphCondType::IF;
-                    } else if (nk == "bodyGraphId") {
-                        uint64_t v = 0; parseInt(json, p, v); node.bodyGraphId = static_cast<GraphId>(v);
-                    } else if (nk == "maxIterations") {
-                        uint64_t v = 0; parseInt(json, p, v); node.maxIterations = static_cast<unsigned int>(v);
-                    } else if (nk == "deps") {
-                        if (!expectChar(json, p, '[')) return vgre::VGREResult::ERR_INVALID_VALUE;
-                        p = skipWS(json, p);
-                        while (p < json.size() && json[p] != ']') {
-                            uint64_t dep = 0;
-                            if (!parseInt(json, p, dep)) return vgre::VGREResult::ERR_INVALID_VALUE;
-                            node.deps.push_back(dep);
-                            p = skipWS(json, p);
-                            if (p < json.size() && json[p] == ',') ++p;
-                        }
-                        expectChar(json, p, ']');
-                    } else {
-                        // Unknown field — skip a simple value (string or number)
-                        p = skipWS(json, p);
-                        if (p < json.size() && json[p] == '"') {
-                            std::string tmp; parseString(json, p, tmp);
-                        } else {
-                            while (p < json.size() && json[p] != ',' && json[p] != '}') ++p;
-                        }
-                    }
-
-                    p = skipWS(json, p);
-                    if (p < json.size() && json[p] == ',') ++p;
-                    p = skipWS(json, p);
-                }
-                if (!expectChar(json, p, '}')) return vgre::VGREResult::ERR_INVALID_VALUE;
-                newGraph->nodes.push_back(std::move(node));
-                p = skipWS(json, p);
-                if (p < json.size() && json[p] == ',') ++p;
-                p = skipWS(json, p);
-            }
-            expectChar(json, p, ']');
-        } else {
-            // Unknown top-level key — skip value
-            p = skipWS(json, p);
-            if (p < json.size() && json[p] == '"') {
-                std::string tmp; parseString(json, p, tmp);
-            } else {
-                while (p < json.size() && json[p] != ',' && json[p] != '}') ++p;
-            }
-        }
-
-        p = skipWS(json, p);
-        if (p < json.size() && json[p] == ',') ++p;
-        p = skipWS(json, p);
-    }
-
-    graphs_[newGraph->id] = newGraph;
-    outId = newGraph->id;
-
-    VGRE_LOG_INFO("GraphManager", "Deserialized graph -> id=" + std::to_string(outId) +
-                  " (" + std::to_string(newGraph->nodes.size()) + " nodes)");
-    return vgre::VGREResult::SUCCESS;
+VGREResult GraphManager::serializeGraph(GraphId id, std::string &outJson) const {
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const GraphPtr graph = graphOf(id);
+  if (!graph) return VGREResult::ERR_INVALID_VALUE;
+  std::ostringstream json;
+  write(json, *graph);
+  outJson = json.str();
+  return VGREResult::SUCCESS;
 }
 
+VGREResult GraphManager::deserializeGraph(const std::string &json, GraphId &outId) {
+  Graph read;
+  if (!Reader{json}.graph(read)) return VGREResult::ERR_INVALID_VALUE;
+  std::lock_guard<std::recursive_mutex> lock(mutex_);
+  const GraphPtr graph = copyGraph(read, true);   // with ids of this process
+  graph->clonedFrom = 0;
+  graph->cloneOf.clear();
+  enter(graph);
+  outId = graph->id;
+  return VGREResult::SUCCESS;
+}
 
 } // namespace core
 } // namespace vgre

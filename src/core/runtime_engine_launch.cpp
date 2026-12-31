@@ -43,37 +43,34 @@ VGREResult RuntimeEngine::ensureKernelCompiled(KernelId id) {
   if (!initialized_) return VGREResult::ERR_NOT_INITIALIZED;
 
   if (kernelCache_.count(id)) return VGREResult::SUCCESS; // already compiled
+  KernelIR *ir = nullptr;
+  CompiledKernelFn fn;
+  return resolveKernel(id, ir, fn);
+}
 
-  auto pendIt = pendingKernels_.find(id);
-  if (pendIt == pendingKernels_.end()) {
-    return kernelIRCache_.count(id) ? VGREResult::ERR_COMPILATION
-                                    : VGREResult::ERR_INVALID_KERNEL;
+VGREResult RuntimeEngine::resolveKernel(KernelId id, KernelIR *&ir, CompiledKernelFn &fn) {
+  const auto known = kernelIRCache_.find(id);
+  if (known == kernelIRCache_.end()) return VGREResult::ERR_INVALID_KERNEL;
+  ir = &known->second;
+  const auto compiled = kernelCache_.find(id);
+  if (compiled != kernelCache_.end()) {
+    fn = compiled->second;
+    return VGREResult::SUCCESS;
   }
-
-  VGRE_LOG_INFO("RuntimeEngine",
-                "Pre-compiling kernel ID=" + std::to_string(id) +
-                    " before cluster dispatch (cold JIT)");
-  JITResult jres = pendIt->second.get();
-  if (!jres.fn) {
-    VGRE_LOG_ERROR("RuntimeEngine",
-                   "JIT pre-compilation failed for kernel ID=" +
-                       std::to_string(id));
+  const auto pending = pendingKernels_.find(id);
+  if (pending == pendingKernels_.end()) return VGREResult::ERR_INVALID_KERNEL;
+  const JITResult jit = pending->second.get();   // waits for the compiler
+  if (!jit.fn) {
+    VGRE_LOG_ERROR("RuntimeEngine", "Compiling kernel '" + ir->name + "' failed");
     return VGREResult::ERR_COMPILATION;
   }
-
-  auto irIt = kernelIRCache_.find(id);
-  if (irIt != kernelIRCache_.end()) {
-    irIt->second.sharedMemSize             = jres.sharedMemSize;
-    irIt->second.argSizes                  = jres.argSizes;
-    irIt->second.estimatedInstructionCount = jres.estimatedInstructionCount;
-    irIt->second.staticFlopCount           = jres.staticFlopCount;
-  }
-  kernelCache_[id]            = jres.fn;
-  kernelFnAddrMap_[jres.fn.get()] = id;
+  ir->sharedMemSize = jit.sharedMemSize;
+  ir->argSizes = jit.argSizes;
+  ir->estimatedInstructionCount = jit.estimatedInstructionCount;
+  ir->staticFlopCount = jit.staticFlopCount;
+  fn = kernelCache_[id] = jit.fn;
+  kernelFnAddrMap_[fn.get()] = id;
   pendingKernels_.erase(id);
-
-  VGRE_LOG_INFO("RuntimeEngine",
-                "Kernel ID=" + std::to_string(id) + " pre-compiled OK");
   return VGREResult::SUCCESS;
 }
 
@@ -92,17 +89,18 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
 
   vgre::common::MetricsRegistry::instance().addKernelLaunch();  // /metrics counter
 
+  if (auto [result, captured] = captureKernel(id, gridDim, blockDim, args, sharedMem, stream);
+      captured || result != VGREResult::SUCCESS)
+    return result;
+
   // Backend kernels (every kernel without LLVM; raw-PTX kernels always) run on
-  // the from-scratch backends (whole-grid launch). Graph-captured launches fall
-  // through to the capture-recording path below.
+  // the from-scratch backends (whole-grid launch).
   {
     std::shared_ptr<BackendKernel> bk;
     {
       std::lock_guard<std::recursive_mutex> lock(mutex_);
-      if (captureState_.find(stream) == captureState_.end()) {
-        auto it = backendKernels_.find(id);
-        if (it != backendKernels_.end()) bk = it->second;
-      }
+      auto it = backendKernels_.find(id);
+      if (it != backendKernels_.end()) bk = it->second;
     }
     if (bk) {
       std::string backendKernelName;
@@ -115,7 +113,7 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
                                  backendKernelName, true, stream);
     }
   }
-  // Everything below runs (or records) the kernel on the host: GPU-resident data first.
+  // Everything below runs the kernel on the host: GPU-resident data first.
   VGRE_HOST_ACCESS();
 
   CompiledKernelFn fn;
@@ -141,112 +139,13 @@ VGREResult RuntimeEngine::launchKernel(KernelId id, const dim3 &gridDim,
                                        "," + std::to_string(blockDim.y) + "," +
                                        std::to_string(blockDim.z) + ")");
 
-    // Check for active capture
-    auto captureIt = captureState_.find(stream);
-    if (captureIt != captureState_.end()) {
-    VGRE_LOG_DEBUG("RuntimeEngine", "Capturing kernel launch " +
-                                          std::to_string(id) + " on stream " +
-                                          std::to_string(stream));
-
-      // Zero-Simulation Enhancement: Track last node ID for implicit stream dependencies
-      std::vector<uint64_t> deps;
-      auto seedIt = captureSeedDeps_.find(stream);
-      if (seedIt != captureSeedDeps_.end() && !seedIt->second.empty()) {
-        deps = seedIt->second;
-        seedIt->second.clear(); // consume frontier on first captured node
-      } else {
-        auto lastNodeIt = lastCapturedNodeId_.find(stream);
-        if (lastNodeIt != lastCapturedNodeId_.end() && lastNodeIt->second != 0) {
-          deps.push_back(lastNodeIt->second);
-        }
-      }
-
-      uint64_t newNodeId = 0;
-      g_capture_stream_id = stream;  // propagate stream into GraphNode::streamId
-      auto res = graphManager_->addKernelNodeWithDepsOut(captureIt->second, id,
-                                          irIt->second.name, gridDim, blockDim,
-                                          args, irIt->second.argTypes, deps, newNodeId);
-      g_capture_stream_id = 0;
-
-      if (res == VGREResult::SUCCESS) {
-          lastCapturedNodeId_[stream] = newNodeId;
-      }
-      return res;
-    }
-
-    // Resolve compiled function (Check cache first, then pending JIT futures)
-    auto cacheIt = kernelCache_.find(id);
-    if (cacheIt != kernelCache_.end()) {
-        fn = cacheIt->second;
-    } else {
-        auto pendIt = pendingKernels_.find(id);
-        if (pendIt != pendingKernels_.end()) {
-            VGRE_LOG_INFO("RuntimeEngine", "Resolving asynchronous JIT future for kernel: " + irIt->second.name);
-            vgre::JITResult jres = pendIt->second.get(); // Synchronize with pipelined JIT task
-            fn = jres.fn;
-            if (!fn) {
-                VGRE_LOG_ERROR("RuntimeEngine", "Asynchronous JIT failed for kernel: " + irIt->second.name);
-                return VGREResult::ERR_COMPILATION;
-            }
-            // Propagate authoritative metadata from JIT pipeline back into cache
-            irIt->second.sharedMemSize = jres.sharedMemSize;
-            irIt->second.argSizes = jres.argSizes;
-            irIt->second.estimatedInstructionCount = jres.estimatedInstructionCount;
-            irIt->second.staticFlopCount = jres.staticFlopCount;
-
-            kernelCache_[id] = fn;
-            kernelFnAddrMap_[fn.get()] = id;
-            pendingKernels_.erase(id);
-        } else {
-            return VGREResult::ERR_INVALID_KERNEL;
-        }
-    }
-
-    // Deep copy the arguments because Python/caller might drop them before
-    // thread executes.
-    size_t numArgs = irIt->second.argTypes.size();
-    argValues = std::make_shared<std::vector<std::vector<uint8_t>>>(numArgs);
-    safeArgs = std::make_shared<std::vector<void *>>(numArgs);
-
-    for (size_t i = 0; i < numArgs; ++i) {
-      size_t argSize = 0;
-      if (i < irIt->second.argSizes.size() && irIt->second.argSizes[i] > 0) {
-        argSize = irIt->second.argSizes[i];
-      } else {
-        // Authoritative fallback based on type
-        switch (irIt->second.argTypes[i]) {
-          case ArgType::POINTER:
-          case ArgType::INT64:
-          case ArgType::UINT64:
-          case ArgType::FLOAT64:
-            argSize = 8;
-            break;
-          case ArgType::INT32:
-          case ArgType::UINT32:
-          case ArgType::FLOAT32:
-            argSize = 4;
-            break;
-          case ArgType::STRUCT:
-            VGRE_LOG_ERROR("RuntimeEngine", "Missing size for structural argument at index " + std::to_string(i));
-            return VGREResult::ERR_INVALID_VALUE;
-          default:
-            argSize = 8;
-            break;
-        }
-      }
-
-      (*argValues)[i].resize(argSize);
-      if (args && args[i]) {
-        ::memcpy((*argValues)[i].data(), args[i], argSize);
-        if (irIt->second.argTypes[i] == ArgType::POINTER) {
-            void* ptrValue = *(void**)(*argValues)[i].data();
-            VGRE_LOG_DEBUG("RuntimeEngine", "Arg[" + std::to_string(i) + "] Type=POINTER Value=" + std::to_string((uintptr_t)ptrValue));
-        }
-      } else {
-        ::memset((*argValues)[i].data(), 0, argSize);
-      }
-      (*safeArgs)[i] = (*argValues)[i].data();
-    }
+    KernelIR *ir = nullptr;
+    if (auto r = resolveKernel(id, ir, fn); r != VGREResult::SUCCESS) return r;
+    // The caller may drop its arguments before the stream gets to the kernel.
+    argValues = std::make_shared<std::vector<std::vector<uint8_t>>>();
+    if (auto r = copyKernelArgs(*ir, args, true, *argValues); r != VGREResult::SUCCESS) return r;
+    safeArgs = std::make_shared<std::vector<void *>>();
+    for (auto &value : *argValues) safeArgs->push_back(value.data());
   }
   // mutex_ released here — allows concurrent launches from different streams
 
@@ -611,88 +510,21 @@ VGREResult RuntimeEngine::launchCooperativeKernelMultiDevice(
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (!initialized_) return VGREResult::ERR_NOT_INITIALIZED;
 
-    auto irIt = kernelIRCache_.find(id);
-    if (irIt == kernelIRCache_.end()) return VGREResult::ERR_INVALID_KERNEL;
-
-    // Drain async JIT future if present.
-    auto cacheIt = kernelCache_.find(id);
-    if (cacheIt == kernelCache_.end()) {
-      auto pendIt = pendingKernels_.find(id);
-      if (pendIt == pendingKernels_.end()) return VGREResult::ERR_INVALID_KERNEL;
-      JITResult jres = pendIt->second.get();
-      if (!jres.fn) {
-        VGRE_LOG_ERROR("RuntimeEngine",
-                       "JIT failed for multi-device launch of kernel: " + p.name);
-        return VGREResult::ERR_COMPILATION;
-      }
-      irIt->second.sharedMemSize             = jres.sharedMemSize;
-      irIt->second.argSizes                  = jres.argSizes;
-      irIt->second.estimatedInstructionCount = jres.estimatedInstructionCount;
-      irIt->second.staticFlopCount           = jres.staticFlopCount;
-      kernelCache_[id] = jres.fn;
-      kernelFnAddrMap_[jres.fn.get()] = id;
-      pendingKernels_.erase(id);
-      cacheIt = kernelCache_.find(id);
-    }
-
-    ready[i].fn        = cacheIt->second;
+    KernelIR *ir = nullptr;
+    if (auto r = resolveKernel(id, ir, ready[i].fn); r != VGREResult::SUCCESS) return r;
     ready[i].gridDim   = p.gridDim;
     ready[i].blockDim  = p.blockDim;
     ready[i].sharedMem = p.sharedMem;
     ready[i].stream    = p.stream;
 
-    // Flop estimate for telemetry — mirrors the logic in launchKernel.
-    {
-      const auto &ir = irIt->second;
-      if (ir.staticFlopCount > 0) {
-        ready[i].flopsPerBlock = ready[i].blockDim.total() * ir.staticFlopCount;
-      } else if (!ir.flopCountVerified && ir.estimatedInstructionCount > 0) {
-        double fpi = advanced::AdaptiveExecutionEngine::instance().getFlopPerInstruction();
-        uint64_t flopEst = (fpi > 0.0)
-            ? std::max(uint64_t(1), static_cast<uint64_t>(ir.estimatedInstructionCount * fpi))
-            : std::max(uint64_t(1), ir.estimatedInstructionCount / 4);
-        ready[i].flopsPerBlock = ready[i].blockDim.total() * flopEst;
-      } else {
-        ready[i].flopsPerBlock = ready[i].blockDim.total(); // minimum baseline
-      }
-    }
+    ready[i].flopsPerBlock = kernelFlopsPerBlock(*ir, p.blockDim);
     ready[i].bytesPerBlock = 0;
 
-    // Deep-copy kernel arguments so each device thread owns its own copies.
-    const size_t numArgs = irIt->second.argTypes.size();
-    ready[i].argValues =
-        std::make_shared<std::vector<std::vector<uint8_t>>>(numArgs);
-    ready[i].safeArgs = std::make_shared<std::vector<void *>>(numArgs);
-
-    for (size_t j = 0; j < numArgs; ++j) {
-      size_t argSize = 0;
-      if (j < irIt->second.argSizes.size() && irIt->second.argSizes[j] > 0) {
-        argSize = irIt->second.argSizes[j];
-      } else {
-        switch (irIt->second.argTypes[j]) {
-          case ArgType::POINTER:
-          case ArgType::INT64:
-          case ArgType::UINT64:
-          case ArgType::FLOAT64: argSize = 8; break;
-          case ArgType::INT32:
-          case ArgType::UINT32:
-          case ArgType::FLOAT32: argSize = 4; break;
-          case ArgType::STRUCT:
-            VGRE_LOG_ERROR("RuntimeEngine",
-                           "STRUCT arg " + std::to_string(j) +
-                               " has unknown size in multi-device launch of " +
-                               p.name);
-            return VGREResult::ERR_INVALID_VALUE;
-          default: argSize = 8; break;
-        }
-      }
-      (*ready[i].argValues)[j].resize(argSize);
-      if (p.args && p.args[j])
-        ::memcpy((*ready[i].argValues)[j].data(), p.args[j], argSize);
-      else
-        ::memset((*ready[i].argValues)[j].data(), 0, argSize);
-      (*ready[i].safeArgs)[j] = (*ready[i].argValues)[j].data();
-    }
+    // Each device thread owns its own copies of the arguments.
+    ready[i].argValues = std::make_shared<std::vector<std::vector<uint8_t>>>();
+    if (auto r = copyKernelArgs(*ir, p.args, true, *ready[i].argValues); r != VGREResult::SUCCESS) return r;
+    ready[i].safeArgs = std::make_shared<std::vector<void *>>();
+    for (auto &value : *ready[i].argValues) ready[i].safeArgs->push_back(value.data());
   }
 
   // ── Phase 2: Concurrent execution ────────────────────────────────────────
@@ -757,7 +589,6 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
                                                    const dim3 &clusterDim) {
   stream = resolveStream(stream);
   (void)gridOffset;
-  VGRE_HOST_ACCESS();   // cooperative and clustered kernels run on the host
   if (gridDim.x == 0 || blockDim.x == 0)
     return VGREResult::ERR_INVALID_VALUE;
   if ((gridDim.y == 0 && gridDim.z != 0) ||
@@ -770,9 +601,16 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
                 std::to_string(gridDim.total()) + " blocks, blockDim=" +
                 std::to_string(blockDim.total()) + " threads)");
 
+  if (auto [result, captured] = captureKernel(id, gridDim, blockDim, args, sharedMem, stream, true, clusterDim);
+      captured || result != VGREResult::SUCCESS)
+    return result;
+  VGRE_HOST_ACCESS();   // cooperative and clustered kernels run on the host
+
   CompiledKernelFn fn;
   std::shared_ptr<std::vector<std::vector<uint8_t>>> argValues;
   std::shared_ptr<std::vector<void *>> safeArgs;
+  uint64_t flopsPerBlock = 0;
+  const uint64_t bytesPerBlock = 0;
 
   // Critical section: lookup kernel and prepare arguments (same as regular launch)
   {
@@ -785,104 +623,13 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
       return VGREResult::ERR_INVALID_KERNEL;
     }
 
-    // Check for active capture (cooperative kernels can be captured)
-    auto captureIt = captureState_.find(stream);
-    if (captureIt != captureState_.end()) {
-      VGRE_LOG_DEBUG("RuntimeEngine", "Capturing cooperative kernel launch " +
-                                            std::to_string(id) + " on stream " +
-                                            std::to_string(stream));
-
-      std::vector<uint64_t> deps;
-      auto seedIt = captureSeedDeps_.find(stream);
-      if (seedIt != captureSeedDeps_.end() && !seedIt->second.empty()) {
-        deps = seedIt->second;
-        seedIt->second.clear();
-      } else {
-        auto lastNodeIt = lastCapturedNodeId_.find(stream);
-        if (lastNodeIt != lastCapturedNodeId_.end() && lastNodeIt->second != 0) {
-          deps.push_back(lastNodeIt->second);
-        }
-      }
-
-      uint64_t newNodeId = 0;
-      g_capture_stream_id = stream;  // propagate stream into GraphNode::streamId
-      auto res = graphManager_->addKernelNodeWithDepsOut(captureIt->second, id,
-                                          irIt->second.name, gridDim, blockDim,
-                                          args, irIt->second.argTypes, deps, newNodeId);
-      g_capture_stream_id = 0;
-
-      if (res == VGREResult::SUCCESS) {
-          lastCapturedNodeId_[stream] = newNodeId;
-      }
-      return res;
-    }
-
-    // Resolve compiled function
-    auto cacheIt = kernelCache_.find(id);
-    if (cacheIt != kernelCache_.end()) {
-        fn = cacheIt->second;
-    } else {
-        auto pendIt = pendingKernels_.find(id);
-        if (pendIt != pendingKernels_.end()) {
-            VGRE_LOG_INFO("RuntimeEngine", "Resolving asynchronous JIT future for cooperative kernel: " + irIt->second.name);
-            vgre::JITResult jres = pendIt->second.get();
-            fn = jres.fn;
-            if (!fn) {
-                VGRE_LOG_ERROR("RuntimeEngine", "Asynchronous JIT failed for cooperative kernel: " + irIt->second.name);
-                return VGREResult::ERR_COMPILATION;
-            }
-            irIt->second.sharedMemSize = jres.sharedMemSize;
-            irIt->second.argSizes = jres.argSizes;
-            irIt->second.estimatedInstructionCount = jres.estimatedInstructionCount;
-            irIt->second.staticFlopCount = jres.staticFlopCount;
-
-            kernelCache_[id] = fn;
-            kernelFnAddrMap_[fn.get()] = id;
-            pendingKernels_.erase(id);
-        } else {
-            return VGREResult::ERR_INVALID_KERNEL;
-        }
-    }
-
-    // Deep copy arguments
-    size_t numArgs = irIt->second.argTypes.size();
-    argValues = std::make_shared<std::vector<std::vector<uint8_t>>>(numArgs);
-    safeArgs = std::make_shared<std::vector<void *>>(numArgs);
-
-    for (size_t i = 0; i < numArgs; ++i) {
-      size_t argSize = 0;
-      if (i < irIt->second.argSizes.size() && irIt->second.argSizes[i] > 0) {
-        argSize = irIt->second.argSizes[i];
-      } else {
-        switch (irIt->second.argTypes[i]) {
-          case ArgType::POINTER:
-          case ArgType::INT64:
-          case ArgType::UINT64:
-          case ArgType::FLOAT64:
-            argSize = 8;
-            break;
-          case ArgType::INT32:
-          case ArgType::UINT32:
-          case ArgType::FLOAT32:
-            argSize = 4;
-            break;
-          case ArgType::STRUCT:
-            VGRE_LOG_ERROR("RuntimeEngine", "Missing size for structural argument at index " + std::to_string(i));
-            return VGREResult::ERR_INVALID_VALUE;
-          default:
-            argSize = 8;
-            break;
-        }
-      }
-
-      (*argValues)[i].resize(argSize);
-      if (args && args[i]) {
-        ::memcpy((*argValues)[i].data(), args[i], argSize);
-      } else {
-        ::memset((*argValues)[i].data(), 0, argSize);
-      }
-      (*safeArgs)[i] = (*argValues)[i].data();
-    }
+    KernelIR *ir = nullptr;
+    if (auto r = resolveKernel(id, ir, fn); r != VGREResult::SUCCESS) return r;
+    argValues = std::make_shared<std::vector<std::vector<uint8_t>>>();
+    if (auto r = copyKernelArgs(*ir, args, true, *argValues); r != VGREResult::SUCCESS) return r;
+    safeArgs = std::make_shared<std::vector<void *>>();
+    for (auto &value : *argValues) safeArgs->push_back(value.data());
+    flopsPerBlock = kernelFlopsPerBlock(*ir, blockDim);
   }
 
   // Cooperative execution: all blocks run in separate threads with a shared
@@ -890,27 +637,6 @@ VGREResult RuntimeEngine::launchCooperativeKernel(KernelId id,
   VGRE_LOG_INFO("RuntimeEngine",
                 "Cooperative kernel launch: dispatching via executeCooperative "
                 "(grid-wide barriers enabled via vgre_jit_syncgrid)");
-
-  uint64_t flopsPerBlock = 0;
-  uint64_t bytesPerBlock = 0;
-  {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    auto irIt = kernelIRCache_.find(id);
-    if (irIt != kernelIRCache_.end()) {
-        const auto &ir = irIt->second;
-        if (ir.staticFlopCount > 0) {
-            flopsPerBlock = blockDim.total() * ir.staticFlopCount;
-        } else if (!ir.flopCountVerified && ir.estimatedInstructionCount > 0) {
-            double fpi = advanced::AdaptiveExecutionEngine::instance().getFlopPerInstruction();
-            uint64_t flopEst = (fpi > 0.0)
-                ? std::max(uint64_t(1), static_cast<uint64_t>(ir.estimatedInstructionCount * fpi))
-                : std::max(uint64_t(1), ir.estimatedInstructionCount / 4);
-            flopsPerBlock = blockDim.total() * flopEst;
-        } else {
-            flopsPerBlock = blockDim.total(); // minimum baseline
-        }
-    }
-  }
 
   // Thread-block clusters (P3-6): tile the grid into clusters whose CTAs run
   // concurrently with a shared cluster barrier + Distributed Shared Memory.
