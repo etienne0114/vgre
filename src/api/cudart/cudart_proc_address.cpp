@@ -31,27 +31,48 @@ enum cudaDriverEntryPointQueryResult {
 };
 
 using cudaError_t = vgre::api::cudaError_t;
+using vgre::api::recordError;
 static constexpr cudaError_t cudaSuccess            = vgre::api::cudaSuccess;
 static constexpr cudaError_t cudaErrorSymbolNotFound = static_cast<cudaError_t>(500);
 
-// Resolve a symbol from the currently-loaded VGRE library.
+// The symbol of the library this code is in, which may not be the one a global search finds first
+// (or be loaded where a global search does not look).
 static void* vgre_resolve_symbol(const char* symbol) {
 #if defined(_WIN32)
-    HMODULE self = GetModuleHandleA(NULL);
-    if (!self) self = GetModuleHandleA("vgre_cudart.dll");
-    void* p = self ? reinterpret_cast<void*>(GetProcAddress(self, symbol)) : nullptr;
-    if (!p) {
-        // Also try the driver library name
-        HMODULE drv = GetModuleHandleA("nvcuda.dll");
-        if (!drv) drv = GetModuleHandleA("vgre_cudart.dll");
-        if (drv) p = reinterpret_cast<void*>(GetProcAddress(drv, symbol));
-    }
-    return p;
+    HMODULE self = nullptr;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCSTR>(&vgre_resolve_symbol), &self);
+    return self ? reinterpret_cast<void*>(GetProcAddress(self, symbol)) : nullptr;
 #else
-    // RTLD_DEFAULT searches all loaded shared objects in link order.
-    void* p = dlsym(RTLD_DEFAULT, symbol);
-    return p;
+    static void* const self = [] {
+        Dl_info info{};
+        return dladdr(reinterpret_cast<void*>(&vgre_resolve_symbol), &info) && info.dli_fname
+                   ? dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD) : nullptr;
+    }();
+    void* p = self ? dlsym(self, symbol) : nullptr;
+    return p ? p : dlsym(RTLD_DEFAULT, symbol);
 #endif
+}
+
+// cuda.h names some calls by macro: a program that asks for "cuMemAlloc" means the one its header
+// calls cuMemAlloc_v2. The unsuffixed names are exported with the same signature, except these.
+static void* resolveDriver(const char* symbol, int cudaVersion) {
+    static const struct { const char* name; int since; const char* versioned; } kRenamed[] = {
+        {"cuCtxCreate", 13000, "cuCtxCreate_v4"},
+        {"cuGetProcAddress", 12000, "cuGetProcAddress_v2"},
+    };
+    for (const auto& r : kRenamed)
+        if (cudaVersion >= r.since && !std::strcmp(symbol, r.name)) return vgre_resolve_symbol(r.versioned);
+    return vgre_resolve_symbol(symbol);
+}
+
+static cudaError_t driverEntryPoint(const char* symbol, void** pfn, int cudaVersion, unsigned long long flags,
+                                    cudaDriverEntryPointQueryResult* status) {
+    if (!symbol || !pfn || flags > 2) return vgre::api::cudaErrorInvalidValue;
+    *pfn = resolveDriver(symbol, cudaVersion);
+    if (status) *status = *pfn ? cudaDriverEntryPointSuccess : cudaDriverEntryPointSymbolNotFound;
+    // with `status` the call says there how it went
+    return *pfn || status ? cudaSuccess : cudaErrorSymbolNotFound;
 }
 
 extern "C" {
@@ -64,7 +85,7 @@ cudaError_t cudaGetProcAddress(const char* symbol,
                                 cudaDriverEntryPointQueryResult* driverStatus) {
     (void)cudaVersion;
     (void)flags;
-    if (!symbol || !pfn) return static_cast<cudaError_t>(1 /*cudaErrorInvalidValue*/);
+    if (!symbol || !pfn) return recordError(static_cast<cudaError_t>(1 /*cudaErrorInvalidValue*/));
 
     *pfn = vgre_resolve_symbol(symbol);
 
@@ -72,50 +93,30 @@ cudaError_t cudaGetProcAddress(const char* symbol,
         VGRE_LOG_WARN("cudaGetProcAddress",
             std::string("Symbol not found: ") + symbol);
         if (driverStatus) *driverStatus = cudaDriverEntryPointSymbolNotFound;
-        return cudaErrorSymbolNotFound;
+        return recordError(cudaErrorSymbolNotFound);
     }
     if (driverStatus) *driverStatus = cudaDriverEntryPointSuccess;
     return cudaSuccess;
 }
 
-// ── cuGetProcAddress (CUDA Driver API, 12.4+) ─────────────────────────────────
-// Same mechanics; returns CUresult (int).
-int cuGetProcAddress(const char* symbol,
-                      void** pfn,
-                      int    cudaVersion,
-                      uint64_t flags) {
-    (void)cudaVersion;
-    (void)flags;
-    if (!symbol || !pfn) return 1; // CUDA_ERROR_INVALID_VALUE
-
-    *pfn = vgre_resolve_symbol(symbol);
-
-    if (!*pfn) {
-        VGRE_LOG_WARN("cuGetProcAddress",
-            std::string("Symbol not found: ") + symbol);
-        return 500; // CUDA_ERROR_NOT_FOUND (approx)
-    }
-    return 0; // CUDA_SUCCESS
+cudaError_t cudaGetDriverEntryPointByVersion(const char* symbol, void** funcPtr, unsigned int cudaVersion,
+                                             unsigned long long flags, cudaDriverEntryPointQueryResult* driverStatus) {
+    return recordError(driverEntryPoint(symbol, funcPtr, static_cast<int>(cudaVersion), flags, driverStatus));
 }
 
-// ── cuGetProcAddress_v2 (CUDA 12.4 extended form with status out-param) ────────
-int cuGetProcAddress_v2(const char* symbol,
-                         void** pfn,
-                         int    cudaVersion,
-                         uint64_t flags,
-                         int* driverStatus) {
-    (void)cudaVersion;
-    (void)flags;
-    if (!symbol || !pfn) return 1;
+cudaError_t cudaGetDriverEntryPoint(const char* symbol, void** funcPtr, unsigned long long flags,
+                                    cudaDriverEntryPointQueryResult* driverStatus) {
+    return recordError(driverEntryPoint(symbol, funcPtr, 13000, flags, driverStatus));
+}
 
-    *pfn = vgre_resolve_symbol(symbol);
+// The driver's own form of the same, before and since CUDA 12.
+int cuGetProcAddress(const char* symbol, void** pfn, int cudaVersion, unsigned long long flags) {
+    return driverEntryPoint(symbol, pfn, cudaVersion, flags, nullptr);
+}
 
-    if (!*pfn) {
-        if (driverStatus) *driverStatus = 1; // symbol not found
-        return 500;
-    }
-    if (driverStatus) *driverStatus = 0; // success
-    return 0;
+int cuGetProcAddress_v2(const char* symbol, void** pfn, int cudaVersion, unsigned long long flags,
+                        cudaDriverEntryPointQueryResult* driverStatus) {
+    return driverEntryPoint(symbol, pfn, cudaVersion, flags, driverStatus);
 }
 
 } // extern "C"

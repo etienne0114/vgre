@@ -820,7 +820,7 @@ cudnnStatus_t cudnnGetTensorTransformDescriptor(cudnnTensorTransformDescriptor_t
 // ── Versions, errors, callbacks ──────────────────────────────────────────────
 size_t cudnnGetVersion(void) { return CUDNN_VERSION; }
 size_t cudnnGetMaxDeviceVersion(void) { return CUDNN_MAX_DEVICE_VERSION; }
-size_t cudnnGetCudartVersion(void) { return 12000; }
+size_t cudnnGetCudartVersion(void) { return 13000; }
 cudnnStatus_t cudnnGraphVersionCheck(void) { return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS); }   // one library holds all parts
 cudnnStatus_t cudnnOpsVersionCheck(void) { return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS); }
 cudnnStatus_t cudnnCnnVersionCheck(void) { return vgre_dnn::done(__func__, CUDNN_STATUS_SUCCESS); }

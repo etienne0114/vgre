@@ -6,6 +6,7 @@
 #include "vgre/common/logger.h"
 #include "vgre/core/memory/page_evictor.h"  // DiskBackedLRU full type (unique_ptr dtor + forget)
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/shm_manager.h"
 #include "vgre/core/virtual_gpu_device.h"
 
 #include <chrono>
@@ -909,6 +910,21 @@ static size_t systemFreeMemoryBytes() {
   return SIZE_MAX;
 }
 
+#if !defined(_WIN32)
+static size_t pageSize() {
+  static const size_t bytes = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  return bytes;
+}
+static size_t wholePages(size_t size) { return (size + pageSize() - 1) & ~(pageSize() - 1); }
+#endif
+
+static std::atomic<bool> g_sharesMemory{false};
+uint64_t MemoryManager::nextSerial() {
+  static std::atomic<uint64_t> next{1};
+  return next.fetch_add(1, std::memory_order_relaxed);
+}
+bool MemoryManager::sharesMemory() { return g_sharesMemory.load(std::memory_order_relaxed); }
+
 VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
                                    DeviceId deviceId) {
   if (size == 0)
@@ -956,7 +972,12 @@ VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
   } while (!usedMemory_.compare_exchange_weak(current, current + alignedSize,
                                               std::memory_order_acq_rel));
 
+  // Pages of its own (Windows aside), so that exportAllocation can share them and nothing else.
+#if defined(_WIN32)
   void *ptr = alignedAlloc(alignedSize, ALIGN);
+#else
+  void *ptr = alignedAlloc(wholePages(alignedSize), pageSize());
+#endif
   if (!ptr) {
     // Undo the reservation if allocation failed
     usedMemory_.fetch_sub(alignedSize, std::memory_order_relaxed);
@@ -968,11 +989,13 @@ VGREResult MemoryManager::allocate(size_t size, MemoryHandle &outHandle,
   Allocation alloc;
   alloc.ptr = ptr;
   alloc.size = alignedSize;
+  alloc.requested = size;
   alloc.alignment = ALIGN;
   alloc.inUse = true;
   alloc.isManaged = false;
   alloc.isResidentOnHost = true;
   alloc.deviceId = deviceId;
+  alloc.serial = nextSerial();
 
   {
     std::unique_lock<std::shared_mutex> lock(mutex_);
@@ -1012,6 +1035,7 @@ VGREResult MemoryManager::adopt(std::shared_ptr<void> imported, size_t size, Dev
   alloc.inUse = true;
   alloc.deviceId = deviceId;
   alloc.imported = std::move(imported);
+  alloc.serial = nextSerial();
   void *ptr = alloc.ptr;
   {
     std::unique_lock<std::shared_mutex> lock(mutex_);
@@ -1019,7 +1043,43 @@ VGREResult MemoryManager::adopt(std::shared_ptr<void> imported, size_t size, Dev
     allocRange_[static_cast<uint8_t *>(ptr)] = size;
   }
   ::vgre::core::residency::release(ptr, size);   // no GPU copy of earlier memory here survives
+  g_sharesMemory.store(true, std::memory_order_relaxed);
   return VGREResult::SUCCESS;
+}
+
+VGREResult MemoryManager::exportAllocation(const void *ptr, void *&outBase, size_t &outSize, std::string &outSegment) {
+#if defined(_WIN32)
+  (void)ptr; (void)outBase; (void)outSize; (void)outSegment;
+  return VGREResult::ERR_NOT_SUPPORTED;
+#else
+  std::unique_lock<std::shared_mutex> lock(mutex_);
+  auto *target = const_cast<uint8_t *>(static_cast<const uint8_t *>(ptr));
+  auto range = allocRange_.upper_bound(target);
+  if (range == allocRange_.begin()) return VGREResult::ERR_INVALID_VALUE;
+  --range;
+  if (target >= range->first + range->second) return VGREResult::ERR_INVALID_VALUE;
+  auto it = allocations_.find(range->first);
+  if (it == allocations_.end() || it->second.isManaged || it->second.imported) return VGREResult::ERR_INVALID_VALUE;
+  Allocation &alloc = it->second;
+  if (!alloc.exported) {
+    static std::atomic<uint64_t> next{1};
+    const std::string name = "/vgre_ipc_" + std::to_string(vgre::os::getpid()) + "_" +
+                             std::to_string(next.fetch_add(1, std::memory_order_relaxed));
+    auto segment = std::make_shared<ShmManager>();
+    if (auto r = segment->open(name, wholePages(alloc.size), true); r != VGREResult::SUCCESS)
+      return r == VGREResult::ERR_IO ? VGREResult::ERR_OUT_OF_MEMORY : r;
+    ::vgre::core::residency::hostRange(alloc.ptr, alloc.size, true);
+    ::vgre::core::residency::release(alloc.ptr, alloc.size);   // a GPU may hold the pages that go
+    memcpy(segment->getBasePtr(), alloc.ptr, alloc.size);
+    if (auto r = segment->mapOver(alloc.ptr); r != VGREResult::SUCCESS) return r;
+    alloc.exported = std::move(segment);
+    g_sharesMemory.store(true, std::memory_order_relaxed);
+  }
+  outBase = alloc.ptr;
+  outSize = alloc.size;
+  outSegment = alloc.exported->getName();
+  return VGREResult::SUCCESS;
+#endif
 }
 
 VGREResult MemoryManager::free(MemoryHandle handle) {
@@ -1072,6 +1132,15 @@ VGREResult MemoryManager::free(MemoryHandle handle) {
     munmap(ptr, it->second.size);
 #endif
   } else {
+#if !defined(_WIN32)
+    // The heap gets private memory back; processes that opened the segment keep theirs.
+    if (it->second.exported &&
+        mmap(ptr, wholePages(freed), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != ptr) {
+      VGRE_LOG_ERROR("MemoryManager", "Cannot take exported memory back: it stays allocated");
+      allocations_.erase(it);
+      return VGREResult::ERR_OUT_OF_MEMORY;
+    }
+#endif
     alignedFree(ptr);
   }
   allocations_.erase(it);
@@ -1150,6 +1219,17 @@ bool MemoryManager::getPointerAttributes(void *ptr, size_t &outSize,
   outIsManaged = it->second.isManaged;
   outDevice = it->second.deviceId;
   outAttachmentFlags = it->second.attachmentFlags;
+  return true;
+}
+
+bool MemoryManager::findAllocation(const void *ptr, Allocation &out) const {
+  void *base = nullptr;
+  size_t size = 0;
+  if (!findAllocationRange(ptr, base, size)) return false;
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  const auto it = allocations_.find(base);
+  if (it == allocations_.end()) return false;
+  out = it->second;
   return true;
 }
 

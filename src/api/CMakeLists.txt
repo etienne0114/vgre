@@ -3,6 +3,7 @@ add_library(vgre_api OBJECT
     cuda_interceptor.cpp
     cuda_interceptor_device.cpp
     cuda_interceptor_memory.cpp
+    cuda_interceptor_pools.cpp
     cuda_interceptor_graphs.cpp
     cuda_ipc_memory.cpp
     cuda_virtual_memory.cpp

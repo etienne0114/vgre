@@ -1254,11 +1254,31 @@ set(_VGRE_CUDART_SOURCES
     src/api/cuda_driver/cuda_driver_tma.cpp
     src/api/cuda_driver/cuda_driver_library.cpp
     src/api/cudart/cudart_proc_address.cpp
+    src/api/cuda_ipc_memory.cpp
     src/api/cuda_virtual_memory.cpp
+    src/api/cudnn/cudnn_core.cpp
+    src/api/cudnn/cudnn_convolution.cpp
+    src/api/cudnn/cudnn_activation.cpp
+    src/api/cudnn/cudnn_softmax.cpp
+    src/api/cudnn/cudnn_pooling.cpp
+    src/api/cudnn/cudnn_batchnorm.cpp
+    src/api/cudnn/cudnn_normalization.cpp
+    src/api/cudnn/cudnn_dropout.cpp
+    src/api/cudnn/cudnn_tensor_ops.cpp
+    src/api/cudnn/cudnn_rnn.cpp
+    src/api/cudnn/cudnn_attention.cpp
+    src/api/cudnn/cudnn_ctc_loss.cpp
+    src/api/cudnn/cudnn_backend_api.cpp
+    src/api/cudnn/cudnn_graph.cpp
+    src/api/cudnn/cudnn_lrn.cpp
+    src/api/cudnn/cudnn_divisive_norm.cpp
+    src/api/cudnn/cudnn_spatial_tf.cpp
+    src/api/cudnn/cudnn_fused_ops.cpp
     src/api/cuda_external_semaphore.cpp
     src/api/cuda_interceptor.cpp
     src/api/cuda_interceptor_device.cpp
     src/api/cuda_interceptor_memory.cpp
+    src/api/cuda_interceptor_pools.cpp
     src/api/cuda_interceptor_graphs.cpp
     src/api/cublas/cublas_core.cpp
     src/api/cublas/cublas_level3.cpp

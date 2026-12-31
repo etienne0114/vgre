@@ -678,7 +678,7 @@ static inline float applyActivation(float x, const ActDesc& act) {
 }
 
 // Index helper for NCHW layout: [n,c,h,w] -> flat index
-static inline int nchw(int N, int C, int H, int W, int n, int c, int h, int w) {
+static inline int nchw(int /*N*/, int C, int H, int W, int n, int c, int h, int w) {
     return ((n*C + c)*H + h)*W + w;
 }
 

@@ -192,6 +192,7 @@ struct Shared {
         view = static_cast<unsigned char *>(MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, size));
         desc.type = 2;   // opaque Win32: the application keeps its handle
         desc.handle.win32.handle = h;
+        desc.handle.win32.name = nullptr;   // {} clears the first member of the union only
         desc.size = size;
     }
     ~Shared() { UnmapViewOfFile(view); CloseHandle(h); }

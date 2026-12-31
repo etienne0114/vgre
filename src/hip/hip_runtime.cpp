@@ -9,6 +9,7 @@
 // pointer types; cudaEvent_t and CUmodule are pointers and pass through as-is.
 
 #include "vgre/hip/hip_runtime.h"
+#include "vgre/api/cuda_interceptor.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -58,22 +59,7 @@ int         cudaEventQuery(void* event);
 int         cudaEventElapsedTime(float* ms, void* start, void* end);
 int         cudaEventDestroy(void* event);
 
-// VGRE's internal cudaDeviceProp_t layout (include/vgre/api/cuda_interceptor.h).
-struct vgre_cudaDeviceProp {
-    char name[256];
-    size_t totalGlobalMem;
-    size_t sharedMemPerBlock;
-    int maxThreadsPerBlock;
-    int maxThreadsDim[3];
-    int maxGridSize[3];
-    int warpSize;
-    int multiProcessorCount;
-    int major;
-    int minor;
-    int clockRate;
-    size_t totalConstMem;
-};
-int         cudaGetDeviceProperties(vgre_cudaDeviceProp* prop, int device);
+int         cudaGetDeviceProperties_v2(vgre::api::cudaDeviceProp_t* prop, int device);
 
 // Driver API (CUresult == int; CUmodule == void*; CUfunction == uint64_t;
 // CUstream == uint64_t).
@@ -124,9 +110,9 @@ hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr, int devi
 
 hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int deviceId) {
     if (!prop) return hipErrorInvalidValue;
-    vgre_cudaDeviceProp cp;
+    vgre::api::cudaDeviceProp_t cp;
     std::memset(&cp, 0, sizeof(cp));
-    if (int r = cudaGetDeviceProperties(&cp, deviceId); r != 0) return r;
+    if (int r = cudaGetDeviceProperties_v2(&cp, deviceId); r != 0) return r;
 
     std::memset(prop, 0, sizeof(*prop));
     std::memcpy(prop->name, cp.name, sizeof(prop->name));

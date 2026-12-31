@@ -321,9 +321,9 @@ can route registration through the from-scratch tiers in this build too.
 
 `src/compiler/ptx` translates PTX (from fat binaries or `cuModuleLoadData`) into C++ for the
 LLVM path, covering the mapped instruction set including tensor-core `mma.sync`, WGMMA,
-`tcgen05`, TMA and FP8/BF16/TF32 conversions with explicit rounding. `src/compiler/sass` decodes
-the explicitly mapped SASS opcodes and refuses anything else rather than running a truncated
-kernel.
+`tcgen05`, TMA and FP8/BF16/TF32 conversions with explicit rounding. `src/compiler/sass` does
+not decode the machine code of real GPUs yet (`missingFeatures.md`, 2.10); a fat binary without PTX
+is refused with CUDA's "no kernel image" error.
 
 ## Runtime engine
 
@@ -390,8 +390,10 @@ kernel.
   tokens identical to single-request generation; also the path for MTP draft-and-verify and
   recurrent-depth models) behind `vgre serve`; also a paged KV cache
   and a continuous-batching scheduler with capacity-indexed admission and cancellation.
-- **Frameworks:** a StableHLO interpreter runs JAX/TensorFlow programs; PyTorch runs through the
-  CUDA interception layer.
+- **Frameworks:** a StableHLO interpreter runs JAX/TensorFlow programs; stock PyTorch
+  binaries get their copies, streams, allocator and cuBLAS / cuDNN / cuFFT calls from the CUDA
+  interception layer, but not their own kernels, which ship as GPU machine code only
+  (`missingFeatures.md`, 2.10).
 
 ## Cluster layer (`src/advanced`)
 

@@ -19,23 +19,23 @@ extern "C" {
 
 cudaError_t cudaMallocMipmappedArray(cudaMipmappedArray_t *mipmappedArray, const cudaChannelFormatDesc *desc,
                                      cudaExtent extent, unsigned int numLevels, unsigned int flags) {
-    return CUDAInterceptor::instance().mallocMipmappedArray(mipmappedArray, desc, extent, numLevels, flags);
+    return recordError(CUDAInterceptor::instance().mallocMipmappedArray(mipmappedArray, desc, extent, numLevels, flags));
 }
 
 cudaError_t cudaFreeMipmappedArray(cudaMipmappedArray_t mipmappedArray) {
     ArrayInfo info;
-    if (mipmappedArray && !mipmapped(mipmappedArray, info)) return cudaErrorInvalidResourceHandle;
-    return CUDAInterceptor::instance().freeArray(mipmappedArray);
+    if (mipmappedArray && !mipmapped(mipmappedArray, info)) return recordError(cudaErrorInvalidResourceHandle);
+    return recordError(CUDAInterceptor::instance().freeArray(mipmappedArray));
 }
 
 // The array of one level: the same memory; it is not freed.
 cudaError_t cudaGetMipmappedArrayLevel(cudaArray_t *levelArray, cudaMipmappedArray_const_t mipmappedArray,
                                        unsigned int level) {
     ArrayInfo info;
-    if (!levelArray) return cudaErrorInvalidValue;
-    if (!mipmapped(mipmappedArray, info)) return cudaErrorInvalidResourceHandle;
+    if (!levelArray) return recordError(cudaErrorInvalidValue);
+    if (!mipmapped(mipmappedArray, info)) return recordError(cudaErrorInvalidResourceHandle);
     vgre::core::TextureId id = 0;
-    if (TextureManager::instance().arrayLevel(mipmappedArray, level, id) != vgre::VGREResult::SUCCESS) return cudaErrorInvalidValue;
+    if (TextureManager::instance().arrayLevel(mipmappedArray, level, id) != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
     *levelArray = id;
     return cudaSuccess;
 }
@@ -43,7 +43,7 @@ cudaError_t cudaGetMipmappedArrayLevel(cudaArray_t *levelArray, cudaMipmappedArr
 // VGRE extension: levels 1 on, each averaged from the one before.
 cudaError_t cudaGenerateMipmaps(cudaMipmappedArray_t mipmappedArray) {
     VGRE_HOST_ACCESS();
-    return TextureManager::instance().generateMipmaps(mipmappedArray) == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+    return recordError(TextureManager::instance().generateMipmaps(mipmappedArray) == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 } // extern "C"

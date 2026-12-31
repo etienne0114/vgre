@@ -4,8 +4,7 @@
 #include "cuda_driver_internal.h"
 #include "vgre/common/platform.h"
 #include <cstdint>
-#include <mutex>
-#include <unordered_map>
+#include <cstring>
 
 extern "C" {
 
@@ -97,183 +96,227 @@ CUresult cuMemAllocPitch(CUdeviceptr *dptr, size_t *pPitch, size_t widthInBytes,
   return toCU(err);
 }
 
+CUresult cuMemAlloc_v2(CUdeviceptr *dptr, size_t bytesize) { return cuMemAlloc(dptr, bytesize); }
+CUresult cuMemFree_v2(CUdeviceptr dptr) { return cuMemFree(dptr); }
+CUresult cuMemAllocPitch_v2(CUdeviceptr *dptr, size_t *pPitch, size_t widthInBytes, size_t height, unsigned int elementSizeBytes) {
+  return cuMemAllocPitch(dptr, pPitch, widthInBytes, height, elementSizeBytes);
+}
+CUresult cuMemAllocHost(void **pp, size_t bytesize) { return cuMemHostAlloc(pp, bytesize, 0); }
+CUresult cuMemAllocHost_v2(void **pp, size_t bytesize) { return cuMemHostAlloc(pp, bytesize, 0); }
+
+CUresult cuMemGetInfo(size_t *free, size_t *total) {
+  return toCU(vgre::api::CUDAInterceptor::instance().memGetInfo(free, total));
+}
+CUresult cuMemGetInfo_v2(size_t *free, size_t *total) { return cuMemGetInfo(free, total); }
+
+CUresult cuMemcpyHtoD_v2(CUdeviceptr dst, const void *src, size_t n) { return cuMemcpyHtoD(dst, src, n); }
+CUresult cuMemcpyDtoH_v2(void *dst, CUdeviceptr src, size_t n) { return cuMemcpyDtoH(dst, src, n); }
+CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, size_t n) { return cuMemcpyDtoD(dst, src, n); }
+
+// ── What a pointer points into ──────────────────────────────────────────────
+
+using PointerInfo = vgre::api::CUDAInterceptor::PointerInfo;
+
+CUresult cuMemGetAddressRange(CUdeviceptr *pbase, size_t *psize, CUdeviceptr dptr) {
+  PointerInfo info;
+  if (!vgre::api::CUDAInterceptor::instance().pointerInfo(dptr, info)) return CUDA_ERROR_NOT_FOUND;
+  if (pbase) *pbase = info.base;
+  if (psize) *psize = info.size;
+  return CUDA_SUCCESS;
+}
+CUresult cuMemGetAddressRange_v2(CUdeviceptr *pbase, size_t *psize, CUdeviceptr dptr) {
+  return cuMemGetAddressRange(pbase, psize, dptr);
+}
+
 } // extern "C"
 
-// ── cuMemAllocAsync / cuMemFreeAsync / Memory Pool APIs ───────────────────────
-// In VGRE all streams execute serially, so stream-ordered allocation reduces to
-// immediate allocation. Pool objects are thin wrappers — all allocations route
-// through the central MemoryManager.
-
 namespace {
-
-// A minimal pool descriptor: tracks pool-level release threshold and usage metrics.
-struct CUmemoryPool_st {
-  uint64_t releaseThreshold = UINT64_MAX;  // bytes; UINT64_MAX = never release
-  uint64_t reservedMemCurrent = 0;        // bytes currently reserved by the pool
-  uint64_t usedMemCurrent = 0;            // bytes currently in use from the pool
-  uint64_t reservedMemHigh = 0;            // high watermark of reserved memory
-  uint64_t usedMemHigh = 0;                // high watermark of used memory
+enum : int {   // CUpointer_attribute
+  kContext = 1, kMemoryType, kDevicePointer, kHostPointer, kP2PTokens, kSyncMemops, kBufferId, kIsManaged, kDeviceOrdinal,
+  kIsIpcCapable, kRangeStart, kRangeSize, kMapped, kAllowedHandleTypes, kIsRdmaCapable, kAccessFlags, kMempool,
+  kMappingSize, kMappingBase, kMemoryBlockId, kIsHwDecompressCapable
 };
 
-static CUmemoryPool_st g_defaultPool;
-static std::mutex       g_poolMu;
-static std::unordered_map<CUdeviceptr, CUmemoryPool_st*> g_ptrToPool;
-static std::unordered_map<CUdeviceptr, size_t>           g_ptrToSize;
+template <typename T> void put(void *data, T value) { std::memcpy(data, &value, sizeof(value)); }
 
+// `info` is null for a pointer CUDA does not know: the attributes are 0 then, or an error if there
+// is no such value.
+CUresult pointerAttribute(void *data, int attribute, void *ptr, const PointerInfo *info) {
+  const bool host = info && (info->host || info->managed);
+  const auto number = [&](bool yes) { put(data, static_cast<int>(info && yes)); return CUDA_SUCCESS; };
+  switch (attribute) {
+  case kContext:       put(data, info ? info->context : nullptr); break;
+  case kMemoryType:    put(data, !info ? 0u : info->host ? unsigned{CU_MEMORYTYPE_HOST} : unsigned{CU_MEMORYTYPE_DEVICE}); break;
+  case kDevicePointer: put(data, info ? ptr : nullptr); break;
+  case kHostPointer:   // a program must not touch cuMemAlloc's memory on the host
+    put(data, host ? ptr : nullptr);
+    return !info || host ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  case kP2PTokens:     return CUDA_ERROR_NOT_SUPPORTED;   // for a Linux driver of NVIDIA's
+  case kBufferId:
+  case kMemoryBlockId: put(data, info ? static_cast<unsigned long long>(info->serial) : 0ull); break;
+  case kDeviceOrdinal: put(data, info ? info->device : -2); break;
+  case kRangeStart:
+  case kMappingBase:   put(data, info ? info->base : nullptr); break;
+  case kRangeSize:
+  case kMappingSize:   put(data, info ? info->size : size_t{0}); break;
+  case kMempool:       put(data, info ? info->pool : nullptr); break;
+  case kAllowedHandleTypes:
+    put(data, info && info->pool ? static_cast<unsigned long long>(info->pool->props.handleTypes) : 0ull);
+    break;
+  case kAccessFlags:   put(data, info ? 3u : 0u); break;  // read and write
+  case kSyncMemops:    return number(true);               // synchronous copies always are
+  case kIsManaged:     return number(info && info->managed);
+  case kMapped:        return number(true);
+  case kIsRdmaCapable:
+  case kIsHwDecompressCapable: return number(false);
+  case kIsIpcCapable:
+#if defined(_WIN32)
+    return number(false);
+#else
+    return number(info && !info->host && !info->managed && !info->imported && !info->pool);
+#endif
+  default: return CUDA_ERROR_INVALID_VALUE;
+  }
+  return CUDA_SUCCESS;
+}
 } // namespace
-
-using CUmemoryPool   = CUmemoryPool_st*;
-using CUmemPool_attribute = int;
-static constexpr CUmemPool_attribute CU_MEMPOOL_ATTR_RELEASE_THRESHOLD = 0;
-static constexpr CUmemPool_attribute CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT = 1;
-static constexpr CUmemPool_attribute CU_MEMPOOL_ATTR_USED_MEM_CURRENT = 2;
-static constexpr CUmemPool_attribute CU_MEMPOOL_ATTR_RESERVED_MEM_HIGH = 3;
-static constexpr CUmemPool_attribute CU_MEMPOOL_ATTR_USED_MEM_HIGH = 4;
-
-struct CUmemPoolProps {
-  int  allocType;
-  int  handleTypes;
-  int  location_type;
-  int  location_id;
-  unsigned char reserved[64];
-};
 
 extern "C" {
 
-CUresult cuMemAllocAsync(CUdeviceptr *dptr, size_t bytesize, CUstream /*hStream*/) {
-  if (!dptr) return CUDA_ERROR_INVALID_VALUE;
-  auto err = vgre::api::CUDAInterceptor::instance().malloc(dptr, bytesize);
-  if (err == vgre::api::cudaSuccess) {
-    std::lock_guard<std::mutex> lk(g_poolMu);
-    g_ptrToPool[*dptr] = &g_defaultPool;
-    g_ptrToSize[*dptr] = bytesize;
-    g_defaultPool.usedMemCurrent += bytesize;
-    g_defaultPool.reservedMemCurrent += bytesize;
-    if (g_defaultPool.usedMemCurrent > g_defaultPool.usedMemHigh) {
-      g_defaultPool.usedMemHigh = g_defaultPool.usedMemCurrent;
-    }
-    if (g_defaultPool.reservedMemCurrent > g_defaultPool.reservedMemHigh) {
-      g_defaultPool.reservedMemHigh = g_defaultPool.reservedMemCurrent;
-    }
+CUresult cuPointerGetAttribute(void *data, int attribute, CUdeviceptr ptr) {
+  if (!data) return CUDA_ERROR_INVALID_VALUE;
+  PointerInfo info;
+  if (!vgre::api::CUDAInterceptor::instance().pointerInfo(ptr, info)) {
+    if (attribute != kMapped) return CUDA_ERROR_INVALID_VALUE;
+    return pointerAttribute(data, attribute, ptr, nullptr);
   }
-  return toCU(err);
+  return pointerAttribute(data, attribute, ptr, &info);
 }
 
-CUresult cuMemFreeAsync(CUdeviceptr dptr, CUstream /*hStream*/) {
-  size_t allocSize = 0;
-  {
-    std::lock_guard<std::mutex> lk(g_poolMu);
-    auto it = g_ptrToPool.find(dptr);
-    if (it != g_ptrToPool.end()) {
-      CUmemoryPool_st* pool = it->second;
-      auto szIt = g_ptrToSize.find(dptr);
-      allocSize = (szIt != g_ptrToSize.end()) ? szIt->second : 0;
-      pool->usedMemCurrent     = (pool->usedMemCurrent     > allocSize) ? pool->usedMemCurrent     - allocSize : 0;
-      pool->reservedMemCurrent = (pool->reservedMemCurrent > allocSize) ? pool->reservedMemCurrent - allocSize : 0;
-      g_ptrToPool.erase(it);
-      g_ptrToSize.erase(dptr);
-    }
+CUresult cuPointerGetAttributes(unsigned int numAttributes, int *attributes, void **data, CUdeviceptr ptr) {
+  if (!attributes || !data) return CUDA_ERROR_INVALID_VALUE;
+  PointerInfo info;
+  const bool known = vgre::api::CUDAInterceptor::instance().pointerInfo(ptr, info);
+  for (unsigned int i = 0; i < numAttributes; ++i) {
+    if (!data[i]) return CUDA_ERROR_INVALID_VALUE;
+    // no host address is a value here, not an error
+    const auto err = pointerAttribute(data[i], attributes[i], ptr, known ? &info : nullptr);
+    if (err && attributes[i] != kHostPointer) return err;
   }
-  auto err = vgre::api::CUDAInterceptor::instance().free(dptr);
-  return toCU(err);
-}
-
-CUresult cuMemPoolCreate(CUmemoryPool *pool, const CUmemPoolProps * /*poolProps*/) {
-  VGRE_HOST_ACCESS();
-  if (!pool) return CUDA_ERROR_INVALID_VALUE;
-  auto* p = new CUmemoryPool_st();
-  *pool = p;
   return CUDA_SUCCESS;
 }
 
+CUresult cuPointerSetAttribute(const void *value, int attribute, CUdeviceptr ptr) {
+  VGRE_HOST_ACCESS();
+  PointerInfo info;
+  if (!value || attribute != kSyncMemops || !vgre::api::CUDAInterceptor::instance().pointerInfo(ptr, info))
+    return CUDA_ERROR_INVALID_VALUE;
+  return CUDA_SUCCESS;   // synchronous copies always are
+}
+
+// ── Memory of other processes (cuda_ipc_memory.cpp) ─────────────────────────
+
+struct CUipcHandle { char reserved[64]; };
+int cudaIpcGetMemHandle(CUipcHandle *handle, void *devPtr);
+int cudaIpcOpenMemHandle(void **devPtr, CUipcHandle handle, unsigned int flags);
+int cudaIpcCloseMemHandle(void *devPtr);
+int cudaIpcGetEventHandle(CUipcHandle *handle, CUevent event);
+int cudaIpcOpenEventHandle(CUevent *event, CUipcHandle handle);
+
+CUresult cuIpcGetMemHandle(CUipcHandle *pHandle, CUdeviceptr dptr) {
+  VGRE_HOST_ACCESS();
+  return toCU(cudaIpcGetMemHandle(pHandle, dptr));
+}
+CUresult cuIpcOpenMemHandle(CUdeviceptr *pdptr, CUipcHandle handle, unsigned int Flags) {
+  VGRE_HOST_ACCESS();
+  return toCU(cudaIpcOpenMemHandle(pdptr, handle, Flags));
+}
+CUresult cuIpcOpenMemHandle_v2(CUdeviceptr *pdptr, CUipcHandle handle, unsigned int Flags) {
+  VGRE_HOST_ACCESS();
+  return cuIpcOpenMemHandle(pdptr, handle, Flags);
+}
+CUresult cuIpcCloseMemHandle(CUdeviceptr dptr) {
+  VGRE_HOST_ACCESS();
+  return toCU(cudaIpcCloseMemHandle(dptr));
+}
+CUresult cuIpcGetEventHandle(CUipcHandle *pHandle, CUevent event) {
+  VGRE_HOST_ACCESS();
+  return toCU(cudaIpcGetEventHandle(pHandle, event));
+}
+CUresult cuIpcOpenEventHandle(CUevent *phEvent, CUipcHandle handle) {
+  VGRE_HOST_ACCESS();
+  return toCU(cudaIpcOpenEventHandle(phEvent, handle));
+}
+
+// ── Memory pools (cuda_interceptor_pools.cpp) ───────────────────────────────
+
+using CUmemoryPool = vgre::api::cudaMemPool_t;
+using CUmemPoolProps = vgre::api::cudaMemPoolProps;
+using CUmemLocation = vgre::api::cudaMemLocation;
+using CUmemAccessDesc = vgre::api::cudaMemAccessDesc;
+using CUmemPoolPtrExportData = vgre::api::cudaMemPoolPtrExportData;
+
+static vgre::api::CUDAInterceptor &pools() { return vgre::api::CUDAInterceptor::instance(); }
+
+CUresult cuMemAllocAsync(CUdeviceptr *dptr, size_t bytesize, CUstream hStream) {
+  return toCU(pools().mallocAsync(dptr, bytesize, nullptr, hStream));
+}
+CUresult cuMemAllocFromPoolAsync(CUdeviceptr *dptr, size_t bytesize, CUmemoryPool pool, CUstream hStream) {
+  return pool ? toCU(pools().mallocAsync(dptr, bytesize, pool, hStream)) : CUDA_ERROR_INVALID_VALUE;
+}
+CUresult cuMemFreeAsync(CUdeviceptr dptr, CUstream hStream) { return toCU(pools().freeAsync(dptr, hStream)); }
+
+CUresult cuMemPoolCreate(CUmemoryPool *pool, const CUmemPoolProps *poolProps) {
+  return toCU(pools().memPoolCreate(pool, poolProps));
+}
 CUresult cuMemPoolDestroy(CUmemoryPool pool) {
-  VGRE_HOST_ACCESS();
-  if (pool && pool != &g_defaultPool) delete pool;
-  return CUDA_SUCCESS;
+  return toCU(pools().memPoolDestroy(pool));
+}
+CUresult cuDeviceGetDefaultMemPool(CUmemoryPool *pool_out, CUdevice dev) {
+  return toCU(pools().deviceGetDefaultMemPool(pool_out, dev));
+}
+CUresult cuDeviceGetMemPool(CUmemoryPool *pool, CUdevice dev) { return toCU(pools().deviceGetMemPool(pool, dev)); }
+CUresult cuDeviceSetMemPool(CUdevice dev, CUmemoryPool pool) { return toCU(pools().deviceSetMemPool(dev, pool)); }
+
+int cudaMemGetDefaultMemPool(CUmemoryPool *pool, CUmemLocation *location, int type);
+int cudaMemGetMemPool(CUmemoryPool *pool, CUmemLocation *location, int type);
+int cudaMemSetMemPool(CUmemLocation *location, int type, CUmemoryPool pool);
+CUresult cuMemGetDefaultMemPool(CUmemoryPool *pool_out, CUmemLocation *location, int type) {
+  return toCU(cudaMemGetDefaultMemPool(pool_out, location, type));
+}
+CUresult cuMemGetMemPool(CUmemoryPool *pool, CUmemLocation *location, int type) {
+  return toCU(cudaMemGetMemPool(pool, location, type));
+}
+CUresult cuMemSetMemPool(CUmemLocation *location, int type, CUmemoryPool pool) {
+  return toCU(cudaMemSetMemPool(location, type, pool));
 }
 
-CUresult cuDeviceGetDefaultMemPool(CUmemoryPool *pool_out, CUdevice /*dev*/) {
-  if (!pool_out) return CUDA_ERROR_INVALID_VALUE;
-  *pool_out = &g_defaultPool;
-  return CUDA_SUCCESS;
+CUresult cuMemPoolSetAttribute(CUmemoryPool pool, int attr, void *value) {
+  return toCU(pools().memPoolSetAttribute(pool, attr, value));
+}
+CUresult cuMemPoolGetAttribute(CUmemoryPool pool, int attr, void *value) {
+  return toCU(pools().memPoolGetAttribute(pool, attr, value));
+}
+CUresult cuMemPoolTrimTo(CUmemoryPool pool, size_t minBytesToKeep) {
+  return toCU(pools().memPoolTrimTo(pool, minBytesToKeep));
+}
+CUresult cuMemPoolSetAccess(CUmemoryPool pool, const CUmemAccessDesc *map, size_t count) {
+  return toCU(pools().memPoolSetAccess(pool, map, count));
+}
+CUresult cuMemPoolGetAccess(int *flags, CUmemoryPool memPool, CUmemLocation *location) {
+  return toCU(pools().memPoolGetAccess(flags, memPool, location));
+}
+CUresult cuMemPoolExportToShareableHandle(void *handle_out, CUmemoryPool pool, int handleType, unsigned long long flags) {
+  return flags ? CUDA_ERROR_INVALID_VALUE : toCU(pools().memPoolExport(handle_out, pool, handleType, 0));
+}
+CUresult cuMemPoolImportFromShareableHandle(CUmemoryPool *pool_out, void *handle, int handleType, unsigned long long flags) {
+  return flags ? CUDA_ERROR_INVALID_VALUE : toCU(pools().memPoolImport(pool_out, handle, handleType, 0));
+}
+CUresult cuMemPoolExportPointer(CUmemPoolPtrExportData *shareData_out, CUdeviceptr ptr) {
+  return toCU(pools().memPoolExportPointer(shareData_out, ptr));
+}
+CUresult cuMemPoolImportPointer(CUdeviceptr *ptr_out, CUmemoryPool pool, CUmemPoolPtrExportData *shareData) {
+  return toCU(pools().memPoolImportPointer(ptr_out, pool, shareData));
 }
 
-CUresult cuMemPoolSetAttribute(CUmemoryPool pool, CUmemPool_attribute attr, void *value) {
-  VGRE_HOST_ACCESS();
-  if (!pool || !value) return CUDA_ERROR_INVALID_VALUE;
-  std::lock_guard<std::mutex> lk(g_poolMu);
-  switch (attr) {
-    case CU_MEMPOOL_ATTR_RELEASE_THRESHOLD:
-      pool->releaseThreshold = *reinterpret_cast<const uint64_t*>(value);
-      break;
-    case CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT:
-    case CU_MEMPOOL_ATTR_USED_MEM_CURRENT:
-    case CU_MEMPOOL_ATTR_RESERVED_MEM_HIGH:
-    case CU_MEMPOOL_ATTR_USED_MEM_HIGH:
-      // These are read-only attributes; cannot be set
-      return CUDA_ERROR_NOT_SUPPORTED;
-    default:
-      break;
-  }
-  return CUDA_SUCCESS;
-}
-
-CUresult cuMemPoolGetAttribute(CUmemoryPool pool, CUmemPool_attribute attr, void *value) {
-  VGRE_HOST_ACCESS();
-  if (!pool || !value) return CUDA_ERROR_INVALID_VALUE;
-  std::lock_guard<std::mutex> lk(g_poolMu);
-  switch (attr) {
-    case CU_MEMPOOL_ATTR_RELEASE_THRESHOLD:
-      *reinterpret_cast<uint64_t*>(value) = pool->releaseThreshold;
-      break;
-    case CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT:
-      *reinterpret_cast<uint64_t*>(value) = pool->reservedMemCurrent;
-      break;
-    case CU_MEMPOOL_ATTR_USED_MEM_CURRENT:
-      *reinterpret_cast<uint64_t*>(value) = pool->usedMemCurrent;
-      break;
-    case CU_MEMPOOL_ATTR_RESERVED_MEM_HIGH:
-      *reinterpret_cast<uint64_t*>(value) = pool->reservedMemHigh;
-      break;
-    case CU_MEMPOOL_ATTR_USED_MEM_HIGH:
-      *reinterpret_cast<uint64_t*>(value) = pool->usedMemHigh;
-      break;
-    default:
-      *reinterpret_cast<uint64_t*>(value) = 0;
-      break;
-  }
-  return CUDA_SUCCESS;
-}
-
-CUresult cuMemAllocFromPoolAsync(CUdeviceptr *dptr, size_t bytesize,
-                                  CUmemoryPool pool, CUstream hStream) {
-  if (!dptr) return CUDA_ERROR_INVALID_VALUE;
-  if (!pool) pool = &g_defaultPool;
-  // Stream-ordered allocation: synchronize with stream before allocating
-  if (hStream) {
-    auto syncErr = vgre::api::CUDAInterceptor::instance().streamSynchronize(hStream);
-    if (syncErr != vgre::api::cudaSuccess) return toCU(syncErr);
-  }
-  auto err = vgre::api::CUDAInterceptor::instance().malloc(dptr, bytesize);
-  if (err == vgre::api::cudaSuccess) {
-    std::lock_guard<std::mutex> lk(g_poolMu);
-    g_ptrToPool[*dptr] = pool;
-    pool->usedMemCurrent += bytesize;
-    pool->reservedMemCurrent += bytesize;
-    if (pool->usedMemCurrent > pool->usedMemHigh) {
-      pool->usedMemHigh = pool->usedMemCurrent;
-    }
-    if (pool->reservedMemCurrent > pool->reservedMemHigh) {
-      pool->reservedMemHigh = pool->reservedMemCurrent;
-    }
-  }
-  return toCU(err);
-}
-
-CUresult cuMemPoolTrimTo(CUmemoryPool /*pool*/, size_t /*minBytesToKeep*/) {
-  VGRE_HOST_ACCESS();
-  // No pool-specific memory to trim; MemoryManager handles its own pool.
-  return CUDA_SUCCESS;
-}
-
-} // extern "C" (pool section)
+} // extern "C"

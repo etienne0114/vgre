@@ -11,8 +11,6 @@
 
 extern "C" {
 
-thread_local CUcontext g_current_ctx = nullptr;
-
 VGRE_PUBLIC_API
 CUresult cuInit(unsigned int flags) {
   (void)flags;
@@ -60,188 +58,318 @@ CUresult cuDeviceTotalMem(size_t *bytes, CUdevice dev) {
   *bytes = vgre::mig::MigManager::instance().effectiveDeviceMemory(prop.totalGlobalMem);
   return CUDA_SUCCESS;
 }
+CUresult cuDeviceTotalMem_v2(size_t *bytes, CUdevice dev) { return cuDeviceTotalMem(bytes, dev); }
+
+CUresult cuDeviceGetAttribute(int *pi, int attrib, CUdevice dev);
+
+CUresult cuDriverGetVersion(int *driverVersion) {
+  return toCU(vgre::api::CUDAInterceptor::instance().driverGetVersion(driverVersion));
+}
+
+CUresult cuDeviceGetPCIBusId(char *pciBusId, int len, CUdevice dev) {
+  return toCU(vgre::api::CUDAInterceptor::instance().deviceGetPCIBusId(pciBusId, len, dev));
+}
+
+CUresult cuDeviceGetByPCIBusId(CUdevice *dev, const char *pciBusId) {
+  return toCU(vgre::api::CUDAInterceptor::instance().deviceGetByPCIBusId(dev, pciBusId));
+}
+
+CUresult cuDeviceComputeCapability(int *major, int *minor, CUdevice dev) {
+  if (!major || !minor) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = cuDeviceGetAttribute(major, 75, dev)) return err;
+  return cuDeviceGetAttribute(minor, 76, dev);
+}
+
+struct CUdevprop {
+  int maxThreadsPerBlock, maxBlockDim[3], maxGridDim[3], sharedMemPerBlock, totalConstantMemory, SIMDWidth, memPitch,
+      regsPerBlock, clockRate, textureAlign;
+};
+
+CUresult cuDeviceGetProperties(CUdevprop *prop, CUdevice dev) {
+  if (!prop) return CUDA_ERROR_INVALID_VALUE;
+  int *fields[] = {&prop->maxThreadsPerBlock, prop->maxBlockDim, prop->maxBlockDim + 1, prop->maxBlockDim + 2,
+                   prop->maxGridDim, prop->maxGridDim + 1, prop->maxGridDim + 2, &prop->sharedMemPerBlock,
+                   &prop->totalConstantMemory, &prop->SIMDWidth, &prop->memPitch, &prop->regsPerBlock,
+                   &prop->clockRate, &prop->textureAlign};
+  for (int attribute = 1; attribute <= 14; ++attribute)   // CUdevice_attribute has them in this order
+    if (auto err = cuDeviceGetAttribute(fields[attribute - 1], attribute, dev)) return err;
+  return CUDA_SUCCESS;
+}
 
 VGRE_PUBLIC_API
 CUresult cuDeviceGetAttribute(int *pi, int attrib, CUdevice dev) {
   if (!pi) return CUDA_ERROR_INVALID_VALUE;
-  auto err = vgre::api::CUDAInterceptor::instance().deviceGetAttribute(pi, attrib, dev);
-  return toCU(err);
-}
-
-VGRE_PUBLIC_API
-CUresult cuCtxCreate(CUcontext *pctx, unsigned int flags, CUdevice dev) {
-  (void)flags;
-  if (!pctx) return CUDA_ERROR_INVALID_VALUE;
-  auto err = vgre::api::CUDAInterceptor::instance().setDevice(dev);
-  if (err != vgre::api::cudaSuccess) return toCU(err);
-  *pctx = reinterpret_cast<CUcontext>(static_cast<uintptr_t>(dev + 1));
-  return CUDA_SUCCESS;
-}
-
-VGRE_PUBLIC_API
-CUresult cuCtxDestroy(CUcontext ctx) {
-  if (g_current_ctx == ctx) g_current_ctx = nullptr;
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxSetCurrent(CUcontext ctx) {
-  g_current_ctx = ctx;
-  if (ctx) {
-    int dev = static_cast<int>(reinterpret_cast<uintptr_t>(ctx)) - 1;
-    vgre::api::CUDAInterceptor::instance().setDevice(dev);
+  auto &api = vgre::api::CUDAInterceptor::instance();
+  int own = -1;
+  switch (attrib) {   // what cudaDeviceGetAttribute has no name for
+  case 44:    // CAN_TEX2D_GATHER
+  case 92: case 93: case 94:      // CAN_USE_STREAM_MEM_OPS, 64_BIT_STREAM_MEM_OPS, STREAM_WAIT_VALUE_NOR of the first version
+  case 102:   // VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED
+  case 122:   // CAN_USE_64_BIT_STREAM_MEM_OPS
+  case 123:   // CAN_USE_STREAM_WAIT_VALUE_NOR
+    own = 1;
+    break;
+  case 103: case 104: case 105:   // HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, WIN32, WIN32_KMT: exports are for this process
+  case 107: case 110:             // GENERIC_COMPRESSION, GPU_DIRECT_RDMA_WITH_CUDA_VMM
+  case 124: case 127: case 128:   // DMA_BUF, TENSOR_MAP_ACCESS, HANDLE_TYPE_FABRIC
+  case 129: case 132:             // UNIFIED_FUNCTION_POINTERS, MULTICAST
+  case 136: case 137:             // MEM_DECOMPRESS_ALGORITHM_MASK, _MAXIMUM_LENGTH
+    own = 0;
+    break;
+  default: break;
   }
+  if (own < 0) return toCU(api.deviceGetAttribute(pi, attrib, dev));
+  int count = 0;
+  if (auto err = api.getDeviceCount(&count)) return toCU(err);
+  if (dev < 0 || dev >= count) return CUDA_ERROR_INVALID_DEVICE;
+  *pi = own;
   return CUDA_SUCCESS;
 }
+// ── Contexts ────────────────────────────────────────────────────────────────
+// CUDAInterceptor keeps them: a stack for each thread, shared with the runtime API.
+
+static vgre::api::CUDAInterceptor &api() { return vgre::api::CUDAInterceptor::instance(); }
+
+// The context meant by `ctx`, or by a call without one.
+static CUresult contextOf(CUcontext ctx, CUcontext &out) {
+  out = ctx ? ctx : api().currentContext();
+  if (!out || !api().isContext(out)) return CUDA_ERROR_INVALID_CONTEXT;
+  return out->destroyed ? CUDA_ERROR_CONTEXT_IS_DESTROYED : CUDA_SUCCESS;
+}
+
+CUresult cuCtxCreate(CUcontext *pctx, unsigned int flags, CUdevice dev) { return toCU(api().createContext(pctx, flags, dev)); }
+CUresult cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev) { return cuCtxCreate(pctx, flags, dev); }
+
+struct CUexecAffinityParam {
+  int type;            // 0: a number of SMs
+  unsigned int smCount;
+};
+
+// A context uses the whole device: a limit is refused rather than ignored.
+CUresult cuCtxCreate_v3(CUcontext *pctx, CUexecAffinityParam *paramsArray, int numParams, unsigned int flags, CUdevice dev) {
+  if (numParams < 0 || (numParams && !paramsArray)) return CUDA_ERROR_INVALID_VALUE;
+  return numParams ? CUDA_ERROR_UNSUPPORTED_EXEC_AFFINITY : cuCtxCreate(pctx, flags, dev);
+}
+
+struct CUctxCreateParams {
+  CUexecAffinityParam *execAffinityParams;
+  int numExecAffinityParams;
+  void *cigParams;
+};
+
+CUresult cuCtxCreate_v4(CUcontext *pctx, CUctxCreateParams *params, unsigned int flags, CUdevice dev) {
+  if (params && params->cigParams) return CUDA_ERROR_NOT_SUPPORTED;
+  return params ? cuCtxCreate_v3(pctx, params->execAffinityParams, params->numExecAffinityParams, flags, dev)
+                : cuCtxCreate(pctx, flags, dev);
+}
+
+CUresult cuCtxDestroy(CUcontext ctx) { return toCU(api().destroyContext(ctx)); }
+CUresult cuCtxDestroy_v2(CUcontext ctx) { return cuCtxDestroy(ctx); }
+CUresult cuCtxPushCurrent(CUcontext ctx) { return toCU(api().pushContext(ctx)); }
+CUresult cuCtxPushCurrent_v2(CUcontext ctx) { return cuCtxPushCurrent(ctx); }
+CUresult cuCtxPopCurrent(CUcontext *pctx) { return toCU(api().popContext(pctx)); }
+CUresult cuCtxPopCurrent_v2(CUcontext *pctx) { return cuCtxPopCurrent(pctx); }
+CUresult cuCtxSetCurrent(CUcontext ctx) { return toCU(api().setContext(ctx)); }
 
 CUresult cuCtxGetCurrent(CUcontext *pctx) {
   if (!pctx) return CUDA_ERROR_INVALID_VALUE;
-  *pctx = g_current_ctx;
-  return CUDA_SUCCESS;
-}
-
-VGRE_PUBLIC_API
-CUresult cuCtxSynchronize(void) {
-  auto err = vgre::api::CUDAInterceptor::instance().deviceSynchronize();
-  return toCU(err);
-}
-
-// ── Context queries ─────────────────────────────────────────────────────────
-
-CUresult cuCtxGetDevice(CUdevice *device) {
-  if (!device) return CUDA_ERROR_INVALID_VALUE;
-  if (!g_current_ctx) return CUDA_ERROR_NOT_INITIALIZED;
-  *device = static_cast<int>(reinterpret_cast<uintptr_t>(g_current_ctx)) - 1;
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxGetFlags(unsigned int *flags) {
-  if (!flags) return CUDA_ERROR_INVALID_VALUE;
-  *flags = 0; // VGRE uses default flags (CU_CTX_SCHED_AUTO)
-  return CUDA_SUCCESS;
-}
-
-// Static device limit storage (per-context limits tracked by device ordinal)
-static std::unordered_map<int, std::unordered_map<int, size_t>> g_ctxLimits;
-static std::mutex g_ctxLimitMu;
-
-static size_t getDefaultLimit(int limit) {
-  switch (limit) {
-    case 0x00: return 1024 * 1024;          // CU_LIMIT_STACK_SIZE
-    case 0x01: return 64 * 1024 * 1024;     // CU_LIMIT_PRINTF_FIFO_SIZE
-    case 0x02: return 128 * 1024 * 1024;   // CU_LIMIT_MALLOC_HEAP_SIZE
-    case 0x03: return 64 * 1024;           // CU_LIMIT_DEV_RUNTIME_SYNC_DEPTH
-    case 0x04: return 2048;                // CU_LIMIT_DEV_RUNTIME_PENDING_LAUNCH_COUNT
-    default:   return 0;
-  }
-}
-
-CUresult cuCtxGetLimit(size_t *pvalue, int limit) {
-  if (!pvalue) return CUDA_ERROR_INVALID_VALUE;
-  if (!g_current_ctx) return CUDA_ERROR_NOT_INITIALIZED;
-  int dev = static_cast<int>(reinterpret_cast<uintptr_t>(g_current_ctx)) - 1;
-  std::lock_guard<std::mutex> lk(g_ctxLimitMu);
-  auto &devMap = g_ctxLimits[dev];
-  auto it = devMap.find(limit);
-  if (it != devMap.end()) {
-    *pvalue = it->second;
-  } else {
-    *pvalue = getDefaultLimit(limit);
-  }
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxSetLimit(int limit, size_t value) {
-  if (!g_current_ctx) return CUDA_ERROR_NOT_INITIALIZED;
-  int dev = static_cast<int>(reinterpret_cast<uintptr_t>(g_current_ctx)) - 1;
-  std::lock_guard<std::mutex> lk(g_ctxLimitMu);
-  g_ctxLimits[dev][limit] = value;
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxGetCacheConfig(int *pconfig) {
-  if (!pconfig) return CUDA_ERROR_INVALID_VALUE;
-  *pconfig = 0; // CU_FUNC_CACHE_PREFER_NONE
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxSetCacheConfig(int config) {
-  (void)config;
-  return CUDA_SUCCESS; // No-op in CPU emulation
-}
-
-CUresult cuCtxGetSharedMemConfig(int *pConfig) {
-  if (!pConfig) return CUDA_ERROR_INVALID_VALUE;
-  *pConfig = 0; // CU_SHARED_MEM_CONFIG_DEFAULT_BANK_SIZE (4 bytes)
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxSetSharedMemConfig(int config) {
-  (void)config;
-  return CUDA_SUCCESS; // No-op in CPU emulation
-}
-
-CUresult cuCtxGetStreamPriorityRange(int *leastPriority, int *greatestPriority) {
-  auto err = vgre::api::CUDAInterceptor::instance().deviceGetStreamPriorityRange(
-      leastPriority, greatestPriority);
-  return toCU(err);
-}
-
-CUresult cuCtxGetId(CUcontext ctx, unsigned long long *ctxId) {
-  if (!ctxId) return CUDA_ERROR_INVALID_VALUE;
-  // Context ID = device ordinal + 1 encoded into the pointer value
-  *ctxId = static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ctx));
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxGetApiVersion(CUcontext ctx, unsigned int *version) {
-  (void)ctx;
-  if (!version) return CUDA_ERROR_INVALID_VALUE;
-  *version = 11080; // Report CUDA 11.8 driver API version
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxPopCurrent(CUcontext *pctx) {
-  if (!pctx) return CUDA_ERROR_INVALID_VALUE;
-  *pctx = g_current_ctx;
-  g_current_ctx = nullptr;
-  return CUDA_SUCCESS;
-}
-
-CUresult cuCtxPushCurrent(CUcontext ctx) {
-  g_current_ctx = ctx;
+  *pctx = api().currentContext();
   return CUDA_SUCCESS;
 }
 
 CUresult cuCtxAttach(CUcontext *pctx, unsigned int flags) {
-  (void)flags;
-  if (!pctx) return CUDA_ERROR_INVALID_VALUE;
-  *pctx = g_current_ctx;
+  if (!pctx || flags) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = contextOf(nullptr, *pctx)) return err;
+  ++(*pctx)->users;
   return CUDA_SUCCESS;
 }
 
 CUresult cuCtxDetach(CUcontext ctx) {
-  (void)ctx;
+  if (!ctx || ctx != api().currentContext() || ctx->primary) return CUDA_ERROR_INVALID_CONTEXT;
+  if (ctx->destroyed) return CUDA_ERROR_CONTEXT_IS_DESTROYED;
+  return --ctx->users ? CUDA_SUCCESS : cuCtxDestroy(ctx);
+}
+
+CUresult cuCtxGetDevice_v2(CUdevice *device, CUcontext ctx) {
+  if (!device) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = contextOf(ctx, ctx)) return err;
+  *device = ctx->device;
   return CUDA_SUCCESS;
+}
+CUresult cuCtxGetDevice(CUdevice *device) { return cuCtxGetDevice_v2(device, nullptr); }
+
+CUresult cuCtxGetFlags(unsigned int *flags) {
+  if (!flags) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  *flags = ctx->flags;
+  return CUDA_SUCCESS;
+}
+
+static bool validFlags(unsigned int flags) {
+  const unsigned int schedule = flags & 7u;
+  return !(flags & ~0xFFu) && !(schedule & (schedule - 1));
+}
+
+CUresult cuCtxSetFlags(unsigned int flags) {
+  if (!validFlags(flags)) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  ctx->flags = flags;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetId(CUcontext ctx, unsigned long long *ctxId) {
+  if (!ctxId) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = contextOf(ctx, ctx)) return err;
+  *ctxId = ctx->id;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetApiVersion(CUcontext ctx, unsigned int *version) {
+  if (!version) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = contextOf(ctx, ctx)) return err;
+  *version = 3020;   // what cuCtxCreate_v2 and later make
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetExecAffinity(CUexecAffinityParam *pExecAffinity, int type) {
+  (void)type;
+  return pExecAffinity ? CUDA_ERROR_UNSUPPORTED_EXEC_AFFINITY : CUDA_ERROR_INVALID_VALUE;
+}
+
+CUresult cuDeviceGetExecAffinitySupport(int *pi, int type, CUdevice dev) {
+  vgre::api::Context *primary = nullptr;
+  if (!pi || type != 0) return CUDA_ERROR_INVALID_VALUE;
+  if (auto err = api().primaryContext(&primary, dev)) return toCU(err);
+  *pi = 0;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSynchronize(void) { return toCU(api().deviceSynchronize()); }
+
+CUresult cuCtxSynchronize_v2(CUcontext ctx) {
+  if (auto err = contextOf(ctx, ctx)) return err;
+  if (ctx == api().currentContext()) return cuCtxSynchronize();
+  if (auto err = cuCtxPushCurrent(ctx)) return err;
+  const auto done = cuCtxSynchronize();
+  const auto back = cuCtxPopCurrent(nullptr);
+  return done ? done : back;
+}
+
+// ── What a context is set to ────────────────────────────────────────────────
+
+vgre::api::cudaError_t cudaDeviceGetLimit(size_t *pValue, int limit);
+vgre::api::cudaError_t cudaDeviceSetLimit(int limit, size_t value);
+
+// The limits are the device's, whichever context or API sets them.
+CUresult cuCtxGetLimit(size_t *pvalue, int limit) {
+  if (!pvalue) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  return toCU(cudaDeviceGetLimit(pvalue, limit));
+}
+
+CUresult cuCtxSetLimit(int limit, size_t value) {
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  return toCU(cudaDeviceSetLimit(limit, value));
+}
+
+// Preferences between caches a CPU does not have: kept and answered.
+CUresult cuCtxGetCacheConfig(int *pconfig) {
+  if (!pconfig) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  *pconfig = ctx->cacheConfig;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetCacheConfig(int config) {
+  if (config < 0 || config > 3) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  ctx->cacheConfig = config;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxGetSharedMemConfig(int *pConfig) {
+  if (!pConfig) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  *pConfig = ctx->sharedConfig;
+  return CUDA_SUCCESS;
+}
+
+CUresult cuCtxSetSharedMemConfig(int config) {
+  if (config < 0 || config > 2) return CUDA_ERROR_INVALID_VALUE;
+  CUcontext ctx = nullptr;
+  if (auto err = contextOf(nullptr, ctx)) return err;
+  ctx->sharedConfig = config;
+  return CUDA_SUCCESS;
+}
+
+// No L2 line is kept from being replaced, so there is none to reset.
+CUresult cuCtxResetPersistingL2Cache(void) {
+  CUcontext ctx = nullptr;
+  return contextOf(nullptr, ctx);
+}
+
+CUresult cuCtxGetStreamPriorityRange(int *leastPriority, int *greatestPriority) {
+  return toCU(api().deviceGetStreamPriorityRange(leastPriority, greatestPriority));
+}
+
+// ── Primary contexts ────────────────────────────────────────────────────────
+
+CUresult cuDevicePrimaryCtxRetain(CUcontext *pctx, CUdevice dev) { return toCU(api().retainPrimaryContext(pctx, dev)); }
+CUresult cuDevicePrimaryCtxRelease(CUdevice dev) { return toCU(api().releasePrimaryContext(dev)); }
+CUresult cuDevicePrimaryCtxRelease_v2(CUdevice dev) { return cuDevicePrimaryCtxRelease(dev); }
+CUresult cuDevicePrimaryCtxReset(CUdevice dev) { return toCU(api().resetPrimaryContext(dev)); }
+CUresult cuDevicePrimaryCtxReset_v2(CUdevice dev) { return cuDevicePrimaryCtxReset(dev); }
+
+CUresult cuDevicePrimaryCtxSetFlags(CUdevice dev, unsigned int flags) {
+  if (!validFlags(flags)) return CUDA_ERROR_INVALID_VALUE;
+  vgre::api::Context *primary = nullptr;
+  if (auto err = api().primaryContext(&primary, dev)) return toCU(err);
+  primary->flags = flags;
+  return CUDA_SUCCESS;
+}
+CUresult cuDevicePrimaryCtxSetFlags_v2(CUdevice dev, unsigned int flags) { return cuDevicePrimaryCtxSetFlags(dev, flags); }
+
+CUresult cuDevicePrimaryCtxGetState(CUdevice dev, unsigned int *flags, int *active) {
+  if (!flags || !active) return CUDA_ERROR_INVALID_VALUE;
+  vgre::api::Context *primary = nullptr;
+  if (auto err = api().primaryContext(&primary, dev)) return toCU(err);
+  *flags = primary->flags;
+  *active = primary->active();
+  return CUDA_SUCCESS;
+}
+
+// ── Peers ───────────────────────────────────────────────────────────────────
+
+CUresult cuDeviceCanAccessPeer(int *canAccessPeer, CUdevice dev, CUdevice peerDev) {
+  return toCU(api().deviceCanAccessPeer(canAccessPeer, dev, peerDev));
+}
+
+CUresult cuCtxEnablePeerAccess(CUcontext peerContext, unsigned int flags) {
+  if (flags) return CUDA_ERROR_INVALID_VALUE;
+  if (!peerContext) return CUDA_ERROR_INVALID_CONTEXT;
+  if (auto err = contextOf(peerContext, peerContext)) return err;
+  return toCU(api().deviceEnablePeerAccess(peerContext->device, 0));
+}
+
+CUresult cuCtxDisablePeerAccess(CUcontext peerContext) {
+  if (!peerContext) return CUDA_ERROR_INVALID_CONTEXT;
+  if (auto err = contextOf(peerContext, peerContext)) return err;
+  return toCU(api().deviceDisablePeerAccess(peerContext->device));
 }
 
 // ── Device queries ─────────────────────────────────────────────────────────
 
 CUresult cuDeviceGetUuid(unsigned char *uuid, CUdevice dev) {
-  if (!uuid) return CUDA_ERROR_INVALID_VALUE;
-  // Deterministic 16-byte UUID (RFC 4122 variant 2, version 4 layout):
-  //   Bytes 0-3:  "VGRE" magic (0x56 0x47 0x52 0x45)
-  //   Bytes 4-7:  device ordinal as big-endian uint32 — unique across >255 devices
-  //   Bytes 8-11: fixed VGRE marker 0x00 0x00 0x00 0x00
-  //   Bytes 12-15: reserved zeros
-  memset(uuid, 0, 16);
-  uuid[0] = 0x56; uuid[1] = 0x47; uuid[2] = 0x52; uuid[3] = 0x45;  // "VGRE"
-  uint32_t devU = static_cast<uint32_t>(dev);
-  uuid[4]  = static_cast<unsigned char>((devU >> 24) & 0xFF);
-  uuid[5]  = static_cast<unsigned char>((devU >> 16) & 0xFF);
-  uuid[6]  = static_cast<unsigned char>((devU >>  8) & 0xFF);
-  uuid[7]  = static_cast<unsigned char>( devU        & 0xFF);
-  return CUDA_SUCCESS;
+  return toCU(vgre::api::CUDAInterceptor::instance().deviceGetUuid(uuid, dev));
 }
+CUresult cuDeviceGetUuid_v2(unsigned char *uuid, CUdevice dev) { return cuDeviceGetUuid(uuid, dev); }
 
 CUresult cuDeviceGetTexture1DLinearMaxWidth(size_t *maxWidth,
                                             int fmt, int numChannels,
@@ -356,6 +484,13 @@ CUresult cuFuncGetAttribute(int *pi, int attrib, CUfunction hfunc) {
   default: *pi = 0; break;                      // no cache preference, no cluster requirements
   }
   return CUDA_SUCCESS;
+}
+
+// Deprecated; a preference between caches a CPU does not have.
+CUresult cuFuncSetCacheConfig(CUfunction hfunc, int config) {
+  vgre::core::RuntimeEngine::KernelAttributes k;
+  if (config < 0 || config > 3) return CUDA_ERROR_INVALID_VALUE;
+  return vgre::core::RuntimeEngine::instance().kernelAttributes(hfunc, k) ? CUDA_SUCCESS : CUDA_ERROR_INVALID_HANDLE;
 }
 
 CUresult cuFuncSetAttribute(CUfunction hfunc, int attrib, int val) {

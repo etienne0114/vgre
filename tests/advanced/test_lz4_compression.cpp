@@ -1,3 +1,4 @@
+#undef NDEBUG   // the checks are asserts
 #include "vgre/advanced/memory_compression.h"
 #include <iostream>
 #include <vector>

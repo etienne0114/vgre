@@ -8,6 +8,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <string>
 
 namespace vgre {
 namespace core {
@@ -23,6 +24,9 @@ namespace core {
 static constexpr unsigned kEventDefault       = 0x00;
 static constexpr unsigned kEventBlockingSync  = 0x01;  // sleep while waiting (always the case here)
 static constexpr unsigned kEventDisableTiming = 0x02;  // skip timestamp recording
+static constexpr unsigned kEventInterprocess  = 0x04;  // other processes can open it (Event::open)
+
+class ShmManager;
 
 class Event {
 public:
@@ -31,6 +35,18 @@ public:
   Event();
   explicit Event(unsigned int flags);
   ~Event() = default;
+
+  /**
+   * @brief The event another process shares under this name: recording it in one process is seen
+   *        by queries and waits in all of them. Null if there is no such event.
+   */
+  static std::unique_ptr<Event> open(const std::string &name);
+
+  /** @brief The name to open() this event by; empty unless it was created with kEventInterprocess. */
+  std::string sharedName() const;
+
+  bool isTimed() const { return !(flags_ & kEventDisableTiming); }
+  bool isRecorded() const;
 
   // ── Modifiers ────────────────────────────────────────────────────────────
 
@@ -90,6 +106,7 @@ private:
   std::shared_future<TimePoint> future_;
   bool recorded_;
   unsigned int flags_ = kEventDefault;  // creation flags
+  std::shared_ptr<ShmManager> shared_;  // the recordings of an interprocess event
 };
 
 } // namespace core

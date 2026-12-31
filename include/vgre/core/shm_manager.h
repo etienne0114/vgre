@@ -23,6 +23,12 @@ public:
     VGREResult open(const std::string& name, size_t size, bool create = true);
 
     /**
+     * @brief Replaces the memory at `addr` (whole pages, as many as the segment has) by the
+     * segment, so that writes to either are writes to both. What `addr` held is lost. POSIX only.
+     */
+    VGREResult mapOver(void* addr) const;
+
+    /**
      * @brief Closes and unmaps the current segment.
      */
     void close();

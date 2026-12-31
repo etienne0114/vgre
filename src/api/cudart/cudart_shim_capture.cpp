@@ -37,9 +37,9 @@ thread_local int t_captureMode = 0;  // cudaStreamCaptureModeGlobal
 
 extern "C" cudaError_t cudaStreamIsCapturing(
         cudaStream_t stream, unsigned int *pCaptureStatus) {
-    if (!pCaptureStatus) return cudaErrorInvalidValue;
+    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
 
     // cudaStreamCaptureStatusNone    = 0
     // cudaStreamCaptureStatusActive  = 1
@@ -56,9 +56,9 @@ extern "C" cudaError_t cudaStreamGetCaptureInfo(
         cudaStream_t stream,
         unsigned int *pCaptureStatus,
         unsigned long long *pId) {
-    if (!pCaptureStatus) return cudaErrorInvalidValue;
+    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
 
     vgre::GraphId captureGraphId = 0;
     bool capturing = re.getStreamCaptureInfo(
@@ -80,9 +80,9 @@ extern "C" cudaError_t cudaStreamGetCaptureInfo_v2(
         cudaGraph_t *pGraph,
         const unsigned long long **pDependencies,
         size_t *pNumDependencies) {
-    if (!pCaptureStatus) return cudaErrorInvalidValue;
+    if (!pCaptureStatus) return recordError(cudaErrorInvalidValue);
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
 
     vgre::GraphId captureGraphId = 0;
     std::vector<uint64_t> captureDeps;
@@ -110,11 +110,11 @@ extern "C" cudaError_t cudaStreamGetCaptureInfo_v2(
 
 extern "C" cudaError_t cudaThreadExchangeStreamCaptureMode(
         unsigned int *mode) {
-    if (!mode) return cudaErrorInvalidValue;
+    if (!mode) return recordError(cudaErrorInvalidValue);
     // Swap the caller's value with the thread-local capture mode.
     int prev = t_captureMode;
     int next = static_cast<int>(*mode);
-    if (next < 0 || next > 2) return cudaErrorInvalidValue;
+    if (next < 0 || next > 2) return recordError(cudaErrorInvalidValue);
     t_captureMode = next;
     *mode = static_cast<unsigned int>(prev);
     return cudaSuccess;
@@ -126,16 +126,16 @@ extern "C" cudaError_t cudaStreamUpdateCaptureDependencies(
         cudaStream_t stream,
         uint64_t *dependencies, size_t numDependencies,
         unsigned int flags) {
-    if (!dependencies && numDependencies > 0) return cudaErrorInvalidValue;
+    if (!dependencies && numDependencies > 0) return recordError(cudaErrorInvalidValue);
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
 
     // flags: 0 = add deps to frontier; 1 = replace frontier with deps.
     std::vector<uint64_t> deps(dependencies, dependencies + numDependencies);
     bool replace = (flags == 1u);
     auto r = re.streamUpdateCaptureDependencies(
         static_cast<vgre::StreamId>(stream), deps, replace);
-    return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue;
+    return recordError((r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 // ── cudaStreamCopyAttributes ──────────────────────────────────────────────────
@@ -146,10 +146,10 @@ extern "C" cudaError_t cudaStreamUpdateCaptureDependencies(
 extern "C" cudaError_t cudaStreamCopyAttributes(
         cudaStream_t dst, cudaStream_t src) {
     auto &re = vgre::core::RuntimeEngine::instance();
-    if (!re.isInitialized()) return cudaErrorNotInitialized;
+    if (!re.isInitialized()) return recordError(cudaErrorNotInitialized);
     // Delegate to RuntimeEngine stream attribute copy.
     auto r = re.streamCopyAttributes(
         static_cast<vgre::StreamId>(dst),
         static_cast<vgre::StreamId>(src));
-    return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue;
+    return recordError((r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue);
 }

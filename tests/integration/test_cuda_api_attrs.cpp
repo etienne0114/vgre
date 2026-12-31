@@ -99,7 +99,7 @@ void test_cuda_api_attributes() {
       {91, 1}, {95, 1}, {96, 0},
       {97, static_cast<int>(properties.sharedMemPerBlock)},
       {98, 0}, {99, 1}, {100, 0}, {101, 0},
-      {106, properties.maxBlocksPerSM}, {111, 0}};
+      {106, properties.maxBlocksPerSM}, {111, 0}, {112, 0}, {115, 1}, {131, -1}};
   for (const auto &expected : emulatedAttributes)
     expectAttribute(expected[0], expected[1]);
 
@@ -110,7 +110,7 @@ void test_cuda_api_attributes() {
     assert(value == 1234);
   }
 
-  for (int invalidAttr : {-1, 0, 44, 92, 102, 105, 107, 112}) {
+  for (int invalidAttr : {-1, 0, 44, 92, 102, 105, 107, 141}) {
     value = 1234;
     err = cuda.deviceGetAttribute(&value, invalidAttr, 0);
     assert(err == cudaErrorInvalidValue);

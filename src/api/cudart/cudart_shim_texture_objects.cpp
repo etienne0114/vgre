@@ -37,23 +37,23 @@ constexpr size_t kViewBytes = offsetof(ViewDesc, reserved);
 
 extern "C" cudaError_t cudaCreateTextureObject(cudaTextureObject_t *pTexObject, const cudaResourceDesc *pResDesc,
                                                const cudaTextureDesc *pTexDesc, const void *pResViewDesc) {
-    return CUDAInterceptor::instance().createTextureObject(pTexObject, pResDesc, pTexDesc, pResViewDesc);
+    return recordError(CUDAInterceptor::instance().createTextureObject(pTexObject, pResDesc, pTexDesc, pResViewDesc));
 }
 
 extern "C" cudaError_t cudaDestroyTextureObject(cudaTextureObject_t texObject) {
-    return CUDAInterceptor::instance().destroyTextureObject(texObject);
+    return recordError(CUDAInterceptor::instance().destroyTextureObject(texObject));
 }
 
 extern "C" cudaError_t cudaGetTextureObjectResourceDesc(cudaResourceDesc *pResDesc, cudaTextureObject_t texObject) {
     CUDAInterceptor::ObjectDescs d;
-    if (!pResDesc || !CUDAInterceptor::instance().textureObjectDescs(texObject, d)) return cudaErrorInvalidValue;
+    if (!pResDesc || !CUDAInterceptor::instance().textureObjectDescs(texObject, d)) return recordError(cudaErrorInvalidValue);
     *pResDesc = d.res;
     return cudaSuccess;
 }
 
 extern "C" cudaError_t cudaGetTextureObjectTextureDesc(cudaTextureDesc *pTexDesc, cudaTextureObject_t texObject) {
     CUDAInterceptor::ObjectDescs d;
-    if (!pTexDesc || !CUDAInterceptor::instance().textureObjectDescs(texObject, d)) return cudaErrorInvalidValue;
+    if (!pTexDesc || !CUDAInterceptor::instance().textureObjectDescs(texObject, d)) return recordError(cudaErrorInvalidValue);
     *pTexDesc = d.tex;
     return cudaSuccess;
 }
@@ -62,22 +62,22 @@ extern "C" cudaError_t cudaGetTextureObjectResourceViewDesc(ViewDesc *pResViewDe
     CUDAInterceptor::ObjectDescs d;
     // CUDA: no resource view was given for the object -> cudaErrorInvalidValue
     if (!pResViewDesc || !CUDAInterceptor::instance().textureObjectDescs(texObject, d) || !d.hasView)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     std::memcpy(pResViewDesc, &d.view, kViewBytes);
     return cudaSuccess;
 }
 
 extern "C" cudaError_t cudaCreateSurfaceObject(cudaSurfaceObject_t *pSurfObject, const cudaResourceDesc *pResDesc) {
-    return CUDAInterceptor::instance().createSurfaceObject(pSurfObject, pResDesc);
+    return recordError(CUDAInterceptor::instance().createSurfaceObject(pSurfObject, pResDesc));
 }
 
 extern "C" cudaError_t cudaDestroySurfaceObject(cudaSurfaceObject_t surfObject) {
-    return CUDAInterceptor::instance().destroySurfaceObject(surfObject);
+    return recordError(CUDAInterceptor::instance().destroySurfaceObject(surfObject));
 }
 
 extern "C" cudaError_t cudaGetSurfaceObjectResourceDesc(cudaResourceDesc *pResDesc, cudaSurfaceObject_t surfObject) {
     CUDAInterceptor::ObjectDescs d;
-    if (!pResDesc || !CUDAInterceptor::instance().surfaceObjectDescs(surfObject, d)) return cudaErrorInvalidValue;
+    if (!pResDesc || !CUDAInterceptor::instance().surfaceObjectDescs(surfObject, d)) return recordError(cudaErrorInvalidValue);
     *pResDesc = d.res;
     return cudaSuccess;
 }
@@ -91,13 +91,13 @@ extern "C" cudaError_t cudaGetSurfaceObjectResourceDesc(cudaResourceDesc *pResDe
 extern "C" cudaError_t cudaGetTextureReference(
         const void **texref, const void *symbol) {
     (void)texref; (void)symbol;
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
 }
 
 extern "C" cudaError_t cudaGetSurfaceReference(
         const void **surfref, const void *symbol) {
     (void)surfref; (void)symbol;
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
 }
 
 // ── Legacy texture binding ────────────────────────────────────────────────────
@@ -124,34 +124,34 @@ cudaError_t bindReference(const void *texref, const cudaResourceDesc &res) {
 
 extern "C" cudaError_t cudaBindTexture(size_t *offset, const void *texref, const void *devPtr,
                                        const cudaChannelFormatDesc *desc, size_t size) {
-    if (!texref || !devPtr || !desc || size == 0) return cudaErrorInvalidValue;
+    if (!texref || !devPtr || !desc || size == 0) return recordError(cudaErrorInvalidValue);
     cudaResourceDesc res{};
     res.resType = CUDAInterceptor::cudaResourceTypeLinear;
     res.res.linear = {const_cast<void *>(devPtr), *desc, size};
     if (offset) *offset = 0;
-    return bindReference(texref, res);
+    return recordError(bindReference(texref, res));
 }
 
 extern "C" cudaError_t cudaBindTexture2D(size_t *offset, const void *texref, const void *devPtr,
                                          const cudaChannelFormatDesc *desc, size_t width, size_t height, size_t pitch) {
-    if (!texref || !devPtr || !desc || width == 0 || height == 0) return cudaErrorInvalidValue;
+    if (!texref || !devPtr || !desc || width == 0 || height == 0) return recordError(cudaErrorInvalidValue);
     cudaResourceDesc res{};
     res.resType = CUDAInterceptor::cudaResourceTypePitch2D;
     res.res.pitch2D = {const_cast<void *>(devPtr), *desc, width, height, pitch};
     if (offset) *offset = 0;
-    return bindReference(texref, res);
+    return recordError(bindReference(texref, res));
 }
 
 extern "C" cudaError_t cudaBindTextureToArray(const void *texref, cudaArray_t array, const cudaChannelFormatDesc *desc) {
-    if (!texref || !array || !desc) return cudaErrorInvalidValue;
+    if (!texref || !array || !desc) return recordError(cudaErrorInvalidValue);
     cudaResourceDesc res{};
     res.resType = CUDAInterceptor::cudaResourceTypeArray;
     res.res.array.array = array;
-    return bindReference(texref, res);
+    return recordError(bindReference(texref, res));
 }
 
 extern "C" cudaError_t cudaUnbindTexture(const void *texref) {
-    if (!texref) return cudaErrorInvalidValue;
+    if (!texref) return recordError(cudaErrorInvalidValue);
     std::lock_guard<std::mutex> lk(g_texBindMu);
     auto it = g_texBindings.find(texref);
     if (it != g_texBindings.end()) {
@@ -165,5 +165,5 @@ extern "C" cudaError_t cudaUnbindTexture(const void *texref) {
 // them: kernels use surface objects.
 extern "C" cudaError_t cudaBindSurfaceToArray(const void *surfref, cudaArray_t array, const cudaChannelFormatDesc *desc) {
     (void)surfref; (void)array; (void)desc;
-    return cudaErrorNotSupported;
+    return recordError(cudaErrorNotSupported);
 }

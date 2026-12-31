@@ -10,6 +10,7 @@
 #include "vgre/core/virtual_gpu_device.h"
 #include "vgre/mig/mig_manager.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -21,7 +22,7 @@ namespace vgre {
 namespace api {
 
 namespace {
-constexpr int kVgreCudaVersion = 11000;
+constexpr int kVgreCudaVersion = 13000;   // the API the libraries follow
 }
 
 // ── Device Attributes / Version / Memory Info ─────────────────────────────
@@ -41,10 +42,8 @@ cudaError_t CUDAInterceptor::deviceGetAttribute(int *value, int attr,
     return convertResult(r);
   }
 
-  // These numeric values follow the cudaDeviceAttr enum in CUDA Runtime 11.0,
-  // which is the version reported by this compatibility layer. IDs absent from
-  // that runtime enum intentionally fall through to cudaErrorInvalidValue;
-  // this includes 44, a deprecated driver-only attribute.
+  // The values of cudaDeviceAttr in CUDA 13. IDs it does not have fall through to
+  // cudaErrorInvalidValue; cuDeviceGetAttribute answers those only the driver has.
   switch (attr) {
   case 1: // cudaDevAttrMaxThreadsPerBlock
     *value = dp.maxThreadsPerBlock;
@@ -337,7 +336,45 @@ cudaError_t CUDAInterceptor::deviceGetAttribute(int *value, int attr,
   case 106: // cudaDevAttrMaxBlocksPerMultiprocessor
     *value = dp.maxBlocksPerSM;
     return cudaSuccess;
+  case 113: // cudaDevAttrHostRegisterReadOnlySupported
+  case 115: // cudaDevAttrMemoryPoolsSupported
+  case 125: // cudaDevAttrIpcEventSupport
+  case 126: // cudaDevAttrMemSyncDomainCount
+    *value = 1;
+    return cudaSuccess;
+  case 119: // cudaDevAttrMemoryPoolSupportedHandleTypes
+#if defined(_WIN32)
+    *value = 0;
+#else
+    *value = 1;   // POSIX file descriptors
+#endif
+    return cudaSuccess;
+  case 131: // cudaDevAttrNumaId: the memory is the host's, not a node of its own
+    *value = -1;
+    return cudaSuccess;
+  case 134: // cudaDevAttrHostNumaId: no node is closer than another
+    *value = 0;
+    return cudaSuccess;
+  case 108: // cudaDevAttrMaxPersistingL2CacheSize
+  case 109: // cudaDevAttrMaxAccessPolicyWindowSize
   case 111: // cudaDevAttrReservedSharedMemoryPerBlock
+  case 112: // cudaDevAttrSparseCudaArraySupported
+  case 114: // cudaDevAttrTimelineSemaphoreInteropSupported
+  case 116: // cudaDevAttrGPUDirectRDMASupported
+  case 117: // cudaDevAttrGPUDirectRDMAFlushWritesOptions
+  case 118: // cudaDevAttrGPUDirectRDMAWritesOrdering
+  case 120: // cudaDevAttrClusterLaunch
+  case 121: // cudaDevAttrDeferredMappingCudaArraySupported
+  case 130: // cudaDevAttrNumaConfig: cudaDeviceNumaConfigNone
+  case 133: // cudaDevAttrMpsEnabled
+  case 135: // cudaDevAttrD3D12CigSupported
+  case 138: // cudaDevAttrVulkanCigSupported
+  case 139: // cudaDevAttrGpuPciDeviceId
+  case 140: // cudaDevAttrGpuPciSubsystemId
+  case 142: // cudaDevAttrHostNumaMemoryPoolsSupported
+  case 143: // cudaDevAttrHostNumaMultinodeIpcSupported
+  case 144: // cudaDevAttrHostMemoryPoolsSupported
+  case 147: // cudaDevAttrOnlyPartialHostNativeAtomicSupported
     *value = 0;
     return cudaSuccess;
   default:
@@ -379,6 +416,152 @@ cudaError_t CUDAInterceptor::memGetInfo(size_t *freeBytes,
   total = mig.effectiveDeviceMemory(total);
   *totalBytes = total;
   *freeBytes = (used >= total) ? 0 : (total - used);
+  return cudaSuccess;
+}
+
+// ── Contexts ────────────────────────────────────────────────────────────────
+static thread_local std::vector<Context *> t_contexts;
+
+Context *CUDAInterceptor::currentContext() const { return t_contexts.empty() ? nullptr : t_contexts.back(); }
+
+bool CUDAInterceptor::isContext(const Context *context) const {
+  std::lock_guard<std::mutex> lock(contextMutex_);
+  return std::any_of(contexts_.begin(), contexts_.end(), [&](const auto &c) { return c.get() == context; });
+}
+
+cudaError_t CUDAInterceptor::primaryContext(Context **context, int device) {
+  int count = 0;
+  if (auto err = getDeviceCount(&count)) return err;
+  if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+  std::lock_guard<std::mutex> lock(contextMutex_);
+  if (primaryContexts_.size() < static_cast<size_t>(count)) primaryContexts_.resize(static_cast<size_t>(count));
+  Context *&primary = primaryContexts_[static_cast<size_t>(device)];
+  if (!primary) {
+    contexts_.push_back(std::make_unique<Context>());
+    primary = contexts_.back().get();
+    primary->id = contexts_.size();
+    primary->device = device;
+    primary->primary = true;
+  }
+  *context = primary;
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::useDevice() {
+  if (auto err = ensureInitialized()) return err;
+  if (Context *current = currentContext()) {
+    if (current->destroyed) return cudaErrorContextIsDestroyed;
+    if (!current->active()) current->runtimeUses = current->up = true;   // reset since
+    return cudaSuccess;
+  }
+  Context *primary = nullptr;
+  if (auto err = primaryContext(&primary, core::RuntimeEngine::instance().getDeviceId())) return err;
+  primary->runtimeUses = primary->up = true;
+  t_contexts.push_back(primary);
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::pushContext(Context *context) {
+  if (!context) return cudaErrorInvalidValue;
+  if (!isContext(context)) return cudaErrorDeviceUninitialized;
+  if (context->destroyed) return cudaErrorContextIsDestroyed;
+  if (const auto r = core::RuntimeEngine::instance().setDevice(context->device); r != VGREResult::SUCCESS)
+    return convertResult(r);
+  t_contexts.push_back(context);
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::popContext(Context **context) {
+  if (t_contexts.empty()) return cudaErrorDeviceUninitialized;
+  if (context) *context = t_contexts.back();
+  t_contexts.pop_back();
+  if (Context *next = currentContext()) return convertResult(core::RuntimeEngine::instance().setDevice(next->device));
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::setContext(Context *context) {
+  if (!context) return t_contexts.empty() ? cudaSuccess : popContext(nullptr);
+  if (context == currentContext() && !context->destroyed)
+    return convertResult(core::RuntimeEngine::instance().setDevice(context->device));
+  const size_t before = t_contexts.size();
+  if (auto err = pushContext(context)) return err;
+  if (before) t_contexts.erase(t_contexts.end() - 2);
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::createContext(Context **context, unsigned int flags, int device) {
+  const unsigned int schedule = flags & 7u;
+  if (!context || (flags & ~0xFFu) || (schedule & (schedule - 1))) return cudaErrorInvalidValue;
+  int count = 0;
+  if (auto err = getDeviceCount(&count)) return err;
+  if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+  Context *made = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(contextMutex_);
+    contexts_.push_back(std::make_unique<Context>());
+    made = contexts_.back().get();
+    made->id = contexts_.size();
+    made->device = device;
+    made->flags = flags;
+    made->users = 1;
+  }
+  if (auto err = pushContext(made)) return err;
+  *context = made;
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::releaseContextMemory(Context *context) {
+  if (auto err = deviceSynchronize()) return err;
+  std::vector<void *> mine, pages, registered;
+  {
+    std::lock_guard<std::mutex> lock(contextMutex_);
+    for (const auto &[ptr, owner] : contextMemory_)
+      if (owner == context) mine.push_back(ptr);
+  }
+  {
+    std::lock_guard<std::mutex> lock(pinnedMutex_);
+    for (const auto &[at, p] : pinned_)
+      if (p.context == context) (p.registered ? registered : pages).push_back(p.base);
+  }
+  for (void *ptr : mine) (void)free(ptr);
+  for (void *ptr : pages) (void)freeHost(ptr);
+  for (void *ptr : registered) (void)hostUnregister(ptr);
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::destroyContext(Context *context) {
+  if (!context) return cudaErrorInvalidValue;
+  if (!isContext(context) || context->primary) return cudaErrorDeviceUninitialized;
+  if (context->destroyed) return cudaErrorContextIsDestroyed;
+  if (auto err = releaseContextMemory(context)) return err;
+  context->destroyed = true;
+  return currentContext() == context ? popContext(nullptr) : cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::retainPrimaryContext(Context **context, int device) {
+  if (!context) return cudaErrorInvalidValue;
+  if (auto err = primaryContext(context, device)) return err;
+  ++(*context)->users;
+  (*context)->up = true;
+  return cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::releasePrimaryContext(int device) {
+  Context *primary = nullptr;
+  if (auto err = primaryContext(&primary, device)) return err;
+  unsigned int users = primary->users;
+  do {
+    if (users == 0) return cudaErrorDeviceUninitialized;
+  } while (!primary->users.compare_exchange_weak(users, users - 1));
+  return users == 1 && !primary->runtimeUses && primary->up ? resetPrimaryContext(device) : cudaSuccess;
+}
+
+cudaError_t CUDAInterceptor::resetPrimaryContext(int device) {
+  Context *primary = nullptr;
+  if (auto err = primaryContext(&primary, device)) return err;
+  if (primary->up)
+    if (auto err = releaseContextMemory(primary)) return err;
+  primary->runtimeUses = primary->up = false;
   return cudaSuccess;
 }
 

@@ -370,6 +370,7 @@ VGREResult MemoryManager::allocateManaged(size_t size, MemoryHandle &outHandle,
       (flags == 2); // If mapped R/W initially, it's resident
   alloc.deviceId = deviceId;
   alloc.attachmentFlags = flags;
+  alloc.serial = nextSerial();
 
   {
     std::unique_lock<std::shared_mutex> lock(mutex_);
@@ -475,6 +476,7 @@ VGREResult MemoryManager::allocateManagedAt(void* addr, size_t size, MemoryHandl
   alloc.isResidentOnHost = (flags == 2);
   alloc.deviceId = deviceId;
   alloc.attachmentFlags = flags;
+  alloc.serial = nextSerial();
 
   {
     std::unique_lock<std::shared_mutex> lock(mutex_);

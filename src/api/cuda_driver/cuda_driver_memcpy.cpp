@@ -12,7 +12,7 @@ CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount,
   VGRE_HOST_ACCESS();
   auto err = vgre::api::CUDAInterceptor::instance().memcpyAsync(
       reinterpret_cast<void*>(dst), reinterpret_cast<void*>(src), ByteCount,
-      vgre::api::cudaMemcpyDeviceToDevice, hStream);
+      vgre::api::cudaMemcpyDefault, hStream);
   return toCU(err);
 }
 
@@ -40,28 +40,30 @@ CUresult cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
   return toCU(err);
 }
 
-// ── Peer copies ──────────────────────────────────────────────────────────────
+CUresult cuMemcpyHtoDAsync_v2(CUdeviceptr dst, const void *src, size_t n, CUstream s) { return cuMemcpyHtoDAsync(dst, src, n, s); }
+CUresult cuMemcpyDtoHAsync_v2(void *dst, CUdeviceptr src, size_t n, CUstream s) { return cuMemcpyDtoHAsync(dst, src, n, s); }
+CUresult cuMemcpyDtoDAsync_v2(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) { return cuMemcpyDtoDAsync(dst, src, n, s); }
 
-CUresult cuMemcpyPeer(CUdeviceptr dstDevice, int dstContext,
-                      CUdeviceptr srcDevice, int srcContext,
-                      size_t ByteCount) {
+CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t ByteCount) {
   VGRE_HOST_ACCESS();
-  (void)dstContext; (void)srcContext;
-  auto err = vgre::api::CUDAInterceptor::instance().memcpyPeer(
-      reinterpret_cast<void*>(dstDevice), dstContext,
-      reinterpret_cast<void*>(srcDevice), srcContext, ByteCount);
-  return toCU(err);
+  return toCU(vgre::api::CUDAInterceptor::instance().memcpy(dst, src, ByteCount, vgre::api::cudaMemcpyDefault));
 }
 
-CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, int dstContext,
-                           CUdeviceptr srcDevice, int srcContext,
+// ── Peer copies ──────────────────────────────────────────────────────────────
+
+CUresult cuMemcpyPeer(CUdeviceptr dstDevice, CUcontext dstContext, CUdeviceptr srcDevice, CUcontext srcContext, size_t ByteCount) {
+  VGRE_HOST_ACCESS();
+  auto &api = vgre::api::CUDAInterceptor::instance();
+  if (!api.isContext(dstContext) || !api.isContext(srcContext)) return CUDA_ERROR_INVALID_CONTEXT;
+  return toCU(api.memcpyPeer(dstDevice, dstContext->device, srcDevice, srcContext->device, ByteCount));
+}
+
+CUresult cuMemcpyPeerAsync(CUdeviceptr dstDevice, CUcontext dstContext, CUdeviceptr srcDevice, CUcontext srcContext,
                            size_t ByteCount, CUstream hStream) {
   VGRE_HOST_ACCESS();
-  (void)dstContext; (void)srcContext;
-  auto err = vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
-      reinterpret_cast<void*>(dstDevice), dstContext,
-      reinterpret_cast<void*>(srcDevice), srcContext, ByteCount, hStream);
-  return toCU(err);
+  auto &api = vgre::api::CUDAInterceptor::instance();
+  if (!api.isContext(dstContext) || !api.isContext(srcContext)) return CUDA_ERROR_INVALID_CONTEXT;
+  return toCU(api.memcpyPeerAsync(dstDevice, dstContext->device, srcDevice, srcContext->device, ByteCount, hStream));
 }
 
 // ── 2D and 3D copies ─────────────────────────────────────────────────────────

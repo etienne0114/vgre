@@ -1,3 +1,4 @@
+#undef NDEBUG   // the checks are asserts
 #include "vgre/api/vgre_c_api.h"
 #include <iostream>
 #include <vector>

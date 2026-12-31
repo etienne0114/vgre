@@ -43,15 +43,14 @@ int main() {
     return 1;
   }
 
-  // 1. Query before recording → should be cudaErrorNotReady
+  // 1. Query before recording → cudaSuccess: there is nothing to wait for
   std::cout << "Querying unrecorded event...\n";
   cudaError_t err = cudaEventQuery(event);
-  if (err != cudaErrorNotReady) {
-    std::cerr << "FAIL: Expected cudaErrorNotReady (" << cudaErrorNotReady
-              << "), got " << err << "\n";
+  if (err != cudaSuccess) {
+    std::cerr << "FAIL: Expected cudaSuccess, got " << err << "\n";
     return 1;
   }
-  std::cout << "  -> cudaErrorNotReady (correct)\n";
+  std::cout << "  -> cudaSuccess (correct)\n";
 
   // 2. Record event on stream and synchronize
   std::cout << "Recording event on stream...\n";

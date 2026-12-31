@@ -114,11 +114,24 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
     }
 
     if (create) {
-        if (ftruncate(fd_, size) == -1) {
-            VGRE_LOG_ERROR("ShmManager", "ftruncate failed: " + std::string(std::strerror(errno)));
+        int failed = ftruncate(fd_, size) == -1 ? errno : 0;
+#if defined(__linux__)
+        // Take the memory now: a full /dev/shm is an error here, and a SIGBUS at the first write.
+        if (!failed && (failed = posix_fallocate(fd_, 0, static_cast<off_t>(size))) == EOPNOTSUPP) failed = 0;
+#endif
+        if (failed) {
+            VGRE_LOG_ERROR("ShmManager", "Cannot size " + shmName + ": " + std::strerror(failed));
             ::close(fd_);
             fd_ = -1;
             shm_unlink(shmName.c_str());
+            return VGREResult::ERR_IO;
+        }
+    } else {   // pages beyond its end would be a SIGBUS when they are touched
+        struct stat st{};
+        if (fstat(fd_, &st) != 0 || static_cast<uint64_t>(st.st_size) < size) {
+            VGRE_LOG_ERROR("ShmManager", shmName + " is smaller than " + std::to_string(size) + " bytes");
+            ::close(fd_);
+            fd_ = -1;
             return VGREResult::ERR_IO;
         }
     }
@@ -138,6 +151,18 @@ VGREResult ShmManager::open(const std::string& name, size_t size, bool create) {
     size_ = size;
     VGRE_LOG_DEBUG("ShmManager", "Opened segment " + shmName + " (" + std::to_string(size) + " bytes)");
     return VGREResult::SUCCESS;
+#endif
+}
+
+VGREResult ShmManager::mapOver(void* addr) const {
+#if defined(_WIN32)
+    (void)addr;
+    return VGREResult::ERR_NOT_SUPPORTED;
+#else
+    if (!basePtr_ || !addr) return VGREResult::ERR_INVALID_VALUE;
+    return mmap(addr, size_, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, static_cast<int>(fd_), 0) == addr
+               ? VGREResult::SUCCESS
+               : VGREResult::ERR_IO;
 #endif
 }
 

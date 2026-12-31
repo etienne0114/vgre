@@ -24,12 +24,12 @@ cudaError_t cudaGraphAddDependencies(
         const cudaGraphNode_t *from, const cudaGraphNode_t *to,
         size_t numDependencies) {
   VGRE_HOST_ACCESS();
-    if (!from || !to || numDependencies == 0) return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+    if (!from || !to || numDependencies == 0) return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
-    return RE().graphAddDependencies(
+    return recordError(RE().graphAddDependencies(
         static_cast<vgre::GraphId>(graph), from, to, numDependencies)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 cudaError_t cudaGraphRemoveDependencies(
@@ -37,12 +37,12 @@ cudaError_t cudaGraphRemoveDependencies(
         const cudaGraphNode_t *from, const cudaGraphNode_t *to,
         size_t numDependencies) {
   VGRE_HOST_ACCESS();
-    if (!from || !to || numDependencies == 0) return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+    if (!from || !to || numDependencies == 0) return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
-    return RE().graphRemoveDependencies(
+    return recordError(RE().graphRemoveDependencies(
         static_cast<vgre::GraphId>(graph), from, to, numDependencies)
-        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue;
+        == vgre::VGREResult::SUCCESS ? cudaSuccess : cudaErrorInvalidValue);
 }
 
 } // extern "C"
@@ -79,7 +79,7 @@ cudaError_t cudaUserObjectCreate(
   VGRE_HOST_ACCESS();
     (void)flags;
     if (!object_out || !destroy || initialRefcount == 0)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     auto uo           = std::make_shared<UserObject>();
     uo->object        = ptr;
@@ -98,12 +98,12 @@ cudaError_t cudaUserObjectCreate(
 
 cudaError_t cudaUserObjectRetain(void *object, unsigned int count) {
   VGRE_HOST_ACCESS();
-    if (!object || count == 0) return cudaErrorInvalidValue;
+    if (!object || count == 0) return recordError(cudaErrorInvalidValue);
     uintptr_t id = reinterpret_cast<uintptr_t>(object);
 
     std::lock_guard<std::mutex> lk(g_uoMutex);
     auto it = g_userObjects.find(id);
-    if (it == g_userObjects.end()) return cudaErrorInvalidResourceHandle;
+    if (it == g_userObjects.end()) return recordError(cudaErrorInvalidResourceHandle);
     it->second->refcount.fetch_add(static_cast<int>(count),
                                    std::memory_order_relaxed);
     return cudaSuccess;
@@ -111,14 +111,14 @@ cudaError_t cudaUserObjectRetain(void *object, unsigned int count) {
 
 cudaError_t cudaUserObjectRelease(void *object, unsigned int count) {
   VGRE_HOST_ACCESS();
-    if (!object || count == 0) return cudaErrorInvalidValue;
+    if (!object || count == 0) return recordError(cudaErrorInvalidValue);
     uintptr_t id = reinterpret_cast<uintptr_t>(object);
 
     std::shared_ptr<UserObject> uo;
     {
         std::lock_guard<std::mutex> lk(g_uoMutex);
         auto it = g_userObjects.find(id);
-        if (it == g_userObjects.end()) return cudaErrorInvalidResourceHandle;
+        if (it == g_userObjects.end()) return recordError(cudaErrorInvalidResourceHandle);
         uo = it->second;
     }
 
@@ -144,14 +144,14 @@ cudaError_t cudaGraphRetainUserObject(
         unsigned int flags) {
   VGRE_HOST_ACCESS();
     (void)graph; (void)flags;
-    return cudaUserObjectRetain(object, count);
+    return recordError(cudaUserObjectRetain(object, count));
 }
 
 cudaError_t cudaGraphReleaseUserObject(
         cudaGraph_t graph, void *object, unsigned int count) {
   VGRE_HOST_ACCESS();
     (void)graph;
-    return cudaUserObjectRelease(object, count);
+    return recordError(cudaUserObjectRelease(object, count));
 }
 
 } // extern "C"

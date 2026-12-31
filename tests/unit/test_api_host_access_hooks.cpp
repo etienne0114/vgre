@@ -39,7 +39,7 @@ static const char* kExtra[] = {"src/api/cuda_ipc_memory.cpp", "src/api/cuda_virt
                                "src/api/vgre_ext.cpp"};
 
 static const std::regex kName(
-    R"(^(?:[A-Za-z_][\w:<>,\*\s]*?[\s\*&])?((?:cuda|cu[A-Z]|cublas|cudnn|cufft|curand|cusolver|cusparse|nccl|vgre_)\w*)\s*\()");
+    R"(^(?:extern "C"\s+)?(?:[A-Za-z_][\w:<>,\*\s]*?[\s\*&])?((?:cuda|cu[A-Z]|cublas|cudnn|cufft|curand|cusolver|cusparse|nccl|vgre_)\w*)\s*\()");
 static const std::regex kExempt(
     R"(^(?:)"
     R"(cuda(?:Malloc|Free|LaunchKernel|LaunchCooperativeKernel|DeviceSynchronize|ThreadSynchronize|StreamSynchronize|Stream|Event|Get|Peek|SetDevice|DeviceGet|DeviceSet|DriverGetVersion|RuntimeGetVersion|FuncGet|FuncSet|Occupancy|PointerGetAttributes|MemGetInfo|ChooseDevice|Profiler|ConfigureCall|SetupArgument|PushCallConfiguration|PopCallConfiguration|Register|Unregister|InitDevice|SetValidDevices|SetDeviceFlags)\w*)"
@@ -49,13 +49,17 @@ static const std::regex kExempt(
     R"(|cuda(?:Array(?:Destroy|Get\w+)|MipmappedArrayGet\w+|CreateChannelDesc))"
     R"(|cu(?:Array|Array3D|MipmappedArray|TexRef|SurfRef|TexObject|SurfObject)[A-Z]\w*)"
     R"(|cu(?:ImportExternalMemory|DestroyExternalMemory|ExternalMemoryGet\w+))"
+    R"(|cuda(?:ImportExternalMemory|DestroyExternalMemory|ExternalMemoryGet\w+|ExternalSemaphoreGet\w+))"
+    R"(|cuda(?:Create|Destroy)(?:Texture|Surface)Object|cuda(?:Bind|Unbind)(?:Texture|Surface)\w*|cudaThread(?:SetLimit|GetLimit|Exit|ExchangeStreamCaptureMode))"
+    R"(|cudaMemset(?:2D|3D)(?:Async)?|cuMemsetD(?:2D)?(?:8|16|32)(?:Async)?(?:_v2)?)"
+    R"(|cu(?:da)?Mem(?:Pool\w+|(?:Get|Set)MemPool|GetDefaultMemPool)|cuMemGetAddressRange(?:_v2)?)"
     R"(|cudaHost(?:Register|Unregister|GetFlags|GetDevicePointer))"
     R"(|cuMemHost(?:Register|Unregister|GetFlags|GetDevicePointer)(?:_v2)?)"
     R"(|cuGraphLaunch|vgre_graphLaunch)"
     R"(|cudnn(?:Get(?:|MaxDevice|Cudart)Version|(?:Graph|Ops|Cnn|Adv)VersionCheck|GetErrorString))"
     R"(|cu(?:Init|DriverGetVersion|Device|Ctx|Stream|Event|GetError|Module|Func|Launch|MemAlloc|MemFree|MemGetInfo|Occupancy|PointerGetAttribute|GetProcAddress|GetExportTable|Library|Kernel)\w*)"
     R"(|cu(?:MemcpyHtoD|MemcpyDtoH|MemcpyDtoD|MemcpyHtoDAsync|MemcpyDtoHAsync|MemcpyDtoDAsync)(?:_v2)?)"
-    R"(|vgre_(?:set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
+    R"(|vgre_(?:lookup_\w+|register_module_data|unregister_module_data|cuModuleLoadBitcode|jit_report_\w+|set_config|get_config|init|get_device_count|set_device|get_device|get_device_properties|synchronize|drain|malloc\w*|free\w*|memcpy|memset|device_\w+|register_kernel|module_\w+|launch_kernel\w*|stream_\w+|get_\w+|tensor_core_caps|set_\w+|export_\w+|reset_cache_stats|credits_\w+|cluster_world_size|cluster_get_security_info|cluster_set_security|pool_\w+))"
     R"()$)");
 
 // The parameters of a parameter list (comments dropped), split at top-level commas.

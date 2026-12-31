@@ -6,9 +6,13 @@
 #include "vgre/core/event.h"
 #include "vgre/core/texture_manager.h"
 #include <cstddef>
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <map>
+#include <unordered_map>
+#include <vector>
 #include <unordered_set>
 
 namespace vgre {
@@ -35,19 +39,103 @@ enum cudaMemcpyKind_t {
 };
 
 // ── CUDA-compatible device properties ──────────────────────────────────────
+// CUDA 11's and 12's cudaDeviceProp, which cudaGetDeviceProperties_v2 fills. CUDA 13's, without
+// the fields it dropped, is in cudart_shim_device_attrs.cpp.
 struct cudaDeviceProp_t {
   char name[256];
+  unsigned char uuid[16];
+  char luid[8];
+  unsigned int luidDeviceNodeMask;
   size_t totalGlobalMem;
   size_t sharedMemPerBlock;
+  int regsPerBlock;
+  int warpSize;
+  size_t memPitch;
   int maxThreadsPerBlock;
   int maxThreadsDim[3];
   int maxGridSize[3];
-  int warpSize;
-  int multiProcessorCount;
-  int major;
-  int minor;
   int clockRate;
   size_t totalConstMem;
+  int major;
+  int minor;
+  size_t textureAlignment;
+  size_t texturePitchAlignment;
+  int deviceOverlap;
+  int multiProcessorCount;
+  int kernelExecTimeoutEnabled;
+  int integrated;
+  int canMapHostMemory;
+  int computeMode;
+  int maxTexture1D;
+  int maxTexture1DMipmap;
+  int maxTexture1DLinear;
+  int maxTexture2D[2];
+  int maxTexture2DMipmap[2];
+  int maxTexture2DLinear[3];
+  int maxTexture2DGather[2];
+  int maxTexture3D[3];
+  int maxTexture3DAlt[3];
+  int maxTextureCubemap;
+  int maxTexture1DLayered[2];
+  int maxTexture2DLayered[3];
+  int maxTextureCubemapLayered[2];
+  int maxSurface1D;
+  int maxSurface2D[2];
+  int maxSurface3D[3];
+  int maxSurface1DLayered[2];
+  int maxSurface2DLayered[3];
+  int maxSurfaceCubemap;
+  int maxSurfaceCubemapLayered[2];
+  size_t surfaceAlignment;
+  int concurrentKernels;
+  int ECCEnabled;
+  int pciBusID;
+  int pciDeviceID;
+  int pciDomainID;
+  int tccDriver;
+  int asyncEngineCount;
+  int unifiedAddressing;
+  int memoryClockRate;
+  int memoryBusWidth;
+  int l2CacheSize;
+  int persistingL2CacheMaxSize;
+  int maxThreadsPerMultiProcessor;
+  int streamPrioritiesSupported;
+  int globalL1CacheSupported;
+  int localL1CacheSupported;
+  size_t sharedMemPerMultiprocessor;
+  int regsPerMultiprocessor;
+  int managedMemory;
+  int isMultiGpuBoard;
+  int multiGpuBoardGroupID;
+  int hostNativeAtomicSupported;
+  int singleToDoublePrecisionPerfRatio;
+  int pageableMemoryAccess;
+  int concurrentManagedAccess;
+  int computePreemptionSupported;
+  int canUseHostPointerForRegisteredMem;
+  int cooperativeLaunch;
+  int cooperativeMultiDeviceLaunch;
+  size_t sharedMemPerBlockOptin;
+  int pageableMemoryAccessUsesHostPageTables;
+  int directManagedMemAccessFromHost;
+  int maxBlocksPerMultiProcessor;
+  int accessPolicyMaxWindowSize;
+  size_t reservedSharedMemPerBlock;
+  int hostRegisterSupported;
+  int sparseCudaArraySupported;
+  int hostRegisterReadOnlySupported;
+  int timelineSemaphoreInteropSupported;
+  int memoryPoolsSupported;
+  int gpuDirectRDMASupported;
+  unsigned int gpuDirectRDMAFlushWritesOptions;
+  int gpuDirectRDMAWritesOrdering;
+  unsigned int memoryPoolSupportedHandleTypes;
+  int deferredMappingCudaArraySupported;
+  int ipcEventSupported;
+  int clusterLaunch;
+  int unifiedFunctionPointers;
+  int reserved[63];
 };
 
 using cudaStream_t = StreamId;
@@ -102,6 +190,82 @@ struct cudaMemcpy3DParms {
   cudaMemcpyKind_t       kind;
 };
 
+// ── Memory pools ──────────────────────────────────────────────────────────
+struct cudaMemLocation {
+  int type;   // cudaMemLocationType: 1 device, 2 host, 3 host NUMA node, 4 the current one
+  int id;
+};
+struct cudaMemAccessDesc {
+  cudaMemLocation location;
+  int flags;  // cudaMemAccessFlags: 0 none, 1 read, 3 read and write
+};
+struct cudaMemPoolProps {
+  int allocType;     // cudaMemAllocationType: 1 pinned
+  int handleTypes;   // cudaMemAllocationHandleType: 0 none, 1 POSIX file descriptor
+  cudaMemLocation location;
+  void *win32SecurityAttributes;
+  size_t maxSize;    // 0: no limit
+  unsigned short usage;
+  unsigned char reserved[54];
+};
+static_assert(sizeof(cudaMemPoolProps) == 88, "driver_types.h's struct");
+struct cudaMemPoolPtrExportData { unsigned char reserved[64]; };
+enum cudaMemPoolAttr : int {
+  cudaMemPoolReuseFollowEventDependencies = 1,
+  cudaMemPoolReuseAllowOpportunistic = 2,
+  cudaMemPoolReuseAllowInternalDependencies = 3,
+  cudaMemPoolAttrReleaseThreshold = 4,
+  cudaMemPoolAttrReservedMemCurrent = 5,
+  cudaMemPoolAttrReservedMemHigh = 6,
+  cudaMemPoolAttrUsedMemCurrent = 7,
+  cudaMemPoolAttrUsedMemHigh = 8,
+};
+// Stream-ordered allocation. A freed block stays with its pool: the stream it was freed on can
+// have it again at once, any other once that stream got to the free. Synchronizing gives back what
+// the pool holds beyond its release threshold.
+struct MemPool {
+  struct Block {
+    void *ptr = nullptr;
+    cudaStream_t stream = 0;                 // it was freed on
+    std::shared_future<VGREResult> freed;    // the stream got there
+  };
+  cudaMemPoolProps props{};
+  bool isDefault = false;
+  bool imported = false;                     // another process allocates from it
+  bool destroyed = false;                    // goes with its last allocation
+  uint64_t releaseThreshold = 0;
+  bool reuse[4] = {false, true, true, true}; // by attribute number
+  std::map<int, int> access;                 // cudaMemAccessFlags of the other devices
+  uint64_t reserved = 0, reservedHigh = 0, used = 0, usedHigh = 0;
+  std::multimap<size_t, Block> cache;
+  std::unordered_map<void *, size_t> live;
+  // The memory of a pool other processes can import, which only grows, and where in it a block is.
+  std::shared_ptr<vgre::os::SharedMemory> file;
+  uint64_t fileEnd = 0;
+  std::unordered_map<void *, uint64_t> offsets;
+};
+using cudaMemPool_t = MemPool *;
+
+// ── Contexts ──────────────────────────────────────────────────────────────
+// Every device has a primary context, which the runtime API uses; the driver API can make more.
+struct Context {
+  uint64_t id = 0;
+  int device = 0;
+  bool primary = false;
+  std::atomic<unsigned int> flags{0};
+  std::atomic<bool> destroyed{false};
+  std::atomic<unsigned int> users{0};      // cuDevicePrimaryCtxRetain, cuCtxAttach
+  std::atomic<bool> runtimeUses{false};    // the runtime API made this primary context active
+  std::atomic<bool> up{false};             // a primary context between its first use and its reset
+  std::atomic<int> cacheConfig{0};
+  std::atomic<int> sharedConfig{0};
+  bool active() const { return primary ? up.load() : !destroyed.load(); }
+};
+
+// What a call of the runtime API returns: a failure is also what cudaGetLastError reports next. It
+// stays so until asked for, whichever calls succeed in between. The driver API keeps no such record.
+cudaError_t recordError(cudaError_t error);
+
 // ── CUDA Runtime API Interceptor ──────────────────────────────────────────
 class CUDAInterceptor {
 public:
@@ -116,6 +280,9 @@ public:
   cudaError_t setDevice(int device);
   cudaError_t getDevice(int *device);
   cudaError_t getDeviceProperties(cudaDeviceProp_t *prop, int device);
+  cudaError_t deviceGetUuid(unsigned char uuid[16], int device);
+  // The device that lacks the least of what `prop` asks for (its fields that are not 0).
+  cudaError_t chooseDevice(int *device, const cudaDeviceProp_t &prop);
   cudaError_t deviceSynchronize();
   cudaError_t deviceReset();
   cudaError_t setDeviceFlags(unsigned int flags);
@@ -143,8 +310,70 @@ public:
   cudaError_t memcpy3D(const cudaMemcpy3DParms *p);
   cudaError_t memcpy3DAsync(const cudaMemcpy3DParms *p, cudaStream_t stream);
 
+  // Sets width x height x depth elements of 1, 2 or 4 bytes: `pitch` bytes from row to row, `slice`
+  // from one 2-D slice to the next. On a stream if `async`, else before it returns.
+  struct Fill {
+    void *ptr = nullptr;
+    size_t pitch = 0, slice = 0;
+    unsigned int value = 0, elementSize = 1;
+    size_t width = 0, height = 1, depth = 1;
+  };
+  cudaError_t fill(const Fill &f, bool async = false, cudaStream_t stream = 0);
+
   // Starts the runtime if nothing has yet.
   cudaError_t ensureInitialized();
+  // The same, and a thread without a context gets the primary one of its device.
+  cudaError_t useDevice();
+  // What every synchronization does once the work is done: memory freed to pools beyond their
+  // release threshold goes, and memory shared with other processes is up to date on the host.
+  void settle();
+
+  // ── Contexts ───────────────────────────────────────────────────────────
+  Context *currentContext() const;                       // of this thread; null if it has none
+  cudaError_t primaryContext(Context **context, int device);
+  bool isContext(const Context *context) const;          // made, and not forgotten
+  cudaError_t createContext(Context **context, unsigned int flags, int device);   // and pushes it
+  cudaError_t destroyContext(Context *context);
+  cudaError_t pushContext(Context *context);
+  cudaError_t popContext(Context **context);
+  cudaError_t setContext(Context *context);              // replaces the top; null pops it
+  cudaError_t retainPrimaryContext(Context **context, int device);
+  cudaError_t releasePrimaryContext(int device);
+  cudaError_t resetPrimaryContext(int device);
+
+  // ── Memory pools ───────────────────────────────────────────────────────
+  cudaError_t memPoolCreate(cudaMemPool_t *pool, const cudaMemPoolProps *props);
+  cudaError_t memPoolDestroy(cudaMemPool_t pool);
+  cudaError_t deviceGetDefaultMemPool(cudaMemPool_t *pool, int device);
+  cudaError_t deviceGetMemPool(cudaMemPool_t *pool, int device);
+  cudaError_t deviceSetMemPool(int device, cudaMemPool_t pool);
+  cudaError_t memPoolSetAttribute(cudaMemPool_t pool, int attr, const void *value);
+  cudaError_t memPoolGetAttribute(cudaMemPool_t pool, int attr, void *value);
+  cudaError_t memPoolTrimTo(cudaMemPool_t pool, size_t minBytesToKeep);
+  cudaError_t memPoolSetAccess(cudaMemPool_t pool, const cudaMemAccessDesc *descs, size_t count);
+  cudaError_t memPoolGetAccess(int *flags, cudaMemPool_t pool, const cudaMemLocation *location);
+  cudaError_t memPoolExport(void *handle, cudaMemPool_t pool, int handleType, unsigned int flags);
+  cudaError_t memPoolImport(cudaMemPool_t *pool, void *handle, int handleType, unsigned int flags);
+  cudaError_t memPoolExportPointer(cudaMemPoolPtrExportData *data, const void *ptr);
+  cudaError_t memPoolImportPointer(void **ptr, cudaMemPool_t pool, const cudaMemPoolPtrExportData *data);
+  // From `pool`, or the current pool of the current device if it is null.
+  cudaError_t mallocAsync(void **ptr, size_t size, cudaMemPool_t pool, cudaStream_t stream);
+  cudaError_t freeAsync(void *ptr, cudaStream_t stream);
+  cudaMemPool_t memPoolOf(const void *ptr);   // null if `ptr` is not a pool's
+
+  // ── What a pointer points into ─────────────────────────────────────────
+  struct PointerInfo {
+    void *base = nullptr;
+    size_t size = 0;
+    int device = 0;
+    bool host = false;       // page-locked host memory
+    bool managed = false;
+    bool imported = false;   // another process's or API's
+    uint64_t serial = 0;
+    Context *context = nullptr;
+    cudaMemPool_t pool = nullptr;
+  };
+  bool pointerInfo(const void *ptr, PointerInfo &out);
 
   // ── Pitched copies ─────────────────────────────────────────────────────
   // One side of a copy: an array, or pitched memory whose slices are `rows` rows apart
@@ -202,6 +431,8 @@ public:
     size_t size = 0;
     unsigned int flags = 0;
     int device = 0;              // current when it was made
+    Context *context = nullptr;
+    uint64_t serial = 0;
     bool registered = false;     // the program's own memory, by hostRegister
   };
   // The page-locked memory `p` is in; `bytes` of it from there on have to be in it too.
@@ -229,6 +460,7 @@ public:
                                 void *userData, unsigned int flags);
   cudaError_t launchHostFunc(cudaStream_t stream,
                              void (*fn)(void *), void *userData);
+  cudaError_t streamSetPriority(cudaStream_t stream, int priority);
   cudaError_t deviceGetStreamPriorityRange(int *leastPriority,
                                            int *greatestPriority);
 
@@ -489,7 +721,21 @@ private:
   static bool viewFormat(CUresourceViewFormat format, vgre::core::TextureElementType &type, unsigned &channels);
 
   bool initialized_ = false;
-  unsigned int deviceFlags_ = 0;
+
+  cudaError_t releaseContextMemory(Context *context);
+  mutable std::mutex contextMutex_;
+  std::vector<std::unique_ptr<Context>> contexts_;       // stay: other threads may still hold them
+  std::vector<Context *> primaryContexts_;               // by device
+  std::unordered_map<void *, Context *> contextMemory_;  // who allocated what
+
+  // Frees what the pool holds beyond `keep` bytes and no stream still uses. poolMutex_ is held.
+  void releaseBlocks(MemPool &pool, uint64_t keep);
+  cudaError_t defaultPool(cudaMemPool_t *pool, int device);
+  std::mutex poolMutex_;
+  std::vector<std::unique_ptr<MemPool>> pools_;
+  std::unordered_map<int, cudaMemPool_t> defaultPools_, currentPools_;
+  std::unordered_map<void *, cudaMemPool_t> pooled_;     // the blocks of all pools
+  std::atomic<size_t> cachedBlocks_{0};
 
   cudaError_t newTextureObject(cudaTextureObject_t *pTexObject, const cudaResourceDesc *pResDesc,
                                const cudaTextureDesc *pTexDesc, const void *pResViewDesc);

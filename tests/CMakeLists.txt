@@ -203,6 +203,18 @@ add_executable(test_cuda_api_attrs integration/test_cuda_api_attrs.cpp)
 target_link_libraries(test_cuda_api_attrs PRIVATE vgre)
 add_test(NAME CUDAAPIAttributesIntegration COMMAND test_cuda_api_attrs)
 
+add_executable(test_stream_urgency integration/test_stream_priority.cpp)
+target_link_libraries(test_stream_urgency PRIVATE vgre)
+add_test(NAME StreamPriorityOfScheduler COMMAND test_stream_urgency)
+
+add_executable(test_jit_fusion integration/test_jit_fusion.cpp)
+target_link_libraries(test_jit_fusion PRIVATE vgre)
+add_test(NAME GraphKernelFusion COMMAND test_jit_fusion)
+
+add_executable(test_lz4_compression advanced/test_lz4_compression.cpp)
+target_link_libraries(test_lz4_compression PRIVATE vgre)
+add_test(NAME MemoryCompressionLZ4 COMMAND test_lz4_compression)
+
 add_executable(test_driver_api integration/test_driver_api.cpp)
 target_link_libraries(test_driver_api PRIVATE vgre_cudart)
 add_test(NAME DriverAPIIntegration COMMAND test_driver_api)
@@ -472,6 +484,10 @@ add_test(NAME MallocArray COMMAND test_malloc_array)
 add_executable(test_pointer_attributes api/test_pointer_attributes.cpp)
 target_link_libraries(test_pointer_attributes PRIVATE vgre_cudart)
 add_test(NAME PointerAttributes COMMAND test_pointer_attributes)
+
+add_executable(test_cudart api/test_cudart.cpp)
+target_link_libraries(test_cudart PRIVATE vgre_cudart)
+add_test(NAME CudartDeviceProperties COMMAND test_cudart)
 
 add_executable(test_cublas_level1 api/test_cublas_level1.cpp)
 target_link_libraries(test_cublas_level1 PRIVATE vgre)

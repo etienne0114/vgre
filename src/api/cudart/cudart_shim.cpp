@@ -549,35 +549,35 @@ void __cudaRegisterVar(void **fatCubinHandle, char *hostVar,
 
 cudaError_t cudaGetSymbolAddress(void **devPtr, const void *symbol) {
   if (!devPtr || !symbol) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol);
   if (!*devPtr)
-    return cudaErrorInvalidSymbol;
+    return recordError(cudaErrorInvalidSymbol);
   return cudaSuccess;
 }
 
 VGRE_PUBLIC_API
 cudaError_t cudaGetSymbolSize(size_t *size, const void *symbol) {
   VGRE_HOST_ARGS(size);
-  if (!size || !symbol) return cudaErrorInvalidValue;
-  return CUDAModuleRegistry::instance().lookupVariable(symbol, size) ? cudaSuccess : cudaErrorInvalidSymbol;
+  if (!size || !symbol) return recordError(cudaErrorInvalidValue);
+  return recordError(CUDAModuleRegistry::instance().lookupVariable(symbol, size) ? cudaSuccess : cudaErrorInvalidSymbol);
 }
 
 cudaError_t cudaMemcpyToSymbol(const void *symbol, const void *src, size_t count,
                                size_t offset, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
   if (!symbol || !src || count == 0) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   size_t size = 0;
   void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
-    return cudaErrorInvalidSymbol;
+    return recordError(cudaErrorInvalidSymbol);
   if (offset > size || count > size - offset)
-    return cudaErrorInvalidValue;
-  return vgre::api::CUDAInterceptor::instance().memcpy(
-      static_cast<char *>(devPtr) + offset, src, count, kind);
+    return recordError(cudaErrorInvalidValue);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpy(
+      static_cast<char *>(devPtr) + offset, src, count, kind));
 }
 
 cudaError_t cudaMemcpyToSymbolAsync(const void *symbol, const void *src,
@@ -586,32 +586,32 @@ cudaError_t cudaMemcpyToSymbolAsync(const void *symbol, const void *src,
                                     cudaStream_t stream) {
   VGRE_HOST_ACCESS();
   if (!symbol || !src || count == 0) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   size_t size = 0;
   void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
-    return cudaErrorInvalidSymbol;
+    return recordError(cudaErrorInvalidSymbol);
   if (offset > size || count > size - offset)
-    return cudaErrorInvalidValue;
-  return vgre::api::CUDAInterceptor::instance().memcpyAsync(
-      static_cast<char *>(devPtr) + offset, src, count, kind, stream);
+    return recordError(cudaErrorInvalidValue);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpyAsync(
+      static_cast<char *>(devPtr) + offset, src, count, kind, stream));
 }
 
 cudaError_t cudaMemcpyFromSymbol(void *dst, const void *symbol, size_t count,
                                   size_t offset, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
   if (!dst || !symbol || count == 0) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   size_t size = 0;
   void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
-    return cudaErrorInvalidSymbol;
+    return recordError(cudaErrorInvalidSymbol);
   if (offset > size || count > size - offset)
-    return cudaErrorInvalidValue;
-  return vgre::api::CUDAInterceptor::instance().memcpy(
-      dst, static_cast<char *>(devPtr) + offset, count, kind);
+    return recordError(cudaErrorInvalidValue);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpy(
+      dst, static_cast<char *>(devPtr) + offset, count, kind));
 }
 
 cudaError_t cudaMemcpyFromSymbolAsync(void *dst, const void *symbol,
@@ -620,16 +620,16 @@ cudaError_t cudaMemcpyFromSymbolAsync(void *dst, const void *symbol,
                                       cudaStream_t stream) {
   VGRE_HOST_ACCESS();
   if (!dst || !symbol || count == 0) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   size_t size = 0;
   void *devPtr = CUDAModuleRegistry::instance().lookupVariable(symbol, &size);
   if (!devPtr)
-    return cudaErrorInvalidSymbol;
+    return recordError(cudaErrorInvalidSymbol);
   if (offset > size || count > size - offset)
-    return cudaErrorInvalidValue;
-  return vgre::api::CUDAInterceptor::instance().memcpyAsync(
-      dst, static_cast<char *>(devPtr) + offset, count, kind, stream);
+    return recordError(cudaErrorInvalidValue);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpyAsync(
+      dst, static_cast<char *>(devPtr) + offset, count, kind, stream));
 }
 
 VGRE_PUBLIC_API
@@ -637,21 +637,22 @@ cudaError_t cudaLaunchKernel(const void *hostFun, dim3 gridDim, dim3 blockDim,
                              void **args, size_t sharedMem,
                              cudaStream_t stream) {
   if (!hostFun || gridDim.x == 0 || blockDim.x == 0) {
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
   }
   std::string kernelName =
       CUDAModuleRegistry::instance().lookupKernelName(hostFun);
   const auto kernelSource = CUDAModuleRegistry::instance().lookupKernelSource(hostFun);
   if (kernelName.empty() || kernelSource->empty()) {
-    return cudaErrorInvalidDeviceFunction;
+    return recordError(cudaErrorInvalidDeviceFunction);
   }
+  if (*kernelSource == kSassOnlyMarker) return recordError(cudaErrorNoKernelImageForDevice);   // only machine code of real GPUs
 
   vgre::dim3 vgreGrid(gridDim.x, gridDim.y, gridDim.z);
   vgre::dim3 vgreBlock(blockDim.x, blockDim.y, blockDim.z);
 
   // Launch via VGRE interceptor using extracted source code.
-  return vgre::api::CUDAInterceptor::instance().launchKernel(
-      kernelName, *kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().launchKernel(
+      kernelName, *kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream));
 }
 
 // What the code nvcc and clang generate for `kernel<<<grid, block, shared, stream>>>(args)` calls:
@@ -680,7 +681,7 @@ VGRE_PUBLIC_API
 cudaError_t __cudaPopCallConfiguration(dim3 *gridDim, dim3 *blockDim, size_t *sharedMem,
                                        void *stream) {
   auto &stack = callConfigurations();
-  if (stack.empty()) return cudaErrorMissingConfiguration;
+  if (stack.empty()) return recordError(cudaErrorMissingConfiguration);
   const CallConfiguration c = stack.back();
   stack.pop_back();
   if (gridDim) *gridDim = c.grid;
@@ -693,95 +694,35 @@ cudaError_t __cudaPopCallConfiguration(dim3 *gridDim, dim3 *blockDim, size_t *sh
 // A kernel handle is the kernel's host stub, which cudaLaunchKernel takes too.
 VGRE_PUBLIC_API
 cudaError_t cudaGetKernel(const void **kernelPtr, const void *entryFuncAddr) {
-  if (!kernelPtr || !entryFuncAddr) return cudaErrorInvalidValue;
+  if (!kernelPtr || !entryFuncAddr) return recordError(cudaErrorInvalidValue);
   if (CUDAModuleRegistry::instance().lookupKernelName(entryFuncAddr).empty())
-    return cudaErrorInvalidDeviceFunction;
+    return recordError(cudaErrorInvalidDeviceFunction);
   *kernelPtr = entryFuncAddr;
   return cudaSuccess;
 }
 
 VGRE_PUBLIC_API
 cudaError_t __cudaGetKernel(const void **kernelPtr, const void *entryFuncAddr) {
-  return cudaGetKernel(kernelPtr, entryFuncAddr);
+  return recordError(cudaGetKernel(kernelPtr, entryFuncAddr));
 }
 
 VGRE_PUBLIC_API
 cudaError_t __cudaLaunchKernel(const void *kernel, dim3 gridDim, dim3 blockDim, void **args,
                                size_t sharedMem, cudaStream_t stream) {
-  return cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream);
+  return recordError(cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream));
 }
 
 // The same calls from code built with -DCUDA_API_PER_THREAD_DEFAULT_STREAM.
 VGRE_PUBLIC_API
 cudaError_t cudaLaunchKernel_ptsz(const void *hostFun, dim3 gridDim, dim3 blockDim, void **args,
                                   size_t sharedMem, cudaStream_t stream) {
-  return cudaLaunchKernel(hostFun, gridDim, blockDim, args, sharedMem, stream);
+  return recordError(cudaLaunchKernel(hostFun, gridDim, blockDim, args, sharedMem, stream));
 }
 
 VGRE_PUBLIC_API
 cudaError_t __cudaLaunchKernel_ptsz(const void *kernel, dim3 gridDim, dim3 blockDim, void **args,
                                     size_t sharedMem, cudaStream_t stream) {
-  return cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream);
-}
-
-// ── Memory Pool APIs ──────────────────────────────────────────────────────
-
-using cudaMemPool_t = uint64_t;
-
-// Shared default pool handle for cudaMallocAsync / cudaFreeAsync
-static uint64_t& getDefaultPoolHandle() {
-  static uint64_t handle = 0;
-  return handle;
-}
-
-cudaError_t cudaMallocAsync(void **devPtr, size_t size, cudaStream_t stream) {
-  (void)stream; // Pool alloc is synchronous, submitted to stream context
-  if (!devPtr) return cudaErrorInvalidValue;
-
-  uint64_t& defaultPool = getDefaultPoolHandle();
-  if (defaultPool == 0) {
-    auto r = vgre::core::MemoryManager::instance().createPool(defaultPool);
-    if (r != vgre::VGREResult::SUCCESS) return cudaErrorMemoryAllocation;
-  }
-
-  void *handle = nullptr;
-  auto r = vgre::core::MemoryManager::instance().allocateFromPool(
-      defaultPool, size, handle);
-  if (r != vgre::VGREResult::SUCCESS) return cudaErrorMemoryAllocation;
-  *devPtr = handle;
-  return cudaSuccess;
-}
-
-cudaError_t cudaFreeAsync(void *devPtr, cudaStream_t stream) {
-  (void)stream;
-  if (!devPtr) return cudaSuccess;
-
-  uint64_t& defaultPool = getDefaultPoolHandle();
-  if (defaultPool == 0) {
-    // Pool was never created — fallback to regular free
-    return vgre::api::CUDAInterceptor::instance().free(devPtr);
-  }
-
-  auto r = vgre::core::MemoryManager::instance().freeToPool(defaultPool, devPtr);
-  if (r != vgre::VGREResult::SUCCESS) {
-    // Fallback: regular free
-    return vgre::api::CUDAInterceptor::instance().free(devPtr);
-  }
-  return cudaSuccess;
-}
-
-cudaError_t cudaMemPoolCreate(cudaMemPool_t *pool, unsigned int flags) {
-  VGRE_HOST_ACCESS();
-  (void)flags;
-  if (!pool) return cudaErrorInvalidValue;
-  auto r = vgre::core::MemoryManager::instance().createPool(*pool);
-  return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorMemoryAllocation;
-}
-
-cudaError_t cudaMemPoolDestroy(cudaMemPool_t pool) {
-  VGRE_HOST_ACCESS();
-  auto r = vgre::core::MemoryManager::instance().destroyPool(pool);
-  return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorInvalidValue;
+  return recordError(cudaLaunchKernel(kernel, gridDim, blockDim, args, sharedMem, stream));
 }
 
 // ── CUDA Graphs API moved to cudart_shim_graph_basic.cpp ─────────────────────

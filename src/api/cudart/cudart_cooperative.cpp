@@ -44,22 +44,22 @@ cudaError_t cudaLaunchCooperativeKernel(const void *hostFun, dim3 gridDim,
                                         size_t sharedMem,
                                         cudaStream_t stream) {
   if (!hostFun || gridDim.x == 0 || blockDim.x == 0)
-    return cudaErrorInvalidValue;
+    return recordError(cudaErrorInvalidValue);
 
   std::string kernelName =
       vgre_lookup_kernel_name(hostFun);
   std::string kernelSource =
       vgre_lookup_kernel_source(hostFun);
   if (kernelName.empty() || kernelSource.empty())
-    return cudaErrorInvalidDeviceFunction;
+    return recordError(cudaErrorInvalidDeviceFunction);
 
   vgre::dim3 vgreGrid(gridDim.x, gridDim.y, gridDim.z);
   vgre::dim3 vgreBlock(blockDim.x, blockDim.y, blockDim.z);
 
   // Route through the cooperative execution path so that
   // this_grid().sync() / vgre_jit_syncgrid() works correctly.
-  return vgre::api::CUDAInterceptor::instance().launchCooperativeKernel(
-      kernelName, kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().launchCooperativeKernel(
+      kernelName, kernelSource, vgreGrid, vgreBlock, args, sharedMem, stream));
 }
 
 struct cudaLaunchParams {
@@ -81,7 +81,7 @@ cudaError_t cudaLaunchCooperativeKernelMultiDevice(
   // launchCooperativeKernelMultiDevice already ensures simultaneous start.
   (void)flags;
 
-  if (!launchParamsList || numDevices == 0) return cudaErrorInvalidValue;
+  if (!launchParamsList || numDevices == 0) return recordError(cudaErrorInvalidValue);
 
   // Phase 1 — resolve kernel names from the module registry before handing
   // off to RuntimeEngine (registry lookup is not thread-safe, so done here
@@ -92,11 +92,11 @@ cudaError_t cudaLaunchCooperativeKernelMultiDevice(
   for (unsigned i = 0; i < numDevices; ++i) {
     const auto &p = launchParamsList[i];
     if (!p.func || p.gridDim.x == 0 || p.blockDim.x == 0)
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
 
     std::string name = vgre_lookup_kernel_name(p.func);
     std::string src  = vgre_lookup_kernel_source(p.func);
-    if (name.empty() || src.empty()) return cudaErrorInvalidDeviceFunction;
+    if (name.empty() || src.empty()) return recordError(cudaErrorInvalidDeviceFunction);
 
     params.push_back({
         name, src,
@@ -111,14 +111,14 @@ cudaError_t cudaLaunchCooperativeKernelMultiDevice(
 
   auto r = vgre::core::RuntimeEngine::instance()
                .launchCooperativeKernelMultiDevice(params);
-  return (r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorLaunchFailure;
+  return recordError((r == vgre::VGREResult::SUCCESS) ? cudaSuccess : cudaErrorLaunchFailure);
 }
 
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int *numBlocks,
                                                           const void *func,
                                                           int blockSize,
                                                           size_t dynamicSMemSize) {
-  if (!numBlocks || blockSize <= 0) return cudaErrorInvalidValue;
+  if (!numBlocks || blockSize <= 0) return recordError(cudaErrorInvalidValue);
 
   // ── Query current device SM limits (architecture-aware) ─────────────────────
   vgre::DeviceProperties dp{};
@@ -202,8 +202,8 @@ cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessor(int *numBlocks,
 cudaError_t cudaOccupancyMaxActiveBlocksPerMultiprocessorWithFlags(
     int *numBlocks, const void *func, int blockSize,
     size_t dynamicSMemSize, unsigned int /*flags*/) {
-  return cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-      numBlocks, func, blockSize, dynamicSMemSize);
+  return recordError(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+      numBlocks, func, blockSize, dynamicSMemSize));
 }
 
 } // extern "C"

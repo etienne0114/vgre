@@ -106,13 +106,13 @@ extern "C" {
 
 cudaError_t cudaGraphCreate(cudaGraph_t *g, unsigned int f) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphCreate(g, f);
+    return recordError(CUDAInterceptor::instance().graphCreate(g, f));
 }
 cudaError_t cudaStreamBeginCapture(cudaStream_t s, unsigned int) {
-    return CUDAInterceptor::instance().streamBeginCapture(s);
+    return recordError(CUDAInterceptor::instance().streamBeginCapture(s));
 }
 cudaError_t cudaStreamEndCapture(cudaStream_t s, cudaGraph_t *g) {
-    return CUDAInterceptor::instance().streamEndCapture(s, g);
+    return recordError(CUDAInterceptor::instance().streamEndCapture(s, g));
 }
 cudaError_t cudaGraphInstantiate(cudaGraphExec_t *pExec, cudaGraph_t graph,
                                  cudaGraphNode_t *pErrorNode, char *pLog, size_t logSz) {
@@ -127,56 +127,56 @@ cudaError_t cudaGraphInstantiate(cudaGraphExec_t *pExec, cudaGraph_t graph,
             strncpy(pLog, msg, logSz - 1); pLog[logSz - 1] = '\0';
         }
     }
-    return r;
+    return recordError(r);
 }
 cudaError_t cudaGraphLaunch(cudaGraphExec_t e, cudaStream_t s) {
-    return CUDAInterceptor::instance().graphLaunch(e, s);
+    return recordError(CUDAInterceptor::instance().graphLaunch(e, s));
 }
 cudaError_t cudaGraphClone(cudaGraph_t *c, cudaGraph_t o) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphClone(c, o);
+    return recordError(CUDAInterceptor::instance().graphClone(c, o));
 }
 cudaError_t cudaGraphDestroy(cudaGraph_t g) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphDestroy(g);
+    return recordError(CUDAInterceptor::instance().graphDestroy(g));
 }
 cudaError_t cudaGraphExecDestroy(cudaGraphExec_t e) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphExecDestroy(e);
+    return recordError(CUDAInterceptor::instance().graphExecDestroy(e));
 }
 cudaError_t cudaGraphAddMemcpyNode(cudaGraphNode_t *pNode, cudaGraph_t graph,
     const cudaGraphNode_t *deps, size_t nDeps, const cudaMemcpy3DParms *p) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphAddMemcpyNode(pNode, graph, deps, nDeps, p);
+    return recordError(CUDAInterceptor::instance().graphAddMemcpyNode(pNode, graph, deps, nDeps, p));
 }
 cudaError_t cudaGraphAddMemcpyNode1D(cudaGraphNode_t *pNode, cudaGraph_t graph,
     const cudaGraphNode_t *deps, size_t nDeps,
     void *dst, const void *src, size_t count, cudaMemcpyKind_t kind) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphAddMemcpyNode1D(pNode, graph, deps, nDeps,
-                                                            dst, src, count, kind);
+    return recordError(CUDAInterceptor::instance().graphAddMemcpyNode1D(pNode, graph, deps, nDeps,
+                                                            dst, src, count, kind));
 }
 cudaError_t cudaGraphExecUpdate(cudaGraphExec_t hExec, cudaGraph_t hGraph,
                                 cudaGraphNode_t *hErr, cudaGraphExecUpdateResult *res) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphExecUpdate(hExec, hGraph, hErr,
-        reinterpret_cast<CUDAInterceptor::cudaGraphExecUpdateResult*>(res));
+    return recordError(CUDAInterceptor::instance().graphExecUpdate(hExec, hGraph, hErr,
+        reinterpret_cast<CUDAInterceptor::cudaGraphExecUpdateResult*>(res)));
 }
 cudaError_t cudaGraphExecUpdate_v2(cudaGraphExec_t hExec, cudaGraph_t hGraph,
     const cudaGraphNode_t *nodeList, size_t listSize,
     cudaGraphNode_t *hErr, cudaGraphExecUpdateResult *res) {
   VGRE_HOST_ACCESS();
-    return CUDAInterceptor::instance().graphExecUpdateV2(hExec, hGraph, nodeList, listSize, hErr,
-        reinterpret_cast<CUDAInterceptor::cudaGraphExecUpdateResult*>(res));
+    return recordError(CUDAInterceptor::instance().graphExecUpdateV2(hExec, hGraph, nodeList, listSize, hErr,
+        reinterpret_cast<CUDAInterceptor::cudaGraphExecUpdateResult*>(res)));
 }
 cudaError_t cudaGraphAddConditionalNode(cudaGraphNode_t *pNode, cudaGraph_t graph,
     const cudaGraphNode_t *deps, size_t nDeps,
     int (*condFn)(void *), void *condCtx, cudaGraph_t bodyGraph,
     unsigned int flags, unsigned int maxIter) {
   VGRE_HOST_ACCESS();
-    if (!pNode) return cudaError_t(1);
+    if (!pNode) return recordError(cudaError_t(1));
     auto &engine = vgre::core::RuntimeEngine::instance();
-    if (!engine.isInitialized()) return cudaError_t(3);
+    if (!engine.isInitialized()) return recordError(cudaError_t(3));
     std::vector<uint64_t> d(deps, deps + nDeps);
     vgre::core::GraphCondType ct = vgre::core::GraphCondType::IF;
     if (flags == 1) ct = vgre::core::GraphCondType::WHILE;
@@ -185,9 +185,9 @@ cudaError_t cudaGraphAddConditionalNode(cudaGraphNode_t *pNode, cudaGraph_t grap
     uint64_t outId = 0;
     auto r = engine.graphAddConditionalNode(
         (vgre::GraphId)graph, condFn, condCtx, (vgre::GraphId)bodyGraph, ct, iters, d, outId);
-    if (r != vgre::VGREResult::SUCCESS) return cudaError_t(1);
+    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaError_t(1));
     *pNode = outId;
-    return cudaError_t(0);
+    return recordError(cudaError_t(0));
 }
 cudaError_t cudaGraphAddExternalSemaphoreSignalNode(
     cudaGraphNode_t *pNode, cudaGraph_t graph,
@@ -195,7 +195,7 @@ cudaError_t cudaGraphAddExternalSemaphoreSignalNode(
     const cudaExternalSemaphoreSignalNodeParams *p) {
   VGRE_HOST_ACCESS();
     if (!pNode || !p || !p->numExtSems || !p->extSemArray || !p->paramsArray)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     auto state = std::make_shared<GraphExtSemNodeState>();
     state->isWait = false;
     state->sems.assign(p->extSemArray, p->extSemArray + p->numExtSems);
@@ -206,7 +206,7 @@ cudaError_t cudaGraphAddExternalSemaphoreSignalNode(
     auto r = vgre::core::RuntimeEngine::instance().graphAddConditionalNode(
         (vgre::GraphId)graph, vgre_ext_sem_graph_callback, state.get(),
         0, vgre::core::GraphCondType::IF, 1, d, nodeId);
-    if (r != vgre::VGREResult::SUCCESS) return cudaErrorInvalidValue;
+    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
     { std::lock_guard<std::mutex> lk(getGraphExtSemMutex()); getGraphExtSemNodes()[nodeId] = std::move(state); }
     *pNode = nodeId;
     return cudaSuccess;
@@ -217,7 +217,7 @@ cudaError_t cudaGraphAddExternalSemaphoreWaitNode(
     const cudaExternalSemaphoreWaitNodeParams *p) {
   VGRE_HOST_ACCESS();
     if (!pNode || !p || !p->numExtSems || !p->extSemArray || !p->paramsArray)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     auto state = std::make_shared<GraphExtSemNodeState>();
     state->isWait = true;
     state->sems.assign(p->extSemArray, p->extSemArray + p->numExtSems);
@@ -228,7 +228,7 @@ cudaError_t cudaGraphAddExternalSemaphoreWaitNode(
     auto r = vgre::core::RuntimeEngine::instance().graphAddConditionalNode(
         (vgre::GraphId)graph, vgre_ext_sem_graph_callback, state.get(),
         0, vgre::core::GraphCondType::IF, 1, d, nodeId);
-    if (r != vgre::VGREResult::SUCCESS) return cudaErrorInvalidValue;
+    if (r != vgre::VGREResult::SUCCESS) return recordError(cudaErrorInvalidValue);
     { std::lock_guard<std::mutex> lk(getGraphExtSemMutex()); getGraphExtSemNodes()[nodeId] = std::move(state); }
     *pNode = nodeId;
     return cudaSuccess;
@@ -237,10 +237,10 @@ cudaError_t cudaGraphExecExternalSemaphoreSignalNodeSetParams(
     cudaGraphExec_t, cudaGraphNode_t node,
     const cudaExternalSemaphoreSignalNodeParams *p) {
   VGRE_HOST_ACCESS();
-    if (!p || !p->numExtSems || !p->extSemArray || !p->paramsArray) return cudaErrorInvalidValue;
+    if (!p || !p->numExtSems || !p->extSemArray || !p->paramsArray) return recordError(cudaErrorInvalidValue);
     std::lock_guard<std::mutex> lk(getGraphExtSemMutex());
     auto it = getGraphExtSemNodes().find(node);
-    if (it == getGraphExtSemNodes().end()) return cudaErrorInvalidValue;
+    if (it == getGraphExtSemNodes().end()) return recordError(cudaErrorInvalidValue);
     auto &s = *it->second;
     s.isWait = false;
     s.sems.assign(p->extSemArray, p->extSemArray + p->numExtSems);
@@ -252,10 +252,10 @@ cudaError_t cudaGraphExecExternalSemaphoreWaitNodeSetParams(
     cudaGraphExec_t, cudaGraphNode_t node,
     const cudaExternalSemaphoreWaitNodeParams *p) {
   VGRE_HOST_ACCESS();
-    if (!p || !p->numExtSems || !p->extSemArray || !p->paramsArray) return cudaErrorInvalidValue;
+    if (!p || !p->numExtSems || !p->extSemArray || !p->paramsArray) return recordError(cudaErrorInvalidValue);
     std::lock_guard<std::mutex> lk(getGraphExtSemMutex());
     auto it = getGraphExtSemNodes().find(node);
-    if (it == getGraphExtSemNodes().end()) return cudaErrorInvalidValue;
+    if (it == getGraphExtSemNodes().end()) return recordError(cudaErrorInvalidValue);
     auto &s = *it->second;
     s.isWait = true;
     s.sems.assign(p->extSemArray, p->extSemArray + p->numExtSems);

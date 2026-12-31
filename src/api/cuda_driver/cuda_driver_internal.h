@@ -40,8 +40,7 @@ extern "C" {
 
 // Basic CUDA Driver API types
 using CUdevice = int;
-using CUcontext = void*;
-extern thread_local CUcontext g_current_ctx;
+using CUcontext = vgre::api::Context*;
 using CUstream = vgre::api::cudaStream_t;
 using CUevent = vgre::core::Event*;
 using CUmodule = vgre::api::CUmodule;

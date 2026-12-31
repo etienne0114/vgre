@@ -1,5 +1,7 @@
+#undef NDEBUG
 #include "vgre/api/cuda_interceptor.h"
 #include "vgre/core/runtime_engine.h"
+#include "vgre/core/virtual_gpu_device.h"
 
 #include <cassert>
 #include <iostream>
@@ -27,12 +29,13 @@ void test_stream_priority() {
   (void)err;
   assert(err == cudaSuccess);
 
-  // Verify the runtime stored the priority on the stream
-  int got = 0;
-  VGREResult r = RuntimeEngine::instance().getDevice().getStreamPriority(stream, got);
+  // CUDA's order: 0 is the least urgent and lower numbers are more so; the scheduler's is the other way
+  assert(least == 0 && greatest < 0);
+  int urgency = 0;
+  vgre::VGREResult r = RuntimeEngine::instance().getDevice().getStreamPriority(stream, urgency);
   (void)r;
-  assert(r == VGREResult::SUCCESS);
-  assert(got == testPriority);
+  assert(r == vgre::VGREResult::SUCCESS);
+  assert(urgency > 0 && cuda.getStreamPriority(stream) == testPriority);
 
   err = cuda.streamDestroy(stream);
   (void)err;

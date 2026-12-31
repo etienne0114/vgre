@@ -27,12 +27,14 @@
 namespace vgre {
 namespace core {
 
+class ShmManager;
 namespace uvm { class DiskBackedLRU; }  // P3-20 eviction policy (page_evictor.h)
 
 // ── Allocation record ──────────────────────────────────────────────────────
 struct Allocation {
   void *ptr = nullptr;
   size_t size = 0;
+  size_t requested = 0;   // the part of it the program asked for
   size_t alignment = 64;
   bool inUse = false;
   bool isManaged = false;
@@ -48,6 +50,12 @@ struct Allocation {
 
   // Memory that came from elsewhere and goes back when this does.
   std::shared_ptr<void> imported;
+
+  // Different for every allocation the process makes.
+  uint64_t serial = 0;
+
+  // The segment other processes open this allocation by, once it was exported.
+  std::shared_ptr<ShmManager> exported;
 };
 
 // ── Memory pool handle ─────────────────────────────────────────────────────
@@ -252,6 +260,18 @@ public:
   // is freed. It is not counted against the device's own.
   VGREResult adopt(std::shared_ptr<void> imported, size_t size, DeviceId deviceId);
 
+  // Makes the allocation `ptr` points into memory that another process can map: its pages become
+  // those of a shared segment, at the same address and with the same contents. The device must be
+  // idle. ERR_INVALID_VALUE for managed and imported memory, ERR_NOT_SUPPORTED on Windows.
+  VGREResult exportAllocation(const void *ptr, void *&outBase, size_t &outSize, std::string &outSegment);
+
+  // True once memory was exported or adopted: what another process sees has to be in host memory
+  // whenever a stream, a device or an event is synchronized.
+  static bool sharesMemory();
+
+  // A number for a new allocation (Allocation::serial).
+  static uint64_t nextSerial();
+
   // UVM Migration Hints
   VGREResult memAdvise(const void *ptr, size_t count, int advice, DeviceId deviceId);
   // UVM range attribute queries (for cudaMemRangeGetAttribute)
@@ -285,6 +305,7 @@ public:
   // The tracked allocation containing `ptr` (which may point inside it): its
   // base address and size. False when no allocation contains `ptr`.
   bool findAllocationRange(const void *ptr, void *&outBase, size_t &outSize) const;
+  bool findAllocation(const void *ptr, Allocation &out) const;
 
   // UVM Residency for Dashboard
   void getPageResidency(uint8_t outMap[1024]) const;

@@ -51,7 +51,6 @@ struct StreamAccessPolicyWindow {
 struct StreamMeta {
   uint64_t id = 0;
   unsigned int flags = 0;
-  int priority = 0;
   int device = 0;
   int syncPolicy = 1; // cudaSyncPolicyAuto
   bool hasAccessPolicy = false;
@@ -62,7 +61,7 @@ std::mutex g_streamMetaMu;
 std::unordered_map<cudaStream_t, StreamMeta> g_streamMeta;
 std::atomic<uint64_t> g_nextStreamId{1};
 
-void registerStreamMeta(cudaStream_t stream, unsigned int flags, int priority) {
+void registerStreamMeta(cudaStream_t stream, unsigned int flags) {
   if (stream == 0) return;
   int device = 0;
   (void)vgre::api::CUDAInterceptor::instance().getDevice(&device);
@@ -72,7 +71,6 @@ void registerStreamMeta(cudaStream_t stream, unsigned int flags, int priority) {
     meta.id = g_nextStreamId.fetch_add(1, std::memory_order_relaxed);
   }
   meta.flags = flags;
-  meta.priority = priority;
   meta.device = device;
 }
 
@@ -81,7 +79,6 @@ bool getStreamMeta(cudaStream_t stream, StreamMeta &out) {
   if (stream == 0) {
     out.id = 0;
     out.flags = 0;
-    out.priority = 0;
     out.device = 0;
     out.syncPolicy = 1;
     out.hasAccessPolicy = false;
@@ -98,14 +95,6 @@ void eraseStreamMeta(cudaStream_t stream) {
   if (stream == 0) return;
   std::lock_guard<std::mutex> lk(g_streamMetaMu);
   g_streamMeta.erase(stream);
-}
-
-void setStreamPriorityMeta(cudaStream_t stream, int priority) {
-  stream = vgre::core::resolveStream(stream);
-  if (stream == 0) return;
-  std::lock_guard<std::mutex> lk(g_streamMetaMu);
-  auto it = g_streamMeta.find(stream);
-  if (it != g_streamMeta.end()) it->second.priority = priority;
 }
 
 void setStreamSyncPolicyMeta(cudaStream_t stream, int syncPolicy) {
@@ -156,172 +145,167 @@ const char *cudaGetErrorName(cudaError_t error) {
 // ── Device Management ──────────────────────────────────────────────────────
 
 cudaError_t cudaGetDeviceCount(int *count) {
-  return vgre::api::CUDAInterceptor::instance().getDeviceCount(count);
+  return recordError(vgre::api::CUDAInterceptor::instance().getDeviceCount(count));
 }
 
 cudaError_t cudaSetDevice(int device) {
-  return vgre::api::CUDAInterceptor::instance().setDevice(device);
+  return recordError(vgre::api::CUDAInterceptor::instance().setDevice(device));
 }
 
 cudaError_t cudaGetDevice(int *device) {
-  return vgre::api::CUDAInterceptor::instance().getDevice(device);
-}
-
-cudaError_t cudaGetDeviceProperties(cudaDeviceProp_t *prop, int device) {
-  return vgre::api::CUDAInterceptor::instance().getDeviceProperties(prop,
-                                                                    device);
+  return recordError(vgre::api::CUDAInterceptor::instance().getDevice(device));
 }
 
 cudaError_t cudaDeviceSynchronize(void) {
-  return vgre::api::CUDAInterceptor::instance().deviceSynchronize();
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceSynchronize());
 }
 
 cudaError_t cudaDeviceReset(void) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().deviceReset();
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceReset());
 }
 
 cudaError_t cudaSetDeviceFlags(unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().setDeviceFlags(flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().setDeviceFlags(flags));
 }
 
 cudaError_t cudaGetDeviceFlags(unsigned int *flags) {
-  return vgre::api::CUDAInterceptor::instance().getDeviceFlags(flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().getDeviceFlags(flags));
 }
 
 cudaError_t cudaDeviceGetPCIBusId(char *pciBusId, int len, int device) {
-  return vgre::api::CUDAInterceptor::instance().deviceGetPCIBusId(pciBusId, len,
-                                                                 device);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceGetPCIBusId(pciBusId, len,
+                                                                 device));
 }
 
 cudaError_t cudaDeviceGetByPCIBusId(int *device, const char *pciBusId) {
-  return vgre::api::CUDAInterceptor::instance().deviceGetByPCIBusId(device,
-                                                                    pciBusId);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceGetByPCIBusId(device,
+                                                                    pciBusId));
 }
 
 cudaError_t cudaDeviceCanAccessPeer(int *canAccessPeer, int device,
                                     int peerDevice) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().deviceCanAccessPeer(
-      canAccessPeer, device, peerDevice);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceCanAccessPeer(
+      canAccessPeer, device, peerDevice));
 }
 
 cudaError_t cudaDeviceEnablePeerAccess(int peerDevice, unsigned int flags) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().deviceEnablePeerAccess(
-      peerDevice, flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceEnablePeerAccess(
+      peerDevice, flags));
 }
 
 cudaError_t cudaDeviceDisablePeerAccess(int peerDevice) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().deviceDisablePeerAccess(
-      peerDevice);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceDisablePeerAccess(
+      peerDevice));
 }
 
 // ── Memory Management ──────────────────────────────────────────────────────
 
 cudaError_t cudaMalloc(void **devPtr, size_t size) {
-  return vgre::api::CUDAInterceptor::instance().malloc(devPtr, size);
+  return recordError(vgre::api::CUDAInterceptor::instance().malloc(devPtr, size));
 }
 
 cudaError_t cudaMallocManaged(void **devPtr, size_t size, unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().mallocManaged(devPtr, size, flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().mallocManaged(devPtr, size, flags));
 }
 
 cudaError_t cudaFree(void *devPtr) {
-  return vgre::api::CUDAInterceptor::instance().free(devPtr);
+  return recordError(vgre::api::CUDAInterceptor::instance().free(devPtr));
 }
 
 cudaError_t cudaMemcpy(void *dst, const void *src, size_t count,
                        cudaMemcpyKind_t kind) {
-  return vgre::api::CUDAInterceptor::instance().memcpy(dst, src, count, kind);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpy(dst, src, count, kind));
 }
 
 cudaError_t cudaMemcpyAsync(void *dst, const void *src, size_t count,
                             cudaMemcpyKind_t kind, cudaStream_t stream) {
   // Escalate to true async processing pool via Interceptor
-  return vgre::api::CUDAInterceptor::instance().memcpyAsync(dst, src, count,
-                                                            kind, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpyAsync(dst, src, count,
+                                                            kind, stream));
 }
 
 cudaError_t cudaMemcpy2D(void *dst, size_t dpitch, const void *src,
                          size_t spitch, size_t width, size_t height,
                          cudaMemcpyKind_t kind) {
-  return vgre::api::CUDAInterceptor::instance().memcpy2D(
-      dst, dpitch, src, spitch, width, height, kind);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpy2D(
+      dst, dpitch, src, spitch, width, height, kind));
 }
 
 cudaError_t cudaMemcpy2DAsync(void *dst, size_t dpitch, const void *src,
                               size_t spitch, size_t width, size_t height,
                               cudaMemcpyKind_t kind, cudaStream_t stream) {
-  return vgre::api::CUDAInterceptor::instance().memcpy2DAsync(
-      dst, dpitch, src, spitch, width, height, kind, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpy2DAsync(
+      dst, dpitch, src, spitch, width, height, kind, stream));
 }
 
 cudaError_t cudaMemAdvise(const void *devPtr, size_t count, unsigned int advice, int device) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().memAdvise(devPtr, count, static_cast<int>(advice), device);
+  return recordError(vgre::api::CUDAInterceptor::instance().memAdvise(devPtr, count, static_cast<int>(advice), device));
 }
 
 cudaError_t cudaMemPrefetchAsync(const void *devPtr, size_t count, int dstDevice, cudaStream_t stream) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().memPrefetchAsync(devPtr, count, dstDevice, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().memPrefetchAsync(devPtr, count, dstDevice, stream));
 }
 
 cudaError_t cudaMemcpyPeer(void *dst, int dstDevice, const void *src,
                            int srcDevice, size_t count) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().memcpyPeer(
-      dst, dstDevice, src, srcDevice, count);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpyPeer(
+      dst, dstDevice, src, srcDevice, count));
 }
 
 cudaError_t cudaMemcpyPeerAsync(void *dst, int dstDevice, const void *src,
                                 int srcDevice, size_t count,
                                 cudaStream_t stream) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
-      dst, dstDevice, src, srcDevice, count, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().memcpyPeerAsync(
+      dst, dstDevice, src, srcDevice, count, stream));
 }
 
 cudaError_t cudaPointerGetAttributes(
     struct cudaPointerAttributes *attributes, const void *ptr) {
-  return vgre::api::CUDAInterceptor::instance().pointerGetAttributes(
+  return recordError(vgre::api::CUDAInterceptor::instance().pointerGetAttributes(
       reinterpret_cast<vgre::api::CUDAInterceptor::cudaPointerAttributes *>(
           attributes),
-      ptr);
+      ptr));
 }
 
 cudaError_t cudaMemset(void *devPtr, int value, size_t count) {
-  return vgre::api::CUDAInterceptor::instance().memset(devPtr, value, count);
+  return recordError(vgre::api::CUDAInterceptor::instance().memset(devPtr, value, count));
 }
 
 cudaError_t cudaMemsetAsync(void *devPtr, int value, size_t count,
                             cudaStream_t stream) {
-  return vgre::api::CUDAInterceptor::instance().memsetAsync(devPtr, value,
-                                                            count, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().memsetAsync(devPtr, value,
+                                                            count, stream));
 }
 
 cudaError_t cudaMallocPitch(void **devPtr, size_t *pitch, size_t width,
                             size_t height) {
-  return vgre::api::CUDAInterceptor::instance().mallocPitch(devPtr, pitch,
-                                                            width, height);
+  return recordError(vgre::api::CUDAInterceptor::instance().mallocPitch(devPtr, pitch,
+                                                            width, height));
 }
 
 cudaError_t cudaHostAlloc(void **pHost, size_t size, unsigned int flags) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().hostAlloc(pHost, size, flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().hostAlloc(pHost, size, flags));
 }
 
 cudaError_t cudaFreeHost(void *pHost) {
-  return vgre::api::CUDAInterceptor::instance().freeHost(pHost);
+  return recordError(vgre::api::CUDAInterceptor::instance().freeHost(pHost));
 }
 
 cudaError_t cudaHostRegister(void *pHost, size_t size, unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().hostRegister(pHost, size, flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().hostRegister(pHost, size, flags));
 }
 
 cudaError_t cudaHostUnregister(void *pHost) {
-  return vgre::api::CUDAInterceptor::instance().hostUnregister(pHost);
+  return recordError(vgre::api::CUDAInterceptor::instance().hostUnregister(pHost));
 }
 
 // ── Stream Management ──────────────────────────────────────────────────────
@@ -329,9 +313,9 @@ cudaError_t cudaHostUnregister(void *pHost) {
 cudaError_t cudaStreamCreate(cudaStream_t *pStream) {
   cudaError_t r = vgre::api::CUDAInterceptor::instance().streamCreate(pStream);
   if (r == cudaSuccess && pStream) {
-    registerStreamMeta(*pStream, 0u, 0);
+    registerStreamMeta(*pStream, 0u);
   }
-  return r;
+  return recordError(r);
 }
 
 cudaError_t cudaStreamCreateWithFlags(cudaStream_t *pStream,
@@ -339,9 +323,9 @@ cudaError_t cudaStreamCreateWithFlags(cudaStream_t *pStream,
   cudaError_t r =
       vgre::api::CUDAInterceptor::instance().streamCreateWithFlags(pStream, flags);
   if (r == cudaSuccess && pStream) {
-    registerStreamMeta(*pStream, flags, 0);
+    registerStreamMeta(*pStream, flags);
   }
-  return r;
+  return recordError(r);
 }
 
 cudaError_t cudaStreamCreateWithPriority(cudaStream_t *pStream,
@@ -349,50 +333,50 @@ cudaError_t cudaStreamCreateWithPriority(cudaStream_t *pStream,
   cudaError_t r = vgre::api::CUDAInterceptor::instance().streamCreateWithPriority(
       pStream, flags, priority);
   if (r == cudaSuccess && pStream) {
-    registerStreamMeta(*pStream, flags, priority);
+    registerStreamMeta(*pStream, flags);
   }
-  return r;
+  return recordError(r);
 }
 
 cudaError_t cudaStreamDestroy(cudaStream_t stream) {
   cudaError_t r = vgre::api::CUDAInterceptor::instance().streamDestroy(stream);
   if (r == cudaSuccess) eraseStreamMeta(stream);
-  return r;
+  return recordError(r);
 }
 
 cudaError_t cudaStreamSynchronize(cudaStream_t stream) {
-  return vgre::api::CUDAInterceptor::instance().streamSynchronize(stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().streamSynchronize(stream));
 }
 
 cudaError_t cudaStreamQuery(cudaStream_t stream) {
-  return vgre::api::CUDAInterceptor::instance().streamQuery(stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().streamQuery(stream));
 }
 
 cudaError_t cudaStreamWaitEvent(cudaStream_t stream, cudaEvent_t event,
                                  unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().streamWaitEvent(stream, event,
-                                                                flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().streamWaitEvent(stream, event,
+                                                                flags));
 }
 
 cudaError_t cudaStreamAddCallback(cudaStream_t stream,
                                    void (*callback)(cudaStream_t, cudaError_t,
                                                     void *),
                                    void *userData, unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().streamAddCallback(
-      stream, callback, userData, flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().streamAddCallback(
+      stream, callback, userData, flags));
 }
 
 cudaError_t cudaLaunchHostFunc(cudaStream_t stream,
                                 void (*fn)(void *), void *userData) {
   VGRE_HOST_ACCESS();
-  return vgre::api::CUDAInterceptor::instance().launchHostFunc(
-      stream, fn, userData);
+  return recordError(vgre::api::CUDAInterceptor::instance().launchHostFunc(
+      stream, fn, userData));
 }
 
 cudaError_t cudaDeviceGetStreamPriorityRange(int *leastPriority,
                                              int *greatestPriority) {
-  return vgre::api::CUDAInterceptor::instance().deviceGetStreamPriorityRange(
-      leastPriority, greatestPriority);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceGetStreamPriorityRange(
+      leastPriority, greatestPriority));
 }
 
 // Profiler control APIs (cudaProfilerStart / cudaProfilerStop)
@@ -419,61 +403,65 @@ extern "C" cudaError_t cudaProfilerStop(void) {
 // ── Event Management ───────────────────────────────────────────────────────
 
 cudaError_t cudaEventCreate(cudaEvent_t *event) {
-  return vgre::api::CUDAInterceptor::instance().eventCreate(event);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventCreate(event));
 }
 
 cudaError_t cudaEventCreateWithFlags(cudaEvent_t *event, unsigned int flags) {
-  return vgre::api::CUDAInterceptor::instance().eventCreateWithFlags(event,
-                                                                     flags);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventCreateWithFlags(event,
+                                                                     flags));
 }
 
 cudaError_t cudaEventRecord(cudaEvent_t event, cudaStream_t stream) {
-  return vgre::api::CUDAInterceptor::instance().eventRecord(event, stream);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventRecord(event, stream));
+}
+
+cudaError_t cudaEventRecordWithFlags(cudaEvent_t event, cudaStream_t stream, unsigned int flags) {
+  return recordError(flags & ~1u ? cudaErrorInvalidValue : cudaEventRecord(event, stream));   // 1: external to a captured graph
 }
 
 cudaError_t cudaEventQuery(cudaEvent_t event) {
-  return vgre::api::CUDAInterceptor::instance().eventQuery(event);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventQuery(event));
 }
 
 cudaError_t cudaEventSynchronize(cudaEvent_t event) {
-  return vgre::api::CUDAInterceptor::instance().eventSynchronize(event);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventSynchronize(event));
 }
 
 cudaError_t cudaEventElapsedTime(float *ms, cudaEvent_t start,
                                  cudaEvent_t end) {
-  return vgre::api::CUDAInterceptor::instance().eventElapsedTime(ms, start,
-                                                                 end);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventElapsedTime(ms, start,
+                                                                 end));
 }
 
 cudaError_t cudaEventDestroy(cudaEvent_t event) {
-  return vgre::api::CUDAInterceptor::instance().eventDestroy(event);
+  return recordError(vgre::api::CUDAInterceptor::instance().eventDestroy(event));
 }
 
 // ── Device Attributes / Version / Memory Info ────────────────────────────
 
 cudaError_t cudaDeviceGetAttribute(int *value, int attr, int device) {
-  return vgre::api::CUDAInterceptor::instance().deviceGetAttribute(value, attr,
-                                                                   device);
+  return recordError(vgre::api::CUDAInterceptor::instance().deviceGetAttribute(value, attr,
+                                                                   device));
 }
 
 cudaError_t cudaDriverGetVersion(int *version) {
-  return vgre::api::CUDAInterceptor::instance().driverGetVersion(version);
+  return recordError(vgre::api::CUDAInterceptor::instance().driverGetVersion(version));
 }
 
 cudaError_t cudaRuntimeGetVersion(int *version) {
-  return vgre::api::CUDAInterceptor::instance().runtimeGetVersion(version);
+  return recordError(vgre::api::CUDAInterceptor::instance().runtimeGetVersion(version));
 }
 
 cudaError_t cudaMemGetInfo(size_t *freeBytes, size_t *totalBytes) {
-  return vgre::api::CUDAInterceptor::instance().memGetInfo(freeBytes,
-                                                           totalBytes);
+  return recordError(vgre::api::CUDAInterceptor::instance().memGetInfo(freeBytes,
+                                                           totalBytes));
 }
 
 
 // ── Stream attribute APIs (CUDA 11.0+) ────────────────────────────────────────
 
 cudaError_t cudaStreamGetId(cudaStream_t stream, unsigned long long *streamId) {
-  if (!streamId) return cudaErrorInvalidValue;
+  if (!streamId) return recordError(cudaErrorInvalidValue);
   StreamMeta meta{};
   if (getStreamMeta(stream, meta)) {
     *streamId = static_cast<unsigned long long>(meta.id);
@@ -493,11 +481,10 @@ enum vgre_cudaStreamAttrID {
 cudaError_t cudaStreamGetAttribute(cudaStream_t stream,
                                     int attrID,
                                     void *value) {
-  if (!value) return cudaErrorInvalidValue;
+  if (!value) return recordError(cudaErrorInvalidValue);
   StreamMeta meta{};
   if (!getStreamMeta(stream, meta)) {
     // Best-effort defaults when stream metadata is unavailable.
-    meta.priority = vgre::api::CUDAInterceptor::instance().getStreamPriority(stream);
     meta.flags = vgre::api::CUDAInterceptor::instance().getStreamFlags(stream);
     meta.syncPolicy = 1;
   }
@@ -513,21 +500,21 @@ cudaError_t cudaStreamGetAttribute(cudaStream_t stream,
     }
     case cudaStreamAttributePriority: {
       int* p = static_cast<int*>(value);
-      *p = meta.priority;
+      *p = vgre::api::CUDAInterceptor::instance().getStreamPriority(stream);
       return cudaSuccess;
     }
     case cudaStreamAttributeSynchronizationPolicy:
       *static_cast<int*>(value) = meta.syncPolicy;
       return cudaSuccess;
     default:
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
   }
 }
 
 cudaError_t cudaStreamSetAttribute(cudaStream_t stream,
                                     int attrID,
                                     const void *value) {
-  if (!value) return cudaErrorInvalidValue;
+  if (!value) return recordError(cudaErrorInvalidValue);
   switch (attrID) {
     case cudaStreamAttributeAccessPolicyWindow: {
       setStreamAccessPolicyMeta(
@@ -535,24 +522,19 @@ cudaError_t cudaStreamSetAttribute(cudaStream_t stream,
       return cudaSuccess;
     }
     case cudaStreamAttributePriority: {
-      int priority = *static_cast<const int *>(value);
-      setStreamPriorityMeta(stream, priority);
-      (void)vgre::core::RuntimeEngine::instance()
-          .getDevice()
-          .setStreamPriority(stream, priority);
-      return cudaSuccess;
+      return recordError(vgre::api::CUDAInterceptor::instance().streamSetPriority(stream, *static_cast<const int *>(value)));
     }
     case cudaStreamAttributeSynchronizationPolicy: {
       setStreamSyncPolicyMeta(stream, *static_cast<const int *>(value));
       return cudaSuccess;
     }
     default:
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
   }
 }
 
 cudaError_t cudaStreamGetFlags(cudaStream_t stream, unsigned int *flags) {
-  if (!flags) return cudaErrorInvalidValue;
+  if (!flags) return recordError(cudaErrorInvalidValue);
   StreamMeta meta{};
   if (getStreamMeta(stream, meta)) {
     *flags = meta.flags;
@@ -563,18 +545,13 @@ cudaError_t cudaStreamGetFlags(cudaStream_t stream, unsigned int *flags) {
 }
 
 cudaError_t cudaStreamGetPriority(cudaStream_t stream, int *priority) {
-  if (!priority) return cudaErrorInvalidValue;
-  StreamMeta meta{};
-  if (getStreamMeta(stream, meta)) {
-    *priority = meta.priority;
-    return cudaSuccess;
-  }
+  if (!priority) return recordError(cudaErrorInvalidValue);
   *priority = vgre::api::CUDAInterceptor::instance().getStreamPriority(stream);
   return cudaSuccess;
 }
 
 cudaError_t cudaStreamGetDevice(cudaStream_t stream, int *device) {
-  if (!device) return cudaErrorInvalidValue;
+  if (!device) return recordError(cudaErrorInvalidValue);
   StreamMeta meta{};
   if (getStreamMeta(stream, meta)) {
     *device = meta.device;
@@ -600,7 +577,7 @@ cudaError_t cudaMemRangeGetAttribute(void *data, size_t dataSize,
                                       int attribute,
                                       const void *devPtr, size_t /*count*/) {
   VGRE_HOST_ACCESS();
-  if (!data || !devPtr) return cudaErrorInvalidValue;
+  if (!data || !devPtr) return recordError(cudaErrorInvalidValue);
   auto& mm = vgre::core::MemoryManager::instance();
 
   switch (attribute) {
@@ -626,7 +603,7 @@ cudaError_t cudaMemRangeGetAttribute(void *data, size_t dataSize,
             static_cast<int>(mm.getAccessedByMask(const_cast<void*>(devPtr)));
       break;
     default:
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
   }
   return cudaSuccess;
 }
@@ -635,11 +612,11 @@ cudaError_t cudaMemRangeGetAttributes(void **data, size_t *dataSizes,
                                        int *attributes, size_t numAttributes,
                                        const void *devPtr, size_t count) {
   VGRE_HOST_ACCESS();
-  if (!data || !dataSizes || !attributes || !devPtr) return cudaErrorInvalidValue;
+  if (!data || !dataSizes || !attributes || !devPtr) return recordError(cudaErrorInvalidValue);
   for (size_t i = 0; i < numAttributes; ++i) {
     cudaError_t r = cudaMemRangeGetAttribute(
         data[i], dataSizes[i], attributes[i], devPtr, count);
-    if (r != cudaSuccess) return r;
+    if (r != cudaSuccess) return recordError(r);
   }
   return cudaSuccess;
 }
@@ -656,8 +633,8 @@ cudaError_t cudaStreamBeginCaptureToGraph(cudaStream_t stream,
   if (dependencies && numDependencies > 0) {
     deps.assign(dependencies, dependencies + numDependencies);
   }
-  return vgre::api::CUDAInterceptor::instance()
-      .streamBeginCaptureToGraph(stream, graph, deps, mode);
+  return recordError(vgre::api::CUDAInterceptor::instance()
+      .streamBeginCaptureToGraph(stream, graph, deps, mode));
 }
 
 // ── Batch memcpy (CUDA 12.6+) ────────────────────────────────────────────────
@@ -678,7 +655,7 @@ cudaError_t cudaMemcpyBatchAsync(cudaMemcpyNodeParams *params, size_t count,
                      static_cast<vgre::api::cudaMemcpyKind_t>(params[i].kind), stream);
     if (r != cudaSuccess) {
       if (failIdx) *failIdx = i;
-      return r;
+      return recordError(r);
     }
   }
   return cudaSuccess;
@@ -694,17 +671,17 @@ cudaError_t cudaMemcpy3DBatchAsync(cudaMemcpy3DBatchParams *params,
                                     size_t count, size_t *failIdx,
                                     cudaStream_t stream) {
   VGRE_HOST_ACCESS();
-  if (!params) return cudaErrorInvalidValue;
+  if (!params) return recordError(cudaErrorInvalidValue);
   for (size_t i = 0; i < count; ++i) {
     const auto &p = params[i];
     if (!p.dst.ptr || !p.src.ptr || p.width == 0 || p.height == 0 || p.depth == 0) {
       if (failIdx) *failIdx = i;
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
     }
     if (p.dst.pitch < p.width || p.src.pitch < p.width || p.dst.height < p.height ||
         p.src.height < p.height) {
       if (failIdx) *failIdx = i;
-      return cudaErrorInvalidValue;
+      return recordError(cudaErrorInvalidValue);
     }
 
     auto *dstBase = static_cast<uint8_t *>(p.dst.ptr);
@@ -721,7 +698,7 @@ cudaError_t cudaMemcpy3DBatchAsync(cudaMemcpy3DBatchParams *params,
             static_cast<vgre::api::cudaMemcpyKind_t>(p.kind), stream);
         if (r != cudaSuccess) {
           if (failIdx) *failIdx = i;
-          return r;
+          return recordError(r);
         }
       }
     }

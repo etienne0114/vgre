@@ -27,19 +27,19 @@ cudaError_t cudaGraphAddKernelNode(
         const cudaKernelNodeParams *pNodeParams) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || !pNodeParams || !pNodeParams->func)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::string kname = vgre_lookup_kernel_name(pNodeParams->func);
     std::string ksrc  = vgre_lookup_kernel_source(pNodeParams->func);
     if (kname.empty() || ksrc.empty()) {
         VGRE_LOG_ERROR("CUDART", "cudaGraphAddKernelNode: unknown host function");
-        return cudaErrorInvalidDeviceFunction;
+        return recordError(cudaErrorInvalidDeviceFunction);
     }
 
     vgre::KernelId kid = 0;
     if (RE().registerKernel(kname, ksrc, kid) != vgre::VGREResult::SUCCESS || kid == 0)
-        return cudaErrorLaunchFailure;
+        return recordError(cudaErrorLaunchFailure);
 
     std::vector<vgre::ArgType> argTypes;
     RE().getKernelArgTypes(kid, argTypes);
@@ -58,7 +58,7 @@ cudaError_t cudaGraphAddKernelNode(
         static_cast<vgre::GraphId>(graph), kid, kname,
         grid, block, pNodeParams->kernelParams, argTypes, deps, outNodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = outNodeId;
     return cudaSuccess;
@@ -72,11 +72,11 @@ cudaError_t cudaGraphAddMemsetNode(
         const cudaMemsetParams *pMemsetParams) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || !pMemsetParams || !pMemsetParams->dst)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     if (pMemsetParams->width == 0 || pMemsetParams->height == 0 ||
         pMemsetParams->pitch < pMemsetParams->width)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -92,7 +92,7 @@ cudaError_t cudaGraphAddMemsetNode(
         pMemsetParams->height,
         1, deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -106,8 +106,8 @@ cudaError_t cudaGraphAddHostNode(
         const cudaHostNodeParams *pNodeParams) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || !pNodeParams || !pNodeParams->fn)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -118,7 +118,7 @@ cudaError_t cudaGraphAddHostNode(
         static_cast<vgre::GraphId>(graph),
         pNodeParams->fn, pNodeParams->userData, deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -132,8 +132,8 @@ cudaError_t cudaGraphAddChildGraphNode(
         cudaGraph_t childGraph) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || childGraph == 0)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -144,7 +144,7 @@ cudaError_t cudaGraphAddChildGraphNode(
         static_cast<vgre::GraphId>(graph),
         static_cast<vgre::GraphId>(childGraph), deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -157,8 +157,8 @@ cudaError_t cudaGraphAddEmptyNode(
         const cudaGraphNode_t *pDependencies, size_t numDependencies) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -168,7 +168,7 @@ cudaError_t cudaGraphAddEmptyNode(
     auto r = RE().graphAddEmptyNode(
         static_cast<vgre::GraphId>(graph), deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -182,8 +182,8 @@ cudaError_t cudaGraphAddEventRecordNode(
         cudaEvent_t event) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !event)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -193,7 +193,7 @@ cudaError_t cudaGraphAddEventRecordNode(
     auto r = RE().graphAddEventRecordNode(
         static_cast<vgre::GraphId>(graph), static_cast<void *>(event), deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -205,8 +205,8 @@ cudaError_t cudaGraphAddEventWaitNode(
         cudaEvent_t event) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !event)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -216,7 +216,7 @@ cudaError_t cudaGraphAddEventWaitNode(
     auto r = RE().graphAddEventWaitNode(
         static_cast<vgre::GraphId>(graph), static_cast<void *>(event), deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -230,8 +230,8 @@ cudaError_t cudaGraphAddMemAllocNode(
         cudaMemAllocNodeParams *pNodeParams) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !pNodeParams || pNodeParams->bytesize == 0)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -242,8 +242,8 @@ cudaError_t cudaGraphAddMemAllocNode(
         static_cast<vgre::GraphId>(graph),
         pNodeParams->bytesize, &pNodeParams->dptr, deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return (r == vgre::VGREResult::ERR_OUT_OF_MEMORY)
-               ? cudaErrorMemoryAllocation : cudaErrorInvalidValue;
+        return recordError((r == vgre::VGREResult::ERR_OUT_OF_MEMORY)
+               ? cudaErrorMemoryAllocation : cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;
@@ -255,8 +255,8 @@ cudaError_t cudaGraphAddMemFreeNode(
         void *dptr) {
   VGRE_HOST_ACCESS();
     if (!pGraphNode || graph == 0 || !dptr)
-        return cudaErrorInvalidValue;
-    if (!RE().isInitialized()) return cudaErrorNotInitialized;
+        return recordError(cudaErrorInvalidValue);
+    if (!RE().isInitialized()) return recordError(cudaErrorNotInitialized);
 
     std::vector<uint64_t> deps;
     if (pDependencies && numDependencies > 0)
@@ -266,7 +266,7 @@ cudaError_t cudaGraphAddMemFreeNode(
     auto r = RE().graphAddMemFreeNode(
         static_cast<vgre::GraphId>(graph), dptr, deps, nodeId);
     if (r != vgre::VGREResult::SUCCESS)
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
 
     *pGraphNode = nodeId;
     return cudaSuccess;

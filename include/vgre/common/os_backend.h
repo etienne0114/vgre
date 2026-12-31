@@ -156,6 +156,32 @@ public:
     fd_ = fd;
     return true;
   }
+  /// New, empty memory; -1 if the system refuses. It has no name: its descriptor is how others get at it.
+  static int create() noexcept {
+#if defined(__linux__) && defined(MFD_CLOEXEC)
+    return ::memfd_create("vgre", MFD_CLOEXEC);
+#else
+    // macOS sizes a shared memory object once only: a file without a name can grow
+    char path[] = "/tmp/vgre_XXXXXX";
+    const int fd = ::mkstemp(path);
+    if (fd >= 0) ::unlink(path);
+    return fd;
+#endif
+  }
+  int descriptor() const noexcept { return fd_; }
+  std::uint64_t size() const noexcept {
+    struct stat st{};
+    return fd_ >= 0 && ::fstat(fd_, &st) == 0 ? static_cast<std::uint64_t>(st.st_size) : 0;
+  }
+  bool grow(std::uint64_t size) noexcept { return ::ftruncate(fd_, static_cast<off_t>(size)) == 0; }
+  /// Gives the memory of a page range back; it reads as zeros from then on.
+  void discard(std::uint64_t offset, std::uint64_t size) noexcept {
+#if defined(__linux__) && defined(FALLOC_FL_PUNCH_HOLE)
+    (void)::fallocate(fd_, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, static_cast<off_t>(offset), static_cast<off_t>(size));
+#else
+    (void)offset; (void)size;
+#endif
+  }
 #endif
 
   /// `size` bytes from byte `offset` on, readable and writable; null if the system refuses.

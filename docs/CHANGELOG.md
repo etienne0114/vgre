@@ -4,6 +4,37 @@ Chronological record of notable changes. The current state of the project is in
 [`PROJECT_STATUS.md`](PROJECT_STATUS.md); open work is in
 [`missingFeatures.md`](missingFeatures.md). Commit-level detail is in the git history.
 
+## 2026-12-31 — Contexts, memory pools, IPC and stock PyTorch on the driver API
+
+An unmodified PyTorch 2.11 (`+cu130`, `LD_PRELOAD` of `libvgre_cudart.so`, also as `libcuda.so.1`)
+now finds the device and does its copies, streams, events, allocator, matrix products,
+convolutions and FFTs through VGRE. Its own kernels do not run: the wheel holds GPU machine code
+only, no PTX, and a launch returns CUDA's "no kernel image is available". See `missingFeatures.md`,
+2.10. Checked by `CudartDeviceProperties`, which starts itself again as the second process.
+
+- **Errors.** A failing runtime call is what `cudaGetLastError` reports until it is asked, whatever
+  succeeds in between. Most failures were not recorded, and a successful call cleared the record.
+- **Contexts** are objects with a stack per thread: `cuCtxCreate_v2/_v3/_v4`, push, pop, set, attach,
+  flags, limits and the primary context's calls. Destroying one frees its memory. There was one
+  global handle.
+- **Memory pools.** `cudaMallocAsync` and `cudaFreeAsync` are ordered by the stream: a freed block
+  serves its own stream at once and another when the free is reached. They called `malloc` and
+  `free`. Every pool call of both APIs, with NVIDIA's structs and attribute numbers (they were
+  VGRE's own), maximum size, release threshold, access, and export to other processes (POSIX).
+- **IPC.** A handle opens the same pages in the other process; it held the name of a copy.
+  Interprocess events are shared as well. Memory handles are not supported on Windows.
+- **Fills.** `cudaMemset2D/3D` and `cuMemsetD*`, with `D2D` and `Async`, check their bounds, overflow
+  included, and keep the GPU's copy coherent; they wrote whatever they were given.
+- **Events.** One never recorded is complete; elapsed time without timing is an error.
+- **Streams.** `cuStreamWaitValue`, `WriteValue` and `BatchMemOp` take their turn in the stream.
+  Priorities follow CUDA: 0 is the least urgent, -2 the most, others are clamped. They were reversed.
+- **Device properties** have the layout of CUDA 12 (`_v2`) and 13; attributes are answered for what
+  VGRE does. The API version reported is 13.0.
+- **Symbols.** `cuPointerGetAttribute(s)`, `cuMemGetAddressRange`, the `_v2` names of memory, copy,
+  stream, event and context calls, `cudaGetDriverEntryPoint(ByVersion)`, and all of cuDNN are in
+  `libvgre_cudart`.
+- `ApiHostAccessHooks` skipped definitions written as `extern "C" type name(...)` on one line.
+
 ## 2026-12-31 — Arrays, textures, surfaces and shared memory on NVIDIA's structs
 
 Checked with a program compiled by clang against NVIDIA's headers (every texture and surface

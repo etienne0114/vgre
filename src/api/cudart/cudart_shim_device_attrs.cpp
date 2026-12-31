@@ -15,9 +15,12 @@
 #include "vgre/core/runtime_engine.h"
 #include "vgre/core/virtual_gpu_device.h"
 #include "vgre/common/logger.h"
+#include "vgre/common/platform.h"
 #include "vgre/common/types.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -155,15 +158,15 @@ size_t *getLimitField(int device, int limit) {
 
 extern "C" cudaError_t cudaFuncGetAttributes(
         cudaFuncAttributes *attr, const void *func) {
-    if (!attr || !func) return cudaErrorInvalidValue;
+    if (!attr || !func) return recordError(cudaErrorInvalidValue);
 
     const std::string name = vgre_lookup_kernel_name(func);
-    if (name.empty()) return cudaErrorInvalidDeviceFunction;
+    if (name.empty()) return recordError(cudaErrorInvalidDeviceFunction);
     int device = 0;
-    if (const cudaError_t e = CUDAInterceptor::instance().getDevice(&device); e != cudaSuccess) return e;   // initializes, too
+    if (const cudaError_t e = CUDAInterceptor::instance().getDevice(&device); e != cudaSuccess) return recordError(e);   // initializes, too
     auto &re = vgre::core::RuntimeEngine::instance();
     vgre::core::RuntimeEngine::KernelAttributes k;
-    if (!re.kernelAttributes(name, vgre_lookup_kernel_source(func), k)) return cudaErrorInvalidDeviceFunction;
+    if (!re.kernelAttributes(name, vgre_lookup_kernel_source(func), k)) return recordError(cudaErrorInvalidDeviceFunction);
 
     memset(attr, 0, sizeof(*attr));
     attr->sharedSizeBytes    = k.sharedBytes;
@@ -178,7 +181,7 @@ extern "C" cudaError_t cudaFuncGetAttributes(
     const auto &set = g_funcAttributes[func];
     const auto value = [&set](int which, int otherwise) {
         const auto it = set.find(which);
-        return it != set.end() ? it->second : otherwise;
+        return recordError(it != set.end() ? it->second : otherwise);
     };
     attr->maxDynamicSharedSizeBytes = value(kMaxDynamicShared, 49152 - (int)std::min<size_t>(k.sharedBytes, 49152));
     attr->preferredShmemCarveout    = value(kCarveout, -1);      // -1: the driver's choice
@@ -200,9 +203,9 @@ extern "C" cudaError_t cudaFuncGetAttributes(
 
 extern "C" cudaError_t cudaFuncSetAttribute(
         const void *func, int attr, int value) {
-    if (!func || vgre_lookup_kernel_name(func).empty()) return cudaErrorInvalidDeviceFunction;
-    if (attr < kMaxDynamicShared || attr >= kFuncAttributeEnd) return cudaErrorInvalidValue;
-    if (value < (attr == kCarveout ? -1 : 0) || (attr == kCarveout && value > 100)) return cudaErrorInvalidValue;
+    if (!func || vgre_lookup_kernel_name(func).empty()) return recordError(cudaErrorInvalidDeviceFunction);
+    if (attr < kMaxDynamicShared || attr >= kFuncAttributeEnd) return recordError(cudaErrorInvalidValue);
+    if (value < (attr == kCarveout ? -1 : 0) || (attr == kCarveout && value > 100)) return recordError(cudaErrorInvalidValue);
     std::lock_guard<std::mutex> lk(g_limitMu);
     g_funcAttributes[func][attr] = value;
     return cudaSuccess;
@@ -235,12 +238,12 @@ extern "C" cudaError_t cudaFuncSetSharedMemConfig(
 // ── cudaDeviceGetLimit / SetLimit ─────────────────────────────────────────────
 
 extern "C" cudaError_t cudaDeviceGetLimit(size_t *pValue, int limit) {
-    if (!pValue) return cudaErrorInvalidValue;
+    if (!pValue) return recordError(cudaErrorInvalidValue);
     int device = 0;
     CUDAInterceptor::instance().getDevice(&device);
     std::lock_guard<std::mutex> lk(g_limitMu);
     size_t *f = getLimitField(device, limit);
-    if (!f) return cudaErrorUnsupportedLimit;
+    if (!f) return recordError(cudaErrorUnsupportedLimit);
     *pValue = *f;
     return cudaSuccess;
 }
@@ -250,7 +253,7 @@ extern "C" cudaError_t cudaDeviceSetLimit(int limit, size_t value) {
     CUDAInterceptor::instance().getDevice(&device);
     std::lock_guard<std::mutex> lk(g_limitMu);
     size_t *f = getLimitField(device, limit);
-    if (!f) return cudaErrorUnsupportedLimit;
+    if (!f) return recordError(cudaErrorUnsupportedLimit);
     *f = value;
     return cudaSuccess;
 }
@@ -258,17 +261,17 @@ extern "C" cudaError_t cudaDeviceSetLimit(int limit, size_t value) {
 // ── cudaThreadSetLimit / GetLimit (legacy 1.x wrappers) ───────────────────────
 
 extern "C" cudaError_t cudaThreadSetLimit(int limit, size_t value) {
-    return cudaDeviceSetLimit(limit, value);
+    return recordError(cudaDeviceSetLimit(limit, value));
 }
 
 extern "C" cudaError_t cudaThreadGetLimit(size_t *pValue, int limit) {
-    return cudaDeviceGetLimit(pValue, limit);
+    return recordError(cudaDeviceGetLimit(pValue, limit));
 }
 
 // ── cudaDeviceGetCacheConfig / SetCacheConfig ─────────────────────────────────
 
 extern "C" cudaError_t cudaDeviceGetCacheConfig(int *pCacheConfig) {
-    if (!pCacheConfig) return cudaErrorInvalidValue;
+    if (!pCacheConfig) return recordError(cudaErrorInvalidValue);
     int device = 0;
     CUDAInterceptor::instance().getDevice(&device);
     std::lock_guard<std::mutex> lk(g_limitMu);
@@ -290,7 +293,7 @@ extern "C" cudaError_t cudaDeviceSetCacheConfig(int cacheConfig) {
 // ── cudaDeviceGetSharedMemConfig / SetSharedMemConfig ────────────────────────
 
 extern "C" cudaError_t cudaDeviceGetSharedMemConfig(int *pConfig) {
-    if (!pConfig) return cudaErrorInvalidValue;
+    if (!pConfig) return recordError(cudaErrorInvalidValue);
     int device = 0;
     CUDAInterceptor::instance().getDevice(&device);
     std::lock_guard<std::mutex> lk(g_limitMu);
@@ -309,26 +312,122 @@ extern "C" cudaError_t cudaDeviceSetSharedMemConfig(int config) {
     return cudaSuccess;
 }
 
-// ── cudaChooseDevice ──────────────────────────────────────────────────────────
-// Selects the device whose properties best match the requested properties.
-// VGRE only has one virtual device (id=0), so we always return 0.
+// ── Device properties ─────────────────────────────────────────────────────────
+// Two structs go by the name of cudaDeviceProp: CUDA 12's headers call the _v2 function, CUDA
+// 13's, whose struct lost eight fields, the one without a suffix. (CUDA 11 used that name for
+// the longer struct; a program built for it has to be rebuilt.)
 
-extern "C" cudaError_t cudaChooseDevice(int *device,
-                                         const cudaDeviceProp_t *prop) {
-    if (!device || !prop) return cudaErrorInvalidValue;
-    *device = 0;
+namespace {
+struct cudaDeviceProp13 {
+    char name[256];
+    unsigned char uuid[16];
+    char luid[8];
+    unsigned int luidDeviceNodeMask;
+    size_t totalGlobalMem, sharedMemPerBlock;
+    int regsPerBlock, warpSize;
+    size_t memPitch;
+    int maxThreadsPerBlock, maxThreadsDim[3], maxGridSize[3];
+    size_t totalConstMem;
+    int major, minor;
+    size_t textureAlignment, texturePitchAlignment;
+    int multiProcessorCount, integrated, canMapHostMemory;
+    int maxTexture1D, maxTexture1DMipmap, maxTexture2D[2], maxTexture2DMipmap[2], maxTexture2DLinear[3], maxTexture2DGather[2];
+    int maxTexture3D[3], maxTexture3DAlt[3], maxTextureCubemap, maxTexture1DLayered[2], maxTexture2DLayered[3], maxTextureCubemapLayered[2];
+    int maxSurface1D, maxSurface2D[2], maxSurface3D[3], maxSurface1DLayered[2], maxSurface2DLayered[3], maxSurfaceCubemap, maxSurfaceCubemapLayered[2];
+    size_t surfaceAlignment;
+    int concurrentKernels, ECCEnabled, pciBusID, pciDeviceID, pciDomainID, tccDriver, asyncEngineCount, unifiedAddressing;
+    int memoryBusWidth, l2CacheSize, persistingL2CacheMaxSize, maxThreadsPerMultiProcessor;
+    int streamPrioritiesSupported, globalL1CacheSupported, localL1CacheSupported;
+    size_t sharedMemPerMultiprocessor;
+    int regsPerMultiprocessor, managedMemory, isMultiGpuBoard, multiGpuBoardGroupID, hostNativeAtomicSupported;
+    int pageableMemoryAccess, concurrentManagedAccess, computePreemptionSupported, canUseHostPointerForRegisteredMem, cooperativeLaunch;
+    size_t sharedMemPerBlockOptin;
+    int pageableMemoryAccessUsesHostPageTables, directManagedMemAccessFromHost, maxBlocksPerMultiProcessor, accessPolicyMaxWindowSize;
+    size_t reservedSharedMemPerBlock;
+    int hostRegisterSupported, sparseCudaArraySupported, hostRegisterReadOnlySupported, timelineSemaphoreInteropSupported;
+    int memoryPoolsSupported, gpuDirectRDMASupported;
+    unsigned int gpuDirectRDMAFlushWritesOptions;
+    int gpuDirectRDMAWritesOrdering;
+    unsigned int memoryPoolSupportedHandleTypes;
+    int deferredMappingCudaArraySupported, ipcEventSupported, clusterLaunch, unifiedFunctionPointers;
+    int deviceNumaConfig, deviceNumaId, mpsEnabled, hostNumaId;
+    unsigned int gpuPciDeviceID, gpuPciSubsystemID;
+    int hostNumaMultinodeIpcSupported;
+    int reserved[56];
+};
+#if INTPTR_MAX == INT64_MAX
+static_assert(sizeof(cudaDeviceProp_t) == 1032 && offsetof(cudaDeviceProp_t, multiProcessorCount) == 388 &&
+              offsetof(cudaDeviceProp_t, unifiedFunctionPointers) == 776, "CUDA 12's struct");
+static_assert(sizeof(cudaDeviceProp13) == 1008 && offsetof(cudaDeviceProp13, multiProcessorCount) == 384 &&
+              offsetof(cudaDeviceProp13, unifiedFunctionPointers) == 752, "CUDA 13's struct");
+#endif
+
+// Every field the two structs have in common; `f(to, from)` for each.
+template <class A, class B, class F> void commonFields(A &a, B &b, F f) {
+#define VGRE_FIELDS(X)                                                                                                 \
+    X(name) X(uuid) X(luid) X(luidDeviceNodeMask) X(totalGlobalMem) X(sharedMemPerBlock) X(regsPerBlock) X(warpSize)   \
+    X(memPitch) X(maxThreadsPerBlock) X(maxThreadsDim) X(maxGridSize) X(totalConstMem) X(major) X(minor)               \
+    X(textureAlignment) X(texturePitchAlignment) X(multiProcessorCount) X(integrated) X(canMapHostMemory)              \
+    X(maxTexture1D) X(maxTexture1DMipmap) X(maxTexture2D) X(maxTexture2DMipmap) X(maxTexture2DLinear)                  \
+    X(maxTexture2DGather) X(maxTexture3D) X(maxTexture3DAlt) X(maxTextureCubemap) X(maxTexture1DLayered)               \
+    X(maxTexture2DLayered) X(maxTextureCubemapLayered) X(maxSurface1D) X(maxSurface2D) X(maxSurface3D)                 \
+    X(maxSurface1DLayered) X(maxSurface2DLayered) X(maxSurfaceCubemap) X(maxSurfaceCubemapLayered) X(surfaceAlignment) \
+    X(concurrentKernels) X(ECCEnabled) X(pciBusID) X(pciDeviceID) X(pciDomainID) X(tccDriver) X(asyncEngineCount)      \
+    X(unifiedAddressing) X(memoryBusWidth) X(l2CacheSize) X(persistingL2CacheMaxSize) X(maxThreadsPerMultiProcessor)   \
+    X(streamPrioritiesSupported) X(globalL1CacheSupported) X(localL1CacheSupported) X(sharedMemPerMultiprocessor)      \
+    X(regsPerMultiprocessor) X(managedMemory) X(isMultiGpuBoard) X(multiGpuBoardGroupID) X(hostNativeAtomicSupported)  \
+    X(pageableMemoryAccess) X(concurrentManagedAccess) X(computePreemptionSupported)                                   \
+    X(canUseHostPointerForRegisteredMem) X(cooperativeLaunch) X(sharedMemPerBlockOptin)                                \
+    X(pageableMemoryAccessUsesHostPageTables) X(directManagedMemAccessFromHost) X(maxBlocksPerMultiProcessor)          \
+    X(accessPolicyMaxWindowSize) X(reservedSharedMemPerBlock) X(hostRegisterSupported) X(sparseCudaArraySupported)     \
+    X(hostRegisterReadOnlySupported) X(timelineSemaphoreInteropSupported) X(memoryPoolsSupported)                      \
+    X(gpuDirectRDMASupported) X(gpuDirectRDMAFlushWritesOptions) X(gpuDirectRDMAWritesOrdering)                        \
+    X(memoryPoolSupportedHandleTypes) X(deferredMappingCudaArraySupported) X(ipcEventSupported) X(clusterLaunch)       \
+    X(unifiedFunctionPointers)
+#define VGRE_FIELD(field)                                                                                              \
+    static_assert(sizeof(a.field) == sizeof(b.field), "the same field");                                               \
+    f(&a.field, &b.field, sizeof(a.field));
+    VGRE_FIELDS(VGRE_FIELD)
+#undef VGRE_FIELD
+#undef VGRE_FIELDS
+}
+const auto kCopyField = [](void *to, const void *from, size_t bytes) { std::memcpy(to, from, bytes); };
+}  // namespace
+
+extern "C" VGRE_PUBLIC_API cudaError_t cudaGetDeviceProperties_v2(cudaDeviceProp_t *prop, int device) {
+    return recordError(CUDAInterceptor::instance().getDeviceProperties(prop, device));
+}
+
+extern "C" VGRE_PUBLIC_API cudaError_t cudaGetDeviceProperties(cudaDeviceProp13 *prop, int device) {
+    auto &api = CUDAInterceptor::instance();
+    cudaDeviceProp_t p;
+    if (!prop) return recordError(cudaErrorInvalidValue);
+    if (auto err = api.getDeviceProperties(&p, device)) return recordError(err);
+    std::memset(prop, 0, sizeof *prop);
+    commonFields(*prop, p, kCopyField);
+    api.deviceGetAttribute(&prop->deviceNumaConfig, 130, device);
+    api.deviceGetAttribute(&prop->deviceNumaId, 131, device);
+    api.deviceGetAttribute(&prop->mpsEnabled, 133, device);
+    api.deviceGetAttribute(&prop->hostNumaId, 134, device);
     return cudaSuccess;
+}
+
+extern "C" VGRE_PUBLIC_API cudaError_t cudaChooseDevice(int *device, const cudaDeviceProp13 *prop) {
+    if (!device || !prop) return recordError(cudaErrorInvalidValue);
+    cudaDeviceProp_t p{};
+    commonFields(p, *prop, kCopyField);
+    return recordError(CUDAInterceptor::instance().chooseDevice(device, p));
 }
 
 // ── cudaThreadExit / Synchronize (legacy) ────────────────────────────────────
 
 extern "C" cudaError_t cudaThreadExit(void) {
     // Equivalent to cudaDeviceReset() for the calling thread.
-    return CUDAInterceptor::instance().deviceReset();
+    return recordError(CUDAInterceptor::instance().deviceReset());
 }
 
 extern "C" cudaError_t cudaThreadSynchronize(void) {
-    return CUDAInterceptor::instance().deviceSynchronize();
+    return recordError(CUDAInterceptor::instance().deviceSynchronize());
 }
 
 // ── cudaDeviceGetP2PAttribute ─────────────────────────────────────────────────
@@ -341,12 +440,12 @@ constexpr int cudaDevP2PAttrCudaArrayAccessSupported     = 4;
 
 extern "C" cudaError_t cudaDeviceGetP2PAttribute(
         int *value, int attr, int srcDevice, int dstDevice) {
-    if (!value) return cudaErrorInvalidValue;
+    if (!value) return recordError(cudaErrorInvalidValue);
     int count = 0;
     CUDAInterceptor::instance().getDeviceCount(&count);
     if (srcDevice < 0 || srcDevice >= count ||
         dstDevice < 0 || dstDevice >= count)
-        return cudaErrorInvalidDevice;
+        return recordError(cudaErrorInvalidDevice);
 
     switch (attr) {
     case cudaDevP2PAttrPerformanceRank:
@@ -365,19 +464,19 @@ extern "C" cudaError_t cudaDeviceGetP2PAttribute(
         *value = 0;   // conservative: not supported in CPU model
         break;
     default:
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     }
     return cudaSuccess;
 }
 
 // ── cudaDeviceFlushGPUDirectRDMAWrites ────────────────────────────────────────
-// RDMA is not applicable in CPU emulation; this is a no-op.
+// What other devices wrote to the memory is there already; after the call the host's view of it is
+// what kernels on a GPU see.
 
-extern "C" cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(
-        int target, int scope) {
-    (void)target; (void)scope;
-    if (!vgre::core::RuntimeEngine::instance().isInitialized())
-        return cudaErrorNotInitialized;
+extern "C" cudaError_t cudaDeviceFlushGPUDirectRDMAWrites(int target, int scope) {
+    VGRE_HOST_ACCESS();
+    if (target != 0 || (scope != 100 && scope != 200)) return recordError(cudaErrorInvalidValue);
+    if (auto err = CUDAInterceptor::instance().useDevice()) return recordError(err);
     return cudaSuccess;
 }
 
@@ -391,10 +490,10 @@ constexpr int cudaGraphMemAttrReservedMemHigh = 3;
 
 extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(
         int device, int attr, void *value) {
-    if (!value) return cudaErrorInvalidValue;
+    if (!value) return recordError(cudaErrorInvalidValue);
     int count = 0;
     CUDAInterceptor::instance().getDeviceCount(&count);
-    if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+    if (device < 0 || device >= count) return recordError(cudaErrorInvalidDevice);
 
     std::lock_guard<std::mutex> lk(g_limitMu);
     uint64_t v = 0;
@@ -412,7 +511,7 @@ extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(
         break;
     }
     default:
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     }
     *static_cast<uint64_t *>(value) = v;
     return cudaSuccess;
@@ -420,10 +519,10 @@ extern "C" cudaError_t cudaDeviceGetGraphMemAttribute(
 
 extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(
         int device, int attr, void *value) {
-    if (!value) return cudaErrorInvalidValue;
+    if (!value) return recordError(cudaErrorInvalidValue);
     int count = 0;
     CUDAInterceptor::instance().getDeviceCount(&count);
-    if (device < 0 || device >= count) return cudaErrorInvalidDevice;
+    if (device < 0 || device >= count) return recordError(cudaErrorInvalidDevice);
 
     uint64_t v = *static_cast<uint64_t *>(value);
     std::lock_guard<std::mutex> lk(g_limitMu);
@@ -433,7 +532,7 @@ extern "C" cudaError_t cudaDeviceSetGraphMemAttribute(
         g_graphMemReserved[device] = v;
         break;
     default:
-        return cudaErrorInvalidValue;
+        return recordError(cudaErrorInvalidValue);
     }
     return cudaSuccess;
 }
@@ -455,21 +554,21 @@ extern "C" cudaError_t cudaLaunchKernelExC(
         const cudaLaunchConfig_t *config,
         const void *func,
         void **args) {
-    if (!config || !func) return cudaErrorInvalidValue;
+    if (!config || !func) return recordError(cudaErrorInvalidValue);
 
     std::string kname  = vgre_lookup_kernel_name(func);
     std::string ksrc   = vgre_lookup_kernel_source(func);
     if (kname.empty() || ksrc.empty())
-        return cudaErrorInvalidDeviceFunction;
+        return recordError(cudaErrorInvalidDeviceFunction);
 
     vgre::dim3 grid(config->gridDim.x, config->gridDim.y, config->gridDim.z);
     vgre::dim3 block(config->blockDim.x, config->blockDim.y, config->blockDim.z);
     if (grid.x == 0)  grid.x  = 1;
     if (block.x == 0) block.x = 1;
 
-    return CUDAInterceptor::instance().launchKernel(
+    return recordError(CUDAInterceptor::instance().launchKernel(
         kname, ksrc, grid, block, args,
         static_cast<size_t>(config->dynamicSmemBytes),
-        static_cast<vgre::StreamId>(config->stream));
+        static_cast<vgre::StreamId>(config->stream)));
 }
 

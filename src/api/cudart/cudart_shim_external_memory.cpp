@@ -38,26 +38,26 @@ struct cudaExternalMemoryMipmappedArrayDesc {
 };
 
 extern "C" cudaError_t cudaImportExternalMemory(cudaExternalMemory_t *extMem, const cudaExternalMemoryHandleDesc *desc) {
-    if (!desc) return cudaErrorInvalidValue;
-    return CUDAInterceptor::instance().importExternalMemory(extMem, desc->type, desc->handle.fd, desc->handle.win32.handle,
-                                                            desc->handle.win32.name, desc->size, desc->flags);
+    if (!desc) return recordError(cudaErrorInvalidValue);
+    return recordError(CUDAInterceptor::instance().importExternalMemory(extMem, desc->type, desc->handle.fd, desc->handle.win32.handle,
+                                                            desc->handle.win32.name, desc->size, desc->flags));
 }
 
 extern "C" cudaError_t cudaDestroyExternalMemory(cudaExternalMemory_t extMem) {
-    return CUDAInterceptor::instance().destroyExternalMemory(extMem);
+    return recordError(CUDAInterceptor::instance().destroyExternalMemory(extMem));
 }
 
 extern "C" cudaError_t cudaExternalMemoryGetMappedBuffer(void **devPtr, cudaExternalMemory_t extMem,
                                                          const cudaExternalMemoryBufferDesc *desc) {
-    if (!desc || desc->flags) return cudaErrorInvalidValue;
-    return CUDAInterceptor::instance().externalMemoryBuffer(devPtr, extMem, desc->offset, desc->size);
+    if (!desc || desc->flags) return recordError(cudaErrorInvalidValue);
+    return recordError(CUDAInterceptor::instance().externalMemoryBuffer(devPtr, extMem, desc->offset, desc->size));
 }
 
 extern "C" cudaError_t cudaExternalMemoryGetMappedMipmappedArray(cudaArray_t *mipmap, cudaExternalMemory_t extMem,
                                                                  const cudaExternalMemoryMipmappedArrayDesc *desc) {
-    if (!desc) return cudaErrorInvalidValue;
-    return CUDAInterceptor::instance().externalMemoryArray(mipmap, extMem, desc->offset, desc->formatDesc, desc->extent,
-                                                           desc->numLevels, desc->flags);
+    if (!desc) return recordError(cudaErrorInvalidValue);
+    return recordError(CUDAInterceptor::instance().externalMemoryArray(mipmap, extMem, desc->offset, desc->formatDesc, desc->extent,
+                                                           desc->numLevels, desc->flags));
 }
 
 // ── External semaphore node param query ───────────────────────────────────────
@@ -76,11 +76,11 @@ extern "C" cudaError_t vgreGraphExtSemGetWaitNodeParams(
 extern "C" cudaError_t cudaExternalSemaphoreGetSignalNodeParams(
         cudaGraphNode_t node,
         cudaExternalSemaphoreSignalNodeParams *params_out) {
-    return vgreGraphExtSemGetSignalNodeParams(node, params_out);
+    return recordError(vgreGraphExtSemGetSignalNodeParams(node, params_out));
 }
 
 extern "C" cudaError_t cudaExternalSemaphoreGetWaitNodeParams(
         cudaGraphNode_t node,
         cudaExternalSemaphoreWaitNodeParams *params_out) {
-    return vgreGraphExtSemGetWaitNodeParams(node, params_out);
+    return recordError(vgreGraphExtSemGetWaitNodeParams(node, params_out));
 }

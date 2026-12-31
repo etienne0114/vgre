@@ -105,7 +105,7 @@ cudaError_t CUDAInterceptor::streamBeginCaptureToGraph(cudaStream_t stream,
 int CUDAInterceptor::getStreamPriority(cudaStream_t stream) const {
   int priority = 0;
   core::RuntimeEngine::instance().getDevice().getStreamPriority(stream, priority);
-  return priority;
+  return -priority;   // the scheduler counts the other way
 }
 
 unsigned int CUDAInterceptor::getStreamFlags(cudaStream_t stream) const {

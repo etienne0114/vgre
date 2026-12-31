@@ -1,8 +1,6 @@
 // QUEUE-69: cudaStreamCreateWithPriority + cudaStreamGetPriority via public C API.
-// Priority is stored in the shim's g_streamMeta map at create time and read back
-// without going through the interceptor. O(1) per call.
 // Tests:
-//   1. Priority range: least >= greatest (CUDA convention: negative = high priority).
+//   1. Priority range: least > greatest (negative = high priority); others are clamped.
 //   2. Create with greatest priority, retrieve it.
 //   3. Create with least priority, retrieve it.
 //   4. NULL stream always reports priority 0.
@@ -12,6 +10,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
 
 #define PASS(msg) std::cout << "[PASS] " << msg << "\n"
 #define FAIL(msg) do { std::cerr << "[FAIL] " << msg << "\n"; return 1; } while(0)
@@ -33,8 +32,14 @@ int test_priority_range() {
     int least = 999, greatest = 999;
     cudaError_t st = cudaDeviceGetStreamPriorityRange(&least, &greatest);
     if (st != cudaSuccess) FAIL("deviceGetStreamPriorityRange status");
-    // VGRE: higher numeric value = higher urgency; greatest >= least.
-    if (greatest < least) FAIL("greatest should be >= least");
+    if (least != 0 || greatest >= 0) FAIL("lower numbers are more urgent, and 0 is the least");
+    // a priority out of range is taken as the nearest in it
+    for (const auto &[asked, want] : {std::pair{greatest - 5, greatest}, std::pair{7, 0}}) {
+        cudaStream_t s = nullptr;
+        int got = 999;
+        if (cudaStreamCreateWithPriority(&s, 0u, asked) || cudaStreamGetPriority(s, &got) || got != want) FAIL("clamped priority");
+        cudaStreamDestroy(s);
+    }
     PASS("priority range: least=" + std::to_string(least) + " greatest=" + std::to_string(greatest));
     return 0;
 }

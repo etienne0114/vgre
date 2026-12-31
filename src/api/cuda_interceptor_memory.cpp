@@ -26,11 +26,7 @@ namespace api {
 
 // ── Memory Management ──────────────────────────────────────────────────────
 cudaError_t CUDAInterceptor::malloc(void **devPtr, size_t size) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess)
-      return err;
-  }
+  if (auto err = useDevice()) return err;
 
   // CRITICAL: Validate pointer
   if (common::InputValidator::validatePointer(devPtr) != VGREResult::SUCCESS) {
@@ -51,16 +47,14 @@ cudaError_t CUDAInterceptor::malloc(void **devPtr, size_t size) {
   }
 
   *devPtr = handle;
+  std::lock_guard<std::mutex> lock(contextMutex_);
+  contextMemory_[handle] = currentContext();
   return cudaSuccess;
 }
 
 cudaError_t CUDAInterceptor::mallocManaged(void **devPtr, size_t size,
                                            unsigned int flags) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess)
-      return err;
-  }
+  if (auto err = useDevice()) return err;
   if (!devPtr || size == 0)
     return cudaErrorInvalidValue;
 
@@ -72,6 +66,8 @@ cudaError_t CUDAInterceptor::mallocManaged(void **devPtr, size_t size,
   }
 
   *devPtr = handle;
+  std::lock_guard<std::mutex> lock(contextMutex_);
+  contextMemory_[handle] = currentContext();
   return cudaSuccess;
 }
 
@@ -102,6 +98,15 @@ cudaError_t CUDAInterceptor::free(void *devPtr) {
   }
   if (!devPtr)
     return cudaSuccess; // cudaFree(NULL) is valid
+
+  if (memPoolOf(devPtr)) {   // back to its pool, once the device is done with it
+    const auto err = deviceSynchronize();
+    return err && err != cudaErrorNotPermitted ? err : freeAsync(devPtr, 0);
+  }
+  {
+    std::lock_guard<std::mutex> lock(contextMutex_);
+    contextMemory_.erase(devPtr);
+  }
 
   // Resolve the owning device: cudaFree must work regardless of which device is
   // current (the pointer may have been allocated under a different device).
@@ -484,75 +489,66 @@ cudaError_t CUDAInterceptor::memcpyPeerAsync(void *dst, int dstDevice,
   return convertResult(fut.get());
 }
 
-cudaError_t CUDAInterceptor::memset(void *devPtr, int value, size_t count) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess)
-      return err;
-  }
-  if (!devPtr || count == 0)
+cudaError_t CUDAInterceptor::fill(const Fill &f, bool async, cudaStream_t stream) {
+  if (auto err = ensureInitialized()) return err;
+  if (!f.ptr) return cudaErrorInvalidValue;
+  if (f.width == 0 || f.height == 0 || f.depth == 0) return cudaSuccess;
+  // the bytes from the first to the last; `fits` is false if a size_t cannot count them
+  bool fits = f.elementSize != 0;
+  const auto times = [&fits](size_t a, size_t b) { return !b || a <= SIZE_MAX / b ? a * b : (fits = false, size_t{0}); };
+  const auto plus = [&fits](size_t a, size_t b) { return a <= SIZE_MAX - b ? a + b : (fits = false, size_t{0}); };
+  const size_t row = times(f.width, f.elementSize);
+  const size_t bytes = plus(plus(times(f.depth - 1, f.slice), times(f.height - 1, f.pitch)), row);
+  if (!fits || (f.height > 1 && f.pitch < row) || reinterpret_cast<uintptr_t>(f.ptr) % f.elementSize ||
+      (f.height > 1 && f.pitch % f.elementSize) || (f.depth > 1 && f.slice % f.elementSize))
     return cudaErrorInvalidValue;
 
-  // Resolve the owning device so memset works regardless of current device.
-  auto &mm = core::RuntimeEngine::instance().memoryManagerForHandle(devPtr);
+  // The memory may be of any device, and page-locked host memory is a device address too.
   void *base = nullptr;
   size_t size = 0;
   PinnedMemory pinned;
-  if (mm.findAllocationRange(devPtr, base, size)) {
-    if (count > size - static_cast<size_t>(static_cast<uint8_t *>(devPtr) - static_cast<uint8_t *>(base)))
+  if (core::RuntimeEngine::instance().memoryManagerForHandle(f.ptr).findAllocationRange(f.ptr, base, size)) {
+    if (bytes > size - static_cast<size_t>(static_cast<uint8_t *>(f.ptr) - static_cast<uint8_t *>(base)))
       return cudaErrorInvalidValue;
-  } else if (!pinnedMemory(devPtr, pinned, count)) {
+  } else if (!pinnedMemory(f.ptr, pinned, bytes)) {
     return cudaErrorInvalidValue;
   }
 
-  void *raw = base ? mm.getPointer(devPtr) : devPtr;
-  if (!raw)
-    return cudaErrorInvalidValue;
-
-  core::residency::hostRange(raw, count, true);   // CUDA's rule: the GPU copy is stale now
-  ::memset(raw, value, count);
+  auto write = [f, bytes] {
+    core::residency::hostRange(f.ptr, bytes, true);   // CUDA's rule: the GPU copy is stale now
+    const unsigned int byte = f.value & 0xFFu;
+    const unsigned int mask = f.elementSize >= 4 ? ~0u : (1u << (8 * f.elementSize)) - 1;
+    const bool sameBytes = ((byte * 0x01010101u) & mask) == (f.value & mask);
+    for (size_t z = 0; z < f.depth; ++z)
+      for (size_t y = 0; y < f.height; ++y) {
+        auto *line = static_cast<uint8_t *>(f.ptr) + z * f.slice + y * f.pitch;
+        if (sameBytes) ::memset(line, static_cast<int>(byte), f.width * f.elementSize);
+        else if (f.elementSize == 2) std::fill_n(reinterpret_cast<uint16_t *>(line), f.width, static_cast<uint16_t>(f.value));
+        else std::fill_n(reinterpret_cast<uint32_t *>(line), f.width, f.value);
+      }
+  };
+  if (!async) {
+    write();
+    return cudaSuccess;
+  }
+  auto &engine = core::RuntimeEngine::instance();
+  if (engine.isStreamCapturing(stream)) {
+    if (f.height > 1 || f.depth > 1 || f.elementSize > 1) return cudaErrorStreamCaptureUnsupported;
+    return convertResult(engine.recordMemsetToGraph(stream, f.ptr, static_cast<int>(f.value), f.width));
+  }
+  int priority = 0;
+  (void)engine.getDevice().getStreamPriority(stream, priority);
+  (void)engine.getScheduler().submitStreamTask(stream, write, priority);
   return cudaSuccess;
 }
 
-cudaError_t CUDAInterceptor::memsetAsync(void *devPtr, int value, size_t count,
-                                         cudaStream_t stream) {
-  if (!initialized_ || !core::RuntimeEngine::instance().isInitialized()) {
-    auto err = init();
-    if (err != cudaSuccess)
-      return err;
-  }
-  if (!devPtr || count == 0)
-    return cudaErrorInvalidValue;
+cudaError_t CUDAInterceptor::memset(void *devPtr, int value, size_t count) {
+  return count == 0 ? cudaErrorInvalidValue : fill({devPtr, count, count, static_cast<unsigned char>(value), 1, count});
+}
 
-  // If this stream is capturing a graph, record a MEMSET node instead of
-  // executing — so the memset replays on every graph launch (capture fidelity).
-  if (core::RuntimeEngine::instance().isStreamCapturing(stream)) {
-    auto r = core::RuntimeEngine::instance().recordMemsetToGraph(
-        stream, devPtr, value, count);
-    return convertResult(r);
-  }
-
-  // We capture the parameters and perform the synchronous set on the stream's
-  // worker thread
-  int priority = 0;
-  (void)core::RuntimeEngine::instance().getDevice().getStreamPriority(stream,
-                                                                       priority);
-  auto fut = core::RuntimeEngine::instance().getScheduler().submitStreamTask(
-      stream,
-      [=]() {
-    auto err = this->memset(devPtr, value, count);
-    if (err != cudaSuccess) {
-      throw std::runtime_error("async memset failed");
-    }
-  },
-      priority);
-  if (fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    auto r = fut.get();
-    cudaError_t err = convertResult(r);
-    return err;
-  }
-
-  return cudaSuccess;
+cudaError_t CUDAInterceptor::memsetAsync(void *devPtr, int value, size_t count, cudaStream_t stream) {
+  return count == 0 ? cudaErrorInvalidValue
+                    : fill({devPtr, count, count, static_cast<unsigned char>(value), 1, count}, true, stream);
 }
 
 cudaError_t CUDAInterceptor::mallocPitch(void **devPtr, size_t *pitch,
@@ -574,6 +570,7 @@ cudaError_t CUDAInterceptor::hostAlloc(void **pHost, size_t size,
                                        unsigned int flags) {
   if (!pHost || size == 0)
     return cudaErrorInvalidValue;
+  if (auto err = useDevice()) return err;
 #if defined(_WIN32)
   void *ptr = _aligned_malloc(((size + 63) / 64) * 64, 64);
 #else
@@ -586,7 +583,7 @@ cudaError_t CUDAInterceptor::hostAlloc(void **pHost, size_t size,
   int device = 0;
   (void)getDevice(&device);
   std::lock_guard<std::mutex> lk(pinnedMutex_);
-  pinned_[reinterpret_cast<uintptr_t>(ptr)] = {ptr, size, flags, device, false};
+  pinned_[reinterpret_cast<uintptr_t>(ptr)] = {ptr, size, flags, device, currentContext(), core::MemoryManager::nextSerial(), false};
   return cudaSuccess;
 }
 
@@ -610,6 +607,7 @@ cudaError_t CUDAInterceptor::freeHost(void *pHost) {
 cudaError_t CUDAInterceptor::hostRegister(void *pHost, size_t size,
                                           unsigned int flags) {
   if (!pHost || size == 0) return cudaErrorInvalidValue;
+  if (auto err = useDevice()) return err;
   int device = 0;
   (void)getDevice(&device);
   {
@@ -621,7 +619,7 @@ cudaError_t CUDAInterceptor::hostRegister(void *pHost, size_t size,
       const auto &before = *std::prev(next);
       if (before.first + before.second.size > at) return cudaErrorHostMemoryAlreadyRegistered;
     }
-    pinned_[at] = {pHost, size, flags, device, true};
+    pinned_[at] = {pHost, size, flags, device, currentContext(), core::MemoryManager::nextSerial(), true};
   }
 #if defined(_WIN32)
   // Windows: VirtualLock pins pages (requires SeLockMemoryPrivilege or small sizes)
@@ -1000,6 +998,25 @@ cudaError_t CUDAInterceptor::destroySurfaceObject(cudaSurfaceObject_t surfObject
 cudaError_t CUDAInterceptor::freeArray(cudaArray_t array) {
   if (!array) return cudaSuccess;
   return convertResult(core::TextureManager::instance().destroyCudaArray(array));
+}
+
+bool CUDAInterceptor::pointerInfo(const void *ptr, PointerInfo &out) {
+  if (!ptr || ensureInitialized()) return false;
+  core::Allocation a;
+  PinnedMemory pinned;
+  auto *p = const_cast<void *>(ptr);
+  if (core::RuntimeEngine::instance().memoryManagerForHandle(p).findAllocation(p, a)) {
+    out = {a.ptr, a.requested ? a.requested : a.size, static_cast<int>(a.deviceId), false, a.isManaged, a.imported != nullptr, a.serial, nullptr, memPoolOf(a.ptr)};
+    std::lock_guard<std::mutex> lock(contextMutex_);
+    const auto owner = contextMemory_.find(a.ptr);
+    if (owner != contextMemory_.end()) out.context = owner->second;
+  } else if (pinnedMemory(p, pinned)) {
+    out = {pinned.base, pinned.size, pinned.device, true, false, false, pinned.serial, pinned.context, nullptr};
+  } else {
+    return false;
+  }
+  if (!out.context) (void)primaryContext(&out.context, out.device);   // a pool's memory is no context's
+  return true;
 }
 
 cudaError_t CUDAInterceptor::pointerGetAttributes(
