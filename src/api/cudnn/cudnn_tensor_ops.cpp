@@ -174,7 +174,7 @@ cudnnStatus_t transform(const cudnnTensorTransformStruct& t, const Plain& src, c
     #pragma omp parallel for if (total > 8192)
     #endif
     for (long long e = 0; e < total; ++e) {
-        int o[kDnnDimMax], i[kDnnDimMax];
+        int o[kDnnDimMax] = {0}, i[kDnnDimMax] = {0};
         long long r = e;
         for (int d = nb - 1; d >= 0; --d) { o[d] = static_cast<int>(r % dst.dims[d]); r /= dst.dims[d]; }
         bool inside = true;

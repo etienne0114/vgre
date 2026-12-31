@@ -471,7 +471,7 @@ private:
         if (t->dtype == CUDNN_DATA_INT8x4 || t->dtype == CUDNN_DATA_INT8x32) return p;   // the op's own layout
         const bool convert = t->dtype == CUDNN_DATA_HALF || t->dtype == CUDNN_DATA_BFLOAT16;
         if (!convert && dnnTensorPacked(t)) return p;
-        int dims[kDnnDimMax], strides[kDnnDimMax];
+        int dims[kDnnDimMax] = {0}, strides[kDnnDimMax] = {0};
         const int nb = dnnTensorShape(t, dims, strides);
         bool have = false;
         for (auto& v : tviews_) have |= v.orig == d;
@@ -493,7 +493,7 @@ private:
         const bool nhwc = f->fmt == CUDNN_TENSOR_NHWC;
         if (!convert && !nhwc && !flip) return p;
         // dims K, C, spatial...; strides of the stored layout (NCHW: as dims; NHWC: K, spatial, C)
-        int dims[kDnnDimMax], strides[kDnnDimMax];
+        int dims[kDnnDimMax] = {0}, strides[kDnnDimMax] = {0};
         int nb = f->nbDims;
         if (nb == 0) { nb = 4; dims[0] = f->k; dims[1] = f->c; dims[2] = f->r; dims[3] = f->s; }
         else for (int i = 0; i < nb; ++i) dims[i] = f->dims[i];
@@ -534,7 +534,7 @@ static inline bool dnnRankIs(cudnnTensorDescriptor_t td, int nbSpatial) {
     const auto* t = static_cast<const TensorDesc*>(td);
     return !t || (t->nbDims ? t->nbDims : 4) == nbSpatial + 2;
 }
-struct DnnShape3 { int n, c, d, h, w; };
+struct DnnShape3 { int n = 0, c = 0, d = 0, h = 0, w = 0; };
 static inline bool dnnShape3(cudnnTensorDescriptor_t td, DnnShape3& s) {
     const auto* t = static_cast<const TensorDesc*>(td);
     if (!t || t->nbDims != 5) return false;
